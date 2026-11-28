@@ -109,7 +109,7 @@ pub struct FeedStatus {
     /// The header service (`CHAINTRACKS_URL`).
     pub source: String,
     /// `replaying`: not yet read to the journal's end since the daemon
-    /// started (before the first pull, while a pull reads pages, or after a
+    /// started (before any pull, while a pull reads pages, or after a
     /// pull that reached the page cap with `hasMore`). `following`: the
     /// last pull read to `hasMore: false`, so the host is caught up as of
     /// `updatedAt`. `reconnecting`: the last pull could not look (its
