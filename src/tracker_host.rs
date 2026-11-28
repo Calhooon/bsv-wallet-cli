@@ -156,6 +156,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::convert::Infallible;
 
+use crate::proof_length::{self, SubjectRefusal};
 use anyhow::Result;
 use bsv_sdk::transaction::{Beef, MerklePath};
 use bsv_sdk::wallet::{InternalizeActionArgs, WalletInterface};
@@ -393,26 +394,51 @@ impl HintSource for MemoryHints {
 #[derive(Debug, Default)]
 pub struct Courier {
     carried: HashMap<TxId, std::result::Result<Option<Proof>, String>>,
+    /// A path carried for a subject the host binds no path to
+    /// ([`proof_length::bind`]): the fault, never a proof.
+    refused: HashMap<TxId, CheckError>,
 }
 
 impl Courier {
-    /// Ask for the proof of each of `txids`, once.
-    pub async fn carry<V: WalletServices + ?Sized>(services: &V, txids: &[TxId]) -> Self {
+    /// Ask for the proof of each of `txids`, once. A path is bound to its
+    /// txid only through [`proof_length::bind`], on the subject's bytes
+    /// as `storage` holds them.
+    pub async fn carry<V: WalletServices + ?Sized>(
+        storage: &StorageSqlx,
+        services: &V,
+        txids: &[TxId],
+    ) -> Result<Self> {
         let mut carried = HashMap::new();
+        let mut refused = HashMap::new();
         for txid in txids {
             let answer = match services.get_merkle_path(txid, false).await {
                 Ok(found) => match found.merkle_path {
-                    Some(hex) => MerklePath::from_hex(&hex)
-                        .map_err(|e| format!("not a merkle path: {e}"))
-                        .and_then(|path| Proof::new(txid.clone(), path).map_err(|e| e.to_string()))
-                        .map(Some),
+                    Some(hex) => match MerklePath::from_hex(&hex) {
+                        Ok(path) => {
+                            let subject = proof_length::read_subject(storage, txid).await?;
+                            match proof_length::bind(txid, Some(subject), path) {
+                                Ok(proof) => Ok(Some(proof)),
+                                Err(fault) if subject.is_err() => {
+                                    refused.insert(txid.clone(), fault);
+                                    continue;
+                                }
+                                Err(fault) => Err(fault.to_string()),
+                            }
+                        }
+                        Err(e) => Err(format!("not a merkle path: {e}")),
+                    },
                     None => Ok(None),
                 },
                 Err(e) => Err(e.to_string()),
             };
             carried.insert(txid.clone(), answer);
         }
-        Self { carried }
+        Ok(Self { carried, refused })
+    }
+
+    /// The fault of a carried path bound to no proof, once.
+    fn refusal(&mut self, txid: &str) -> Option<CheckError> {
+        self.refused.remove(txid)
     }
 
     fn heights(&self) -> Vec<Height> {
@@ -516,6 +542,10 @@ struct TrackedRow {
     /// once it was handed to them, `monitor` when the toolbox's monitor
     /// holds it. Cleared when the word leaves `stale`.
     follow_up: Option<String>,
+    /// The subject's bytes as the store holds them, judged
+    /// ([`proof_length::read_subject`]) before the stored path is bound
+    /// ([`proof_length::bind`]); `None` until read, which binds nothing.
+    subject: Option<std::result::Result<(), SubjectRefusal>>,
 }
 
 /// A node's verdict as the row keeps it (read and replayed; this release
@@ -579,6 +609,7 @@ impl TrackedRow {
             chain: vec![],
             verdict: None,
             follow_up: None,
+            subject: None,
         }
     }
 
@@ -705,8 +736,16 @@ impl TrackedRow {
         Some(
             MerklePath::from_hex(hex)
                 .map_err(|e| CheckError::InvalidProof(e.to_string()))
-                .and_then(|path| Proof::new(self.txid.clone(), path)),
+                .and_then(|path| proof_length::bind(&self.txid, self.subject, path)),
         )
+    }
+
+    /// Read the subject's bytes for the stored path, before it is bound.
+    async fn read_subject(&mut self, storage: &StorageSqlx) -> Result<()> {
+        if self.bump.is_some() {
+            self.subject = Some(proof_length::read_subject(storage, &self.txid).await?);
+        }
+        Ok(())
     }
 
     /// Keep `hint` on the row and feed it to the row's replayed `state`.
@@ -724,7 +763,9 @@ impl TrackedRow {
     }
 
     fn proof_height(&self) -> Option<Height> {
-        self.proof()?.ok().map(|p| p.height())
+        let path = MerklePath::from_hex(self.bump.as_deref()?).ok()?;
+        path.compute_root(Some(&self.txid)).ok()?;
+        Some(path.block_height)
     }
 
     /// Replay the stored inputs. The stored path is checked against
@@ -980,6 +1021,7 @@ fn row_of(row: &sqlx::sqlite::SqliteRow) -> std::result::Result<TrackedRow, Held
             .get::<Option<String>, _>("verdict")
             .and_then(|v| serde_json::from_str(&v).ok()),
         follow_up: row.get("follow_up"),
+        subject: None,
     })
 }
 
@@ -1814,7 +1856,11 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
         report.hold(held);
     }
 
-    // Read: the headers the stored paths name, and the new hints.
+    // Read: the subjects' bytes, the headers the stored paths name, and
+    // the new hints.
+    for row in rows.iter_mut() {
+        row.read_subject(storage).await?;
+    }
     snapshot
         .extend(services, rows.iter().filter_map(TrackedRow::proof_height))
         .await;
@@ -1996,7 +2042,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
         .take(opts.max_asks)
         .map(|row| row.txid.clone())
         .collect();
-    let mut courier = Courier::carry(services, &due).await;
+    let mut courier = Courier::carry(storage, services, &due).await?;
     snapshot.extend(services, courier.heights()).await;
 
     // Step again: each proof through the tracker's check.
@@ -2009,6 +2055,12 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
         };
         report.asked += 1;
         let reask = state.reask().cloned().unwrap_or(Reask::Age);
+        if let Some(fault) = courier.refusal(txid) {
+            // A path carried for a subject bound to no path: no proof.
+            report.faults.push(format!("{txid}: {fault}"));
+            row.pause(opts.age_threshold, now);
+            continue;
+        }
         let fetched = courier.fetch(txid, &reask);
         let proven = match fetched {
             Ok(Some(proof)) => {
@@ -2412,7 +2464,10 @@ async fn adopt_proven<V: WalletServices + ?Sized>(
     let mut rows = Vec::with_capacity(found.len());
     for r in &found {
         match proven_row(storage, r).await? {
-            Some(Ok(row)) => rows.push((row, CheckRecord::of(r))),
+            Some(Ok(mut row)) => {
+                row.read_subject(storage).await?;
+                rows.push((row, CheckRecord::of(r)));
+            }
             // Held as stored (#612): not checked, not written, named.
             Some(Err(held)) => report.hold(&held),
             None => {}
@@ -2835,6 +2890,7 @@ async fn make_record<W: WalletInterface>(
     const KEPT: &str = "its record is kept, and a pass makes it once it is mined";
     let args = stored_follow_up::read(stored)
         .map_err(|e| format!("{txid}: not recorded in the wallet (stored arguments: {e})"))?;
+    // Not screened (proof_length::screen_beef): a bundle this wallet built after its own post.
     match wallet.internalize_action(args, Some("bsv-wallet-cli")).await {
         Ok(result) if result.accepted => Ok(()),
         Ok(_) => Err(format!(
@@ -2983,9 +3039,10 @@ pub async fn spend_guard<V: WalletServices + ?Sized, C: Clock>(
     txid: &str,
 ) -> Result<std::result::Result<bool, CheckError>> {
     ensure_tables(storage).await?;
-    let Some(row) = load_row(storage, txid).await? else {
+    let Some(mut row) = load_row(storage, txid).await? else {
         return Ok(Ok(false));
     };
+    row.read_subject(storage).await?;
     let params = opts.params();
     let snapshot = HeaderSnapshot::take(services, row.proof_height()).await;
     let (mut state, fault) = row.replay(&params, &snapshot);
@@ -3113,6 +3170,7 @@ pub async fn read_creators<V: WalletServices + ?Sized>(
                 .and_then(|bytes| MerklePath::from_binary(bytes).ok())
                 .and_then(|path| path.to_hex().ok());
         }
+        row.read_subject(storage).await?;
         rows.push(row);
     }
     let snapshot =
@@ -3647,6 +3705,9 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
     for held in &held_as_stored {
         held.warn();
     }
+    for row in rows.iter_mut() {
+        row.read_subject(storage).await?;
+    }
 
     let now = clock.now();
     let mut moved = Vec::new();
@@ -3845,12 +3906,15 @@ pub(crate) mod tests {
     pub(crate) async fn wallet_storage() -> (StorageSqlx, i64) {
         let storage = StorageSqlx::in_memory().await.unwrap();
         storage
-            .migrate("tracker-tests", &("02".to_string() + &"ab".repeat(32)))
+            .migrate(
+                "tracker-tests",
+                &("02".to_string() + &crate::test_support::fixture_txid(0xab)),
+            )
             .await
             .unwrap();
         storage.make_available().await.unwrap();
         let (user, _) = storage
-            .find_or_insert_user(&("02".to_string() + &"cd".repeat(32)))
+            .find_or_insert_user(&("02".to_string() + &crate::test_support::fixture_txid(0xcd)))
             .await
             .unwrap();
         (storage, user.user_id)
@@ -3859,12 +3923,13 @@ pub(crate) mod tests {
     pub(crate) async fn insert_tx(storage: &StorageSqlx, user_id: i64, txid: &str, status: &str) {
         sqlx::query(
             "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx, created_at, updated_at) \
-             VALUES (?, ?, ?, 1, 0, 1, 0, 'd', ?, X'01000000', ?, ?)",
+             VALUES (?, ?, ?, 1, 0, 1, 0, 'd', ?, ?, ?, ?)",
         )
         .bind(user_id)
         .bind(status)
         .bind(&txid[..8])
         .bind(txid)
+        .bind(crate::test_support::fixture_raw(txid))
         .bind(Utc::now())
         .bind(Utc::now())
         .execute(storage.writer())
@@ -3891,13 +3956,14 @@ pub(crate) mod tests {
             .basket_id;
         let proven = sqlx::query(
             "INSERT INTO proven_txs (txid, height, idx, block_hash, merkle_root, merkle_path, raw_tx, created_at, updated_at) \
-             VALUES (?, ?, 0, ?, ?, ?, X'01000000', ?, ?)",
+             VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
         )
         .bind(txid)
         .bind(height as i64)
-        .bind("bb".repeat(32))
+        .bind(crate::test_support::fixture_txid(0xbb))
         .bind(txid)
         .bind(MerklePath::from_coinbase_txid(txid, height).to_binary().unwrap())
+        .bind(crate::test_support::fixture_raw(txid))
         .bind(Utc::now())
         .bind(Utc::now())
         .execute(storage.writer())
@@ -3906,12 +3972,13 @@ pub(crate) mod tests {
         .last_insert_rowid();
         let tx = sqlx::query(
             "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx, proven_tx_id, created_at, updated_at) \
-             VALUES (?, 'completed', ?, 0, ?, 1, 0, 'Internalize external funding', ?, X'01000000', ?, ?, ?)",
+             VALUES (?, 'completed', ?, 0, ?, 1, 0, 'Internalize external funding', ?, ?, ?, ?, ?)",
         )
         .bind(user_id)
         .bind(&txid[..8])
         .bind(satoshis)
         .bind(txid)
+        .bind(crate::test_support::fixture_raw(txid))
         .bind(proven)
         .bind(Utc::now())
         .bind(Utc::now())
@@ -3939,7 +4006,7 @@ pub(crate) mod tests {
     pub(crate) fn header(height: u32, root: &str, nonce: u32) -> BlockHeader {
         BlockHeader {
             version: 1,
-            previous_hash: "00".repeat(32),
+            previous_hash: crate::test_support::fixture_txid(0x00),
             merkle_root: root.to_string(),
             time: 1_700_000_000,
             bits: 0x1d00_ffff,
@@ -3976,7 +4043,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_pass_tracks_announces_and_proves_one_named_transaction() {
         let (storage, user) = wallet_storage().await;
-        let txid = "a1".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xa1);
         insert_tx(&storage, user, &txid, "unproven").await;
         storage
             .record_broadcast_status(&txid, "arcade", BROADCAST_STATUS_ACCEPTED)
@@ -4025,7 +4092,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_broadcasters_mined_is_a_hint_that_asks_for_the_proof() {
         let (storage, user) = wallet_storage().await;
-        let txid = "b2".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xb2);
         insert_tx(&storage, user, &txid, "unproven").await;
         storage
             .record_broadcast_status(&txid, "arcade", BROADCAST_STATUS_MINED)
@@ -4068,8 +4135,13 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_moved_header_reasks_the_rows_at_or_above_it_and_no_other() {
         let (storage, user) = wallet_storage().await;
-        let low = "c3".repeat(32);
-        let high = "d4".repeat(32);
+        // The pass asks in txid order, as the answers are queued.
+        let mut pair = [
+            crate::test_support::fixture_txid(0xc3),
+            crate::test_support::fixture_txid(0xd4),
+        ];
+        pair.sort();
+        let [low, high] = pair;
         let services = MockWalletServices::builder()
             .get_merkle_path_response(MockResponse::Sequence(vec![
                 proof_answer(Some(path_of(&low, 100))),
@@ -4095,7 +4167,7 @@ pub(crate) mod tests {
 
         // Height 200 is replaced by a block without `high`; it is mined
         // again at 201.
-        services.set_header_for_height(header(200, &"ee".repeat(32), 7));
+        services.set_header_for_height(header(200, &crate::test_support::fixture_txid(0xee), 7));
         services.set_header_for_height(header(201, &high, 0));
         services.set_tip_header(header_with_hash(201, &high, 0));
         let report = tick(&storage, &services, &FixedClock(now + 60), &opts())
@@ -4162,7 +4234,7 @@ pub(crate) mod tests {
             error_post_beef_result, success_post_beef_result,
         };
         let (storage, _user) = wallet_storage().await;
-        let txid = "c7".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xc7);
         let lock = 2_000_000_000u64;
         let services = MockWalletServices::builder()
             .post_beef_response(MockResponse::Sequence(vec![
@@ -4229,7 +4301,7 @@ pub(crate) mod tests {
         use crate::test_support::NoTracker;
         use bsv_wallet_toolbox::services::mock::success_post_beef_result;
         let (storage, _user) = wallet_storage().await;
-        let txid = "c8".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xc8);
         let lock = 2_000_000_000u64;
         let services = NoTracker(
             MockWalletServices::builder()
@@ -4253,7 +4325,8 @@ pub(crate) mod tests {
             stored_word(&storage, &txid).await.unwrap().unwrap().0,
             "announced"
         );
-        let row = load_row(&storage, &txid).await.unwrap().unwrap();
+        let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
+        row.read_subject(&storage).await.unwrap();
         assert_eq!((row.reannounce_beef, row.reannounce_at), (None, None));
     }
 
@@ -4298,7 +4371,7 @@ pub(crate) mod tests {
     /// row replays to the new word, and the tier it serves moves with it.
     #[test]
     fn a_stored_presence_hint_on_a_built_transaction_replays_to_announced() {
-        let mut row = TrackedRow::new(&"e7".repeat(32));
+        let mut row = TrackedRow::new(&crate::test_support::fixture_txid(0xe7));
         row.hints.push(StoredHint::of(&Hint::new(
             "courier-a|mempool_present".to_string(),
             HintStatus::MempoolPresent {
@@ -4347,7 +4420,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_spend_depth_holds_a_coin_until_its_block_is_deep_enough() {
         let (storage, user) = wallet_storage().await;
-        let txid = "e7".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xe7);
         insert_tx(&storage, user, &txid, "unproven").await;
         storage
             .record_broadcast_status(&txid, "arcade", BROADCAST_STATUS_MINED)
@@ -4379,7 +4452,11 @@ pub(crate) mod tests {
         assert_eq!(three, Ok(false));
         assert_eq!(zero, Ok(true), "0 reads as the floor, 1");
 
-        services.set_tip_header(header_with_hash(902, &"0c".repeat(32), 0));
+        services.set_tip_header(header_with_hash(
+            902,
+            &crate::test_support::fixture_txid(0x0c),
+            0,
+        ));
         let three = spend_guard(&storage, &services, &clock, &at(3), &txid)
             .await
             .unwrap();
@@ -4403,7 +4480,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_spend_guard_runs_as_the_host() {
         let (storage, user) = wallet_storage().await;
-        let txid = "e5".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xe5);
         insert_tx(&storage, user, &txid, "unproven").await;
         storage
             .record_broadcast_status(&txid, "arcade", BROADCAST_STATUS_MINED)
@@ -4443,8 +4520,12 @@ pub(crate) mod tests {
         );
 
         // 3. The header at the height moved: not mined, a re-ask pending.
-        services.set_tip_header(header_with_hash(901, &"00".repeat(32), 1));
-        services.set_header_for_height(header(900, &"ee".repeat(32), 7));
+        services.set_tip_header(header_with_hash(
+            901,
+            &crate::test_support::fixture_txid(0x00),
+            1,
+        ));
+        services.set_header_for_height(header(900, &crate::test_support::fixture_txid(0xee), 7));
         let guard = spend_guard(&storage, &services, &clock, &opts(), &txid)
             .await
             .unwrap();
@@ -4455,9 +4536,15 @@ pub(crate) mod tests {
         assert_eq!(guard, Ok(false));
 
         // A transaction the host does not track is not mined.
-        let guard = spend_guard(&storage, &services, &clock, &opts(), &"f6".repeat(32))
-            .await
-            .unwrap();
+        let guard = spend_guard(
+            &storage,
+            &services,
+            &clock,
+            &opts(),
+            &crate::test_support::fixture_txid(0xf6),
+        )
+        .await
+        .unwrap();
         assert_eq!(guard, Ok(false));
 
         // The guard's own error path, on a state held in memory: mined,
@@ -4466,7 +4553,8 @@ pub(crate) mod tests {
         services.set_tip_header(header_with_hash(900, &txid, 0));
         services.set_header_for_height(header(900, &txid, 0));
         let held = HeaderSnapshot::take(&services, [900]).await;
-        let row = load_row(&storage, &txid).await.unwrap().unwrap();
+        let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
+        row.read_subject(&storage).await.unwrap();
         let (mut state, fault) = row.replay(&params, &held);
         assert_eq!(fault, None);
         let lost = HeaderSnapshot::take(&services, []).await;
@@ -4488,7 +4576,11 @@ pub(crate) mod tests {
             .get_merkle_path_response(proof_answer(Some(path_of(txid, 900))))
             .build();
         services.set_header_for_height(header(900, txid, 0));
-        services.set_tip_header(header_with_hash(905, &"0a".repeat(32), 0));
+        services.set_tip_header(header_with_hash(
+            905,
+            &crate::test_support::fixture_txid(0x0a),
+            0,
+        ));
         let clock = FixedClock(Utc::now().timestamp().cast_unsigned());
         tick(&storage, &services, &clock, &opts()).await.unwrap();
         assert_eq!(
@@ -4505,7 +4597,8 @@ pub(crate) mod tests {
         services: &MockWalletServices,
         txid: &str,
     ) -> (TrackedRow, State) {
-        let row = load_row(storage, txid).await.unwrap().unwrap();
+        let mut row = load_row(storage, txid).await.unwrap().unwrap();
+        row.read_subject(storage).await.unwrap();
         let checked_on = HeaderSnapshot::take(services, row.proof_height()).await;
         let (state, fault) = row.replay(&opts().params(), &checked_on);
         assert_eq!(fault, None);
@@ -4544,7 +4637,7 @@ pub(crate) mod tests {
     /// [`witness`]; a string outside the set is not a known label.
     #[tokio::test]
     async fn word_labels_are_exactly_the_labels_word_label_produces() {
-        let txid = "c4".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xc4);
         let (storage, services, _) = mined_at_900(&txid).await;
         let (_, mined) = replay_stored(&storage, &services, &txid).await;
         let words = [
@@ -4558,7 +4651,7 @@ pub(crate) mod tests {
                 reason: "r".to_string(),
             },
             Word::Conflicted {
-                competitors: vec!["d5".repeat(32)],
+                competitors: vec![crate::test_support::fixture_txid(0xd5)],
             },
             Word::Abandoned,
         ];
@@ -4581,7 +4674,7 @@ pub(crate) mod tests {
     /// An event header, as the feed carries one.
     pub(crate) fn event_header(height: u32, hash: &str, root: &str) -> serde_json::Value {
         serde_json::json!({
-            "version": 1, "previousHash": "00".repeat(32), "merkleRoot": root,
+            "version": 1, "previousHash": crate::test_support::fixture_txid(0x00), "merkleRoot": root,
             "time": 1_700_000_000u32, "bits": 0x1d00_ffffu32, "nonce": 0, "height": height,
             "hash": hash, "chainWork": format!("{}10", "00".repeat(31)),
         })
@@ -4598,7 +4691,7 @@ pub(crate) mod tests {
         let reorg = serde_json::json!({
             "v": 1, "kind": "reorg", "forkHeight": height, "depth": 1,
             "deactivatedHeaders": [event_header(height, &gone, txid)],
-            "newTip": event_header(height + 1, &"b3".repeat(32), &"ee".repeat(32)),
+            "newTip": event_header(height + 1, &crate::test_support::fixture_txid(0xb3), &crate::test_support::fixture_txid(0xee)),
         });
         sqlx::query(
             "INSERT INTO tracker_states (txid, bump, word, chain) VALUES (?, ?, 'stale', ?)",
@@ -4609,6 +4702,7 @@ pub(crate) mod tests {
         .execute(storage.writer())
         .await
         .unwrap();
+        crate::test_support::store_subject(storage, txid).await;
     }
 
     async fn deliver(
@@ -4628,8 +4722,8 @@ pub(crate) mod tests {
         serde_json::json!({
             "v": 1, "kind": "fork", "height": height, "depth": 1,
             "competingTips": [
-                event_header(height, &"d1".repeat(32), txid),
-                event_header(height, &"d2".repeat(32), &"ee".repeat(32)),
+                event_header(height, &crate::test_support::fixture_txid(0xd1), txid),
+                event_header(height, &crate::test_support::fixture_txid(0xd2), &crate::test_support::fixture_txid(0xee)),
             ],
         })
     }
@@ -4670,7 +4764,7 @@ pub(crate) mod tests {
     /// the coin is offered again.
     #[tokio::test]
     async fn a_fork_at_the_creators_height_holds_its_coin_until_a_tip_rechecks_it() {
-        let txid = "e8".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xe8);
         let (storage, services, clock) = mined_at_900(&txid).await;
         deliver(&storage, &services, &clock, 1, fork_at(900, &txid)).await;
         let fork = ("mined".to_string(), Some(900), Some("fork@900".to_string()));
@@ -4685,7 +4779,9 @@ pub(crate) mod tests {
             "the refused spend clears no mark, writes no re-ask"
         );
 
-        let row = load_row(&storage, &txid).await.unwrap().unwrap();
+        let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
+
+        row.read_subject(&storage).await.unwrap();
         assert_eq!(row.chain.len(), 1, "the fork stays on the row");
         let snapshot = HeaderSnapshot::take(&services, row.proof_height()).await;
         let (state, fault) = row.replay(&opts().params(), &snapshot);
@@ -4703,9 +4799,9 @@ pub(crate) mod tests {
         assert_eq!(again, Ok(false), "a second attempt is refused the same");
 
         let tip = serde_json::json!({
-            "v": 1, "kind": "tip", "height": 906, "hash": "d3".repeat(32),
+            "v": 1, "kind": "tip", "height": 906, "hash": crate::test_support::fixture_txid(0xd3),
             "time": 1_700_000_000u32,
-            "header": event_header(906, &"d3".repeat(32), &"ef".repeat(32)),
+            "header": event_header(906, &crate::test_support::fixture_txid(0xd3), &crate::test_support::fixture_txid(0xef)),
         });
         deliver(&storage, &services, &clock, 2, tip).await;
         assert_eq!(
@@ -4725,7 +4821,7 @@ pub(crate) mod tests {
     /// spend depth of 7 the same creator is too shallow and both are false.
     #[tokio::test]
     async fn a_suspect_creators_door_is_its_depth_and_its_answer_is_held() {
-        let txid = "eb".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xeb);
         let (storage, services, clock) = mined_at_900(&txid).await;
         deliver(&storage, &services, &clock, 1, fork_at(900, &txid)).await;
         let deep = reading(&storage, &services, &txid).await;
@@ -4754,7 +4850,7 @@ pub(crate) mod tests {
     /// and the guard answers as before.
     #[tokio::test]
     async fn a_fork_above_the_creators_height_leaves_its_coin_offered() {
-        let txid = "e9".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xe9);
         let (storage, services, clock) = mined_at_900(&txid).await;
         deliver(&storage, &services, &clock, 1, fork_at(901, &txid)).await;
         let offered = reading(&storage, &services, &txid).await;
@@ -4779,13 +4875,13 @@ pub(crate) mod tests {
     /// leaves the mark for the next tip.
     #[tokio::test]
     async fn a_reorgs_open_recheck_is_not_cleared_by_the_guard() {
-        let txid = "ea".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xea);
         let (storage, services, clock) = mined_at_900(&txid).await;
         let gone = header_of(&header(900, &txid, 0).to_binary()).unwrap().hash;
         let reorg = serde_json::json!({
             "v": 1, "kind": "reorg", "forkHeight": 900, "depth": 1,
             "deactivatedHeaders": [event_header(900, &gone, &txid)],
-            "newTip": event_header(901, &"b3".repeat(32), &"ee".repeat(32)),
+            "newTip": event_header(901, &crate::test_support::fixture_txid(0xb3), &crate::test_support::fixture_txid(0xee)),
         });
         deliver(&storage, &services, &clock, 1, reorg).await;
         let open = ("mined".to_string(), Some(900), Some("recheck".to_string()));
@@ -4810,7 +4906,8 @@ pub(crate) mod tests {
         deliver(&storage, &services, &clock, 1, reorg_at_900(&gone, txid)).await;
         let open = ("mined".to_string(), Some(900), Some("recheck".to_string()));
         assert_eq!(word(&storage, txid).await, open);
-        let row = load_row(&storage, txid).await.unwrap().unwrap();
+        let mut row = load_row(&storage, txid).await.unwrap().unwrap();
+        row.read_subject(&storage).await.unwrap();
         assert_eq!(row.chain.len(), 1);
         assert!(matches!(row.chain_events()[0], ChainEvent::Reorg { .. }));
         tip_after_invalidation(&storage, &services, &clock, root).await;
@@ -4820,7 +4917,7 @@ pub(crate) mod tests {
     /// #228: the stored word settles with the door when replay clears the mark.
     #[tokio::test]
     async fn a_reorg_on_a_lagging_service_then_a_same_root_tip_settles_the_row() {
-        let txid = "d4".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xd4);
         let (storage, services, clock) = reorg_on_lagging_service_then_tip(&txid, &txid).await;
         let stored = word(&storage, &txid).await;
         println!("a kept reorg after a same-root tip: {stored:?}");
@@ -4836,9 +4933,10 @@ pub(crate) mod tests {
     /// A guard of beta's moved-root behaviour, unchanged by #228.
     #[tokio::test]
     async fn a_reorg_on_a_lagging_service_then_a_moved_root_tip_reads_stale() {
-        let txid = "d5".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xd5);
         let (storage, services, _) =
-            reorg_on_lagging_service_then_tip(&txid, &"ef".repeat(32)).await;
+            reorg_on_lagging_service_then_tip(&txid, &crate::test_support::fixture_txid(0xef))
+                .await;
         let stored = word(&storage, &txid).await;
         assert_eq!(
             stored,
@@ -4851,16 +4949,16 @@ pub(crate) mod tests {
     /// Settling removes the row from the next tip's stored-event selection.
     #[tokio::test]
     async fn a_settled_row_is_not_selected_by_the_next_tip() {
-        let txid = "d6".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xd6);
         let (storage, services, clock) = reorg_on_lagging_service_then_tip(&txid, &txid).await;
         let before = load_row(&storage, &txid).await.unwrap().unwrap();
         assert!(before.chain.is_empty(), "the earlier tip settled the row");
         let before_word = word(&storage, &txid).await;
         let tip = decode_envelope(
             serde_json::json!({
-                "v": 1, "kind": "tip", "height": 907, "hash": "d7".repeat(32),
+                "v": 1, "kind": "tip", "height": 907, "hash": crate::test_support::fixture_txid(0xd7),
                 "time": 1_700_000_000u32,
-                "header": event_header(907, &"d7".repeat(32), &"ef".repeat(32)),
+                "header": event_header(907, &crate::test_support::fixture_txid(0xd7), &crate::test_support::fixture_txid(0xef)),
             })
             .to_string()
             .as_bytes(),
@@ -4879,11 +4977,12 @@ pub(crate) mod tests {
     /// A verdict's recheck stays open even when the kept reorg finds the same root.
     #[tokio::test]
     async fn same_root_tips_leave_a_kept_reorg_with_a_stored_verdict_unchanged() {
-        let txid = "d8".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xd8);
         let (storage, services, clock) = mined_at_900(&txid).await;
         let gone = header_with_hash(900, &txid, 0).hash;
         deliver(&storage, &services, &clock, 1, reorg_at_900(&gone, &txid)).await;
         let mut before = load_row(&storage, &txid).await.unwrap().unwrap();
+        before.read_subject(&storage).await.unwrap();
         before.verdict = Some(StoredVerdict::Rejected {
             reason: "rejected".to_string(),
         });
@@ -4904,7 +5003,7 @@ pub(crate) mod tests {
         assert_eq!(state.reask(), Some(&Reask::Recheck));
         let mut observed = Vec::new();
         for (cursor, height) in [(2, 906), (3, 907)] {
-            let tip = header_with_hash(height, &"0b".repeat(32), 1);
+            let tip = header_with_hash(height, &crate::test_support::fixture_txid(0x0b), 1);
             services.set_tip_header(tip.clone());
             let event = decode_envelope(
                 serde_json::json!({
@@ -4919,7 +5018,8 @@ pub(crate) mod tests {
                 deliver_chain_event(&storage, &services, &clock, &opts(), cursor, event)
                     .await
                     .unwrap();
-            let row = load_row(&storage, &txid).await.unwrap().unwrap();
+            let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
+            row.read_subject(&storage).await.unwrap();
             let stored = word(&storage, &txid).await;
             let chain: Vec<_> = row.chain_events().iter().map(event_kind).collect();
             println!("same-root tip {cursor}: {delivered:?}; word={stored:?}; chain={chain:?}");
@@ -4939,7 +5039,8 @@ pub(crate) mod tests {
         txid: &str,
     ) -> (StorageSqlx, MockWalletServices, FixedClock, TrackedRow) {
         let (storage, services, clock) = mined_at_900(txid).await;
-        let row = load_row(&storage, txid).await.unwrap().unwrap();
+        let mut row = load_row(&storage, txid).await.unwrap().unwrap();
+        row.read_subject(&storage).await.unwrap();
         (storage, services, clock, row)
     }
 
@@ -4964,7 +5065,7 @@ pub(crate) mod tests {
         root: &str,
     ) {
         services.set_header_for_height(header(900, root, 1));
-        let tip = header_with_hash(906, &"0b".repeat(32), 1);
+        let tip = header_with_hash(906, &crate::test_support::fixture_txid(0x0b), 1);
         services.set_tip_header(tip.clone());
         deliver(
             storage,
@@ -5043,7 +5144,7 @@ pub(crate) mod tests {
     /// header carrying the same root lets the next tip clear it.
     #[tokio::test]
     async fn an_invalidated_block_holds_its_coin_until_a_tip_rechecks_it() {
-        let txid = "f1".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xf1);
         let (storage, services, clock) = invalidated_at_900(&txid).await;
         let open = ("mined".to_string(), Some(900), Some("recheck".to_string()));
         println!(
@@ -5052,7 +5153,9 @@ pub(crate) mod tests {
         );
         assert_eq!(word(&storage, &txid).await, open);
 
-        let row = load_row(&storage, &txid).await.unwrap().unwrap();
+        let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
+
+        row.read_subject(&storage).await.unwrap();
         assert_eq!(row.chain.len(), 1);
         let held = reading(&storage, &services, &txid).await;
         println!("read_creators after invalidation: {held:?}");
@@ -5081,7 +5184,8 @@ pub(crate) mod tests {
             word(&storage, &txid).await,
             ("mined".to_string(), Some(900), None)
         );
-        let row = load_row(&storage, &txid).await.unwrap().unwrap();
+        let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
+        row.read_subject(&storage).await.unwrap();
         assert!(row.chain.is_empty());
         let recovered = reading(&storage, &services, &txid).await;
         assert!(!recovered.suspect && recovered.offered());
@@ -5093,9 +5197,15 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn an_invalidated_blocks_moved_root_reads_stale_after_the_next_tip() {
-        let txid = "f2".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xf2);
         let (storage, services, clock) = invalidated_at_900(&txid).await;
-        tip_after_invalidation(&storage, &services, &clock, &"ef".repeat(32)).await;
+        tip_after_invalidation(
+            &storage,
+            &services,
+            &clock,
+            &crate::test_support::fixture_txid(0xef),
+        )
+        .await;
         let stale = ("stale".to_string(), None, Some("reorg@900".to_string()));
         println!(
             "invalidated, then a moved root: {:?}",
@@ -5112,11 +5222,11 @@ pub(crate) mod tests {
     /// decides whether its coin is offered.
     #[tokio::test]
     async fn an_invalidated_block_whose_root_already_moved_reads_stale_at_delivery() {
-        let txid = "f4".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xf4);
         let (storage, services, clock, before) = mined_row_at_900(&txid).await;
         let gone = header_of(&header(900, &txid, 0).to_binary()).unwrap().hash;
         let event = serde_json::json!({ "v": 1, "kind": "invalidated", "blockHash": gone });
-        services.set_header_for_height(header(900, &"ef".repeat(32), 1));
+        services.set_header_for_height(header(900, &crate::test_support::fixture_txid(0xef), 1));
         deliver(&storage, &services, &clock, 1, event.clone()).await;
 
         let stored = word(&storage, &txid).await;
@@ -5125,7 +5235,8 @@ pub(crate) mod tests {
             stored,
             ("stale".to_string(), None, Some("reorg@900".to_string()))
         );
-        let row = load_row(&storage, &txid).await.unwrap().unwrap();
+        let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
+        row.read_subject(&storage).await.unwrap();
         assert_eq!(row.bump, before.bump);
         assert_eq!(
             row.chain_events(),
@@ -5169,11 +5280,11 @@ pub(crate) mod tests {
     /// the invalidation fix reverted too.
     #[tokio::test]
     async fn an_invalidated_hash_no_row_was_checked_against_changes_nothing() {
-        let txid = "f3".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xf3);
         let (storage, services, clock, before) = mined_row_at_900(&txid).await;
         let before_word = word(&storage, &txid).await;
         let event = ChainEvent::Invalidated {
-            block_hash: "ff".repeat(32),
+            block_hash: crate::test_support::fixture_txid(0xff),
         };
         let delivered = deliver_chain_event(&storage, &services, &clock, &opts(), 1, event)
             .await
@@ -5181,7 +5292,9 @@ pub(crate) mod tests {
         println!("an unrelated invalidation: {delivered:?}");
         assert!(delivered.moved.is_empty());
         assert_eq!(feed_cursor(&storage).await.unwrap(), 1);
-        assert_eq!(load_row(&storage, &txid).await.unwrap().unwrap(), before);
+        let mut after = load_row(&storage, &txid).await.unwrap().unwrap();
+        after.read_subject(&storage).await.unwrap();
+        assert_eq!(after, before);
         assert_eq!(word(&storage, &txid).await, before_word);
         let offered = reading(&storage, &services, &txid).await;
         assert_eq!((offered.suspect, offered.offered()), (false, true));
@@ -5192,7 +5305,7 @@ pub(crate) mod tests {
         serde_json::json!({
             "v": 1, "kind": "reorg", "forkHeight": 900, "depth": 1,
             "deactivatedHeaders": [event_header(900, hash, root)],
-            "newTip": event_header(901, &"b3".repeat(32), &"ee".repeat(32)),
+            "newTip": event_header(901, &crate::test_support::fixture_txid(0xb3), &crate::test_support::fixture_txid(0xee)),
         })
     }
 
@@ -5215,7 +5328,8 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
         assert_eq!(stored.as_deref(), Some(checked));
-        let row = load_row(storage, txid).await.unwrap().unwrap();
+        let mut row = load_row(storage, txid).await.unwrap().unwrap();
+        row.read_subject(storage).await.unwrap();
         let kept: Vec<_> = row.chain_events().iter().map(event_kind).collect();
         assert_eq!(kept, kinds);
         let held = reading(storage, services, txid).await;
@@ -5241,7 +5355,7 @@ pub(crate) mod tests {
     /// `read_creators` and in the gate's assessment.
     #[tokio::test]
     async fn a_reorg_at_a_kept_invalidations_height_keeps_the_invalidation() {
-        let txid = "f5".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xf5);
         let (storage, services, clock) = invalidated_at_900(&txid).await;
         let invalidated = header_with_hash(900, &txid, 0).hash;
         let sibling = header_with_hash(900, &txid, 7).hash;
@@ -5274,7 +5388,7 @@ pub(crate) mod tests {
     /// delivered reorg of X would store X as its checked header, #228's path).
     #[tokio::test]
     async fn an_invalidation_at_a_kept_reorgs_height_keeps_the_reorg() {
-        let txid = "f6".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xf6);
         let (storage, services, clock) = mined_at_900(&txid).await;
         let checked = header_with_hash(900, &txid, 0).hash;
         let sibling = header_with_hash(900, &txid, 7).hash;
@@ -5314,20 +5428,21 @@ pub(crate) mod tests {
     /// Y, and the word held by the kept invalidation.
     #[tokio::test]
     async fn two_kept_events_at_one_height_replay_the_proof_against_its_own_header() {
-        let txid = "f7".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xf7);
         let (storage, services, clock) = invalidated_at_900(&txid).await;
         let own = header_with_hash(900, &txid, 0).hash;
-        let other = "e7".repeat(32);
+        let other = crate::test_support::fixture_txid(0xe7);
         deliver(
             &storage,
             &services,
             &clock,
             2,
-            reorg_at_900(&other, &"ee".repeat(32)),
+            reorg_at_900(&other, &crate::test_support::fixture_txid(0xee)),
         )
         .await;
         let snapshot = HeaderSnapshot::take(&services, [900]).await;
-        let row = load_row(&storage, &txid).await.unwrap().unwrap();
+        let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
+        row.read_subject(&storage).await.unwrap();
         assert_eq!(row.deactivated()[&900].len(), 2);
         let (state, fault) = row.replay(&opts().params(), &snapshot);
         println!("the replay of two deactivated hashes at 900: {fault:?}, {state:?}");
@@ -5378,14 +5493,14 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_settled_reorg_tracks_the_new_header_and_holds_its_invalidated_coin() {
-        let txid = "b4".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xb4);
         let (storage, services, clock) = reorg_on_lagging_service_then_tip(&txid, &txid).await;
         assert_settled_header_is_invalidated(&txid, &storage, &services, &clock, 3).await;
     }
 
     #[tokio::test]
     async fn a_settled_invalidation_tracks_the_new_header_and_holds_its_invalidated_coin() {
-        let txid = "b5".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xb5);
         let (storage, services, clock) = invalidated_at_900(&txid).await;
         tip_after_invalidation(&storage, &services, &clock, &txid).await;
         assert_settled_header_is_invalidated(&txid, &storage, &services, &clock, 3).await;
@@ -5393,7 +5508,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn an_immediate_settle_tracks_the_new_header_and_holds_its_invalidated_coin() {
-        let txid = "b7".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xb7);
         let (storage, services, clock) = mined_at_900(&txid).await;
         services.set_header_for_height(header(900, &txid, 1));
         let event = ChainEvent::Invalidated {
@@ -5407,7 +5522,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn plain_mined_without_kept_events_stores_its_checked_header() {
-        let txid = "b6".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xb6);
         let (storage, services, _) = mined_at_900(&txid).await;
         let (row, state) = replay_stored(&storage, &services, &txid).await;
         let Word::Mined(mined) = state.word() else {
@@ -5454,7 +5569,7 @@ pub(crate) mod tests {
     /// header as a lowercase alert, keeps its recheck and holds its coin.
     #[tokio::test]
     async fn an_uppercase_invalidated_alert_matches_the_lowercase_alert() {
-        let txid = "fa".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xfa);
         assert_hash_case_pair(&txid, async |storage, services, clock, uppercase| {
             let gone = header_with_hash(900, &txid, 0).hash;
             let hash = if uppercase {
@@ -5471,7 +5586,8 @@ pub(crate) mod tests {
             )
             .await;
             let stored = word(&storage, &txid).await;
-            let row = load_row(&storage, &txid).await.unwrap().unwrap();
+            let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
+            row.read_subject(&storage).await.unwrap();
             let read = reading(&storage, &services, &txid).await;
             println!(
                 "uppercase={uppercase}: {stored:?}, chain {:?}, reading {read:?}",
@@ -5495,10 +5611,11 @@ pub(crate) mod tests {
     /// so the gate holds the lowercase coin just as for a lowercase event.
     #[tokio::test]
     async fn an_uppercase_frozen_outpoint_is_recorded_lowercase_and_held() {
-        let txid = "ab".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xab);
         assert_hash_case_pair(&txid, async |storage, services, clock, uppercase| {
             let user = coin_of_tracked_creator(&storage, &txid).await;
-            let before = load_row(&storage, &txid).await.unwrap().unwrap();
+            let mut before = load_row(&storage, &txid).await.unwrap().unwrap();
+            before.read_subject(&storage).await.unwrap();
             let offered = assess_tracked_coin(&storage, &services, user, true).await;
             assert_eq!(offered.offered.len(), 1);
             assert!(offered.held.is_empty());
@@ -5532,7 +5649,8 @@ pub(crate) mod tests {
                 (held.word.as_str(), held.reason.as_str()),
                 ("frozen", "frozen: never offered")
             );
-            let row = load_row(&storage, &txid).await.unwrap().unwrap();
+            let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
+            row.read_subject(&storage).await.unwrap();
             assert_eq!(row, before);
             assert_eq!(feed_cursor(&storage).await.unwrap(), 1);
             (frozen, row, gate.held)
@@ -5544,7 +5662,7 @@ pub(crate) mod tests {
     /// a later tip must read that row exactly as they read a lowercase one.
     #[tokio::test]
     async fn an_uppercase_kept_invalidation_matches_lowercase_on_read_and_tip() {
-        let txid = "fb".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xfb);
         assert_hash_case_pair(&txid, async |storage, services, clock, uppercase| {
             let mut hash = header_with_hash(900, &txid, 0).hash;
             if uppercase {
@@ -5561,7 +5679,7 @@ pub(crate) mod tests {
             let held = reading(&storage, &services, &txid).await;
             assert_eq!((held.suspect, held.offered()), (true, false));
             assert_eq!(load_row(&storage, &txid).await.unwrap().unwrap(), before);
-            let tip = header_with_hash(905, &"0a".repeat(32), 0);
+            let tip = header_with_hash(905, &crate::test_support::fixture_txid(0x0a), 0);
             deliver(
                 &storage,
                 &services,
@@ -5582,7 +5700,8 @@ pub(crate) mod tests {
             assert_eq!(reading(&storage, &services, &txid).await, held);
             tip_after_invalidation(&storage, &services, &clock, &txid).await;
             let read = reading(&storage, &services, &txid).await;
-            let row = load_row(&storage, &txid).await.unwrap().unwrap();
+            let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
+            row.read_subject(&storage).await.unwrap();
             assert_eq!(
                 word(&storage, &txid).await,
                 ("mined".into(), Some(900), None)
@@ -5598,14 +5717,18 @@ pub(crate) mod tests {
     /// hash. Chain work and rung names retain their original spelling.
     #[test]
     fn kept_events_normalize_hash_fields_in_every_arm() {
-        let hashes = ["ab".repeat(32), "cd".repeat(32), "ef".repeat(32)];
+        let hashes = [
+            crate::test_support::fixture_txid(0xab),
+            crate::test_support::fixture_txid(0xcd),
+            crate::test_support::fixture_txid(0xef),
+        ];
         let [hash, root, previous] = &hashes;
         let mut header = event_header(900, hash, root);
         header["previousHash"] = previous.clone().into();
         header["chainWork"] = "AF".repeat(32).into();
         let mut other = header.clone();
         other["hash"] = root.clone().into();
-        let key = format!("split:{}", "ab".repeat(32));
+        let key = format!("split:{}", crate::test_support::fixture_txid(0xab));
         let envelopes = [
             serde_json::json!({"v": 1, "kind": "tip", "height": 900, "hash": hash,
                 "time": 1_700_000_000u32, "header": header}),
@@ -5642,7 +5765,7 @@ pub(crate) mod tests {
     /// their case must change neither the stored row nor its reading.
     #[tokio::test]
     async fn an_uppercase_reorg_matches_the_lowercase_reorg() {
-        let txid = "fc".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xfc);
         assert_hash_case_pair(&txid, async |storage, services, clock, uppercase| {
             let gone = header_with_hash(900, &txid, 0).hash;
             let case = |s: &str| {
@@ -5653,9 +5776,13 @@ pub(crate) mod tests {
                 }
             };
             let mut old = event_header(900, &case(&gone), &case(&txid));
-            old["previousHash"] = case(&"ab".repeat(32)).into();
-            let mut tip = event_header(901, &case(&"b3".repeat(32)), &case(&"ee".repeat(32)));
-            tip["previousHash"] = case(&"cd".repeat(32)).into();
+            old["previousHash"] = case(&crate::test_support::fixture_txid(0xab)).into();
+            let mut tip = event_header(
+                901,
+                &case(&crate::test_support::fixture_txid(0xb3)),
+                &case(&crate::test_support::fixture_txid(0xee)),
+            );
+            tip["previousHash"] = case(&crate::test_support::fixture_txid(0xcd)).into();
             deliver(
                 &storage,
                 &services,
@@ -5667,7 +5794,8 @@ pub(crate) mod tests {
                 }),
             )
             .await;
-            let row = load_row(&storage, &txid).await.unwrap().unwrap();
+            let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
+            row.read_subject(&storage).await.unwrap();
             let read = reading(&storage, &services, &txid).await;
             assert_eq!(
                 word(&storage, &txid).await,
@@ -5693,16 +5821,16 @@ pub(crate) mod tests {
         serde_json::json!({
             "v": 2, "kind": "split", "key": key, "forkHeight": height,
             "tips": [
-                {"hash": "a1".repeat(32), "height": height,
+                {"hash": crate::test_support::fixture_txid(0xa1), "height": height,
                  "chainWork": "AF".repeat(32), "rungs": ["Rung-A"]},
-                {"hash": "a2".repeat(32), "height": height,
+                {"hash": crate::test_support::fixture_txid(0xa2), "height": height,
                  "chainWork": "AF".repeat(32), "rungs": ["Rung-B"]},
             ],
         })
     }
 
     async fn assert_split_resolution(opens: &[(&str, Height)], resolved: &str, stored: bool) {
-        let txid = "ad".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xad);
         let (storage, services, clock) = mined_at_900(&txid).await;
         let user = coin_of_tracked_creator(&storage, &txid).await;
         if stored {
@@ -5785,7 +5913,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn malformed_stored_split_keys_hold_the_open_floor_without_panicking() {
-        let txid = "ad".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xad);
         for key in ["bad", "splité-x"] {
             let (storage, services, clock) = mined_at_900(&txid).await;
             let user = coin_of_tracked_creator(&storage, &txid).await;
@@ -5820,12 +5948,16 @@ pub(crate) mod tests {
     /// `hold_reason` offers our own change under `SPEND_OWN_CHANGE=1`.
     #[tokio::test]
     async fn a_stale_creators_reading_has_no_fault_and_its_door_is_the_rules() {
-        let txid = "ee".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xee);
         let (storage, _user) = wallet_storage().await;
         stale_row(&storage, &txid, 900).await;
         let services = MockWalletServices::builder().build();
-        services.set_header_for_height(header(900, &"0c".repeat(32), 0));
-        services.set_tip_header(header_with_hash(905, &"0a".repeat(32), 0));
+        services.set_header_for_height(header(900, &crate::test_support::fixture_txid(0x0c), 0));
+        services.set_tip_header(header_with_hash(
+            905,
+            &crate::test_support::fixture_txid(0x0a),
+            0,
+        ));
         let stale = reading(&storage, &services, &txid).await;
         println!("a stale creator's reading: {stale:?}");
         assert_eq!(
@@ -5862,7 +5994,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn faulted_creator_with_an_invalid_path_uses_only_known_stored_words() {
-        let txid = "e4".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xe4);
         for (stored, expected) in [("stale", "stale"), ("future-word", "built")] {
             let (storage, _user) = wallet_storage().await;
             stale_row(&storage, &txid, 900).await;
@@ -5873,7 +6005,11 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
             let services = MockWalletServices::builder().build();
-            services.set_tip_header(header_with_hash(905, &"0a".repeat(32), 0));
+            services.set_tip_header(header_with_hash(
+                905,
+                &crate::test_support::fixture_txid(0x0a),
+                0,
+            ));
             let read = reading(&storage, &services, &txid).await;
             println!("stored={stored}: {read:?}");
             assert_eq!(read.word, expected);
@@ -5885,9 +6021,13 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn faulted_creator_above_the_tip_keeps_its_stored_word_without_a_service_fault() {
-        let txid = "e5".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xe5);
         let (storage, services, _clock) = mined_at_900(&txid).await;
-        services.set_tip_header(header_with_hash(899, &"0a".repeat(32), 0));
+        services.set_tip_header(header_with_hash(
+            899,
+            &crate::test_support::fixture_txid(0x0a),
+            0,
+        ));
         let read = reading(&storage, &services, &txid).await;
         println!("header above the tip: {read:?}");
         assert_eq!(read.word, "mined");
@@ -5898,9 +6038,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn faulted_creator_word_fallback_does_not_apply_to_a_root_mismatch() {
-        let txid = "e6".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xe6);
         let (storage, services, _clock) = mined_at_900(&txid).await;
-        services.set_header_for_height(header(900, &"0c".repeat(32), 0));
+        services.set_header_for_height(header(900, &crate::test_support::fixture_txid(0x0c), 0));
         let read = reading(&storage, &services, &txid).await;
         println!("root mismatch: {read:?}");
         assert_eq!(
@@ -5921,7 +6061,7 @@ pub(crate) mod tests {
     /// closed door is the guard's answer when it cannot look.
     #[tokio::test]
     async fn the_offered_method_is_the_stored_answer_on_every_kind_of_reading() {
-        let txid = "ec".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xec);
         let (storage, services, _clock) = mined_at_900(&txid).await;
         let plain = reading(&storage, &services, &txid).await;
         let deep_opts = TickOptions {
@@ -5934,14 +6074,14 @@ pub(crate) mod tests {
             .remove(&txid)
             .unwrap();
 
-        let marked = "ed".repeat(32);
+        let marked = crate::test_support::fixture_txid(0xed);
         let (m_storage, m_services, m_clock) = mined_at_900(&marked).await;
         deliver(&m_storage, &m_services, &m_clock, 1, fork_at(900, &marked)).await;
         let suspect = reading(&m_storage, &m_services, &marked).await;
 
         store_open_splits(
             &storage,
-            &serde_json::json!({ format!("split:{}", "5a".repeat(32)): 900 }),
+            &serde_json::json!({ format!("split:{}", crate::test_support::fixture_txid(0x5a)): 900 }),
         )
         .await;
         let split = reading(&storage, &services, &txid).await;
@@ -5983,12 +6123,16 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_served_pass_adopts_an_unproven_creator_and_a_proven_completed_one() {
         let (storage, user) = wallet_storage().await;
-        let unproven = "d1".repeat(32);
-        let earlier = "d2".repeat(32);
+        let unproven = crate::test_support::fixture_txid(0xd1);
+        let earlier = crate::test_support::fixture_txid(0xd2);
         insert_tx(&storage, user, &unproven, "unproven").await;
         insert_tx(&storage, user, &earlier, "unproven").await;
         let services = MockWalletServices::builder().build();
-        services.set_tip_header(header_with_hash(960, &"0a".repeat(32), 0));
+        services.set_tip_header(header_with_hash(
+            960,
+            &crate::test_support::fixture_txid(0x0a),
+            0,
+        ));
         let now = Utc::now().timestamp() as u64;
         let pass = crate::broadcast_reconcile::run_served_pass(
             &storage,
@@ -6016,12 +6160,12 @@ pub(crate) mod tests {
             .execute(storage.writer())
             .await
             .unwrap();
-        let checks = "d3".repeat(32);
-        let moved = "d4".repeat(32);
+        let checks = crate::test_support::fixture_txid(0xd3);
+        let moved = crate::test_support::fixture_txid(0xd4);
         proven_coin(&storage, user, &checks, 900, 3_000).await;
         proven_coin(&storage, user, &moved, 950, 2_000).await;
         services.set_header_for_height(header(900, &checks, 0));
-        services.set_header_for_height(header(950, &"ee".repeat(32), 0));
+        services.set_header_for_height(header(950, &crate::test_support::fixture_txid(0xee), 0));
         let toolbox_before: Vec<(String, String, Option<i64>)> =
             sqlx::query_as("SELECT txid, status, proven_tx_id FROM transactions ORDER BY txid")
                 .fetch_all(storage.pool())
@@ -6046,7 +6190,8 @@ pub(crate) mod tests {
             stored_word(&storage, &checks).await.unwrap(),
             Some(("mined".to_string(), Some(900), None))
         );
-        let row = load_row(&storage, &checks).await.unwrap().unwrap();
+        let mut row = load_row(&storage, &checks).await.unwrap().unwrap();
+        row.read_subject(&storage).await.unwrap();
         assert_eq!(
             row.bump,
             Some(path_of(&checks, 900)),

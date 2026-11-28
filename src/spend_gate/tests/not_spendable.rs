@@ -90,7 +90,11 @@ async fn a_wallet_with_one_lost_coin() -> (Wallet<StorageSqlx, MockWalletService
     let (storage, txid, id) = a_store_with_one_lost_coin(&root).await;
     let services = MockWalletServices::builder().post_beef_success().build();
     services.set_header_for_height(header(MINED_AT, &txid, 0));
-    services.set_tip_header(header_with_hash(TIP, &"0c".repeat(32), 0));
+    services.set_tip_header(header_with_hash(
+        TIP,
+        &crate::test_support::fixture_txid(0x0c),
+        0,
+    ));
     let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
     (wallet, txid, id)
 }

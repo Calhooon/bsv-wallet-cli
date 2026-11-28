@@ -298,8 +298,17 @@ pub(crate) async fn claim<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 
     // tracker's row keeps the record from the post until it is made
     // (#638): a door that declines it now (a deposit not mined yet) leaves
     // it for the pass that sees the claim's own proof.
-    let recorded = match outcome.record.clone() {
-        Some(record) => match ctx
+    // BRC-237, ahead of the door: a proven entry of exactly 64 bytes in
+    // the record is refused by name, nothing stored.
+    let screened = outcome
+        .record
+        .clone()
+        .map(|record| bsv_wallet_cli::proof_length::screen_beef(&record.tx).map(|()| record));
+    let recorded = match screened {
+        Some(Err(refused)) => Recorded::NotYet {
+            said: refused.to_string(),
+        },
+        Some(Ok(record)) => match ctx
             .wallet
             .internalize_action(record, Some("bsv-wallet-cli"))
             .await

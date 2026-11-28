@@ -376,6 +376,7 @@ async fn self_internalize<W: WalletInterface + ?Sized>(
             insertion_remittance: None,
         })
         .collect();
+    // Not screened (proof_length::screen_beef): a bundle this wallet built after its own post.
     match wallet
         .internalize_action(
             InternalizeActionArgs {

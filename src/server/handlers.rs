@@ -599,6 +599,10 @@ pub async fn internalize_action(
     let originator = extract_originator(&headers)?;
     validate_internalize_instructions(&req)?;
     let args = internalize_args(req);
+    // BRC-237, ahead of the door: a proven entry of exactly 64 bytes is
+    // refused by name, nothing asked, stored or posted.
+    crate::proof_length::screen_beef(&args.tx)
+        .map_err(|refused| AppError::new(Kind::Validation, refused.to_string()))?;
     // Each basket insertion's basket, then each label (WPM:4990-5078).
     let baskets = args
         .outputs

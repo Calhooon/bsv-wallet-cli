@@ -260,7 +260,8 @@ async fn every_status_word_of_the_tracker_replays_from_a_stored_row_and_is_rewri
         "{report:?}"
     );
     for (txid, word, column) in &rows {
-        let row = load_row(&storage, txid).await.unwrap().unwrap();
+        let mut row = load_row(&storage, txid).await.unwrap().unwrap();
+        row.read_subject(&storage).await.unwrap();
         let labels: Vec<&str> = row.hints.iter().map(|h| h.status.label()).collect();
         assert_eq!(labels, vec![*word], "{txid}");
         let (hints, updated): (String, i64) =

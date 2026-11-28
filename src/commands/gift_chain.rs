@@ -98,6 +98,11 @@ pub(crate) async fn broadcast_claim<V: WalletServices>(
     }
     beef.merge_raw_tx(claim_raw.to_vec(), None)?;
     let beef = beef.to_binary()?;
+    // BRC-237: a deposit of exactly 64 bytes under a merkle path is refused
+    // by name, nothing posted.
+    if let Err(refused) = bsv_wallet_cli::proof_length::screen_beef(&beef) {
+        return Err(anyhow!("gift-claim refused, nothing posted: {refused}"));
+    }
     if let Some(refusal) = genesis.and_then(|g| claim_not_recordable(&beef, g)) {
         return Err(anyhow!(refusal));
     }

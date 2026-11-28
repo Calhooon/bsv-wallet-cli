@@ -45,13 +45,14 @@ pub(crate) async fn coin(
     };
     let tx_row = sqlx::query(
         "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, 0, 1, 0, 'gate', ?, X'01000000', ?, ?)",
+         VALUES (?, ?, ?, ?, 0, 1, 0, 'gate', ?, ?, ?, ?)",
     )
     .bind(user)
     .bind(status)
     .bind(format!("ref-{}", &txid[..8]))
     .bind(made as i64)
     .bind(txid)
+    .bind(crate::test_support::fixture_raw(txid))
     .bind(when)
     .bind(when)
     .execute(storage.writer())
@@ -65,7 +66,7 @@ pub(crate) async fn coin(
         )
         .bind(txid)
         .bind(height as i64)
-        .bind("bb".repeat(32))
+        .bind(crate::test_support::fixture_txid(0xbb))
         .bind(txid)
         .bind(MerklePath::from_coinbase_txid(txid, height).to_binary().unwrap())
         .bind(when)

@@ -40,7 +40,7 @@ async fn tip(
     let envelope = serde_json::json!({
         "v": 1, "kind": "tip", "height": height, "hash": hash, "time": 1_700_000_000u32,
         "header": {
-            "version": 536_870_912, "previousHash": "00".repeat(32), "merkleRoot": "ef".repeat(32),
+            "version": 536_870_912, "previousHash": crate::test_support::fixture_txid(0x00), "merkleRoot": crate::test_support::fixture_txid(0xef),
             "time": 1_700_000_000u32, "bits": 545_259_519_u32, "nonce": 0, "height": height,
             "hash": hash, "chainWork": format!("{}10", "00".repeat(31)),
         },
@@ -76,7 +76,7 @@ async fn marked_at_the_cap(txid: &str) -> (StorageSqlx, MockWalletServices) {
 #[tokio::test]
 async fn a_marked_row_under_the_feed_clears_at_the_next_tip_not_after_its_pause() {
     assert_eq!(PAUSE_CAP, 38_400);
-    let txid = "f1".repeat(32);
+    let txid = crate::test_support::fixture_txid(0xf1);
     let (storage, services) = marked_at_the_cap(&txid).await;
     // The toolbox repairs its path. Inside the pause, with no tip, the
     // row is not selected.
@@ -101,21 +101,21 @@ async fn a_marked_row_under_the_feed_clears_at_the_next_tip_not_after_its_pause(
 
 #[tokio::test]
 async fn a_tip_ends_only_a_marked_creators_pause() {
-    let txid = "f2".repeat(32);
+    let txid = crate::test_support::fixture_txid(0xf2);
     let (storage, services) = marked_at_the_cap(&txid).await;
     // A row of the tick's own (an unproven transaction under its re-ask
     // pause) keeps its pause at the tip.
     sqlx::query(
         "INSERT INTO tracker_states (txid, word, asks, next_ask_at) VALUES (?, 'built', 3, 5000)",
     )
-    .bind("f3".repeat(32))
+    .bind(crate::test_support::fixture_txid(0xf3))
     .execute(storage.writer())
     .await
     .unwrap();
     tip(&storage, &services, 102, 1, 1_001).await;
     assert_eq!(mark_of(&storage, &txid).await, (None, 7, Some(102)));
     assert_eq!(
-        mark_of(&storage, &"f3".repeat(32)).await,
+        mark_of(&storage, &crate::test_support::fixture_txid(0xf3)).await,
         (None, 3, Some(5000))
     );
     // A tip at or below the stored cursor was delivered before.

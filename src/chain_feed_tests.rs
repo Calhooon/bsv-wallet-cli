@@ -165,7 +165,7 @@ pub(super) fn page_of(events: &[(u64, Value)], has_more: bool) -> Answer {
 /// A wallet whose one transaction `T` is `mined` at 900 by a checked
 /// proof (one tracker pass), with the services that proved it.
 pub(super) async fn mined_at_900() -> (StorageSqlx, MockWalletServices, String) {
-    let txid = "c3".repeat(32);
+    let txid = crate::test_support::fixture_txid(0xc3);
     let (storage, services, _) = crate::tracker_host::tests::mined_at_900(&txid).await;
     (storage, services, txid)
 }
@@ -332,7 +332,7 @@ async fn a_split_and_its_resolution_move_no_word() {
 #[tokio::test]
 async fn a_split_at_an_adopted_creators_height_holds_its_coin_until_resolved() {
     let (storage, user) = wallet_storage().await;
-    let txid = "9b".repeat(32);
+    let txid = crate::test_support::fixture_txid(0x9b);
     proven_coin(&storage, user, &txid, 900, 3_000).await;
     let services = MockWalletServices::builder().build();
     services.set_header_for_height(header(900, &txid, 0));
@@ -584,15 +584,15 @@ async fn stale_at_900() -> (StorageSqlx, String) {
     (storage, txid)
 }
 
-/// The stale T's stored bytes made one whole transaction, for the tests
-/// whose announce builds T's BEEF from them. `insert_tx` stores the four
-/// bytes `01000000`, which bsv-rs 0.9.0-beta.8 refuses to merge: "a raw
-/// entry that is not exactly one transaction" is refused at
-/// `merge_raw_tx` (bsv-rs #798, #817), so the announce of those bytes is a
-/// fault, never a post. The txid stays the fixture's; the mock's broadcast
-/// reads no id from the bytes.
+/// The stale T's stored bytes: the fixture transaction whose bytes hash to
+/// T's txid (`test_support::fixture_raw`), for the tests whose announce
+/// builds T's BEEF from them. A raw entry that is not exactly one
+/// transaction is refused at `merge_raw_tx` (bsv-rs #798, #817), and the
+/// tracker host binds a path only to bytes that hash to the txid
+/// (`proof_length::read_subject`).
 async fn with_whole_bytes(storage: &StorageSqlx, txid: &str) {
-    let raw = bsv_sdk::transaction::Transaction::new().to_binary();
+    let raw = crate::test_support::fixture_raw(txid);
+    assert_eq!(crate::test_support::txid_of(&raw), txid, "a fixture txid");
     sqlx::query("UPDATE transactions SET raw_tx = ? WHERE txid = ?")
         .bind(raw)
         .bind(txid)
@@ -800,11 +800,12 @@ async fn in_the_daemon_a_stale_episode_is_followed_up_once_by_the_monitor_not_tw
     };
     sqlx::query(
         "INSERT INTO proven_txs (txid, height, idx, block_hash, merkle_root, merkle_path, raw_tx) \
-         VALUES (?, 900, 0, ?, ?, X'00', X'01000000')",
+         VALUES (?, 900, 0, ?, ?, X'00', ?)",
     )
     .bind(&anchor.txid)
     .bind(&anchor.block_hash)
     .bind(&anchor.merkle_root)
+    .bind(crate::test_support::fixture_raw(&anchor.txid))
     .execute(storage.writer())
     .await
     .unwrap();

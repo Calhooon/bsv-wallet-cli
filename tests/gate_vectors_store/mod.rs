@@ -39,8 +39,42 @@ pub(crate) fn key_of(row: &Value) -> String {
 }
 
 /// A Lean name (`F`, `T1`, `rB1`) as a 32-byte display-order hash.
+/// The txid of the fixture transaction named `name`: one input from the
+/// SHA-256 of the name, output 0, one output of 1,000 satoshis. Its bytes
+/// are what the rows store ([`raw_of`]), so the host binds a stored path
+/// to a subject the store holds (`proof_length::read_subject`).
 pub(crate) fn hash_of(name: &str) -> String {
-    hex::encode(sha256(format!("wallet-gate-vectors:{name}").as_bytes()))
+    let source = hex::encode(sha256(format!("wallet-gate-vectors:{name}").as_bytes()));
+    let mut tx = bsv_sdk::transaction::Transaction::new();
+    tx.add_input(bsv_sdk::transaction::TransactionInput::new(source, 0))
+        .unwrap();
+    tx.add_output(bsv_sdk::transaction::TransactionOutput::new(
+        1_000,
+        bsv_sdk::script::LockingScript::from_binary(&[0x51]).unwrap(),
+    ))
+    .unwrap();
+    let txid = tx.id();
+    FIXTURES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(Default::default)
+        .insert(txid.clone(), tx.to_binary());
+    txid
+}
+
+/// The fixture transactions made so far, by txid.
+static FIXTURES: std::sync::Mutex<Option<std::collections::HashMap<String, Vec<u8>>>> =
+    std::sync::Mutex::new(None);
+
+/// The bytes the rows store for `txid`: its fixture transaction's
+/// ([`hash_of`]), else four bytes that hash to no txid.
+pub(crate) fn raw_of(txid: &str) -> Vec<u8> {
+    FIXTURES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|fixtures| fixtures.get(txid).cloned())
+        .unwrap_or_else(|| vec![1, 0, 0, 0])
 }
 
 pub(crate) fn display(raw: &[u8]) -> String {
@@ -196,13 +230,14 @@ pub(crate) async fn insert_action(
 ) -> i64 {
     sqlx::query(
         "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx) \
-         VALUES (?, ?, ?, ?, 0, 1, 0, 'gate vectors', ?, X'01000000')",
+         VALUES (?, ?, ?, ?, 0, 1, 0, 'gate vectors', ?, ?)",
     )
     .bind(built.user)
     .bind(status)
     .bind(format!("ref-{name}"))
     .bind(i64::from(ours))
     .bind(txid)
+    .bind(raw_of(txid))
     .execute(built.storage.writer())
     .await
     .unwrap()
@@ -301,13 +336,14 @@ pub(crate) async fn stale(row: &Value, built: &Built, made: bool) {
 pub(crate) async fn insert_proven(built: &Built, path: &MerklePath) {
     sqlx::query(
         "INSERT INTO proven_txs (txid, height, idx, block_hash, merkle_root, merkle_path, raw_tx) \
-         VALUES (?, ?, 0, ?, ?, ?, X'01000000')",
+         VALUES (?, ?, 0, ?, ?, ?, ?)",
     )
     .bind(&built.txid)
     .bind(i64::from(path.block_height))
     .bind(built.live_at_proof.as_ref().map(|h| h.hash.clone()))
     .bind(&built.txid)
     .bind(path.to_binary().unwrap())
+    .bind(raw_of(&built.txid))
     .execute(built.storage.writer())
     .await
     .unwrap();
