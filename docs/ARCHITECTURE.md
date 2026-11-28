@@ -431,6 +431,15 @@ A fault stops the loop at its cursor and is served at `GET /chain-feed`
 (`chain_feed_status`, `src/server/mod.rs:597`). The next spend's hop 5 reads
 these rows: the loop closes without a sweep.
 
+After the pin (#618), the daemon holds no stream and no feed task: the
+served pass pulls the journal by its page endpoint before each tick, one
+`GET /events` from the stored cursor, more only while the page says
+`hasMore` (at most 20 pages a pass), none between passes; `chain_feed::run`,
+`Feed::stream` and the reconnect loop are gone. Each delivery still goes to
+`deliver_chain_event` with the cursor stored in the rows' transaction. A stop
+(an `unreadable` item, a decode fault, 410, 409, another 4xx) ends every
+later pull; a timeout or a 5xx fails that pass's pull and the tick still runs.
+
 ## 2. One received payment
 
 ```mermaid
