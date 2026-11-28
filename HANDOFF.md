@@ -4744,3 +4744,129 @@ briefs and reports are copied under the same folder.
   the door was run, on the prepared tree, with its rows.
 - A sentence about a dependency that its published notes do not say is written
   about this host's own test instead.
+
+## 2026-11-28 (17:50Z to 22:30Z): 0.18.10 and 0.18.11 released under the owner's standing word, three required checks added, the feed read by its page route (#618), bsv-tracker's measured length through its third lane, the builders' rule corrected, states as of 22:30Z
+
+**In one paragraph.** Both stable patches of the day are published: 0.18.10
+(tag `v0.18.10` on `03ba8fd2`, crates.io 21:57Z) and 0.18.11 (tag `v0.18.11`
+on `17a25655`, crates.io 22:08Z). The captain tagged them, on the owner's
+standing word of this evening. `main` is at `441c2330`, one documents pick
+above the 0.18.11 tag. `beta` is at `2a14be32`. bsv-tracker's `beta` is at
+`ec9380de`. No builder of this captain runs; two pull requests into beta are
+open and held (690 and 697).
+
+**The owner's standing word (2026-11-28, given in the keeper's window and
+confirmed by him in this captain's own).** A captain tags, publishes and
+deploys by itself when all of this holds: it is a stable patch or a prerelease
+and not the cut; every required check, the captain's reads and the door runs
+of the direction rule's item 11 are green on the exact commit; for production,
+it ran on beta with a real paid read or a green gate, has no migration and no
+new scheduled job, its rollback is named, and it goes one Worker at a time;
+for an advisory, its fix is already in a released version of every affected
+line; adding a required check is the captain's, removing or weakening one is
+not. After each act, one line to him: what, version, commit, how to undo.
+Still his, asked before: the cut; any migration, new scheduled job or deletion
+of data; money; anything published under his name outside these repositories;
+machine or launcher settings; anything that changes a ruling of his. A word of
+his carried by another session is put to him in the captain's own window
+before anything that cannot be undone moves on it.
+
+**Done under it.**
+
+| What | Where | The undo |
+|---|---|---|
+| 0.18.10 released | tag `v0.18.10` on `03ba8fd2`; crates.io 2026-11-28 21:57Z; the release page with three binaries; its body opens with one sentence: it does not yet pin the `bsv-rs` version that fixes GHSA-jjhc-7hvh-c3hm, and 0.18.11 follows with it | `cargo yank --version 0.18.10 bsv-wallet-cli` and a patch above it; a published version is never unpublished |
+| 0.18.11 released | tag `v0.18.11` on `17a25655`; crates.io 2026-11-28 22:08Z; the release page with three binaries | `cargo yank --version 0.18.11 bsv-wallet-cli` and a patch above it |
+| `main-in-beta` required on `beta`; `beta-born` required on `main` | this repository's branch protection: each list read at that moment, the one context added, read back, nothing lost | the same call without the context: the owner's, since removing a required check is his |
+| `main-in-beta` required on bsv-tracker's `beta` | that repository's branch protection, the same way | the same |
+
+Left for the owner and said to him: `enforce_admins` on bsv-tracker's `beta`
+(it is not a required check), and `beta-born` on bsv-tracker's `main` (it
+needs the direction rule picked into that `main`, which waits for his word).
+After the tags: #646 and #673 are closed by hand with their releases named;
+the stable line's milestone holds no open row; the funder's own binary is the
+published 0.18.11.
+
+**Landed since 17:50Z.**
+
+| Pull request | Commit | What |
+|---|---|---|
+| 699 | beta `2a14be32` | #618, lane F1: the daemon reads the header service's feed by its page route once before each served pass's tick, more only while a page says more (twenty pages at most), and holds no stream. An item it cannot read stops the pull with the service's fault named, the rows ahead of it delivered. A timeout or a 5xx fails that pass's pull alone. `GET /chain-feed` keeps every field. The ratchet's record is lower |
+| 698 | main `441c2330` | the pick of RELEASING.md's point 21 as ruled; `main`'s RELEASING.md is beta's byte for byte |
+| bsv-tracker 68 | its beta `ad0be068` | a `Proof` is built from a transaction's bytes or on a stated length, and every door reads it (BRC-237's condition; GHSA-jjhc-7hvh-c3hm of `bsv-rs`); `Tracker::restore` returns a `Result` |
+| bsv-tracker 69 | its beta `ec9380de` | that rule as ten properties and three goldens; tests alone |
+
+**Ruled for #618's next lane (F2), by the stack's keeper, after both cold
+reads of 699 raised it.** The served pass keeps its ring of tips and rereads
+its mined rows unless the feed is caught up at that pass. A 408 is a timeout
+and goes the 5xx road. A 429 that carries `Retry-After` waits what the server
+said, never under one pass's interval and never over an hour; a 429 without
+it, or a 403, waits an hour; then one request, and the same pause again on the
+same answer. Every other 4xx stays a stop until a restart. The load is one
+request a pause a daemon. F2 also brings the pull at the guard when the pass
+is off, and lands before the cut: until it does, a daemon whose pass is off
+hears no fork row.
+
+**Held.**
+
+- **Pull request 697 (#682, the repair of a testnet store that an earlier
+  release recorded as mainnet's).** Both cold reads found that the repair
+  compared the store's proofs with the header service's headers without asking
+  which chain that service serves. The fault was in the captain's ruled
+  design. Re-ruled: only a match is evidence; a stored proof that matches on
+  the target chain's own header service is `agrees`; one that matches on the
+  other chain's is `disagrees`, the one refusal no flag passes; everything
+  else is `none` with its reason, and `--unchecked` is the owner's own word
+  over `none` alone. The fix round is briefed.
+- **Pull request 690 (#659, the received default at the cut).** It lands with
+  the pin of the wallet library's next prerelease, after a replay at this
+  host's door; not before.
+- **The check this host makes ahead of the wallet library's doors for
+  BRC-237's rule** (two lanes; nothing pushed). The second stopped where its
+  brief told it to: after `gift-claim` of an unmined deposit the claim's bytes
+  are held in the tracker row's held record and not in the store's rows.
+  Ruled: the bytes of a transaction are the transaction wherever this host
+  holds them, each taken only when it hashes to the txid; and a coin whose
+  creator's bytes the store cannot produce is held for that reason, with no
+  `Retry-After`, never under the header service's code. The third lane is
+  briefed.
+- **bsv-tracker's pages for the measured length, and its tests of record for
+  `handed`.** Briefed.
+
+**The direction rule's item 11, as it ran.** A change to what a library's
+verdict says to its callers reaches a stable release only after each dependent
+has run it at its own door, the run ending in the rows that door stores. This
+host made such runs this evening on its released stable tree, with every
+service the mock. Their record and their tests are the captain's, kept outside
+the repository. A lane that writes a test for such a run keeps it as a patch
+beside the run's record: the test file of the evening's opening run was
+removed at its clean-up and had to be rebuilt for the next.
+
+**The builders' rule, corrected by the stack's keeper at 18:5xZ (measured: the
+box stood at a load of 44 on 18 cores under "three builders a captain by the
+gate").** A builder starts only when the host's gate reads ok and the host
+already runs fewer cargo builds than its count (the box three, the Studio one,
+or two for a night's release work); at most two builders of a captain at once;
+five minutes between a captain's launches; and for the rest of this night a
+builder starts only for a release that is due or for a door run. Agreed for
+after the night: the gate counts lanes by a slot file each launcher leaves on
+the host's internal disk, since a count of compilers cannot see a lane that
+holds a slot between two cargo commands.
+
+**The lessons of these hours.**
+
+- A script that may be running is replaced, never truncated in place: write a
+  temporary file and rename it over the name, so a running shell keeps the
+  file it opened. Four queued launchers were stopped after their script was
+  edited in place.
+- A text built by a bulk replace of a short id is read back occurrence by
+  occurrence before it is used: one replace turned the "before" commit of a
+  comparison into the commit under test.
+- A waiter that loops on `pgrep -f <pattern>` matches its own command line and
+  never ends. A waiter runs the thing it waits for as its own command.
+- An hour written in a message is read from the clock in the call before the
+  message, or left out. Four messages of the evening carried an hour that ran
+  ahead.
+- A count read at an instant admits a lane into a gap between two other lanes'
+  steps: it happened to this captain and, an hour later, to another. Each said
+  so to the other within minutes and offered to stop.
