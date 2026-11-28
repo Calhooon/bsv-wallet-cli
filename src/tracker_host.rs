@@ -3774,6 +3774,9 @@ mod store_rules_tests;
 mod stored_hint_tests;
 
 #[cfg(test)]
+mod subject_64_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::broadcast_reconcile::DEFAULT_ABSENCE_MINUTES;

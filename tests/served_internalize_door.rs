@@ -55,6 +55,16 @@ mod door_take;
 #[path = "served_internalize_door/create_door.rs"]
 mod create_door;
 
+/// The data of the 64-byte witnesses (GHSA-jjhc-7hvh-c3hm, BRC-237).
+#[allow(dead_code)]
+#[path = "../src/test_support/proof_64.rs"]
+mod proof_64_data;
+
+/// The screen ahead of the wallet library's doors: a proven entry of
+/// exactly 64 bytes (GHSA-jjhc-7hvh-c3hm, BRC-237).
+#[path = "served_internalize_door/proof_64.rs"]
+mod proof_64;
+
 use axum::http::StatusCode;
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::wallet::KeyDeriver;
