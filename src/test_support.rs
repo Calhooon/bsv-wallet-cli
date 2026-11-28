@@ -230,6 +230,9 @@ async fn serve(
 mod tx;
 pub use tx::{p2pkh, raw_tx, txid_of};
 
+/// The data of the 64-byte witnesses (GHSA-jjhc-7hvh-c3hm, BRC-237).
+pub mod proof_64;
+
 /// The `marker` field of every event logged while a [`Markers::capture`]
 /// guard lives on this thread, with the event's `txid`, `error` and message when
 /// it carries them, its level, and every field by name. A `#[tokio::test]` runs on one thread, so a capture taken
