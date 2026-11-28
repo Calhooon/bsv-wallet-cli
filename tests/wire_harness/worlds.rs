@@ -294,6 +294,9 @@ impl Rows {
         // The held spend of the port of 0.18.9's repeat (#634).
         let (_, held) = super::payments::held_repeat(key).await;
         roots.insert(super::payments::HELD_AT, held);
+        // The 64-byte witnesses' block (BRC-237, rows 295 to 299).
+        let (at, root) = super::cases_proof_64::root();
+        roots.insert(at, root);
         roots
     }
 
@@ -446,8 +449,20 @@ pub(crate) fn puzzle_parent() -> (bsv_sdk::transaction::Transaction, Vec<u8>) {
 
 /// The world's rows, written into the store as the tracker and the toolbox
 /// would leave them (no transaction here was ever built or broadcast).
-pub(crate) async fn seed(storage: &StorageSqlx, identity: &str, frozen: bool) {
+/// `whole`: the received coin's creator is a whole transaction stored
+/// under its own txid (the `headers-down` world, whose reading reaches the
+/// header service); else it is [`RECEIVED`], whose bytes the store does
+/// not hold (the `received` world's coin of incomplete ancestry).
+pub(crate) async fn seed(storage: &StorageSqlx, identity: &str, frozen: bool, whole: bool) {
     let rows = Rows::open(storage, identity).await;
+    let stub = vec![1u8, 0, 0, 0];
+    let (received_id, received_raw) = if whole {
+        let creator = parent_tx(0x66, 50_000, &hex::decode(P2PKH).unwrap());
+        (creator.id(), creator.to_binary())
+    } else {
+        (RECEIVED.to_string(), stub.clone())
+    };
+    let received_id = received_id.as_str();
     // The tracker's table, made by a read of it.
     bsv_wallet_cli::tracker_host::stored_word(storage, UNKNOWN)
         .await
@@ -456,7 +471,7 @@ pub(crate) async fn seed(storage: &StorageSqlx, identity: &str, frozen: bool) {
     for (txid, word, height, reask) in [
         (MINED, "mined", mined, None),
         (PENDING, "seen", None, Some("age")),
-        (RECEIVED, "mined", mined, None),
+        (received_id, "mined", mined, None),
     ] {
         sqlx::query("INSERT INTO tracker_states (txid, word, height, reask) VALUES (?, ?, ?, ?)")
             .bind(txid)
@@ -469,19 +484,18 @@ pub(crate) async fn seed(storage: &StorageSqlx, identity: &str, frozen: bool) {
     }
     // The tracker's mined word's proof (its root only is read), and the
     // received coin's: a one-leaf block at MINED_AT, so its root is its
-    // txid and the header stub answers that root. Neither stores its
-    // transaction's bytes.
-    let stub = vec![1u8, 0, 0, 0];
+    // txid and the header stub answers that root. The mined word stores no
+    // transaction's bytes; the received coin's are `received_raw`.
     rows.proven(MINED, MINED_AT, ROOT, vec![0u8], stub.clone())
         .await;
-    let one_leaf = bsv_sdk::transaction::MerklePath::from_coinbase_txid(RECEIVED, MINED_AT);
+    let one_leaf = bsv_sdk::transaction::MerklePath::from_coinbase_txid(received_id, MINED_AT);
     let received = rows
         .proven(
-            RECEIVED,
+            received_id,
             MINED_AT,
-            RECEIVED,
+            received_id,
             one_leaf.to_binary().unwrap(),
-            stub.clone(),
+            received_raw.clone(),
         )
         .await;
     // A received coin, its creator mined at MINED_AT; or one of ours the
@@ -489,7 +503,7 @@ pub(crate) async fn seed(storage: &StorageSqlx, identity: &str, frozen: bool) {
     let (txid, proven) = if frozen {
         (FROZEN, None)
     } else {
-        (RECEIVED, Some(received))
+        (received_id, Some(received))
     };
     rows.coin(Coin {
         status: "completed",
@@ -498,7 +512,7 @@ pub(crate) async fn seed(storage: &StorageSqlx, identity: &str, frozen: bool) {
         proven,
         satoshis: 50_000,
         description: "a received coin",
-        raw: stub,
+        raw: if frozen { stub } else { received_raw },
         lock: hex::decode(P2PKH).unwrap(),
         // Reach the ancestry check through #295's managed-coin predicate.
         derivation: Some("Zml4dHVyZQ=="),
@@ -617,8 +631,9 @@ impl World {
     ) -> HashMap<u32, String> {
         let identity = key.public_key().to_hex();
         match name {
-            "tracked" => seed(storage, &identity, true).await,
-            "received" | "headers-down" => seed(storage, &identity, false).await,
+            "tracked" => seed(storage, &identity, true, false).await,
+            "received" => seed(storage, &identity, false, false).await,
+            "headers-down" => seed(storage, &identity, false, true).await,
             "funded" | "spending" => return seed_funded(storage, &identity, key).await,
             "internalize" => return seed_internalize(storage, &identity, key).await,
             "received-rule" => return cases_received_rule::world(storage, &identity, key).await,
