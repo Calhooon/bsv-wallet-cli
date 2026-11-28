@@ -251,6 +251,7 @@ impl FeedPuller {
     }
 
     /// The status as last stored.
+    #[must_use]
     pub fn status(&self) -> &FeedStatus {
         &self.status
     }

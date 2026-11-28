@@ -6,141 +6,19 @@
 //! fails the test. The stub binds 127.0.0.1 on a port the system picks, and
 //! every test reads its requests back from the stub itself (#637).
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{Query, State};
-use axum::http::{StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::Router;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::StorageSqlx;
-use chrono::Utc;
 use serde_json::{json, Value};
 
+use super::tests::{
+    answer, clock, eh, fault_kind, mined_at_900, page_of, reads, stub, word, Answer,
+};
 use super::*;
 use crate::broadcast_reconcile::{run_served_pass, ServedPassReport, DEFAULT_ABSENCE_MINUTES};
-use crate::tracker_host::tests::{header, opts, FixedClock};
-use crate::tracker_host::{feed_cursor, stored_word, TickOptions};
-
-/// One scripted answer: the status, the body, and a delay before it.
-struct Answer {
-    code: u16,
-    body: String,
-    delay: Option<Duration>,
-}
-
-/// What the stub serves, in order, and what it was asked.
-#[derive(Default)]
-struct Script {
-    pages: VecDeque<Answer>,
-    /// `since` of each `GET /events`.
-    since: Vec<String>,
-    /// Every request to a path the header service does not serve here.
-    strays: Vec<String>,
-}
-
-type Shared = Arc<Mutex<Script>>;
-
-async fn page(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
-    let since = q.get("since").cloned().unwrap_or_default();
-    let answer = {
-        let mut s = s.lock().unwrap();
-        s.since.push(since.clone());
-        s.pages.pop_front()
-    };
-    let answer = answer.unwrap_or_else(|| Answer {
-        code: 200,
-        body: json!({"v": 1, "cursor": since, "events": [], "hasMore": false}).to_string(),
-        delay: None,
-    });
-    if let Some(delay) = answer.delay {
-        tokio::time::sleep(delay).await;
-    }
-    (
-        StatusCode::from_u16(answer.code).unwrap(),
-        [
-            ("content-type", "application/json"),
-            ("cache-control", "no-store"),
-            ("x-chain-event-version", "2"),
-        ],
-        answer.body,
-    )
-        .into_response()
-}
-
-async fn stray(State(s): State<Shared>, uri: Uri) -> Response {
-    s.lock().unwrap().strays.push(uri.to_string());
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "not a route of this stub",
-    )
-        .into_response()
-}
-
-/// The stub: `GET /events` alone. Its address is the one the listener was
-/// given on loopback, so no request of these tests leaves the host.
-async fn stub(pages: Vec<Answer>) -> (String, Shared) {
-    let shared: Shared = Arc::new(Mutex::new(Script {
-        pages: pages.into(),
-        ..Script::default()
-    }));
-    let app = Router::new()
-        .route("/events", get(page))
-        .fallback(stray)
-        .with_state(shared.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    assert!(addr.ip().is_loopback(), "the stub is on loopback: {addr}");
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://{addr}"), shared)
-}
-
-fn reads(shared: &Shared) -> Vec<String> {
-    let s = shared.lock().unwrap();
-    assert!(
-        s.strays.is_empty(),
-        "a request off `GET /events`: {:?}",
-        s.strays
-    );
-    s.since.clone()
-}
-
-/// A page whose items carry the given string cursors.
-fn page_of(events: &[(&str, Value)], has_more: bool) -> Answer {
-    let cursor = events
-        .last()
-        .map(|(c, _)| c.to_string())
-        .unwrap_or_default();
-    let events: Vec<Value> = events
-        .iter()
-        .map(|(c, e)| json!({"cursor": c, "event": e}))
-        .collect();
-    Answer {
-        code: 200,
-        body: json!({"v": 1, "cursor": cursor, "events": events, "hasMore": has_more}).to_string(),
-        delay: None,
-    }
-}
-
-fn answer(code: u16, body: &str) -> Answer {
-    Answer {
-        code,
-        body: body.to_string(),
-        delay: None,
-    }
-}
-
-/// A public event header (all nine fields).
-fn eh(height: u32, hash: &str, previous: &str, root: &str) -> Value {
-    json!({
-        "version": 536870912, "previousHash": previous, "merkleRoot": root,
-        "time": 1_700_000_000u32, "bits": 545259519u32, "nonce": 0, "height": height,
-        "hash": hash, "chainWork": format!("{}10", "00".repeat(31)),
-    })
-}
+use crate::tracker_host::tests::{header, opts};
+use crate::tracker_host::{feed_cursor, TickOptions};
 
 fn tip_age(seconds: u64) -> Value {
     json!({"v": 1, "kind": "tipAge", "seconds": seconds,
@@ -157,28 +35,12 @@ fn fork_at_900(txid: &str) -> Value {
     })
 }
 
-fn clock() -> FixedClock {
-    FixedClock(Utc::now().timestamp() as u64)
-}
-
 /// The pass's options as the daemon runs them: the feed pulled.
 fn pulled() -> TickOptions {
     TickOptions {
         feed_held: true,
         ..opts()
     }
-}
-
-/// A wallet whose one transaction `T` is `mined` at 900 (one tracker
-/// pass), with the services that proved it.
-async fn mined_at_900() -> (StorageSqlx, MockWalletServices, String) {
-    let txid = "c4".repeat(32);
-    let (storage, services, _) = crate::tracker_host::tests::mined_at_900(&txid).await;
-    (storage, services, txid)
-}
-
-async fn word(storage: &StorageSqlx, txid: &str) -> (String, Option<u32>, Option<String>) {
-    stored_word(storage, txid).await.unwrap().unwrap()
 }
 
 /// One served pass, as the daemon's loop runs it, with the puller.
@@ -209,10 +71,6 @@ async fn puller(base: &str, storage: &StorageSqlx) -> FeedPuller {
     FeedPuller::open(base, storage, &clock(), true).await
 }
 
-fn fault_kind(status: &FeedStatus) -> &str {
-    status.fault.as_ref().map(|f| f.kind.as_str()).unwrap_or("")
-}
-
 /// THE DECIDING TEST of #618: N passes make exactly N page reads, more only
 /// while a page says `hasMore`, and none between passes; nothing asks the
 /// stream.
@@ -220,8 +78,8 @@ fn fault_kind(status: &FeedStatus) -> &str {
 async fn n_passes_make_n_page_reads_more_only_while_has_more_and_none_between() {
     let (storage, services, _) = mined_at_900().await;
     let (base, shared) = stub(vec![
-        page_of(&[("1", tip_age(10)), ("2", tip_age(20))], true),
-        page_of(&[("3", tip_age(30))], false),
+        page_of(&[(1, tip_age(10)), (2, tip_age(20))], true),
+        page_of(&[(3, tip_age(30))], false),
     ])
     .await;
     let mut feed = puller(&base, &storage).await;
@@ -253,7 +111,7 @@ async fn n_passes_make_n_page_reads_more_only_while_has_more_and_none_between() 
 async fn a_pass_reads_at_most_the_page_cap() {
     let (storage, services, _) = mined_at_900().await;
     let pages: Vec<Answer> = (1..=PAGE_CAP + 2)
-        .map(|n| page_of(&[(&n.to_string(), tip_age(n as u64))], true))
+        .map(|n| page_of(&[(n as u64, tip_age(n as u64))], true))
         .collect();
     let (base, shared) = stub(pages).await;
     let mut feed = puller(&base, &storage).await;
@@ -296,7 +154,7 @@ async fn a_reorg_served_between_two_passes_reaches_the_tracker_before_that_passs
         .lock()
         .unwrap()
         .pages
-        .push_back(page_of(&[("1", reorg)], false));
+        .push_back(page_of(&[(1, reorg)], false));
     services.reset_history();
 
     let report = pass(&storage, &services, &mut feed).await;
@@ -335,9 +193,9 @@ async fn an_unreadable_item_delivers_the_rows_before_it_and_stops_at_it() {
                             "fault": "unknownShape: a row of no kind"});
     let (base, shared) = stub(vec![page_of(
         &[
-            ("14368", tip_age(10)),
-            ("14369", unreadable),
-            ("14370", fork_at_900(&txid)),
+            (14368, tip_age(10)),
+            (14369, unreadable),
+            (14370, fork_at_900(&txid)),
         ],
         false,
     )])
@@ -400,7 +258,7 @@ async fn refusals_and_a_decode_fault_stop_at_the_stored_cursor_and_later_passes_
     ];
     for (refusal, kind) in cases {
         let (storage, services, _) = mined_at_900().await;
-        let (base, shared) = stub(vec![page_of(&[("5", tip_age(5))], false), refusal]).await;
+        let (base, shared) = stub(vec![page_of(&[(5, tip_age(5))], false), refusal]).await;
         let mut feed = puller(&base, &storage).await;
         pass(&storage, &services, &mut feed).await;
         assert_eq!(feed.status().state, "following", "{kind}");
@@ -430,15 +288,15 @@ async fn a_timeout_or_a_503_fails_that_passs_pull_the_pass_ticks_and_the_next_re
         let failing = if slow {
             Answer {
                 delay: Some(Duration::from_secs(3)),
-                ..page_of(&[("9", tip_age(9))], false)
+                ..page_of(&[(9, tip_age(9))], false)
             }
         } else {
             answer(503, "busy")
         };
         let (base, shared) = stub(vec![
-            page_of(&[("5", tip_age(5))], false),
+            page_of(&[(5, tip_age(5))], false),
             failing,
-            page_of(&[("8", tip_age(8))], false),
+            page_of(&[(8, tip_age(8))], false),
         ])
         .await;
         let mut feed = puller(&base, &storage)
@@ -472,7 +330,7 @@ async fn a_timeout_or_a_503_fails_that_passs_pull_the_pass_ticks_and_the_next_re
 async fn a_page_of_cursors_that_are_not_dense_is_delivered_whole() {
     let (storage, services, _) = mined_at_900().await;
     let (base, shared) = stub(vec![page_of(
-        &[("3", tip_age(3)), ("7", tip_age(7)), ("40", tip_age(40))],
+        &[(3, tip_age(3)), (7, tip_age(7)), (40, tip_age(40))],
         false,
     )])
     .await;
