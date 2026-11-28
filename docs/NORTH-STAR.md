@@ -48,14 +48,14 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 <!-- scoreboard:begin -->
 | row | value | measured | record |
 |---|---:|---|---|
-| ratchet `clippy_pedantic` | 823 |  | `docs/ratchets.json` at 3328456 |
-| ratchet `unwrap_expect_outside_tests` | 4 |  | `docs/ratchets.json` at 3328456 |
-| ratchet `files_over_800_lines` | 10 |  | `docs/ratchets.json` at 3328456 |
-| ratchet `tests_files_over_800_lines` | 3 |  | `docs/ratchets.json` at 3328456 |
-| ratchet `functions_over_60_lines` | 82 |  | `docs/ratchets.json` at 3328456 |
-| ratchet `cognitive_complexity_over_25` | 19 |  | `docs/ratchets.json` at 3328456 |
-| ratchet `duplicated_tokens` | 31644 |  | `docs/ratchets.json` at 3328456 |
-| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at 3328456 |
+| ratchet `clippy_pedantic` | 815 |  | `docs/ratchets.json` at e7818db |
+| ratchet `unwrap_expect_outside_tests` | 4 |  | `docs/ratchets.json` at e7818db |
+| ratchet `files_over_800_lines` | 10 |  | `docs/ratchets.json` at e7818db |
+| ratchet `tests_files_over_800_lines` | 3 |  | `docs/ratchets.json` at e7818db |
+| ratchet `functions_over_60_lines` | 82 |  | `docs/ratchets.json` at e7818db |
+| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at e7818db |
+| ratchet `duplicated_tokens` | 31392 |  | `docs/ratchets.json` at e7818db |
+| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at e7818db |
 | wire fixtures | 294 |  | `tests/wire/MANIFEST.json` |
 | consumers' fixtures | 48 over 7 consumers |  | `tests/wire_consumers/` |
 | architecture rules | 8 |  | `tests/arch_*.rs` |
@@ -63,8 +63,8 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 | arch rule A2 allowlist | 14 files, 259 sites |  | `tests/arch_sql_sites.rs` ALLOWED |
 | arch rule A3 allowlist | 6 files, 48 sites |  | `tests/arch_explorer_sites.rs` ALLOWED |
 | arch rule A4 allowlist | 4 files, 4 sites |  | `tests/arch_no_unwrap.rs` ALLOWED |
-| arch rule A5 allowlist | 6 files, 13 sites | the rise of `src/store/origin_grants/power.rs` recorded, #414: 5 to 6 files, 8 to 13 sites (2026-11-03) | `tests/arch_no_prefix_errors.rs` ALLOWED |
-| arch rule A6 allowlist | 7 files, 12 sites | the rise of `src/server/probes.rs` recorded, #539: 6 to 7 files, 11 to 12 sites (2026-11-03) | `tests/arch_spawn_sites.rs` ALLOWED |
+| arch rule A5 allowlist | 5 files, 11 sites |  | `tests/arch_no_prefix_errors.rs` ALLOWED |
+| arch rule A6 allowlist | 7 files, 11 sites |  | `tests/arch_spawn_sites.rs` ALLOWED |
 | arch rule A7 allowlist | 0 files, 0 sites |  | `tests/arch_config_env.rs` ALLOWED |
 | arch rule A8 allowlist | 0 files, 0 sites |  | `tests/arch_no_error_words.rs` ALLOWED |
 | mutation floor `src/broadcast_verify.rs` | 86 | 86.0 at be4906a | `.github/workflows/nightly.yml` |
