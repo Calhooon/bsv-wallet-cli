@@ -293,7 +293,12 @@
     "291-createAction.notSpendable.delayedBroadcast.json",
     "292-createAction.sendWith.json",
     "293-createAction.noSendChange.json",
-    "294-tx.receivedRule.doorWord.json"
+    "294-tx.receivedRule.doorWord.json",
+    "295-internalizeAction.proof64.provenSubject.json",
+    "296-internalizeAction.proof64.provenAncestor.json",
+    "297-internalizeAction.proof64.foreignBump.json",
+    "298-createAction.proof64.provenSource.json",
+    "299-listOutputs.proof64.basket.json"
   ],
   "notes": {
     "001-isAuthenticated.get.json": "#411 (the browser gate, step (b)): every served door but /arc-callback requires an Origin ALLOWED_ORIGINS names, as the MetaNet Client asks one of every path (bsv-desktop bcb6003 src/onWalletReady.ts:80-88). The recorder's GET now carries the harness's Origin, http://wire.test, which the worlds list; the answer is the one before with the CORS layer's echo of the listed origin (access-control-allow-origin), the body and status unmoved.",
@@ -462,6 +467,11 @@
     "288-internalizeAction.scripts.heldRepeatProven.json": "#634: 286's proven BEEF again: answered as before, 200.",
     "289-internalizeAction.scripts.ancestorsPass.json": "#634: a payment through two unmined parents, every input a valid signature, the oldest spending a parent mined after Genesis: 200, stored (290).",
     "290-listOutputs.scripts.basket.json": "#634: the basket after 284 to 289: 286's output and 289's alone; the refusals stored nothing.",
-    "294-tx.receivedRule.doorWord.json": "#645 (P1, the door's word and the take): GET /tx/{txid} for 272's payment, a received body with no proof whose post the world's broadcaster took: 200, the word announced (built at the door by the tracker's reducer, then the take fed as a broadcaster's acceptance). Before, 404: the host wrote no row at the door. With it the held coins of 275, 276 and 277 carry the word announced where they carried unknown; no offer moves. New; recorded last, so no file before it moves."
+    "294-tx.receivedRule.doorWord.json": "#645 (P1, the door's word and the take): GET /tx/{txid} for 272's payment, a received body with no proof whose post the world's broadcaster took: 200, the word announced (built at the door by the tracker's reducer, then the take fed as a broadcaster's acceptance). Before, 404: the host wrote no row at the door. With it the held coins of 275, 276 and 277 carry the word announced where they carried unknown; no offer moves. New; recorded last, so no file before it moves.",
+    "295-internalizeAction.proof64.provenSubject.json": "BRC-237 (GHSA-jjhc-7hvh-c3hm): a basket insertion whose subject is a transaction of exactly 64 bytes under a merkle path whose root the header stub answers: refused by the host's screen before the door, 400 VALIDATION_ERROR naming the transaction and the rule; nothing stored (299), nothing posted. Without the screen: 200, stored. New; recorded last, so no file before it moves.",
+    "296-internalizeAction.proof64.provenAncestor.json": "BRC-237: the same entry as the proven ancestor of an unproven subject: the screen reads every entry, 400 VALIDATION_ERROR naming the ancestor; nothing stored (299). Without the screen: 200, stored.",
+    "297-internalizeAction.proof64.foreignBump.json": "BRC-237: the 64-byte subject under a BUMP index naming a BUMP that does not carry it: 400 VALIDATION_ERROR by the rule, before the door (whose own answer is Invalid BEEF at its byte, TxidNotInBump); nothing stored (299).",
+    "298-createAction.proof64.provenSource.json": "BRC-237: createAction with the 64-byte entry as a proven source in inputBEEF: 400 VALIDATION_ERROR naming the transaction and the rule, before the spend gate reads a coin; nothing built. Without the screen: 200, an unsigned template on it.",
+    "299-listOutputs.proof64.basket.json": "BRC-237: the basket after 295 to 298 holds nothing: the refusals stored nothing."
   }
 }
