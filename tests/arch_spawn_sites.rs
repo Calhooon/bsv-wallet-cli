@@ -25,8 +25,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "src/commands/daemon_tenant.rs",
-        4,
-        "the task table: the chain feed, the abandoned reconcile, the relay poll, the server",
+        3,
+        "the task table: the abandoned reconcile, the relay poll, the server (the chain feed is pulled by the served pass, #618)",
     ),
     (
         "src/commands/serve_fleet.rs",

@@ -73,7 +73,11 @@ async fn page(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>)
 
 async fn stray(State(s): State<Shared>, uri: Uri) -> Response {
     s.lock().unwrap().strays.push(uri.to_string());
-    (StatusCode::INTERNAL_SERVER_ERROR, "not a route of this stub").into_response()
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "not a route of this stub",
+    )
+        .into_response()
 }
 
 /// The stub: `GET /events` alone. Its address is the one the listener was
@@ -96,21 +100,27 @@ async fn stub(pages: Vec<Answer>) -> (String, Shared) {
 
 fn reads(shared: &Shared) -> Vec<String> {
     let s = shared.lock().unwrap();
-    assert!(s.strays.is_empty(), "a request off `GET /events`: {:?}", s.strays);
+    assert!(
+        s.strays.is_empty(),
+        "a request off `GET /events`: {:?}",
+        s.strays
+    );
     s.since.clone()
 }
 
 /// A page whose items carry the given string cursors.
 fn page_of(events: &[(&str, Value)], has_more: bool) -> Answer {
-    let cursor = events.last().map(|(c, _)| c.to_string()).unwrap_or_default();
+    let cursor = events
+        .last()
+        .map(|(c, _)| c.to_string())
+        .unwrap_or_default();
     let events: Vec<Value> = events
         .iter()
         .map(|(c, e)| json!({"cursor": c, "event": e}))
         .collect();
     Answer {
         code: 200,
-        body: json!({"v": 1, "cursor": cursor, "events": events, "hasMore": has_more})
-            .to_string(),
+        body: json!({"v": 1, "cursor": cursor, "events": events, "hasMore": has_more}).to_string(),
         delay: None,
     }
 }
@@ -215,7 +225,10 @@ async fn n_passes_make_n_page_reads_more_only_while_has_more_and_none_between() 
     ])
     .await;
     let mut feed = puller(&base, &storage).await;
-    assert!(reads(&shared).is_empty(), "opening the puller reads nothing");
+    assert!(
+        reads(&shared).is_empty(),
+        "opening the puller reads nothing"
+    );
     assert_eq!(feed.status().state, "replaying");
 
     pass(&storage, &services, &mut feed).await;
@@ -257,8 +270,8 @@ async fn a_pass_reads_at_most_the_page_cap() {
 }
 
 /// A reorg's row the header service writes between two passes reaches the
-/// tracker on the next pass, before that pass's tick: the word is `stale`
-/// and the same pass's tick asks for its proof.
+/// tracker on the next pass, before that pass's tick: the word goes
+/// `stale` and the same pass's tick asks for its proof.
 #[tokio::test]
 async fn a_reorg_served_between_two_passes_reaches_the_tracker_before_that_passs_tick() {
     let (storage, services, txid) = mined_at_900().await;
@@ -288,16 +301,27 @@ async fn a_reorg_served_between_two_passes_reaches_the_tracker_before_that_passs
 
     let report = pass(&storage, &services, &mut feed).await;
     assert_eq!(reads(&shared), ["0", "0"]);
+    // The pull delivered the reorg (`stale`, `reorg@900`) before the tick,
+    // and the same pass's tick asked that re-ask's proof: the mock's path
+    // at 900 no longer checks against the header now at 900, so the word
+    // stays `stale` with the re-ask `proof_failed@900`. Had the tick run
+    // before the delivery, it would have asked nothing (a `mined` word with
+    // no re-ask) and the word would read `reorg@900`.
     assert_eq!(
         word(&storage, &txid).await,
-        ("stale".to_string(), None, Some("reorg@900".to_string()))
+        (
+            "stale".to_string(),
+            None,
+            Some("proof_failed@900".to_string())
+        )
     );
     assert_eq!(
         services.call_count("get_merkle_path"),
         1,
         "the same pass's tick asked the stale word's proof"
     );
-    assert!(report.tracker.asked >= 1, "{}", report.summary());
+    assert_eq!(report.tracker.asked, 1, "{}", report.summary());
+    assert_eq!(report.feed.as_ref().map(|f| f.delivered), Some(1));
 }
 
 /// A delivered row the service could not read (`kind: unreadable`): the
@@ -325,11 +349,19 @@ async fn an_unreadable_item_delivers_the_rows_before_it_and_stops_at_it() {
     assert_eq!(fault.kind, "unreadable");
     assert_eq!(fault.cursor, "14368", "stopped at the stored cursor");
     assert_eq!(fault.event_cursor.as_deref(), Some("14369"));
-    assert!(fault.detail.contains("unknownShape: a row of no kind"), "{}", fault.detail);
+    assert!(
+        fault.detail.contains("unknownShape: a row of no kind"),
+        "{}",
+        fault.detail
+    );
     assert_eq!(status.state, "stopped");
     assert_eq!(status.delivered, 1);
     assert_eq!(feed_cursor(&storage).await.unwrap(), 14368);
-    assert_eq!(word(&storage, &txid).await.2, None, "the fork after it is not delivered");
+    assert_eq!(
+        word(&storage, &txid).await.2,
+        None,
+        "the fork after it is not delivered"
+    );
 
     pass(&storage, &services, &mut feed).await;
     pass(&storage, &services, &mut feed).await;
@@ -357,8 +389,12 @@ async fn refusals_and_a_decode_fault_stop_at_the_stored_cursor_and_later_passes_
         (answer(429, "slow down"), "refused"),
         (answer(200, "not a page"), "decode"),
         (
-            answer(200, &json!({"v": 1, "cursor": "6", "events": [
-                {"cursor": "six", "event": tip_age(1)}], "hasMore": false}).to_string()),
+            answer(
+                200,
+                &json!({"v": 1, "cursor": "6", "events": [
+                {"cursor": "six", "event": tip_age(1)}], "hasMore": false})
+                .to_string(),
+            ),
             "decode",
         ),
     ];
@@ -376,7 +412,11 @@ async fn refusals_and_a_decode_fault_stop_at_the_stored_cursor_and_later_passes_
         assert_eq!(feed_cursor(&storage).await.unwrap(), 5, "{kind}");
         pass(&storage, &services, &mut feed).await;
         pass(&storage, &services, &mut feed).await;
-        assert_eq!(reads(&shared), ["0", "5"], "{kind}: nothing asked after the stop");
+        assert_eq!(
+            reads(&shared),
+            ["0", "5"],
+            "{kind}: nothing asked after the stop"
+        );
     }
 }
 
