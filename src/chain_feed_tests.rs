@@ -7,9 +7,10 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -43,58 +44,112 @@ async fn read_status_preserves_query_fault_type() {
     assert!(!crate::store::is_store_busy(&fault));
 }
 
-/// What the stub serves, in order, and what it was asked.
-#[derive(Default)]
-struct Script {
-    pages: VecDeque<(u16, String)>,
-    /// `since` of each page request.
-    page_since: Vec<String>,
+/// One scripted answer of the stub: the status, the body, and a delay
+/// before it.
+pub(super) struct Answer {
+    pub(super) code: u16,
+    pub(super) body: String,
+    pub(super) delay: Option<Duration>,
 }
 
-type Shared = Arc<Mutex<Script>>;
+/// What the stub serves, in order, and what it was asked.
+#[derive(Default)]
+pub(super) struct Script {
+    pub(super) pages: VecDeque<Answer>,
+    /// `since` of each `GET /events`.
+    since: Vec<String>,
+    /// Every request to a path the stub does not serve (the held stream's
+    /// among them).
+    strays: Vec<String>,
+}
+
+pub(super) type Shared = Arc<Mutex<Script>>;
 
 async fn page(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
     let since = q.get("since").cloned().unwrap_or_default();
-    let mut s = s.lock().unwrap();
-    s.page_since.push(since.clone());
-    let (code, body) = s.pages.pop_front().unwrap_or_else(|| {
-        (
-            200,
-            json!({"v": 1, "cursor": since, "events": [], "hasMore": false}).to_string(),
-        )
+    let answer = {
+        let mut s = s.lock().unwrap();
+        s.since.push(since.clone());
+        s.pages.pop_front()
+    };
+    let answer = answer.unwrap_or_else(|| Answer {
+        code: 200,
+        body: json!({"v": 1, "cursor": since, "events": [], "hasMore": false}).to_string(),
+        delay: None,
     });
+    if let Some(delay) = answer.delay {
+        tokio::time::sleep(delay).await;
+    }
     (
-        StatusCode::from_u16(code).unwrap(),
+        StatusCode::from_u16(answer.code).unwrap(),
         [
             ("content-type", "application/json"),
+            ("cache-control", "no-store"),
             ("x-chain-event-version", "2"),
         ],
-        body,
+        answer.body,
     )
         .into_response()
 }
 
-async fn stub(script: Script) -> (String, Shared) {
-    let shared: Shared = Arc::new(Mutex::new(script));
+async fn stray(State(s): State<Shared>, uri: Uri) -> Response {
+    s.lock().unwrap().strays.push(uri.to_string());
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "not a route of this stub",
+    )
+        .into_response()
+}
+
+/// The header service's stub: `GET /events` alone, on loopback at a port
+/// the system picks, so no request of these tests leaves the host (#637).
+pub(super) async fn stub(pages: Vec<Answer>) -> (String, Shared) {
+    let shared: Shared = Arc::new(Mutex::new(Script {
+        pages: pages.into(),
+        ..Script::default()
+    }));
     let app = Router::new()
         .route("/events", get(page))
+        .fallback(stray)
         .with_state(shared.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    assert!(addr.ip().is_loopback(), "the stub is on loopback: {addr}");
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (format!("http://{addr}"), shared)
 }
 
+/// The `since` of every page read so far; a stray request fails the test.
+pub(super) fn reads(shared: &Shared) -> Vec<String> {
+    let s = shared.lock().unwrap();
+    assert!(
+        s.strays.is_empty(),
+        "a request off `GET /events`: {:?}",
+        s.strays
+    );
+    s.since.clone()
+}
+
 /// A public event header (all nine fields).
-fn eh(height: u32, hash: &str, previous: &str, root: &str) -> Value {
+pub(super) fn eh(height: u32, hash: &str, previous: &str, root: &str) -> Value {
     json!({
-        "version": 536870912, "previousHash": previous, "merkleRoot": root,
-        "time": 1_700_000_000u32, "bits": 545259519u32, "nonce": 0, "height": height,
+        "version": 536_870_912, "previousHash": previous, "merkleRoot": root,
+        "time": 1_700_000_000u32, "bits": 545_259_519u32, "nonce": 0, "height": height,
         "hash": hash, "chainWork": format!("{}10", "00".repeat(31)),
     })
 }
 
-fn page_of(events: &[(u64, Value)], has_more: bool) -> (u16, String) {
+/// An answer of the given status and body, at once.
+pub(super) fn answer(code: u16, body: &str) -> Answer {
+    Answer {
+        code,
+        body: body.to_string(),
+        delay: None,
+    }
+}
+
+/// A page whose items carry the given cursors, as strings.
+pub(super) fn page_of(events: &[(u64, Value)], has_more: bool) -> Answer {
     let cursor = events
         .last()
         .map(|(c, _)| c.to_string())
@@ -103,25 +158,26 @@ fn page_of(events: &[(u64, Value)], has_more: bool) -> (u16, String) {
         .iter()
         .map(|(c, e)| json!({"cursor": c.to_string(), "event": e}))
         .collect();
-    (
-        200,
-        json!({"v": 1, "cursor": cursor, "events": events, "hasMore": has_more}).to_string(),
-    )
+    let body = json!({"v": 1, "cursor": cursor, "events": events, "hasMore": has_more});
+    answer(200, &body.to_string())
 }
 
 /// A wallet whose one transaction `T` is `mined` at 900 by a checked
 /// proof (one tracker pass), with the services that proved it.
-async fn mined_at_900() -> (StorageSqlx, MockWalletServices, String) {
+pub(super) async fn mined_at_900() -> (StorageSqlx, MockWalletServices, String) {
     let txid = "c3".repeat(32);
     let (storage, services, _) = crate::tracker_host::tests::mined_at_900(&txid).await;
     (storage, services, txid)
 }
 
-fn clock() -> FixedClock {
-    FixedClock(Utc::now().timestamp() as u64)
+pub(super) fn clock() -> FixedClock {
+    FixedClock(Utc::now().timestamp().cast_unsigned())
 }
 
-async fn word(storage: &StorageSqlx, txid: &str) -> (String, Option<u32>, Option<String>) {
+pub(super) async fn word(
+    storage: &StorageSqlx,
+    txid: &str,
+) -> (String, Option<u32>, Option<String>) {
     stored_word(storage, txid).await.unwrap().unwrap()
 }
 
@@ -135,8 +191,8 @@ async fn follow(base: &str, storage: &StorageSqlx, services: &MockWalletServices
     status
 }
 
-fn fault_kind(status: &FeedStatus) -> &str {
-    status.fault.as_ref().map(|f| f.kind.as_str()).unwrap_or("")
+pub(super) fn fault_kind(status: &FeedStatus) -> &str {
+    status.fault.as_ref().map_or("", |f| f.kind.as_str())
 }
 
 /// A reorg replacing T's block arrives on the feed: T's word goes `stale`
@@ -153,11 +209,7 @@ async fn a_reorg_on_the_feed_stales_the_word_and_the_new_proof_mines_it() {
     });
     // The header service has moved: 900 is another block now.
     services.set_header_for_height(header(900, &"ee".repeat(32), 7));
-    let (base, shared) = stub(Script {
-        pages: [page_of(&[(1, reorg)], false)].into(),
-        ..Script::default()
-    })
-    .await;
+    let (base, shared) = stub(vec![page_of(&[(1, reorg)], false)]).await;
 
     let status = follow(&base, &storage, &services).await;
     assert_eq!(status.state, "following");
@@ -168,7 +220,7 @@ async fn a_reorg_on_the_feed_stales_the_word_and_the_new_proof_mines_it() {
         word(&storage, &txid).await,
         ("stale".to_string(), None, Some("reorg@900".to_string()))
     );
-    assert_eq!(shared.lock().unwrap().page_since, vec!["0".to_string()]);
+    assert_eq!(reads(&shared), vec!["0".to_string()]);
 
     // The new proof: T is in the block at 901 on the active chain.
     let services = MockWalletServices::builder()
@@ -199,11 +251,7 @@ async fn a_fork_marks_the_word_suspect_and_a_tip_rechecks_it() {
             eh(900, &"d2".repeat(32), &"d0".repeat(32), &"ee".repeat(32)),
         ],
     });
-    let (base, _) = stub(Script {
-        pages: [page_of(&[(1, fork)], false)].into(),
-        ..Script::default()
-    })
-    .await;
+    let (base, _) = stub(vec![page_of(&[(1, fork)], false)]).await;
     follow(&base, &storage, &services).await;
     assert_eq!(
         word(&storage, &txid).await,
@@ -215,14 +263,10 @@ async fn a_fork_marks_the_word_suspect_and_a_tip_rechecks_it() {
         "v": 1, "kind": "tip", "height": 901, "hash": "d3".repeat(32),
         "time": 1_700_000_000u32, "header": tip_header,
     });
-    let (base, shared) = stub(Script {
-        pages: [page_of(&[(2, tip)], false)].into(),
-        ..Script::default()
-    })
-    .await;
+    let (base, shared) = stub(vec![page_of(&[(2, tip)], false)]).await;
     let status = follow(&base, &storage, &services).await;
     assert_eq!(status.cursor, "2");
-    assert_eq!(shared.lock().unwrap().page_since, vec!["1".to_string()]);
+    assert_eq!(reads(&shared), vec!["1".to_string()]);
     assert_eq!(
         word(&storage, &txid).await,
         ("mined".to_string(), Some(900), None)
@@ -255,11 +299,7 @@ async fn a_split_and_its_resolution_move_no_word() {
     };
 
     // Columns 1 to 3: the split above T's block.
-    let (base, _) = stub(Script {
-        pages: [page_of(&[(1, split(901)), (2, resolved(901))], false)].into(),
-        ..Script::default()
-    })
-    .await;
+    let (base, _) = stub(vec![page_of(&[(1, split(901)), (2, resolved(901))], false)]).await;
     follow(&base, &storage, &services).await;
     assert_eq!(
         word(&storage, &txid).await,
@@ -267,21 +307,13 @@ async fn a_split_and_its_resolution_move_no_word() {
     );
 
     // Column 4: the split at T's height, then its resolution.
-    let (base, _) = stub(Script {
-        pages: [page_of(&[(3, split(900))], false)].into(),
-        ..Script::default()
-    })
-    .await;
+    let (base, _) = stub(vec![page_of(&[(3, split(900))], false)]).await;
     follow(&base, &storage, &services).await;
     assert_eq!(
         word(&storage, &txid).await,
         ("mined".to_string(), Some(900), Some("fork@900".to_string()))
     );
-    let (base, _) = stub(Script {
-        pages: [page_of(&[(4, resolved(900))], false)].into(),
-        ..Script::default()
-    })
-    .await;
+    let (base, _) = stub(vec![page_of(&[(4, resolved(900))], false)]).await;
     let status = follow(&base, &storage, &services).await;
     assert_eq!(status.cursor, "4");
     assert_eq!(
@@ -345,11 +377,7 @@ async fn a_split_at_an_adopted_creators_height_holds_its_coin_until_resolved() {
              "chainWork": format!("{}c4", "00".repeat(31)), "rungs": ["arcade"]},
         ],
     });
-    let (base, _) = stub(Script {
-        pages: [page_of(&[(1, split)], false)].into(),
-        ..Script::default()
-    })
-    .await;
+    let (base, _) = stub(vec![page_of(&[(1, split)], false)]).await;
     follow(&base, &storage, &services).await;
     assert_eq!(
         word(&storage, &txid).await,
@@ -379,11 +407,7 @@ async fn a_split_at_an_adopted_creators_height_holds_its_coin_until_resolved() {
 
     let resolved = json!({"v": 2, "kind": "splitResolved",
         "key": format!("split:{}", "5a".repeat(32)), "forkHeight": 900});
-    let (base, _) = stub(Script {
-        pages: [page_of(&[(2, resolved)], false)].into(),
-        ..Script::default()
-    })
-    .await;
+    let (base, _) = stub(vec![page_of(&[(2, resolved)], false)]).await;
     follow(&base, &storage, &services).await;
     assert_eq!(
         word(&storage, &txid).await,
@@ -461,10 +485,10 @@ async fn a_decode_fault_stops_the_loop_at_its_cursor() {
             eh(900, &"d2".repeat(32), &"d0".repeat(32), &"ee".repeat(32)),
         ],
     });
-    let (base, shared) = stub(Script {
-        pages: [page_of(&[(1, tip_age), (2, unknown), (3, fork)], false)].into(),
-        ..Script::default()
-    })
+    let (base, shared) = stub(vec![page_of(
+        &[(1, tip_age), (2, unknown), (3, fork)],
+        false,
+    )])
     .await;
     let status = follow(&base, &storage, &services).await;
     let fault = status.fault.clone().unwrap();
@@ -483,7 +507,7 @@ async fn a_decode_fault_stops_the_loop_at_its_cursor() {
         None,
         "the fork after it is not delivered"
     );
-    assert_eq!(shared.lock().unwrap().page_since, vec!["0".to_string()]);
+    assert_eq!(reads(&shared), vec!["0".to_string()]);
 }
 
 /// A cursor ahead of the journal (HTTP 409 `cursorAhead`) is reported and
@@ -491,17 +515,17 @@ async fn a_decode_fault_stops_the_loop_at_its_cursor() {
 #[tokio::test]
 async fn cursor_ahead_is_reported() {
     let (storage, services, _) = mined_at_900().await;
-    let (base, shared) = stub(Script {
-        pages: [(409, json!({"code": "cursorAhead"}).to_string())].into(),
-        ..Script::default()
-    })
+    let (base, shared) = stub(vec![answer(
+        409,
+        &json!({"code": "cursorAhead"}).to_string(),
+    )])
     .await;
     let status = follow(&base, &storage, &services).await;
     let fault = status.fault.unwrap();
     assert_eq!(fault.kind, "cursorAhead");
     assert_eq!(fault.cursor, "0");
     assert!(fault.detail.contains("409"), "{}", fault.detail);
-    assert_eq!(shared.lock().unwrap().page_since, vec!["0".to_string()]);
+    assert_eq!(reads(&shared), vec!["0".to_string()]);
 }
 
 // ---------------------------------------------------------------------------
@@ -551,11 +575,7 @@ async fn stale_at_900() -> (StorageSqlx, String) {
     let (storage, services, txid) = mined_at_900().await;
     let a1 = checked_hash(&storage, &txid).await;
     services.set_header_for_height(header(900, &"ee".repeat(32), 7));
-    let (base, _) = stub(Script {
-        pages: [page_of(&[(1, reorg_of_a1(&a1, &txid))], false)].into(),
-        ..Script::default()
-    })
-    .await;
+    let (base, _) = stub(vec![page_of(&[(1, reorg_of_a1(&a1, &txid))], false)]).await;
     follow(&base, &storage, &services).await;
     assert_eq!(
         word(&storage, &txid).await,
@@ -591,11 +611,7 @@ async fn with_whole_bytes(storage: &StorageSqlx, txid: &str) {
 async fn step_3_a_reorg_before_the_service_moves_leaves_the_word_suspect_until_the_next_tip() {
     let (storage, services, txid) = mined_at_900().await;
     let a1 = checked_hash(&storage, &txid).await;
-    let (base, _) = stub(Script {
-        pages: [page_of(&[(1, reorg_of_a1(&a1, &txid))], false)].into(),
-        ..Script::default()
-    })
-    .await;
+    let (base, _) = stub(vec![page_of(&[(1, reorg_of_a1(&a1, &txid))], false)]).await;
     follow(&base, &storage, &services).await;
     assert_eq!(
         word(&storage, &txid).await,
@@ -608,11 +624,7 @@ async fn step_3_a_reorg_before_the_service_moves_leaves_the_word_suspect_until_t
         "time": 1_700_000_000u32,
         "header": eh(902, &"b4".repeat(32), &"b3".repeat(32), &"ef".repeat(32)),
     });
-    let (base, _) = stub(Script {
-        pages: [page_of(&[(2, tip)], false)].into(),
-        ..Script::default()
-    })
-    .await;
+    let (base, _) = stub(vec![page_of(&[(2, tip)], false)]).await;
     follow(&base, &storage, &services).await;
     assert_eq!(
         word(&storage, &txid).await,
@@ -629,11 +641,7 @@ async fn a_reorg_whose_new_block_carries_the_root_moves_nothing_and_fetches_noth
     let (storage, services, txid) = mined_at_900().await;
     let a1 = checked_hash(&storage, &txid).await;
     services.set_header_for_height(header(900, &txid, 7));
-    let (base, _) = stub(Script {
-        pages: [page_of(&[(1, reorg_of_a1(&a1, &txid))], false)].into(),
-        ..Script::default()
-    })
-    .await;
+    let (base, _) = stub(vec![page_of(&[(1, reorg_of_a1(&a1, &txid))], false)]).await;
     follow(&base, &storage, &services).await;
     assert_eq!(
         word(&storage, &txid).await,
