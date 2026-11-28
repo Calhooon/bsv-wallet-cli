@@ -472,3 +472,7 @@ impl SseMessage {
 #[cfg(test)]
 #[path = "chain_feed_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "chain_feed_pull_tests.rs"]
+mod pull_tests;
