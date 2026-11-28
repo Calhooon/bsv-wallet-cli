@@ -855,7 +855,8 @@ pub enum GateError {
     Gate(anyhow::Error),
     /// The caller's scoped word names a coin that is not a received coin
     /// this wallet could spend (#63), or a named input is not a coin of
-    /// this wallet (#166): the caller's error, before the door.
+    /// this wallet (#166), or its `inputBEEF` proves a transaction of
+    /// exactly 64 bytes (BRC-237): the caller's error, before the door.
     Scope(String),
 }
 
@@ -1907,6 +1908,12 @@ pub async fn create_action<V: WalletServices + Send + Sync + 'static>(
     originator: &str,
     opts: &GateOptions,
 ) -> std::result::Result<CreateActionResult, GateError> {
+    // BRC-237, ahead of the door: a caller's `inputBEEF` with a proven
+    // entry of exactly 64 bytes is refused by name before anything is read.
+    if let Some(input_beef) = args.input_beef.as_deref() {
+        crate::proof_length::screen_beef(input_beef)
+            .map_err(|refused| GateError::Scope(refused.to_string()))?;
+    }
     let coins = UserCoins::from_wallet(wallet)
         .await
         .map_err(GateError::Gate)?;

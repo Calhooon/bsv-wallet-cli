@@ -136,6 +136,8 @@ fn beef_of(stored: &Beef, txid: &str) -> Result<Vec<u8>> {
     // bsv-rs 0.9 judges held order; 0.8 sorted inside its judge. The
     // writer sorts too, but validation must already see parents first.
     beef.sort_txs();
+    // BRC-237: a proof this host does not take is not handed on.
+    bsv_wallet_cli::proof_length::screen_parsed(&beef)?;
     if !beef.is_valid(false) {
         return Err(anyhow!(
             "the stored transactions do not chain back to stored proofs"

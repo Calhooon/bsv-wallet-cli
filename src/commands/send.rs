@@ -273,6 +273,7 @@ async fn keep_own_payment<S: WalletServices + Send + Sync + 'static>(
         labels: None,
         seek_permission: None,
     };
+    // Not screened (proof_length::screen_beef): a bundle this wallet built after its own post.
     let accepted = ctx
         .wallet
         .internalize_action(args, Some("bsv-wallet-cli"))

@@ -34,7 +34,7 @@ async fn reorged(txid: &str, rejected: bool) -> (StorageSqlx, MockWalletServices
     proven_coin(&storage, user, txid, 900, 1_000).await;
     reorged_row(&storage, txid, rejected).await;
     let services = services();
-    services.set_header_for_height(header(900, &"ef".repeat(32), 0));
+    services.set_header_for_height(header(900, &crate::test_support::fixture_txid(0xef), 0));
     (storage, services)
 }
 
@@ -43,7 +43,7 @@ async fn reorged(txid: &str, rejected: bool) -> (StorageSqlx, MockWalletServices
 /// adopted `mined`.
 #[tokio::test]
 async fn a_dead_rows_proof_a_kept_reorg_took_is_not_adopted_mined() {
-    let txid = "f7".repeat(32);
+    let txid = crate::test_support::fixture_txid(0xf7);
     let (storage, services) = reorged(&txid, true).await;
     rejected_stands_once(&storage, &services, &txid).await;
     assert_word(&storage, &txid, ("rejected", None, Some("reorg@900"))).await;
@@ -55,7 +55,7 @@ async fn a_dead_rows_proof_a_kept_reorg_took_is_not_adopted_mined() {
 /// as they were.
 #[tokio::test]
 async fn a_proof_that_replays_to_another_word_is_not_adopted_and_not_called_unparseable() {
-    let txid = "f8".repeat(32);
+    let txid = crate::test_support::fixture_txid(0xf8);
     let (storage, services) = reorged(&txid, false).await;
     let report = pass(&storage, &services, 100).await;
     assert_eq!(

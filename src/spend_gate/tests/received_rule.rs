@@ -109,7 +109,11 @@ pub(super) async fn wallet_with_received(
             "arc", &refs,
         )]))
         .build();
-    services.set_tip_header(header_with_hash(TIP, &"0e".repeat(32), 0));
+    services.set_tip_header(header_with_hash(
+        TIP,
+        &crate::test_support::fixture_txid(0x0e),
+        0,
+    ));
     let wallet = Wallet::new(Some(root.clone()), storage, services)
         .await
         .unwrap();
@@ -173,7 +177,11 @@ pub(super) async fn tracker_proves_received(
         .get_merkle_path_response(proof_answer(Some(path_of(txid, height))))
         .build();
     services.set_header_for_height(header(height, txid, 0));
-    services.set_tip_header(header_with_hash(TIP, &"0e".repeat(32), 0));
+    services.set_tip_header(header_with_hash(
+        TIP,
+        &crate::test_support::fixture_txid(0x0e),
+        0,
+    ));
     wallet
         .services()
         .set_header_for_height(header(height, txid, 0));
@@ -526,7 +534,7 @@ async fn a_received_coin_the_toolbox_completed_is_spent_with_no_label() {
             &received,
             &path.to_binary().unwrap(),
             TIP - 1,
-            &"bb".repeat(32),
+            &crate::test_support::fixture_txid(0xbb),
             Some(&received),
         )
         .await

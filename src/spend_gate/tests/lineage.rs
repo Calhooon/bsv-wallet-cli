@@ -8,7 +8,7 @@ use super::*;
 type Store = (StorageSqlx, (i64, i64));
 
 async fn wallet_store() -> Store {
-    store_for(&("02".to_string() + &"ab".repeat(32))).await
+    store_for(&("02".to_string() + &crate::test_support::fixture_txid(0xab))).await
 }
 
 /// The store for `identity`, with the tracker's tables as a first read
@@ -66,7 +66,10 @@ async fn change(store: &Store, txid: &str) -> i64 {
 /// The scenario's shape: our parent P (its change P0 spent by D) and our
 /// child D, whose change D0 is the coin judged. (P's txid, D's txid, D0.)
 async fn parent_and_child(store: &Store, death: Option<Death>) -> (String, String, i64) {
-    let (p, d) = ("e1".repeat(32), "e2".repeat(32));
+    let (p, d) = (
+        crate::test_support::fixture_txid(0xe1),
+        crate::test_support::fixture_txid(0xe2),
+    );
     let p0 = change(store, &p).await;
     let d0 = change(store, &d).await;
     spends(&store.0, &d, p0).await;
@@ -77,7 +80,7 @@ async fn parent_and_child(store: &Store, death: Option<Death>) -> (String, Strin
 }
 
 fn quiet_headers() -> MockWalletServices {
-    headers_with(&"0c".repeat(32), 900, 900)
+    headers_with(&crate::test_support::fixture_txid(0x0c), 900, 900)
 }
 
 /// The gate's reason for `txid`'s coin through both doors, under `opts`:
@@ -147,7 +150,10 @@ async fn a_child_of_a_conflicted_parent_is_held_under_every_rule_and_word() {
     assert_eq!(stored_rows(&store.0).await, before, "the view wrote a row");
 
     // D mined, its block 101 deep: still held.
-    let (q, m) = ("e3".repeat(32), "e4".repeat(32));
+    let (q, m) = (
+        crate::test_support::fixture_txid(0xe3),
+        crate::test_support::fixture_txid(0xe4),
+    );
     let q0 = change(&store, &q).await;
     coin(&store.0, store.1, &m, true, Some(800), 6_000, 3).await;
     spends(&store.0, &m, q0).await;
@@ -161,7 +167,7 @@ async fn a_child_of_a_conflicted_parent_is_held_under_every_rule_and_word() {
 async fn a_grandchild_is_held_through_two_steps() {
     let store = wallet_store().await;
     let (p, _, d0) = parent_and_child(&store, Some(Death::Word("conflicted"))).await;
-    let e = "e5".repeat(32);
+    let e = crate::test_support::fixture_txid(0xe5);
     change(&store, &e).await;
     spends(&store.0, &e, d0).await;
     let services = quiet_headers();
@@ -206,7 +212,10 @@ async fn a_child_of_a_live_parent_is_offered_as_before() {
 #[tokio::test]
 async fn a_received_coin_is_never_walked() {
     let store = wallet_store().await;
-    let (p, r) = ("e8".repeat(32), "e9".repeat(32));
+    let (p, r) = (
+        crate::test_support::fixture_txid(0xe8),
+        crate::test_support::fixture_txid(0xe9),
+    );
     let p0 = change(&store, &p).await;
     coin(&store.0, store.1, &r, false, None, 6_000, 3).await;
     spends(&store.0, &r, p0).await;
@@ -247,7 +256,10 @@ async fn second_output(store: &Store, txid: &str, vout: i64) -> i64 {
 async fn a_cycle_in_spent_by_ends_the_walk_and_holds_only_what_a_dead_word_reaches() {
     let store = wallet_store().await;
     let coins = UserCoins::new(&store.0, store.1 .0);
-    let (a, b) = ("ea".repeat(32), "eb".repeat(32));
+    let (a, b) = (
+        crate::test_support::fixture_txid(0xea),
+        crate::test_support::fixture_txid(0xeb),
+    );
     let a0 = change(&store, &a).await;
     let b0 = change(&store, &b).await;
     spends(&store.0, &b, a0).await;
@@ -269,7 +281,7 @@ async fn a_cycle_in_spent_by_ends_the_walk_and_holds_only_what_a_dead_word_reach
         .unwrap();
     assert_eq!(a1.offered.len(), 1, "B's free coin: {a1:?}");
 
-    let p = "ec".repeat(32);
+    let p = crate::test_support::fixture_txid(0xec);
     let p0 = change(&store, &p).await;
     second_output(&store, &a, 1).await;
     // P0 spent by A as a second input beside B0.
@@ -344,7 +356,10 @@ async fn a_named_coin_of_a_dead_lineage_refuses_the_action_and_stores_nothing() 
 /// or the toolbox's `failed`), its change P0 spent by our child D and a
 /// second coin P1 free. (P's txid, D's txid.)
 async fn dead_parent_with_proof(store: &Store, death: Death) -> (String, String) {
-    let (p, d) = ("f3".repeat(32), "f4".repeat(32));
+    let (p, d) = (
+        crate::test_support::fixture_txid(0xf3),
+        crate::test_support::fixture_txid(0xf4),
+    );
     let p0 = coin(&store.0, store.1, &p, true, Some(800), 6_000, 3).await;
     second_output(store, &p, 1).await;
     change(store, &d).await;
@@ -368,7 +383,8 @@ async fn conflicted_with_proof() -> (Store, (String, String), MockWalletServices
 /// The tracker's dead `word` for `txid`, stored as `node_verdict` stores
 /// it: beside its verdict, so a replay reads it back.
 async fn node_verdict(storage: &StorageSqlx, txid: &str, word: &str) {
-    let verdict = serde_json::json!({"kind": word, "competitors": ["fd".repeat(32)]});
+    let verdict =
+        serde_json::json!({"kind": word, "competitors": [crate::test_support::fixture_txid(0xfd)]});
     sqlx::query("INSERT INTO tracker_states (txid, word, verdict) VALUES (?, ?, ?)")
         .bind(txid)
         .bind(word)
@@ -499,7 +515,7 @@ async fn a_proof_the_headers_could_not_check_leaves_the_stored_word() {
 
 /// The planted proof's headers with the tip unreadable.
 fn silent_tip() -> MockWalletServices {
-    let services = headers_with(&"f3".repeat(32), 800, 900);
+    let services = headers_with(&crate::test_support::fixture_txid(0xf3), 800, 900);
     services.set_tip_unavailable();
     services
 }
@@ -515,7 +531,7 @@ fn tip_fault() -> String {
 /// by P's lineage.
 #[tokio::test]
 async fn a_proof_whose_root_does_not_match_leaves_the_stored_word() {
-    let services = headers_with(&"0d".repeat(32), 800, 900);
+    let services = headers_with(&crate::test_support::fixture_txid(0x0d), 800, 900);
     the_stored_word_stands(&services, "conflicted: never offered", false).await;
 }
 
@@ -545,7 +561,7 @@ async fn a_failed_parent_whose_proof_checks_leaves_its_child_offered() {
         (None, None)
     );
     // The same proof against a header it does not match: D held.
-    let services = headers_with(&"0d".repeat(32), 800, 900);
+    let services = headers_with(&crate::test_support::fixture_txid(0x0d), 800, 900);
     held_naming(&store, &services, &opts(1, true), &d, (&p, "failed")).await;
 }
 
@@ -554,7 +570,7 @@ async fn a_failed_parent_whose_proof_checks_leaves_its_child_offered() {
 /// spending its coin: the child is held naming `p`.
 async fn a_conflicted_parent_holds_our_child(p: &str, made: bool) {
     let store = wallet_store().await;
-    let d = "f7".repeat(32);
+    let d = crate::test_support::fixture_txid(0xf7);
     let p0 = coin(&store.0, store.1, p, made, None, 6_000, 3).await;
     change(&store, &d).await;
     spends(&store.0, &d, p0).await;
@@ -575,7 +591,7 @@ async fn an_uppercase_parent_txid_is_walked() {
 /// parent's word whatever its origin).
 #[tokio::test]
 async fn a_received_dead_parent_kills_our_child() {
-    a_conflicted_parent_holds_our_child(&"f1".repeat(32), false).await;
+    a_conflicted_parent_holds_our_child(&crate::test_support::fixture_txid(0xf1), false).await;
 }
 
 /// The door's retry (#59), round three's finding: the tip silent on the
@@ -599,7 +615,11 @@ async fn the_retry_re_reads_a_candidate_with_the_creators() {
 /// The tip back after the first read, before the retry's pause ends.
 async fn recover_after_the_first_read(services: &MockWalletServices) {
     after_tip_calls(services, 1, || {
-        services.set_tip_header(header_with_hash(900, &"0c".repeat(32), 0));
+        services.set_tip_header(header_with_hash(
+            900,
+            &crate::test_support::fixture_txid(0x0c),
+            0,
+        ));
     })
     .await;
 }
