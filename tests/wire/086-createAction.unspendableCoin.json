@@ -18,7 +18,7 @@
     }
   },
   "response": {
-    "status": 400,
+    "status": 402,
     "headers": {
       "access-control-allow-credentials": "true",
       "access-control-allow-origin": "http://wire.test",
@@ -27,8 +27,19 @@
       "vary": "origin, access-control-request-method, access-control-request-headers"
     },
     "json": {
-      "code": "ERROR",
-      "message": "BEEF error: ReaderUint8Array read exceeds available data"
+      "code": "INSUFFICIENT_FUNDS",
+      "held": [
+        {
+          "ageMinutes": "<uint:2>",
+          "origin": "received",
+          "outpoint": "6666666666666666666666666666666666666666666666666666666666666666.0",
+          "reason": "the store holds no bytes that hash to this txid",
+          "satoshis": 50000,
+          "word": "mined"
+        }
+      ],
+      "message": "Insufficient funds: no offerable coin covers the action (Insufficient funds: need 1005, have 0; 0 sats offered, 1 coin(s) held back)\n  6666666666666666666666666666666666666666666666666666666666666666.0 50000 sats: mined, received, <minutes> min old: the store holds no bytes that hash to this txid",
+      "offeredSatoshis": 0
     }
   }
 }

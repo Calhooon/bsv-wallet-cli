@@ -20,6 +20,7 @@ pub(crate) mod cases_origin_gate;
 pub(crate) mod cases_owner_door;
 pub(crate) mod cases_page_bounds;
 pub(crate) mod cases_probes;
+pub(crate) mod cases_proof_64;
 pub(crate) mod cases_received_rule;
 pub(crate) mod cases_routes;
 pub(crate) mod cases_scripts;
@@ -44,3 +45,8 @@ pub(crate) mod tracker_fault;
 pub(crate) mod trust;
 pub(crate) mod world_names;
 pub(crate) mod worlds;
+
+/// The data of the 64-byte witnesses (GHSA-jjhc-7hvh-c3hm, BRC-237).
+#[allow(dead_code)]
+#[path = "../../src/test_support/proof_64.rs"]
+pub(crate) mod proof_64_data;

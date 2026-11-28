@@ -53,11 +53,12 @@ pub(crate) async fn record_all(r: &mut Recorder) {
 
 /// The rows recorded after the scripts' rows, in their recorded order: the
 /// not-spendable coin (#646), `sendWith` and `noSendChange` refused (#147),
-/// and the route after the door (#645).
+/// the route after the door (#645), and the 64-byte rule (BRC-237).
 async fn record_after_the_scripts(r: &mut Recorder) {
     super::cases_not_spendable::record(r).await;
     super::cases_send_with::record(r).await;
     super::cases_received_rule::record_door_word(r).await;
+    super::cases_proof_64::record(r).await;
 }
 
 /// The browser gate's rows, in their recorded order: the gate, the owner's
