@@ -297,11 +297,16 @@ marker `post_beef_ladder`, `mode`, `broadcaster`, `providers`.
 
 ## The chain-event feed
 
-`daemon` holds the header service's chain-event feed
+`daemon` reads the header service's chain-event feed
 ([src/chain_feed.rs](src/chain_feed.rs)); the source is `CHAINTRACKS_URL`
-(required, no default; `off` has no feed, and no proof is checked, as above). On start it replays from its stored
-cursor (0 at birth) through `GET /events?since=<cursor>` until `hasMore` is
-false, then holds `GET /events/stream?since=<cursor>`. Every envelope goes
+(required, no default; `off` has no feed, and no proof is checked, as above).
+It reads the page endpoint alone, at the pace of the served pass (below): each
+pass, before its tracker tick, asks `GET /events?since=<cursor>` from its
+stored cursor (0 at birth), and asks again only while the page says `hasMore`,
+at most 20 pages a pass. Nothing reads the feed between passes, and the daemon
+holds no stream and runs no timer of its own for it. Each item's `kind` is read
+before anything else (an `unreadable` item stops the pull, below);
+every other envelope goes
 through the tracker's decoder and `Tracker::on_chain` with the new branch's
 headers. A reorg names the transactions mined at or above its fork height, and
 the tracker rechecks each by its stored proof's root against the active header
@@ -316,24 +321,34 @@ headers; a freeze writes its outpoint to the frozen record,
 `frozen_outpoints` (txid, vout, the envelope's cursor, when), which the spend
 guard reads (never offered; nothing here clears a row, the charter's R6). The
 cursor is stored after each delivery, in the same transaction as the tracker's
-rows (`tracker_meta`, `feed_cursor`). The status object `GET /chain-feed`
-serves (`status`: its `cursor`, `delivered`, `updatedAt`) is rewritten after
-every delivery (N = 1), while replaying and while following, so `status.cursor`
-equals the top-level `cursor` once the delivery's write lands.
+rows (`tracker_meta`, `feed_cursor`). An event the header service wrote since
+the last pass has moved its rows before that pass's tick reads them. The
+status object `GET /chain-feed` serves (`status`: its `state`, `cursor`,
+`delivered`, `reconnects`, `updatedAt`) is rewritten after every delivery
+(N = 1) and at the end of every pull, so `status.cursor` equals the top-level
+`cursor` once the delivery's write lands. `state` is `following` once a pull
+read to the journal's end, `replaying` until then, `reconnecting` after a pull
+that could not look (`reconnects` counts the pulls that read again after one),
+`stopped` after a stop, and `passOff` when `BROADCAST_RECONCILE=0` turns the
+pass off and no page is read.
 
-A decode fault, a cursor ahead of the journal (409 `cursorAhead`), an
-`event: error` from the feed or a refused request stops the loop at its
-cursor, with no skip; the fault is in the daemon's status, `GET /chain-feed`
-(`status.fault`: its kind, the cursor it stopped at, the offending cursor, the
-text), with `frozenCount`, the outpoints in the frozen record. A restart resumes from the stored cursor. A stream that ends without an
-error event reconnects: the page from the cursor, then the stream with
-`Last-Event-ID`.
+An item the header service could not read (kind `unreadable`), a page or
+envelope the decoder refuses, a cursor below the service's floor (410
+`cursorExpired`), a cursor ahead of the journal (409 `cursorAhead`) or any
+other refused request (another 4xx) stops the pull at its cursor, with no
+skip; the status code decides, never the body's words. The rows before the
+stop on its page are delivered. The fault is in the daemon's log and status,
+`GET /chain-feed` (`status.fault`: its kind, the cursor it stopped at, the
+offending cursor, the text), with `frozenCount`, the outpoints in the frozen
+record; later passes make no request until a restart, which resumes from the
+stored cursor. A timeout (30 seconds for the whole request), a 5xx or a store
+that did not take a delivery fails that pass's pull alone: the pass still
+runs its tick, and the next pass reads again from the stored cursor.
 
-Load: one outbound stream per daemon, plus one page request per reconnect
-(more only while the journal says `hasMore`). The daemon runs nothing periodic
-of its own for the feed; a transport failure is retried after a pause that
-doubles from one second to five minutes. Headers are read beyond the feed
-only when an envelope names a tracked transaction.
+Load: one page request per pass (1,440 a day at the default interval), plus
+one per further page while the journal says `hasMore`. Headers are read beyond
+the feed only when an envelope names a tracked transaction. Nothing a caller
+reads from the wallet changes with how the feed is read.
 
 ## The tracker pass
 

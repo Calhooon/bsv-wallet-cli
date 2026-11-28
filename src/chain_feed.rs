@@ -1,46 +1,63 @@
-//! The header service's chain-event feed, held by the daemon.
+//! The header service's chain-event feed, pulled by the daemon's served
+//! pass (#618).
 //!
 //! The header service (`CHAINTRACKS_URL`, required, no default: P0-1c)
 //! journals every tip move, fork, reorg, invalidation, freeze, tip age and
 //! rung split as an envelope with a cursor (chaintracks-cloudflare v0.4.1
-//! `docs/CHAIN-EVENTS.md`, "Delivery and cursors"). The daemon holds one
-//! loop over it:
+//! `docs/CHAIN-EVENTS.md`, "Delivery and cursors"). The daemon reads it by
+//! the page endpoint alone, at the pace of a request it already makes:
 //!
-//! 1. On start, replay from the stored cursor (`0` at birth) through the
-//!    page endpoint, `GET /events?since=<cursor>`, until `hasMore` is false.
-//! 2. Then hold the stream, `GET /events/stream?since=<cursor>` (SSE: an
-//!    `id:` per envelope, comment heartbeats).
-//! 3. Every envelope goes through `bsv_tracker::decode_envelope` and
-//!    `Tracker::on_chain` with the new branch's headers: the header
+//! 1. Each served pass ([`crate::broadcast_reconcile::run_served_pass`],
+//!    every `BROADCAST_RECONCILE_INTERVAL_SECS`, default 60) pulls before
+//!    its tick, whose own tip read it rides: one `GET /events?since=<the
+//!    stored cursor>` (`0` at birth), more only while the page says
+//!    `hasMore`, at most [`PAGE_CAP`] pages a pass. Nothing reads the feed
+//!    between passes, and the daemon runs no timer of its own for it.
+//! 2. Each item's event `kind` is read before anything else. An item of
+//!    kind `unreadable` (a row the header service could not read) stops
+//!    the pull there. Every other goes through `bsv_tracker::decode_envelope`
+//!    and `Tracker::on_chain` with the new branch's headers: the header
 //!    service's answer, except a height where it still gives a header the
 //!    reorg deactivated ([`tracker_host::deliver_chain_event`]; bsv-tracker
-//!    0.7.0, ruling (5) of 2026-10-20); the cursor is stored after
-//!    each delivery, in the same transaction as the rows it moved, in the
+//!    0.7.0, ruling (5) of 2026-10-20); the cursor is stored after each
+//!    delivery, in the same transaction as the rows it moved, in the
 //!    database the tracker's rows live in (`tracker_meta`, key
 //!    `feed_cursor`: one row, one column).
-//! 4. A dropped stream (EOF without an error event) reconnects: the page
-//!    from the stored cursor, then the stream with `Last-Event-ID`.
-//! 5. A decode fault, a cursor ahead of the journal (HTTP 409
-//!    `cursorAhead`), an `event: error` (`feedUnavailable`) or a refused
-//!    request (400, 404) is reported through the daemon's status
-//!    ([`FeedStatus::fault`]: its kind, the cursor the loop stopped at, the
-//!    offending envelope's cursor, the fault text) and the loop stops there:
-//!    no skip, no acknowledgment, no silent reconnect past it (the tracker's
-//!    host rule, bsv-tracker 0.4.0 `docs/CHAIN-EVENTS.md`). A restart of the
+//! 3. A page is not stable: its cursors are strings that ascend and are not
+//!    dense, and the same `since` can answer another page later. Nothing
+//!    here counts rows by the cursors or keeps a page.
+//! 4. A stop: an `unreadable` item (kind `unreadable`, the service's fault
+//!    named), a page or envelope the decoder refuses (`decode`), a cursor
+//!    below the service's floor (HTTP 410, `cursorExpired`), a cursor ahead
+//!    of its tail (HTTP 409, `cursorAhead`) or any other refused request
+//!    (another 4xx, `refused`). The status code decides, never a body's
+//!    words. The fault is reported through the daemon's status
+//!    ([`FeedStatus::fault`]: its kind, the cursor the pull stopped at, the
+//!    offending envelope's cursor, the fault text) and its log, and no later
+//!    pass makes a request: no skip, no acknowledgment, nothing read past it
+//!    (the tracker's host rule, bsv-tracker 0.4.0 `docs/CHAIN-EVENTS.md`;
+//!    the stack's ruling to stop at an unreadable row). A restart of the
 //!    daemon starts again from the stored cursor.
+//! 5. Could not look: no answer, a timeout ([`PAGE_TIMEOUT`] for the whole
+//!    request), a 5xx, a body cut short, a page that says `hasMore` and
+//!    moves no cursor, or a delivery the store did not take. That pass's
+//!    pull fails, never an answer: the pass still runs its tick, and the
+//!    next pass reads again from the stored cursor. No pull sleeps or waits
+//!    on a `Retry-After`: the next pass is the retry.
+//!
+//! `serve` holds no puller and reads no feed; neither does a daemon with
+//! `CHAINTRACKS_URL=off`. A daemon with the served pass turned off
+//! (`BROADCAST_RECONCILE=0`) reads no page and stores the state `passOff`.
 //!
 //! # Load
 //!
-//! One outbound stream per daemon, plus one page request per (re)connect
-//! (more only while the journal answers `hasMore`). The daemon runs nothing
-//! periodic of its own for this: between envelopes it waits on the stream,
-//! and the header service sends the heartbeats. A transport failure (no
-//! answer, a 5xx, a 429) is retried after a pause that doubles from one
-//! second to five minutes. The header service is read beyond the feed only
-//! when an envelope names a tracked transaction: its tip and the heights of
-//! the named transactions' proofs. With the feed held, the daemon's pass
-//! keeps no ring of tips and rereads no mined row: a proof is fetched only
-//! for a word whose root the event's recheck found gone.
+//! One page request per pass, plus one per further page while the journal
+//! answers `hasMore`: at the default interval 1,440 a day. The header
+//! service is read beyond the feed only when an envelope names a tracked
+//! transaction: its tip and the heights of the named transactions' proofs.
+//! With the feed pulled, the daemon's pass keeps no ring of tips and
+//! rereads no mined row: a proof is fetched only for a word whose root the
+//! event's recheck found gone.
 
 use std::time::Duration;
 
@@ -60,15 +77,19 @@ pub const PAGE_CAP: usize = 20;
 /// read never holds the pass longer.
 pub const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Why the loop stopped. The loop never moves past it.
+/// Why the pull stopped. No later pull moves past it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedFault {
-    /// `decode` (an envelope or page the decoder refused), `cursorAhead`
-    /// (HTTP 409), `feedUnavailable` (an SSE `event: error`), or `refused`
-    /// (HTTP 400 or 404: a malformed cursor, or no feed at this source).
+    /// `unreadable` (an item the header service could not read; its fault
+    /// is `detail`), `decode` (an envelope or page the decoder refused),
+    /// `cursorExpired` (HTTP 410: a cursor below the service's floor),
+    /// `cursorAhead` (HTTP 409: a cursor ahead of its tail) or `refused`
+    /// (any other 4xx: a malformed cursor, or no feed at this source). A
+    /// status stored before the pull may also hold `feedUnavailable`, the
+    /// stream's `event: error`, which the pull never writes.
     pub kind: String,
-    /// The stored cursor: the last envelope delivered, where the loop
+    /// The stored cursor: the last envelope delivered, where the pull
     /// stopped.
     pub cursor: String,
     /// The offending envelope's cursor, when it carried one.
@@ -78,27 +99,39 @@ pub struct FeedFault {
 }
 
 /// The daemon's view of its feed, stored in `tracker_meta` (key
-/// `feed_status`) and served at `GET /chain-feed`. Rewritten at every
-/// change of state and after every delivery.
+/// `feed_status`) and served at `GET /chain-feed`. Written when the daemon
+/// opens the feed, after every delivery and at the end of every pull, one
+/// that delivers nothing among them: its fields are the stream's, kept
+/// whole, with `state` and `reconnects` read as the pull's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedStatus {
     /// The header service (`CHAINTRACKS_URL`).
     pub source: String,
-    /// `replaying` (pages), `following` (the stream), `reconnecting`
-    /// (after a transport failure or a dropped stream) or `stopped`.
+    /// `replaying`: not yet read to the journal's end since the daemon
+    /// started (before the first pull, while a pull reads pages, or after a
+    /// pull that reached the page cap with `hasMore`). `following`: the
+    /// last pull read to `hasMore: false`, so the host is caught up as of
+    /// `updatedAt`. `reconnecting`: the last pull could not look (its
+    /// failure is `lastError`) and the next pass reads again. `stopped`: a
+    /// stop fault (`fault`); no pull until the daemon restarts. `passOff`:
+    /// the served pass the pull rides is turned off
+    /// (`BROADCAST_RECONCILE=0`), so no page is read.
     pub state: String,
     /// The stored cursor.
     pub cursor: String,
     /// Envelopes delivered since the daemon started.
     pub delivered: u64,
-    /// Stream connections after the first.
+    /// Pulls that read again after a pull that could not look: the pulled
+    /// form of a reconnect. Zero on a healthy feed.
     pub reconnects: u64,
-    /// Set when the loop stopped: what it stopped on.
+    /// Set when the pull stopped: what it stopped on.
     pub fault: Option<FeedFault>,
-    /// The last transport failure, retried.
+    /// The last failure a pull could not look past, read again by the next
+    /// pass.
     pub last_error: Option<String>,
-    /// Seconds since the epoch, at the last change or delivery.
+    /// Seconds since the epoch, at the last pull's end or delivery: the
+    /// feed's lag is `now - updatedAt` plus the header service's own.
     pub updated_at: u64,
 }
 
