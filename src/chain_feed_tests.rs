@@ -1,15 +1,15 @@
-//! The feed loop against a scripted feed: an in-process HTTP stub serving
-//! the page and the stream (chaintracks-cloudflare v0.4.1
+//! The feed's pull against a scripted feed: an in-process HTTP stub on
+//! loopback serving the page endpoint alone (chaintracks-cloudflare v0.4.1
 //! `docs/CHAIN-EVENTS.md`, "Delivery and cursors"), the tracker's rows in
 //! an in-memory wallet, and the toolbox's mock services as the daemon's
-//! headers and proofs.
+//! headers and proofs. The pass-by-pass tests of the pull are
+//! `chain_feed_pull_tests.rs`.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -47,18 +47,11 @@ async fn read_status_preserves_query_fault_type() {
 #[derive(Default)]
 struct Script {
     pages: VecDeque<(u16, String)>,
-    streams: VecDeque<(u16, String)>,
     /// `since` of each page request.
     page_since: Vec<String>,
-    /// `since` and `Last-Event-ID` of each stream request.
-    stream_seen: Vec<(String, Option<String>)>,
 }
 
 type Shared = Arc<Mutex<Script>>;
-
-/// The feed's own refusal after the scripted connections: an `event:
-/// error`, then EOF, which stops the loop (and so the test).
-const FEED_UNAVAILABLE: &str = "event: error\ndata: {\"code\":\"feedUnavailable\"}\n\n";
 
 async fn page(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
     let since = q.get("since").cloned().unwrap_or_default();
@@ -81,50 +74,15 @@ async fn page(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>)
         .into_response()
 }
 
-async fn stream(
-    State(s): State<Shared>,
-    Query(q): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let mut s = s.lock().unwrap();
-    s.stream_seen.push((
-        q.get("since").cloned().unwrap_or_default(),
-        headers
-            .get("last-event-id")
-            .map(|v| v.to_str().unwrap().to_string()),
-    ));
-    let (code, body) = s
-        .streams
-        .pop_front()
-        .unwrap_or_else(|| (200, FEED_UNAVAILABLE.to_string()));
-    (
-        StatusCode::from_u16(code).unwrap(),
-        [
-            ("content-type", "text/event-stream"),
-            ("x-chain-event-version", "2"),
-        ],
-        body,
-    )
-        .into_response()
-}
-
 async fn stub(script: Script) -> (String, Shared) {
     let shared: Shared = Arc::new(Mutex::new(script));
     let app = Router::new()
         .route("/events", get(page))
-        .route("/events/stream", get(stream))
         .with_state(shared.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (format!("http://{addr}"), shared)
-}
-
-fn fast() -> FeedOptions {
-    FeedOptions {
-        min_pause: Duration::from_millis(5),
-        max_pause: Duration::from_millis(20),
-    }
 }
 
 /// A public event header (all nine fields).
@@ -151,14 +109,6 @@ fn page_of(events: &[(u64, Value)], has_more: bool) -> (u16, String) {
     )
 }
 
-fn sse(events: &[(u64, Value)]) -> String {
-    let mut out = String::new();
-    for (cursor, event) in events {
-        out.push_str(&format!("id: {cursor}\ndata: {event}\n\n: heartbeat\n\n"));
-    }
-    out
-}
-
 /// A wallet whose one transaction `T` is `mined` at 900 by a checked
 /// proof (one tracker pass), with the services that proved it.
 async fn mined_at_900() -> (StorageSqlx, MockWalletServices, String) {
@@ -175,13 +125,11 @@ async fn word(storage: &StorageSqlx, txid: &str) -> (String, Option<u32>, Option
     stored_word(storage, txid).await.unwrap().unwrap()
 }
 
+/// One daemon run's pull from the stored cursor: a fresh puller, one pull.
 async fn follow(base: &str, storage: &StorageSqlx, services: &MockWalletServices) -> FeedStatus {
-    let status = tokio::time::timeout(
-        Duration::from_secs(20),
-        run(base, storage, services, &clock(), &opts(), &fast()),
-    )
-    .await
-    .expect("the scripted feed ends with an error event");
+    let mut feed = FeedPuller::open(base, storage, &clock(), true).await;
+    feed.pull(storage, services, &clock(), &opts()).await;
+    let status = feed.status().clone();
     println!("feed status: {}", serde_json::to_string(&status).unwrap());
     assert_eq!(read_status(storage).await.unwrap().as_ref(), Some(&status));
     status
@@ -212,9 +160,9 @@ async fn a_reorg_on_the_feed_stales_the_word_and_the_new_proof_mines_it() {
     .await;
 
     let status = follow(&base, &storage, &services).await;
-    assert_eq!(fault_kind(&status), "feedUnavailable");
+    assert_eq!(status.state, "following");
+    assert_eq!(fault_kind(&status), "");
     assert_eq!(status.cursor, "1");
-    assert_eq!(status.fault.as_ref().unwrap().cursor, "1");
     assert_eq!(feed_cursor(&storage).await.unwrap(), 1);
     assert_eq!(
         word(&storage, &txid).await,
@@ -308,7 +256,7 @@ async fn a_split_and_its_resolution_move_no_word() {
 
     // Columns 1 to 3: the split above T's block.
     let (base, _) = stub(Script {
-        streams: [(200, sse(&[(1, split(901)), (2, resolved(901))]))].into(),
+        pages: [page_of(&[(1, split(901)), (2, resolved(901))], false)].into(),
         ..Script::default()
     })
     .await;
@@ -320,7 +268,7 @@ async fn a_split_and_its_resolution_move_no_word() {
 
     // Column 4: the split at T's height, then its resolution.
     let (base, _) = stub(Script {
-        streams: [(200, sse(&[(3, split(900))]))].into(),
+        pages: [page_of(&[(3, split(900))], false)].into(),
         ..Script::default()
     })
     .await;
@@ -330,7 +278,7 @@ async fn a_split_and_its_resolution_move_no_word() {
         ("mined".to_string(), Some(900), Some("fork@900".to_string()))
     );
     let (base, _) = stub(Script {
-        streams: [(200, sse(&[(4, resolved(900))]))].into(),
+        pages: [page_of(&[(4, resolved(900))], false)].into(),
         ..Script::default()
     })
     .await;
@@ -362,6 +310,7 @@ async fn a_split_at_an_adopted_creators_height_holds_its_coin_until_resolved() {
         &services,
         &clock(),
         &opts(),
+        None,
         None,
         crate::broadcast_reconcile::DEFAULT_ABSENCE_MINUTES,
     )
@@ -397,7 +346,7 @@ async fn a_split_at_an_adopted_creators_height_holds_its_coin_until_resolved() {
         ],
     });
     let (base, _) = stub(Script {
-        streams: [(200, sse(&[(1, split)]))].into(),
+        pages: [page_of(&[(1, split)], false)].into(),
         ..Script::default()
     })
     .await;
@@ -431,7 +380,7 @@ async fn a_split_at_an_adopted_creators_height_holds_its_coin_until_resolved() {
     let resolved = json!({"v": 2, "kind": "splitResolved",
         "key": format!("split:{}", "5a".repeat(32)), "forkHeight": 900});
     let (base, _) = stub(Script {
-        streams: [(200, sse(&[(2, resolved)]))].into(),
+        pages: [page_of(&[(2, resolved)], false)].into(),
         ..Script::default()
     })
     .await;
@@ -457,31 +406,15 @@ async fn a_split_at_an_adopted_creators_height_holds_its_coin_until_resolved() {
     );
 }
 
-/// F6 of the stack's coin read: while following, the stored status is
+/// F6 of the stack's coin read: the stored status is
 /// rewritten after every delivery (N = 1), so `status.cursor` is the
 /// stored cursor and `delivered` and `updatedAt` move with it.
 #[tokio::test]
 async fn the_status_is_rewritten_after_every_delivery() {
     let (storage, services, _) = mined_at_900().await;
     let at = FixedClock(1_800_000_000);
-    let mut feed = Feed {
-        base: "http://127.0.0.1:9".to_string(),
-        client: reqwest::Client::new(),
-        storage: &storage,
-        services: &services,
-        clock: &at,
-        opts: &opts(),
-        status: FeedStatus {
-            source: "http://127.0.0.1:9".into(),
-            state: "following".into(),
-            cursor: "0".into(),
-            delivered: 0,
-            reconnects: 0,
-            fault: None,
-            last_error: None,
-            updated_at: 0,
-        },
-    };
+    let mut feed = FeedPuller::open("http://127.0.0.1:9", &storage, &at, true).await;
+    feed.status.state = "following".into();
     for cursor in 1..=3u64 {
         let height = 905 + cursor as u32;
         let tip = json!({
@@ -489,7 +422,11 @@ async fn the_status_is_rewritten_after_every_delivery() {
             "time": 1_700_000_000u32,
             "header": eh(height, &"d3".repeat(32), &"d1".repeat(32), &"ef".repeat(32)),
         });
-        feed.deliver(&cursor.to_string(), tip.to_string().as_bytes())
+        let item = PageItem {
+            cursor: cursor.to_string(),
+            event: tip,
+        };
+        feed.deliver(&storage, &services, &at, &opts(), &item)
             .await
             .map_err(|_| "a delivery")
             .unwrap();
@@ -508,7 +445,7 @@ async fn the_status_is_rewritten_after_every_delivery() {
     }
 }
 
-/// An envelope the decoder refuses stops the loop at the stored cursor:
+/// An envelope the decoder refuses stops the pull at the stored cursor:
 /// the status names it and the offending cursor, and the next envelope in
 /// the same page is not delivered (no skip).
 #[tokio::test]
@@ -546,14 +483,11 @@ async fn a_decode_fault_stops_the_loop_at_its_cursor() {
         None,
         "the fork after it is not delivered"
     );
-    assert!(
-        shared.lock().unwrap().stream_seen.is_empty(),
-        "no stream past a fault"
-    );
+    assert_eq!(shared.lock().unwrap().page_since, vec!["0".to_string()]);
 }
 
 /// A cursor ahead of the journal (HTTP 409 `cursorAhead`) is reported and
-/// stops the loop.
+/// stops the pull.
 #[tokio::test]
 async fn cursor_ahead_is_reported() {
     let (storage, services, _) = mined_at_900().await;
@@ -567,62 +501,7 @@ async fn cursor_ahead_is_reported() {
     assert_eq!(fault.kind, "cursorAhead");
     assert_eq!(fault.cursor, "0");
     assert!(fault.detail.contains("409"), "{}", fault.detail);
-    assert!(shared.lock().unwrap().stream_seen.is_empty());
-}
-
-/// A stream that ends without an error event reconnects: the page from
-/// the stored cursor, then the stream with `Last-Event-ID`. A repeated
-/// envelope (delivery is at least once) is delivered once.
-#[tokio::test]
-async fn a_dropped_stream_reconnects_with_last_event_id() {
-    let (storage, services, _) = mined_at_900().await;
-    let tip_age = |seconds: u64| {
-        json!({"v": 1, "kind": "tipAge", "seconds": seconds,
-               "tip": eh(905, &"0a".repeat(32), &"09".repeat(32), &"0b".repeat(32))})
-    };
-    let (base, shared) = stub(Script {
-        streams: [
-            (200, sse(&[(1, tip_age(10)), (2, tip_age(20))])),
-            (
-                200,
-                sse(&[(2, tip_age(20)), (3, tip_age(30))]) + FEED_UNAVAILABLE,
-            ),
-        ]
-        .into(),
-        ..Script::default()
-    })
-    .await;
-    let status = follow(&base, &storage, &services).await;
-    assert_eq!(fault_kind(&status), "feedUnavailable");
-    assert_eq!(status.cursor, "3");
-    assert_eq!(status.delivered, 3);
-    assert_eq!(status.reconnects, 1);
-    assert_eq!(feed_cursor(&storage).await.unwrap(), 3);
-    let s = shared.lock().unwrap();
-    assert_eq!(s.page_since, vec!["0".to_string(), "2".to_string()]);
-    assert_eq!(
-        s.stream_seen,
-        vec![
-            ("0".to_string(), None),
-            ("2".to_string(), Some("2".to_string())),
-        ]
-    );
-}
-
-#[test]
-fn an_sse_message_is_read_with_its_comments_dropped() {
-    assert_eq!(
-        SseMessage::parse(": heartbeat\nid: 42\ndata: {\"v\":1}\n\n"),
-        SseMessage {
-            id: Some("42".into()),
-            event: None,
-            data: Some("{\"v\":1}".into()),
-        }
-    );
-    assert_eq!(
-        SseMessage::parse("event: error\ndata: a\ndata: b\n\n").data,
-        Some("a\nb".into())
-    );
+    assert_eq!(shared.lock().unwrap().page_since, vec!["0".to_string()]);
 }
 
 // ---------------------------------------------------------------------------

@@ -5955,6 +5955,7 @@ pub(crate) mod tests {
             &FixedClock(now),
             &opts(),
             None,
+            None,
             DEFAULT_ABSENCE_MINUTES,
         )
         .await
@@ -5991,6 +5992,7 @@ pub(crate) mod tests {
             &services,
             &FixedClock(now + 60),
             &opts(),
+            None,
             None,
             DEFAULT_ABSENCE_MINUTES,
         )
@@ -6039,6 +6041,7 @@ pub(crate) mod tests {
             &services,
             &FixedClock(now + 120),
             &opts(),
+            None,
             None,
             DEFAULT_ABSENCE_MINUTES,
         )

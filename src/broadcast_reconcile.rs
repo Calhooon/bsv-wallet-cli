@@ -602,6 +602,9 @@ pub(crate) async fn retire_never_announced(
 pub struct ServedPassReport {
     /// Arcade SSE status frames applied.
     pub sse_events: u64,
+    /// The pull of the header service's feed before the tick, when this
+    /// process reads the feed (`daemon`); `None` under `serve`.
+    pub feed: Option<crate::chain_feed::PullReport>,
     /// The tracker's pass.
     pub tracker: TickReport,
     /// The poisoned-chain sweep and the locked-input re-checks.
@@ -614,6 +617,7 @@ impl ServedPassReport {
     /// Nothing happened this pass.
     pub fn is_quiet(&self) -> bool {
         self.sse_events == 0
+            && self.feed.as_ref().is_none_or(|f| f.delivered == 0)
             && self.tracker.is_quiet()
             && self.sweep.poison.is_empty()
             && self.sweep.kept_announced.is_empty()
@@ -623,8 +627,15 @@ impl ServedPassReport {
 
     /// One line.
     pub fn summary(&self) -> String {
+        let feed = match &self.feed {
+            Some(f) => format!(
+                "feed: {} page(s) read, {} event(s) delivered; ",
+                f.pages, f.delivered
+            ),
+            None => String::new(),
+        };
         format!(
-            "served pass: {} sse event(s); {}; {} poison retirement(s), {} kept (a broadcaster took it); locked inputs: {} due, {} restored, {} spent, {} unknown; spend guard: {} held, {} released",
+            "served pass: {} sse event(s); {feed}{}; {} poison retirement(s), {} kept (a broadcaster took it); locked inputs: {} due, {} restored, {} spent, {} unknown; spend guard: {} held, {} released",
             self.sse_events,
             self.tracker.summary(),
             self.sweep.poison.len(),
@@ -640,7 +651,16 @@ impl ServedPassReport {
 }
 
 /// One pass of the served loop (E3, the rulings of 2026-10-09): the SSE
-/// drain, the tracker's pass, the sweep.
+/// drain, the pull of the header service's feed, the tracker's pass, the
+/// sweep.
+///
+/// The pull (#618): with a puller (`daemon`), one page read of the feed
+/// from the stored cursor before the tick, more only while the page says
+/// `hasMore` (at most [`crate::chain_feed::PAGE_CAP`]), so an event the
+/// header service wrote since the last pass has moved its rows before the
+/// tick reads them. A pull that fails is that pass's alone: the tick runs
+/// and the next pass reads again from the stored cursor. Without one
+/// (`serve`) no feed is read.
 ///
 /// No chain index is asked here. The pass used to ask WhatsOnChain and
 /// Bitails about every unproven transaction each minute; the answer it
@@ -662,17 +682,23 @@ pub async fn run_served_pass<C: bsv_tracker::Clock>(
     clock: &C,
     tracker: &TickOptions,
     sse: Option<&ArcadeSse>,
+    feed: Option<&mut crate::chain_feed::FeedPuller>,
     absence_minutes: i64,
 ) -> Result<ServedPassReport> {
     let sse_events = match sse {
         Some(sse) => drain_sse(storage, sse).await.0,
         None => 0,
     };
+    let feed = match feed {
+        Some(feed) => Some(feed.pull(storage, services, clock, tracker).await),
+        None => None,
+    };
     let tracker = crate::tracker_host::tick(storage, services, clock, tracker).await?;
     let sweep = run_sweep(storage, services, true, absence_minutes).await?;
     let guard = crate::spend_guard::run(storage).await?;
     Ok(ServedPassReport {
         sse_events,
+        feed,
         tracker,
         sweep,
         guard,
@@ -689,13 +715,14 @@ pub fn spawn_serve_loop(
     db_path: &str,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let sse = arcade_sse_for(&config.services, config.chain(), db_path);
-    spawn_served_loop(wallet, config, sse, false, false)
+    spawn_served_loop(wallet, config, sse, None, false)
 }
 
 /// The served loop with the SSE stream named by the caller: `daemon` passes
-/// none, its monitor holds Arcade's stream. `feed_held`: the caller holds
-/// the header service's chain-event feed, so the tracker's pass leaves the
-/// recheck of mined words to the crate's step on each event
+/// none, its monitor holds Arcade's stream. `feed`: the caller reads the
+/// header service's chain-event feed, and each pass pulls it before its
+/// tick ([`run_served_pass`]), so the tracker's pass leaves the recheck of
+/// mined words to the crate's step on each event
 /// ([`TickOptions::feed_held`]). `monitor_runs`: the caller runs the
 /// toolbox's monitor, whose reorg and review tasks follow a `stale` episode
 /// up at the broadcasters, so the pass does not ([`TickOptions::monitor_runs`]).
@@ -703,13 +730,20 @@ pub fn spawn_served_loop(
     wallet: std::sync::Arc<ServedWallet>,
     config: &crate::config::Config,
     sse: Option<ArcadeSse>,
-    feed_held: bool,
+    feed: Option<crate::chain_feed::FeedPuller>,
     monitor_runs: bool,
 ) -> Option<tokio::task::JoinHandle<()>> {
     if !config.reconcile.enabled {
         tracing::info!("broadcast reconcile loop disabled (BROADCAST_RECONCILE=0)");
+        if feed.is_some() {
+            tracing::info!(
+                "chain feed: not read, since the served pass it rides is off (status `passOff`)"
+            );
+        }
         return None;
     }
+    let feed_held = feed.is_some();
+    let mut feed = feed;
     let tracker = TickOptions {
         feed_held,
         monitor_runs,
@@ -739,6 +773,7 @@ pub fn spawn_served_loop(
                 &SystemClock,
                 &tracker,
                 sse.as_ref(),
+                feed.as_mut(),
                 absence_minutes,
             )
             .await
@@ -1553,6 +1588,7 @@ mod tests {
             &At(now),
             &opts,
             None,
+            None,
             DEFAULT_ABSENCE_MINUTES,
         )
         .await
@@ -1565,6 +1601,7 @@ mod tests {
             &services,
             &At(now + 601),
             &opts,
+            None,
             None,
             DEFAULT_ABSENCE_MINUTES,
         )

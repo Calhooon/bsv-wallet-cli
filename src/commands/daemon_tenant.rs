@@ -106,28 +106,34 @@ pub async fn start(
         .map_err(|e| anyhow::anyhow!("{}", e))?;
     eprintln!("[{port}] Monitor started");
 
-    // The header service's chain-event feed: one stream, one stored
-    // cursor, every envelope to the tracker (`chain_feed`). `off` has no
-    // header service and so no feed.
-    let feed_url = config.services.header_service()?;
-    let feed_held = feed_url.is_some();
-    if let Some(feed_url) = feed_url {
-        let feed_storage = storage_arc.clone();
-        let feed_services = services_arc.clone();
-        let feed_tracker = crate::tracker_host::TickOptions::from_config(config);
-        eprintln!("[{port}] Chain-event feed: {feed_url}/events/stream");
-        tokio::spawn(async move {
-            crate::chain_feed::run(
-                &feed_url,
-                &feed_storage,
-                &*feed_services,
-                &crate::tracker_host::SystemClock,
-                &feed_tracker,
-                &crate::chain_feed::FeedOptions::default(),
+    // The header service's chain-event feed, pulled by the served pass:
+    // one page read from the stored cursor before each pass's tick, more
+    // only while the page says `hasMore`, none between passes
+    // (`chain_feed`, #618). `off` has no header service and so no feed;
+    // with the pass off (`BROADCAST_RECONCILE=0`) no page is read and the
+    // status says `passOff`.
+    let feed = match config.services.header_service()? {
+        Some(feed_url) => {
+            let pass_runs = config.reconcile.enabled;
+            if pass_runs {
+                eprintln!("[{port}] Chain-event feed: {feed_url}/events (pulled each served pass)");
+            } else {
+                eprintln!(
+                    "[{port}] Chain-event feed: {feed_url}/events not read (BROADCAST_RECONCILE=0)"
+                );
+            }
+            Some(
+                crate::chain_feed::FeedPuller::open(
+                    &feed_url,
+                    &storage_arc,
+                    &crate::tracker_host::SystemClock,
+                    pass_runs,
+                )
+                .await,
             )
-            .await
-        });
-    }
+        }
+        None => None,
+    };
 
     // The wallet takes its store and services by value: the store's other
     // handle (its chain tracker, set above, is every handle's) and its own
@@ -154,9 +160,9 @@ pub async fn start(
     // adopted from its stored proof, the re-asks that are due), the sweep
     // and the spend guard, every `BROADCAST_RECONCILE_INTERVAL_SECS`
     // (default 60; `BROADCAST_RECONCILE=0` turns it off). No SSE drain
-    // here: the monitor holds Arcade's stream. With the feed held, the pass
-    // keeps no ring of tips: a reorg reaches the mined words through the
-    // feed and the crate's own recheck, and the pass asks a proof only for
+    // here: the monitor holds Arcade's stream. With the feed pulled before
+    // each tick, the pass keeps no ring of tips: a reorg reaches the mined
+    // words through the feed and the crate's own recheck, and the pass asks a proof only for
     // a word whose root moved (ruling (5)). A `stale` word's follow-up at
     // the broadcasters is the monitor's (`monitor_runs`). The task lives as
     // long as the process.
@@ -164,7 +170,7 @@ pub async fn start(
         wallet_state.clone(),
         config,
         None,
-        feed_held,
+        feed,
         monitor_runs,
     );
 

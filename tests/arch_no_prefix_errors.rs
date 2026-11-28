@@ -17,11 +17,6 @@ const TESTS: &[&str] = &["starts_with", "strip_prefix"];
 /// `(file, today's count, why)`. Only shrinks.
 const ALLOWED: &[(&str, usize, &str)] = &[
     (
-        "src/chain_feed.rs",
-        2,
-        "the SSE reader's field split (a `:` comment line, the space after a field name), not an error",
-    ),
-    (
         "src/commands/ui.rs",
         1,
         "the inspector's courtesy statement check (SELECT, WITH, PRAGMA, EXPLAIN; the read-only pool is the guard, #440), not an error",
