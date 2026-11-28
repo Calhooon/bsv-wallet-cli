@@ -83,6 +83,28 @@ pub async fn stored_tx(reader: &SqlitePool, txid: &str) -> Result<Option<StoredT
     .map_err(anyhow::Error::from)
 }
 
+/// Every stored copy of `txid`'s bytes, from each table that keeps a
+/// transaction's bytes (`transactions`, `proven_txs`, `proven_tx_reqs`),
+/// the txid matched in either case. The caller judges which, if any, hash
+/// to the txid (`proof_length::read_subject`).
+///
+/// # Errors
+///
+/// Propagates a failed read.
+pub async fn stored_raws(reader: &SqlitePool, txid: &str) -> Result<Vec<Vec<u8>>> {
+    let (lower, upper) = (txid.to_ascii_lowercase(), txid.to_ascii_uppercase());
+    sqlx::query_scalar(
+        "SELECT raw_tx FROM transactions WHERE txid IN (?1, ?2) AND raw_tx IS NOT NULL \
+         UNION ALL SELECT raw_tx FROM proven_txs WHERE txid IN (?1, ?2) AND raw_tx IS NOT NULL \
+         UNION ALL SELECT raw_tx FROM proven_tx_reqs WHERE txid IN (?1, ?2) AND raw_tx IS NOT NULL",
+    )
+    .bind(lower)
+    .bind(upper)
+    .fetch_all(reader)
+    .await
+    .map_err(anyhow::Error::from)
+}
+
 /// A transaction's stored `(raw_tx, input_beef)` ([`stored_tx`]).
 pub type StoredTx = (Option<Vec<u8>>, Option<Vec<u8>>);
 
