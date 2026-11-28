@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test]
 async fn a_failing_row_is_reported_once_and_again_on_a_change_of_its_fault() {
-    let txid = "f4".repeat(32);
+    let txid = crate::test_support::fixture_txid(0xf4);
     let (storage, services) = mismatched_at_900(&txid).await;
     let stands = vec![proof_stands_of(&txid, "conflicted")];
     assert_eq!(pass(&storage, &services, 100).await.faults, stands);
@@ -42,7 +42,7 @@ async fn a_failing_row_is_reported_once_and_again_on_a_change_of_its_fault() {
 async fn a_new_creator_without_its_path_is_reported_once() {
     let (storage, user) = wallet_storage().await;
     let services = services();
-    let txid = "f5".repeat(32);
+    let txid = crate::test_support::fixture_txid(0xf5);
     proven_coin(&storage, user, &txid, 900, 1_000).await;
     services.set_header_for_height(header(900, &txid, 0));
     unparseable(&storage, &txid).await;
@@ -59,7 +59,7 @@ async fn a_new_creator_without_its_path_is_reported_once() {
 
 #[tokio::test]
 async fn a_dead_row_whose_mark_cleared_is_reported_again() {
-    let txid = "f6".repeat(32);
+    let txid = crate::test_support::fixture_txid(0xf6);
     let (storage, services) = proven_dead(&txid, "rejected", 900).await;
     unparseable(&storage, &txid).await;
     let stands = vec![proof_stands_of(&txid, "rejected")];

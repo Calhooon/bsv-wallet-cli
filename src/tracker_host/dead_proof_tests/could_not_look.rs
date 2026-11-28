@@ -8,10 +8,10 @@ async fn a_creator_answered_unavailable_takes_the_backoff_and_no_mark() {
     let (storage, user) = wallet_storage().await;
     let services = services();
     // Its block is above the service's tip (1,000): no header answers.
-    let txid = "f7".repeat(32);
+    let txid = crate::test_support::fixture_txid(0xf7);
     proven_coin(&storage, user, &txid, 1_001, 1_000).await;
     // Beside it, a creator whose stored proof does not parse.
-    let unparsed = "f8".repeat(32);
+    let unparsed = crate::test_support::fixture_txid(0xf8);
     proven_coin(&storage, user, &unparsed, 900, 1_000).await;
     unparseable(&storage, &unparsed).await;
 
@@ -33,7 +33,7 @@ async fn a_creator_answered_unavailable_takes_the_backoff_and_no_mark() {
 
     // The header service answers at 1,001: inside the doubled backoff
     // (1,200 s) nothing is adopted; the next pass after it adopts it.
-    services.set_tip_header(header(1_001, &"aa".repeat(32), 0));
+    services.set_tip_header(header(1_001, &crate::test_support::fixture_txid(0xaa), 0));
     services.set_header_for_height(header(1_001, &txid, 0));
     let inside = pass(&storage, &services, 1_899).await;
     assert!(inside.adopted_mined.is_empty() && inside.faults.is_empty());
@@ -44,7 +44,7 @@ async fn a_creator_answered_unavailable_takes_the_backoff_and_no_mark() {
 
 #[tokio::test]
 async fn an_unanswered_header_retries_the_dead_row_after_the_backoff() {
-    let txid = "c6".repeat(32);
+    let txid = crate::test_support::fixture_txid(0xc6);
     let (storage, _) = proven_dead(&txid, "conflicted", 900).await;
     let before = stored_bytes(&storage, &txid).await;
     let (services, ready, task) = header_service(&txid).await;

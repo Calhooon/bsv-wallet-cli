@@ -60,7 +60,7 @@ async fn a_store_an_older_release_made_gains_each_missing_table_and_column() {
 /// while it is open the row keeps the header its proof was checked on.
 #[tokio::test]
 async fn an_open_reask_keeps_the_checked_header_where_a_complete_recheck_takes_the_live_one() {
-    let txid = "c9".repeat(32);
+    let txid = crate::test_support::fixture_txid(0xc9);
     let (storage, services, clock) = mined_at_900(&txid).await;
     let gone = header_with_hash(900, &txid, 0).hash;
     let event = decode_envelope(reorg_at_900(&gone, &txid).to_string().as_bytes()).unwrap();
@@ -70,7 +70,8 @@ async fn an_open_reask_keeps_the_checked_header_where_a_complete_recheck_takes_t
     let live = header_with_hash(900, &txid, 1).hash;
     services.set_header_for_height(header(900, &txid, 1));
     let snapshot = HeaderSnapshot::take(&services, [900]).await;
-    let settled = load_row(&storage, &txid).await.unwrap().unwrap();
+    let mut settled = load_row(&storage, &txid).await.unwrap().unwrap();
+    settled.read_subject(&storage).await.unwrap();
     let kept: Vec<_> = settled.deactivated()[&900]
         .iter()
         .map(|h| h.hash.clone())
@@ -81,7 +82,7 @@ async fn an_open_reask_keeps_the_checked_header_where_a_complete_recheck_takes_t
     // `on_verdict`): the re-ask without the suspect mark.
     let open = TrackedRow {
         verdict: Some(StoredVerdict::Conflicted {
-            competitors: vec!["ee".repeat(32)],
+            competitors: vec![crate::test_support::fixture_txid(0xee)],
         }),
         ..settled.clone()
     };

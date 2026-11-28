@@ -1187,7 +1187,7 @@ mod tests {
 
     #[test]
     fn only_chain_evidence_exempts_an_old_transaction_from_a_probe() {
-        let t = "aa".repeat(32);
+        let t = crate::test_support::fixture_txid(0xaa);
         let now = Utc::now();
         let arcade_seen = vec![rec(&t, PROVIDER_ARCADE_V2, BROADCAST_STATUS_SEEN, 5)];
         let chain_seen = vec![rec(&t, BROADCAST_PROVIDER_CHAIN, BROADCAST_STATUS_SEEN, 5)];
@@ -1234,7 +1234,7 @@ mod tests {
         // exempt it from the chain-index probe, however many passes repeat
         // it (2026-09-03, fleet w2).
         let (storage, _user_id, _basket) = wallet_storage().await;
-        let t = "ab".repeat(32);
+        let t = crate::test_support::fixture_txid(0xab);
         for pass in 0..5 {
             storage
                 .mark_transaction_seen_on_network_by(&t, PROVIDER_ARCADE_V2)
@@ -1304,12 +1304,15 @@ mod tests {
     async fn wallet_storage() -> (StorageSqlx, i64, i64) {
         let storage = StorageSqlx::in_memory().await.unwrap();
         storage
-            .migrate("reconcile-tests", &("02".to_string() + &"ab".repeat(32)))
+            .migrate(
+                "reconcile-tests",
+                &("02".to_string() + &crate::test_support::fixture_txid(0xab)),
+            )
             .await
             .unwrap();
         storage.make_available().await.unwrap();
         let (user, _) = storage
-            .find_or_insert_user(&("02".to_string() + &"cd".repeat(32)))
+            .find_or_insert_user(&("02".to_string() + &crate::test_support::fixture_txid(0xcd)))
             .await
             .unwrap();
         let basket = storage
@@ -1329,12 +1332,13 @@ mod tests {
     ) -> i64 {
         sqlx::query(
             "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx, created_at, updated_at) \
-             VALUES (?, ?, ?, 1, 0, 1, 0, 'd', ?, X'01000000', ?, ?)",
+             VALUES (?, ?, ?, 1, 0, 1, 0, 'd', ?, ?, ?, ?)",
         )
         .bind(user_id)
         .bind(status)
         .bind(&txid[..6])
         .bind(txid)
+        .bind(crate::test_support::fixture_raw(txid))
         .bind(created_at)
         .bind(Utc::now())
         .execute(storage.writer())
@@ -1379,29 +1383,41 @@ mod tests {
         let mut ids = Vec::new();
         for (txid, status, created) in [
             (
-                "aa".repeat(32),
+                crate::test_support::fixture_txid(0xaa),
                 "failed",
                 "2020-01-01T00:00:00+00:00".to_string(),
             ),
             (
-                "bb".repeat(32),
+                crate::test_support::fixture_txid(0xbb),
                 "unproven",
                 "2020-01-02T00:00:00+00:00".to_string(),
             ),
             (
-                "cc".repeat(32),
+                crate::test_support::fixture_txid(0xcc),
                 "sending",
                 "2020-01-03 00:00:00".to_string(),
             ),
-            ("dd".repeat(32), "unproven", now.to_rfc3339()),
+            (
+                crate::test_support::fixture_txid(0xdd),
+                "unproven",
+                now.to_rfc3339(),
+            ),
         ] {
             ids.push(insert_tx(&storage, user_id, &txid, status, &created).await);
         }
         // aa (failed) -> bb (unproven) -> dd (unproven); cc alone.
         for (tx_row, txid, spent_by) in [
-            (ids[0], "aa".repeat(32), Some(ids[1])),
-            (ids[1], "bb".repeat(32), Some(ids[3])),
-            (ids[3], "dd".repeat(32), None),
+            (
+                ids[0],
+                crate::test_support::fixture_txid(0xaa),
+                Some(ids[1]),
+            ),
+            (
+                ids[1],
+                crate::test_support::fixture_txid(0xbb),
+                Some(ids[3]),
+            ),
+            (ids[3], crate::test_support::fixture_txid(0xdd), None),
         ] {
             insert_output(
                 &storage,
@@ -1424,19 +1440,25 @@ mod tests {
         let txids: Vec<String> = all.iter().map(|c| c.txid.clone()).collect();
         assert_eq!(
             txids,
-            vec!["bb".repeat(32), "cc".repeat(32), "dd".repeat(32)],
+            vec![
+                crate::test_support::fixture_txid(0xbb),
+                crate::test_support::fixture_txid(0xcc),
+                crate::test_support::fixture_txid(0xdd)
+            ],
             "unproven and stale sending, oldest first"
         );
         assert!(all[0].age_minutes(Utc::now()) > 60 * 24 * 365);
         assert_eq!(all[2].age_minutes(Utc::now()), 0);
         let recent = select_candidates(&storage, Some(24)).await.unwrap();
         assert_eq!(recent.len(), 1);
-        assert_eq!(recent[0].txid, "dd".repeat(32));
+        assert_eq!(recent[0].txid, crate::test_support::fixture_txid(0xdd));
 
-        let parents = unproven_parents(&storage, &"dd".repeat(32)).await.unwrap();
-        assert_eq!(parents, vec!["bb".repeat(32)]);
+        let parents = unproven_parents(&storage, &crate::test_support::fixture_txid(0xdd))
+            .await
+            .unwrap();
+        assert_eq!(parents, vec![crate::test_support::fixture_txid(0xbb)]);
         assert!(
-            unproven_parents(&storage, &"bb".repeat(32))
+            unproven_parents(&storage, &crate::test_support::fixture_txid(0xbb))
                 .await
                 .unwrap()
                 .is_empty(),
@@ -1446,17 +1468,21 @@ mod tests {
         let roots = sweep_roots(&storage).await.unwrap();
         assert_eq!(
             roots,
-            vec!["aa".repeat(32)],
+            vec![crate::test_support::fixture_txid(0xaa)],
             "failed with unproven children"
         );
 
         storage
-            .record_broadcast_status(&"cc".repeat(32), "ArcadeV2", "rejected")
+            .record_broadcast_status(
+                &crate::test_support::fixture_txid(0xcc),
+                "ArcadeV2",
+                "rejected",
+            )
             .await
             .unwrap();
         assert_eq!(
             sweep_roots(&storage).await.unwrap(),
-            vec!["aa".repeat(32)],
+            vec![crate::test_support::fixture_txid(0xaa)],
             "a broadcaster's rejected row chooses no root"
         );
     }
@@ -1464,7 +1490,7 @@ mod tests {
     #[tokio::test]
     async fn an_absence_note_keeps_its_first_observation() {
         let storage = storage_with_chain().await;
-        let txid = "bb".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xbb);
         note_absence(&storage, &txid, 5, 30).await;
         let first = storage
             .broadcast_status_of(&txid, BROADCAST_PROVIDER_NETWORK)
@@ -1541,7 +1567,7 @@ mod tests {
         use bsv_wallet_toolbox::services::mock::MockResponse;
         use bsv_wallet_toolbox::services::{BlockHeader, GetMerklePathResult};
         let (storage, user_id, _basket) = wallet_storage().await;
-        let txid = "a1".repeat(32);
+        let txid = crate::test_support::fixture_txid(0xa1);
         let old = (Utc::now() - chrono::Duration::minutes(31)).to_rfc3339();
         insert_tx(&storage, user_id, &txid, "unproven", &old).await;
         storage
@@ -1559,7 +1585,7 @@ mod tests {
             .build();
         services.set_header_for_height(BlockHeader {
             version: 1,
-            previous_hash: "00".repeat(32),
+            previous_hash: crate::test_support::fixture_txid(0x00),
             merkle_root: txid.clone(),
             time: 1_700_000_000,
             bits: 0x1d00_ffff,
@@ -1639,13 +1665,34 @@ mod tests {
     async fn a_seen_but_absent_transaction_past_the_threshold_is_named_and_kept() {
         let (storage, user_id, basket) = wallet_storage().await;
         let old = (Utc::now() - chrono::Duration::minutes(31)).to_rfc3339();
-        let g = insert_tx(&storage, user_id, &"11".repeat(32), "completed", &old).await;
-        let x = insert_tx(&storage, user_id, &"22".repeat(32), "unproven", &old).await;
-        let c = insert_tx(&storage, user_id, &"33".repeat(32), "unproven", &old).await;
+        let g = insert_tx(
+            &storage,
+            user_id,
+            &crate::test_support::fixture_txid(0x11),
+            "completed",
+            &old,
+        )
+        .await;
+        let x = insert_tx(
+            &storage,
+            user_id,
+            &crate::test_support::fixture_txid(0x22),
+            "unproven",
+            &old,
+        )
+        .await;
+        let c = insert_tx(
+            &storage,
+            user_id,
+            &crate::test_support::fixture_txid(0x33),
+            "unproven",
+            &old,
+        )
+        .await;
         let _y = insert_tx(
             &storage,
             user_id,
-            &"44".repeat(32),
+            &crate::test_support::fixture_txid(0x44),
             "unproven",
             &Utc::now().to_rfc3339(),
         )
@@ -1655,7 +1702,7 @@ mod tests {
             user_id,
             basket,
             g,
-            &"11".repeat(32),
+            &crate::test_support::fixture_txid(0x11),
             false,
             Some(x),
         )
@@ -1665,15 +1712,28 @@ mod tests {
             user_id,
             basket,
             x,
-            &"22".repeat(32),
+            &crate::test_support::fixture_txid(0x22),
             false,
             Some(c),
         )
         .await;
-        let c0 = insert_output(&storage, user_id, basket, c, &"33".repeat(32), true, None).await;
+        let c0 = insert_output(
+            &storage,
+            user_id,
+            basket,
+            c,
+            &crate::test_support::fixture_txid(0x33),
+            true,
+            None,
+        )
+        .await;
         // The SSE drain of an earlier pass left the broadcaster's word.
         storage
-            .record_broadcast_status(&"22".repeat(32), PROVIDER_ARCADE_V2, BROADCAST_STATUS_SEEN)
+            .record_broadcast_status(
+                &crate::test_support::fixture_txid(0x22),
+                PROVIDER_ARCADE_V2,
+                BROADCAST_STATUS_SEEN,
+            )
             .await
             .unwrap();
 
@@ -1719,9 +1779,18 @@ mod tests {
             "{:?}",
             report.retired
         );
-        assert_eq!(tx_status(&storage, &"22".repeat(32)).await, "unproven");
-        assert_eq!(tx_status(&storage, &"33".repeat(32)).await, "unproven");
-        assert_eq!(tx_status(&storage, &"44".repeat(32)).await, "unproven");
+        assert_eq!(
+            tx_status(&storage, &crate::test_support::fixture_txid(0x22)).await,
+            "unproven"
+        );
+        assert_eq!(
+            tx_status(&storage, &crate::test_support::fixture_txid(0x33)).await,
+            "unproven"
+        );
+        assert_eq!(
+            tx_status(&storage, &crate::test_support::fixture_txid(0x44)).await,
+            "unproven"
+        );
         assert_eq!(
             output_state(&storage, g0).await,
             (0, Some(x)),
@@ -1731,7 +1800,10 @@ mod tests {
         assert_eq!(output_state(&storage, c0).await.0, 1);
         // Y's absence is noted, nothing more.
         let y_row = storage
-            .broadcast_status_of(&"44".repeat(32), BROADCAST_PROVIDER_NETWORK)
+            .broadcast_status_of(
+                &crate::test_support::fixture_txid(0x44),
+                BROADCAST_PROVIDER_NETWORK,
+            )
             .await
             .unwrap()
             .expect("absence row");
@@ -1759,16 +1831,37 @@ mod tests {
         let (storage, user_id, basket) = wallet_storage().await;
         let older = (Utc::now() - chrono::Duration::minutes(50)).to_rfc3339();
         let old = (Utc::now() - chrono::Duration::minutes(45)).to_rfc3339();
-        let g = insert_tx(&storage, user_id, &"11".repeat(32), "completed", &older).await;
+        let g = insert_tx(
+            &storage,
+            user_id,
+            &crate::test_support::fixture_txid(0x11),
+            "completed",
+            &older,
+        )
+        .await;
         // C is the older row, so the one probe of this pass is C's.
-        let c = insert_tx(&storage, user_id, &"33".repeat(32), "sending", &older).await;
-        let p = insert_tx(&storage, user_id, &"22".repeat(32), "sending", &old).await;
+        let c = insert_tx(
+            &storage,
+            user_id,
+            &crate::test_support::fixture_txid(0x33),
+            "sending",
+            &older,
+        )
+        .await;
+        let p = insert_tx(
+            &storage,
+            user_id,
+            &crate::test_support::fixture_txid(0x22),
+            "sending",
+            &old,
+        )
+        .await;
         let g0 = insert_output(
             &storage,
             user_id,
             basket,
             g,
-            &"11".repeat(32),
+            &crate::test_support::fixture_txid(0x11),
             false,
             Some(p),
         )
@@ -1778,12 +1871,21 @@ mod tests {
             user_id,
             basket,
             p,
-            &"22".repeat(32),
+            &crate::test_support::fixture_txid(0x22),
             false,
             Some(c),
         )
         .await;
-        let _c0 = insert_output(&storage, user_id, basket, c, &"33".repeat(32), true, None).await;
+        let _c0 = insert_output(
+            &storage,
+            user_id,
+            basket,
+            c,
+            &crate::test_support::fixture_txid(0x33),
+            true,
+            None,
+        )
+        .await;
         let broadcaster =
             mock_server(StatusCode::OK, r#"{"txid":"x","txStatus":"REJECTED"}"#).await;
         let chain = mock_server(
@@ -1805,22 +1907,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(report.probed, 1, "C");
-        assert_eq!(report.fatal, vec!["33".repeat(32)]);
+        assert_eq!(report.fatal, vec![crate::test_support::fixture_txid(0x33)]);
         let retired: Vec<&PoisonReport> = report
             .retired
             .iter()
             .filter(|r| r.outcome == PoisonOutcome::Retired)
             .collect();
         assert_eq!(retired.len(), 1, "{:?}", report.retired);
-        assert_eq!(retired[0].origin, "33".repeat(32));
+        assert_eq!(retired[0].origin, crate::test_support::fixture_txid(0x33));
         assert_eq!(
             retired[0].root,
-            "22".repeat(32),
+            crate::test_support::fixture_txid(0x22),
             "climbed to the absent parent"
         );
-        assert_eq!(retired[0].climbed, vec!["33".repeat(32)]);
-        assert_eq!(tx_status(&storage, &"22".repeat(32)).await, "failed");
-        assert_eq!(tx_status(&storage, &"33".repeat(32)).await, "failed");
+        assert_eq!(
+            retired[0].climbed,
+            vec![crate::test_support::fixture_txid(0x33)]
+        );
+        assert_eq!(
+            tx_status(&storage, &crate::test_support::fixture_txid(0x22)).await,
+            "failed"
+        );
+        assert_eq!(
+            tx_status(&storage, &crate::test_support::fixture_txid(0x33)).await,
+            "failed"
+        );
         assert_eq!(output_state(&storage, g0).await, (1, None));
     }
 
@@ -1832,7 +1943,7 @@ mod tests {
     async fn the_pass_hears_bananablocks_when_whatsonchain_is_rate_limited() {
         let (storage, user_id, _basket) = wallet_storage().await;
         let old = (Utc::now() - chrono::Duration::minutes(31)).to_rfc3339();
-        let txid = "22".repeat(32);
+        let txid = crate::test_support::fixture_txid(0x22);
         insert_tx(&storage, user_id, &txid, "unproven", &old).await;
         let broadcaster = mock_server(
             StatusCode::NOT_FOUND,
@@ -1840,7 +1951,7 @@ mod tests {
         )
         .await;
         let limited = mock_server(StatusCode::TOO_MANY_REQUESTS, "").await;
-        let block = "cc".repeat(32);
+        let block = crate::test_support::fixture_txid(0xcc);
         let bb = crate::test_support::Fixture::start(
             &[(
                 &format!("/tx/{txid}"),

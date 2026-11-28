@@ -192,6 +192,10 @@ pub async fn build_and_post(
     // Stored BEEF can retain child-first order: the 0.8 writer sorted only
     // when marked dirty. The 0.9 judge requires parents before children.
     beef.sort_txs();
+    // BRC-237, ahead of the key library's verifier: a proven entry of
+    // exactly 64 bytes in the stored ancestry is refused by name.
+    crate::proof_length::screen_parsed(&beef)
+        .map_err(|refused| anyhow!("respend refused: {refused}"))?;
     let roots = beef
         .verify_structure()
         .map_err(|e| anyhow!("respend refused: invalid input BEEF: {e:?}"))?;

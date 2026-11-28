@@ -230,6 +230,44 @@ async fn serve(
 mod tx;
 pub use tx::{p2pkh, raw_tx, txid_of};
 
+/// The fixture transactions made so far, by txid.
+static FIXTURES: std::sync::Mutex<Option<std::collections::HashMap<String, Vec<u8>>>> =
+    std::sync::Mutex::new(None);
+
+/// The txid of the fixture transaction named `label`: one input from the
+/// double SHA-256 of `label`, output 0, one output of 1,000 satoshis. The
+/// fixtures that plant a transaction row store its bytes
+/// ([`fixture_raw`]), so a stored path for the txid is bound to a subject
+/// the store holds (`proof_length::read_subject`).
+pub fn fixture_named(label: &str) -> String {
+    let source = hex::encode(bsv_sdk::primitives::hash::sha256d(label.as_bytes()));
+    let raw = raw_tx(&[(&source, 0)], &[(1_000, p2pkh([0x5a; 20]))]);
+    let txid = txid_of(&raw);
+    FIXTURES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(Default::default)
+        .insert(txid.clone(), raw);
+    txid
+}
+
+/// The txid of the fixture transaction of `seed` ([`fixture_named`]).
+pub fn fixture_txid(seed: u8) -> String {
+    fixture_named(&format!("{seed:02x}"))
+}
+
+/// The bytes a fixture stores for `txid`: the fixture transaction's when
+/// `txid` is one ([`fixture_named`]), else the four bytes the fixtures
+/// stored before, which hash to no txid.
+pub fn fixture_raw(txid: &str) -> Vec<u8> {
+    FIXTURES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|fixtures| fixtures.get(&txid.to_ascii_lowercase()).cloned())
+        .unwrap_or_else(|| vec![1, 0, 0, 0])
+}
+
 /// The data of the 64-byte witnesses (GHSA-jjhc-7hvh-c3hm, BRC-237).
 pub mod proof_64;
 
@@ -402,14 +440,30 @@ pub async fn set_read_lock(holder: &mut sqlx::SqliteConnection, held: bool) {
     sqlx::query(statement).execute(holder).await.unwrap();
 }
 
+/// Keep `txid`'s bytes ([`fixture_raw`]) in the store for a fixture that
+/// plants a tracker row and no transaction: a settled proof request, which
+/// nothing works on.
+pub async fn store_subject(storage: &bsv_wallet_toolbox::StorageSqlx, txid: &str) {
+    sqlx::query(
+        "INSERT INTO proven_tx_reqs (txid, status, attempts, history, notified, notify, raw_tx, created_at, updated_at) \
+         VALUES (?, 'completed', 0, '{}', 1, '{}', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+    )
+    .bind(txid)
+    .bind(fixture_raw(txid))
+    .execute(storage.writer())
+    .await
+    .unwrap();
+}
+
 /// Plant pending proof requests whose status a delivered ARC word can change.
 pub async fn seed_arc_requests(storage: &bsv_wallet_toolbox::StorageSqlx, txids: &[String]) {
     for txid in txids {
         sqlx::query(
             "INSERT INTO proven_tx_reqs (txid, status, attempts, history, notified, notify, raw_tx, created_at, updated_at) \
-             VALUES (?, 'unsent', 0, '{}', 0, '{}', X'01000000', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+             VALUES (?, 'unsent', 0, '{}', 0, '{}', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
         )
         .bind(txid)
+        .bind(fixture_raw(txid))
         .execute(storage.writer())
         .await
         .unwrap();

@@ -136,7 +136,7 @@ async fn named_coins_refuse_foreign_duplicate_and_unmanaged_without_writes() {
     let (wallet, receipt, _) = funded_receipt().await;
     let before = stored_rows(wallet.storage()).await;
     for from in [
-        vec![("aa".repeat(32), 0)],
+        vec![(crate::test_support::fixture_txid(0xaa), 0)],
         vec![(receipt.clone(), 0), (receipt.clone(), 0)],
     ] {
         let error = create_action_from(&wallet, pay(1_000), "from.test", &opts(1, true), &from)

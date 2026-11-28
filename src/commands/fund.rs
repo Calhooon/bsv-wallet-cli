@@ -35,6 +35,9 @@ pub(crate) async fn internalize_beef<
     vout: u32,
 ) -> Result<bool> {
     let atomic_bytes = atomic_beef::ensure_atomic(beef_bytes)?;
+    // BRC-237, ahead of the door (`fund`, `receive`'s couriers, `sync`): a
+    // proven entry of exactly 64 bytes is refused by name, nothing stored.
+    bsv_wallet_cli::proof_length::screen_beef(&atomic_bytes)?;
 
     let (_, anyone_pubkey) = bsv_sdk::wallet::KeyDeriver::anyone_key();
     let sender_identity_key = anyone_pubkey.to_hex();

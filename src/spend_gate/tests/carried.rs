@@ -31,7 +31,10 @@ impl Drop for CarriedWorld {
 async fn world() -> CarriedWorld {
     let mut puzzle = Transaction::new();
     puzzle
-        .add_input(TransactionInput::new("e4".repeat(32), 0))
+        .add_input(TransactionInput::new(
+            crate::test_support::fixture_txid(0xe4),
+            0,
+        ))
         .unwrap();
     puzzle
         .add_output(TransactionOutput::new(
