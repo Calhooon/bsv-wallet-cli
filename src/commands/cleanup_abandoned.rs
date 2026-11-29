@@ -672,6 +672,28 @@ where
     Ok(report)
 }
 
+/// The lines `cleanup-abandoned` prints for the refused payments it holds
+/// and the holds it found open; none when there are neither.
+pub(crate) fn held_lines(report: &ReconcileReport) -> Vec<String> {
+    if report.held.is_empty() && report.held_open.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![format!(
+        "  Held, a refused payment's inputs locked until its proof or a competitor's checked proof: {}    Hold already open (not probed): {}",
+        report.held.len(),
+        report.held_open.len()
+    )];
+    for txid in &report.held {
+        lines.push(format!(
+            "    hold (absent everywhere, and no broadcaster ever took it): {txid}"
+        ));
+    }
+    for txid in &report.held_open {
+        lines.push(format!("    keep (its hold is open): {txid}"));
+    }
+    lines
+}
+
 /// What abandoning does to one tracked input, from its chain answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Release {
@@ -847,6 +869,9 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
             "    fail (an input is chain-spent by another confirmed tx — dead however held): {}",
             txid
         );
+    }
+    for line in held_lines(&report) {
+        println!("{line}");
     }
 
     if report.stale_reqs_checked > 0 {

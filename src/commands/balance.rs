@@ -45,26 +45,9 @@ pub async fn run(ctx: &WalletContext) -> Result<()> {
     Ok(())
 }
 
-/// The default basket's spendable sum, read from the store: the rows
-/// [`run`] counts. The toolbox's `list_outputs` (0.12.0) lists an output when
-/// `spendable = 1` and its creating transaction is `completed`, `unproven`,
-/// `nosend` or `sending`, in the named basket (`is_deleted = 0`); it asks
-/// nothing of `spent_by`, so neither does this. The repair passes read it
-/// before and after they write, so the line they print is the balance's
-/// own move, never a sum of the rows they touched (#53).
-pub(crate) async fn default_basket_sats(pool: &sqlx::SqlitePool) -> Result<u64> {
-    let sats: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(o.satoshis), 0) FROM outputs o \
-         JOIN transactions t ON t.transaction_id = o.transaction_id \
-         JOIN output_baskets b ON b.basket_id = o.basket_id \
-         WHERE o.spendable = 1 \
-           AND t.status IN ('completed', 'unproven', 'nosend', 'sending') \
-           AND b.name = 'default' AND b.is_deleted = 0",
-    )
-    .fetch_one(pool)
-    .await?;
-    Ok(sats.max(0) as u64)
-}
+// The default basket's spendable sum, read from the store: the rows
+// [`run`] counts (`store::default_basket_sats`).
+pub(crate) use crate::store::default_basket_sats;
 
 /// The basket name a repair pass reports a row under; a row in no basket
 /// reads `(no basket)`.

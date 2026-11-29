@@ -307,8 +307,18 @@ impl ReconcileBroadcastsReport {
             .iter()
             .filter(|r| matches!(r.outcome, PoisonOutcome::Refused { .. }))
             .count();
+        // The holds' counts, only when a hold was opened or found open.
+        let holds = if self.refusal_held.is_empty() && self.held_open.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " refusal_held={} held_open={}",
+                self.refusal_held.len(),
+                self.held_open.len()
+            )
+        };
         format!(
-            "reconcile-broadcasts{}: sse_events={} candidates={} fresh={} probed={} chain_seen={} chain_mined={} held={} inconclusive={} absent={} fatal={} refusal_hints={} retired_roots={} retired_txs={} climbed={} restored={} ({} sats) kept_locked={} invalidated={} ({} sats) internalized={} alive={} refused={} kept_announced={} locked_due={} locked_restored={} ({} sats) locked_spent={} locked_unknown={}",
+            "reconcile-broadcasts{}: sse_events={} candidates={} fresh={} probed={} chain_seen={} chain_mined={} held={} inconclusive={} absent={} fatal={} refusal_hints={} retired_roots={} retired_txs={} climbed={} restored={} ({} sats) kept_locked={} invalidated={} ({} sats) internalized={} alive={} refused={} kept_announced={} locked_due={} locked_restored={} ({} sats) locked_spent={} locked_unknown={}{holds}",
             if execute { "" } else { " (dry run)" },
             self.sse_events,
             self.candidates,
@@ -666,6 +676,9 @@ pub struct ServedPassReport {
     pub guard: crate::spend_guard::GuardReport,
     /// The refusal holds' close step ([`crate::refusal_hold::close_ended`]).
     pub holds: crate::refusal_hold::CloseReport,
+    /// Holds opened since the loop's previous pass (the served loop counts
+    /// them; a pass run alone counts none).
+    pub holds_opened: usize,
 }
 
 impl ServedPassReport {
@@ -674,6 +687,7 @@ impl ServedPassReport {
     pub fn is_quiet(&self) -> bool {
         self.sse_events == 0
             && self.holds.ended.is_empty()
+            && self.holds_opened == 0
             && self.feed.as_ref().is_none_or(|f| f.delivered == 0)
             && self.tracker.is_quiet()
             && self.sweep.poison.is_empty()
@@ -692,7 +706,7 @@ impl ServedPassReport {
             None => String::new(),
         };
         format!(
-            "served pass: {} sse event(s); {feed}{}; {} poison retirement(s), {} kept (a broadcaster took it); locked inputs: {} due, {} restored, {} spent, {} unknown; spend guard: {} held, {} released",
+            "served pass: {} sse event(s); {feed}{}; {} poison retirement(s), {} kept (a broadcaster took it); locked inputs: {} due, {} restored, {} spent, {} unknown; spend guard: {} held, {} released{}",
             self.sse_events,
             self.tracker.summary(),
             self.sweep.poison.len(),
@@ -703,6 +717,7 @@ impl ServedPassReport {
             self.sweep.locked.unknown,
             self.guard.held.len(),
             self.guard.released.len(),
+            self.holds.clause(self.holds_opened),
         )
     }
 }
@@ -713,9 +728,12 @@ impl ServedPassReport {
 ///
 /// The close step ([`crate::refusal_hold::close_ended`]) ends an open hold
 /// on its payment's proof (the store's `completed`, or the tracker's checked
-/// `mined` word) or a competitor's checked proof, and logs a held payment
-/// failed by another road; a store with no hold record reads none and
-/// creates none.
+/// `mined` word: `mined(h)`, our header at `h` carrying the stored path's
+/// root, not suspect, at the spend depth) or a competitor's checked proof,
+/// and logs a held payment failed by another road; a store with no hold
+/// record reads none and creates none. When the holds still open hold a
+/// quarter or more of the default basket the pass logs
+/// `refusal_holds_share` at error ([`crate::refusal_hold::alarm_at_share`]).
 ///
 /// The pull (#618): with a puller (`daemon`), one page read of the feed
 /// from the stored cursor before the tick, more only while the page says
@@ -783,12 +801,15 @@ pub async fn run_served_pass<C: bsv_tracker::Clock>(
         sweep,
         guard,
         holds,
+        holds_opened: 0,
     })
 }
 
 /// The refusal holds' close step on a served pass, after the tracker's
-/// tick: a step that fails is that pass's alone, logged at warn, and the
-/// sweep runs; the next pass reads every open hold again.
+/// tick, then the error line at the share: a step that fails is that
+/// pass's alone, logged at warn, and the sweep runs; the report keeps the
+/// ends the step made before its fault, and the next pass reads every open
+/// hold again.
 async fn close_holds<C: bsv_tracker::Clock>(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
@@ -796,12 +817,17 @@ async fn close_holds<C: bsv_tracker::Clock>(
     tracker: &TickOptions,
 ) -> crate::refusal_hold::CloseReport {
     let now = i64::try_from(clock.now()).unwrap_or(i64::MAX);
-    crate::refusal_hold::close_ended(storage, services, tracker, now)
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "refusal holds: the close step failed this pass");
-            crate::refusal_hold::CloseReport::default()
-        })
+    let mut report = crate::refusal_hold::CloseReport::default();
+    if let Err(e) =
+        crate::refusal_hold::close_into(storage, services, tracker, now, &mut report).await
+    {
+        tracing::warn!(error = %e, "refusal holds: the close step failed this pass");
+        return report;
+    }
+    if let Err(e) = crate::refusal_hold::alarm_at_share(storage, &report).await {
+        tracing::warn!(error = %e, "refusal holds: the default basket's sum was not read this pass");
+    }
+    report
 }
 
 /// Spawn the served loop: one pass every `BROADCAST_RECONCILE_INTERVAL_SECS`
@@ -855,6 +881,9 @@ pub fn spawn_served_loop(
         "broadcast reconcile loop started"
     );
     Some(tokio::spawn(async move {
+        // The holds a pass counts opened: opened since the previous pass,
+        // or since the loop started.
+        let mut since = i64::try_from(bsv_tracker::Clock::now(&SystemClock)).unwrap_or(i64::MAX);
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // The first tick fires at once; let the server settle first.
@@ -873,6 +902,9 @@ pub fn spawn_served_loop(
             .await
             {
                 Ok(mut report) => {
+                    report.holds_opened = report.holds.opened_after(since);
+                    since =
+                        i64::try_from(bsv_tracker::Clock::now(&SystemClock)).unwrap_or(i64::MAX);
                     crate::tracker_host::record_accepted(
                         wallet.storage(),
                         &*wallet,

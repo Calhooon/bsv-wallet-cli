@@ -79,33 +79,36 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Resul
                 })
             })
             .collect();
-        println!(
-            "{}",
-            serde_json::json!({
-                "executed": execute,
-                "sseEvents": report.sse_events,
-                "candidates": report.candidates,
-                "fresh": report.fresh,
-                "probed": report.probed,
-                "chainSeen": report.seen,
-                "chainMined": report.mined,
-                "held": report.held,
-                "inconclusive": report.inconclusive,
-                "absent": report.absent.iter().map(|(t, m)| serde_json::json!({"txid": t, "ageMinutes": m})).collect::<Vec<_>>(),
-                "fatal": report.fatal,
-                "refusalHints": report.refusal_hints,
-                "retired": retired,
-                "lockedInputs": {
-                    "adopted": report.locked.adopted,
-                    "due": report.locked.due,
-                    "restored": report.locked.restored,
-                    "restoredSats": report.locked.restored_sats,
-                    "spent": report.locked.spent,
-                    "unknown": report.locked.unknown,
-                    "checks": locked,
-                },
-            })
-        );
+        let mut answer = serde_json::json!({
+            "executed": execute,
+            "sseEvents": report.sse_events,
+            "candidates": report.candidates,
+            "fresh": report.fresh,
+            "probed": report.probed,
+            "chainSeen": report.seen,
+            "chainMined": report.mined,
+            "held": report.held,
+            "inconclusive": report.inconclusive,
+            "absent": report.absent.iter().map(|(t, m)| serde_json::json!({"txid": t, "ageMinutes": m})).collect::<Vec<_>>(),
+            "fatal": report.fatal,
+            "refusalHints": report.refusal_hints,
+            "retired": retired,
+            "lockedInputs": {
+                "adopted": report.locked.adopted,
+                "due": report.locked.due,
+                "restored": report.locked.restored,
+                "restoredSats": report.locked.restored_sats,
+                "spent": report.locked.spent,
+                "unknown": report.locked.unknown,
+                "checks": locked,
+            },
+        });
+        // The holds' keys, only when a hold was opened or found open.
+        if !report.refusal_held.is_empty() || !report.held_open.is_empty() {
+            answer["refusalHeld"] = serde_json::json!(report.refusal_held);
+            answer["heldOpen"] = serde_json::json!(report.held_open);
+        }
+        println!("{answer}");
         return Ok(());
     }
 
@@ -150,6 +153,15 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Resul
     }
     for txid in &report.fatal {
         println!("    REJECTED by the broadcaster and absent from every chain index: {txid}");
+    }
+    for txid in &report.refusal_held {
+        println!(
+            "    {} (no broadcaster took it): its inputs stay locked until its proof or a competitor's checked proof: {txid}",
+            if execute { "held" } else { "would be held" }
+        );
+    }
+    for txid in &report.held_open {
+        println!("    its hold is open, not retired: {txid}");
     }
     for txid in &report.refusal_hints {
         println!(

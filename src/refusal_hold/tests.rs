@@ -386,8 +386,9 @@ async fn a_hold_ends_on_a_competitors_checked_proof() {
 }
 
 /// T8: a held payment `failed` by another road (its request `invalid`)
-/// stays open and logs `refusal_hold_breach` at error, each pass; an
-/// upgrade row's `failed` is its own word, no breach.
+/// stays open and logs `refusal_hold_breach` at error once over two passes
+/// (once a hold a process); an upgrade row's `failed` is its own word, no
+/// breach.
 #[tokio::test]
 async fn a_held_payment_failed_by_another_road_stays_open_and_logs_the_breach() {
     let (storage, _) = wallet_storage().await;
@@ -412,7 +413,7 @@ async fn a_held_payment_failed_by_another_road_stays_open_and_logs_the_breach() 
     assert_eq!(ended(&storage, &txid).await, (None, None));
     assert!(is_held(storage.pool(), &upgraded).await.unwrap());
     let lines = markers.named("refusal_hold_breach");
-    assert_eq!(lines.len(), 2, "one line each pass: {lines:?}");
+    assert_eq!(lines.len(), 1, "one line over two passes: {lines:?}");
     assert_eq!(lines[0].level, Some(tracing::Level::ERROR));
     assert_eq!(lines[0].txid.as_deref(), Some(txid.as_str()));
     assert_eq!(
@@ -449,7 +450,6 @@ async fn a_pass_beside_a_hold(
 /// `refusal_holds_share` at error once on the pass; one sat below the share,
 /// no error line.
 #[tokio::test]
-#[ignore = "planted ahead of its source: the served pass logs no share line at this base"]
 async fn the_served_pass_logs_at_error_at_the_share() {
     let (_, lines) = a_pass_beside_a_hold(4_500).await;
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -465,7 +465,6 @@ async fn the_served_pass_logs_at_error_at_the_share() {
 /// T18: with no hold the served pass's line is the base's, byte for byte;
 /// with an open hold it gains the holds' clause.
 #[tokio::test]
-#[ignore = "planted ahead of its source: the served pass's line has no holds' clause at this base"]
 async fn a_quiet_served_pass_line_is_unchanged() {
     let (storage, _) = wallet_storage().await;
     let clock = crate::tracker_host::tests::FixedClock(u64::try_from(NOW).unwrap());

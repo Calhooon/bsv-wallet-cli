@@ -1507,7 +1507,6 @@ async fn ended_by(storage: &StorageSqlx, t: &str) -> Option<String> {
 /// opens a hold and retires nothing: T keeps its word, G's coin stays spent
 /// by T, and the report counts `refusal_held=1`.
 #[tokio::test]
-#[ignore = "planted ahead of its source: place 1 opens no hold at this base"]
 async fn the_by_hand_pass_holds_on_the_definitive_absence_under_hold() {
     for (t, status) in [("91".repeat(32), "unproven"), ("92".repeat(32), "sending")] {
         let (storage, coin, t_row) = refused_once(&t, status).await;
@@ -1546,6 +1545,11 @@ async fn cleanup_holds_on_the_definitive_absence_under_hold() {
     assert!(report.abandoned.is_empty(), "{:?}", report.abandoned);
     assert_eq!(report.failed, 0);
     assert_eq!(report.held, vec![t.clone()]);
+    let lines = crate::commands::cleanup_abandoned::held_lines(&report);
+    assert_eq!(
+        lines[1],
+        format!("    hold (absent everywhere, and no broadcaster ever took it): {t}")
+    );
     assert_held(&storage, &t, "sending", coin, t_row).await;
 }
 
