@@ -110,7 +110,6 @@ async fn tally(w: &World) -> i64 {
 /// the follow-up both take): its bytes left, so the month still counts
 /// it, and its proof keeps it counted.
 #[tokio::test]
-#[ignore = "red at the base: a failed payment leaves the month though its bytes were answered"]
 async fn a_payment_retired_by_a_later_road_after_its_answer_stays_in_the_month() {
     let (w, txid) = kept(Presence::Unknown).await;
     assert_eq!(tally(&w).await, 3000, "kept by the handler, counted");
@@ -148,7 +147,6 @@ async fn a_payment_retired_by_a_later_road_after_its_answer_stays_in_the_month()
 /// the row stays and the month counts it; the same spend again is held
 /// past the ceiling.
 #[tokio::test]
-#[ignore = "red at the base: the inline retire deletes the row whatever the post's word"]
 async fn a_payment_posted_into_a_fault_at_every_broadcaster_counts_through_its_retire() {
     let w = page(Presence::Absent, 3000).await;
     let retired = spend(&w).await;

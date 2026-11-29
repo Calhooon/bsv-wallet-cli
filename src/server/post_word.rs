@@ -84,6 +84,30 @@ pub async fn post_word(storage: &StorageSqlx, txid: &str) -> Option<PostWord> {
     })
 }
 
+/// The immediate post's outcomes that are a broadcaster's clean refusal of
+/// the transaction, as the toolbox writes them on the hint (`invalidTx`, a
+/// definitive rejection; `doubleSpend`, a refusal naming a competitor).
+/// Every other outcome (`serviceError`, `orphanMempool`) is a fault: the
+/// bytes may have been received.
+pub const REFUSED_OUTCOMES: [&str; 2] = ["invalidTx", "doubleSpend"];
+
+/// Whether the last immediate-post hint of `txid`'s request is a clean
+/// refusal ([`REFUSED_OUTCOMES`]); `false` for a fault, no hint, no
+/// request or a read that failed.
+pub async fn refused_cleanly(storage: &StorageSqlx, txid: &str) -> bool {
+    let history: Option<String> =
+        sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ? LIMIT 1")
+            .bind(txid)
+            .fetch_optional(storage.pool())
+            .await
+            .ok()
+            .flatten();
+    history
+        .and_then(|h| last_note(&h, IMMEDIATE_HINT))
+        .and_then(|n| n.get("outcome").and_then(|o| o.as_str()).map(String::from))
+        .is_some_and(|o| REFUSED_OUTCOMES.contains(&o.as_str()))
+}
+
 /// The subject txid of an Atomic BEEF (BRC-95: the prefix `0x01010101`,
 /// then the txid's 32 bytes in reverse order), without parsing the rest.
 pub fn atomic_subject(bytes: &[u8]) -> Option<String> {

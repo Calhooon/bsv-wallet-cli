@@ -56,7 +56,6 @@ async fn tally(storage: &StorageSqlx) -> i64 {
 /// its request `doubleSpend` (a competitor's checked proof) leaves the
 /// month.
 #[tokio::test]
-#[ignore = "red at the base: the tally leaves out every failed payment, its bytes answered or not"]
 async fn a_payment_failed_by_a_proven_competitor_leaves_the_month_and_a_retired_one_stays() {
     let (_dir, storage) = wallet_db().await;
     let me = user(&storage).await;
@@ -84,7 +83,6 @@ async fn a_payment_failed_by_a_proven_competitor_leaves_the_month_and_a_retired_
 /// `failed` with its request `doubleSpend`, takes nothing out of this
 /// user's month.
 #[tokio::test]
-#[ignore = "red at the base: the read joins any user's transaction of the txid"]
 async fn another_users_transaction_of_the_same_txid_moves_nothing_in_the_month() {
     let (_dir, storage) = wallet_db().await;
     let me = user(&storage).await;

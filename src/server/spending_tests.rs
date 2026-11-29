@@ -3,7 +3,8 @@
 //! and a store holding mined coins the calls name as their inputs: the
 //! ceiling at its edge, two concurrent spends against one ceiling, `once`,
 //! a grant with a ceiling and its renewal, the tally across a UTC month,
-//! the deferred path's reference then txid, and the abort's delete.
+//! the deferred path's reference then txid, and the abort's delete of a
+//! template.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -390,7 +391,7 @@ async fn the_deferred_path_tallies_its_reference_then_sign_action_fills_the_txid
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_abort_deletes_the_spend_and_a_spend_a_broadcaster_took_keeps_it() {
+async fn an_abort_deletes_a_template_and_keeps_a_spend_whose_bytes_left() {
     let w = World::new(3).await;
     w.ceiling(50_000).await;
     let abort = |name: String| w.post("/abortAction", json!({ "reference": name }));
@@ -402,11 +403,12 @@ async fn an_abort_deletes_the_spend_and_a_spend_a_broadcaster_took_keeps_it() {
         "the aborted template left the tally"
     );
 
-    // A noSend action, aborted by its txid.
+    // A noSend action, aborted by its txid: its answer carried its signed
+    // bytes, so it stays in the month through the abort (#692).
     let built = w.call(1, 2000).await;
     let aborted = abort(built.3["txid"].as_str().unwrap().to_string()).await;
     assert_eq!(aborted.0, 200, "{}", aborted.3);
-    assert_eq!(w.tally().await, 0);
+    assert_eq!(w.tally().await, 2000);
 
     // A spend a broadcaster took: the abort is refused and the row kept.
     let taken = w.call(2, 3000).await;
@@ -418,7 +420,7 @@ async fn an_abort_deletes_the_spend_and_a_spend_a_broadcaster_took_keeps_it() {
         .unwrap();
     let refused = abort(txid.clone()).await;
     assert_eq!(refused.0, 409, "{}", refused.3);
-    assert_eq!(w.spends().await, vec![(Some(txid), None, 3000)]);
+    assert_eq!(w.spends().await[1], (Some(txid), None, 3000));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

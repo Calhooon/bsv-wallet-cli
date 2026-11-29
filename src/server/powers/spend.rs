@@ -179,9 +179,23 @@ impl OpenSpend {
         }
     }
 
+    /// The served follow-up retired the payment and answers 502, its bytes
+    /// not in the answer: the row is deleted when the post's word was a
+    /// broadcaster's clean refusal ([`crate::server::post_word::refused_cleanly`]);
+    /// a post that met a fault handed the bytes to a broadcaster that may
+    /// have received them, so the row stays in the month (#692).
+    pub(crate) async fn retired(&self, wallet: &WalletState, txid: &str) {
+        if crate::server::post_word::refused_cleanly(wallet.storage(), txid).await {
+            self.drop_row(wallet).await;
+            return;
+        }
+        let Tally { originator, amount } = &self.tally;
+        tracing::info!(originator = %originator, amount, txid, "browser gate: the retired spend's post met a fault; its bytes left, so it stays in the month");
+    }
+
     /// The call failed (the toolbox's refusal of any kind, or a broadcast
-    /// refused and retired): the row deleted. A delete the store refuses
-    /// leaves the row counted, logged at warn by name.
+    /// cleanly refused and retired): the row deleted. A delete the store
+    /// refuses leaves the row counted, logged at warn by name.
     pub(crate) async fn drop_row(&self, wallet: &WalletState) {
         if let Err(e) = grants::drop_spend(wallet.storage(), self.spend_id).await {
             let Tally { originator, amount } = &self.tally;

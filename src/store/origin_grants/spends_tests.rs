@@ -150,6 +150,9 @@ async fn the_deferred_path_holds_its_reference_then_its_txid() {
     assert_eq!(rows(&storage).await[0].2, Some(txid));
 }
 
+/// The abort deletes the row its name names, of its originator, while its
+/// bytes never left (a template); a signed row's bytes left with the
+/// answer, so its abort deletes nothing and it stays counted (#692).
 #[tokio::test]
 async fn an_abort_deletes_the_row_its_reference_or_txid_names_for_its_originator() {
     let (_dir, storage) = wallet_db().await;
@@ -188,12 +191,13 @@ async fn an_abort_deletes_the_row_its_reference_or_txid_names_for_its_originator
         unspent(&storage, "app.example", &signed_txid)
             .await
             .unwrap(),
-        1
+        0,
+        "its bytes left: the abort deletes nothing"
     );
     assert_eq!(unspent(&storage, "app.example", "cmVm").await.unwrap(), 0);
     assert_eq!(
         month_tally(&storage, "app.example", NOW).await.unwrap(),
-        300
+        1000
     );
     assert_eq!(
         month_tally(&storage, "other.example", NOW).await.unwrap(),
@@ -369,12 +373,14 @@ async fn ours(storage: &StorageSqlx, txid: &str, status: &str) {
     .unwrap();
 }
 
-/// #692: the tally leaves out a row whose transaction is `failed`, by
-/// whichever road it failed (here the word `cleanup-abandoned` writes);
-/// a standing payment, a row whose transaction the store does not hold and
-/// a deferred row keep their sums, and every row stays on the table.
+/// #692: a signed row's bytes left, so the tally keeps a row whose
+/// transaction is `failed` by a retire (here the word `cleanup-abandoned`
+/// writes); a standing payment, a row whose transaction the store does not
+/// hold and a deferred row keep their sums, and every row stays on the
+/// table. Only a competitor's checked proof takes a signed payment out
+/// (`left_tests`).
 #[tokio::test]
-async fn the_tally_leaves_out_a_failed_payment_and_keeps_every_other_row() {
+async fn the_tally_keeps_a_retired_payment_whose_bytes_left_and_every_other_row() {
     let (_dir, storage) = wallet_db().await;
     let (standing, failed, unheld) = ("aa".repeat(32), "bb".repeat(32), "cc".repeat(32));
     ours(&storage, &standing, "unproven").await;
@@ -400,7 +406,8 @@ async fn the_tally_leaves_out_a_failed_payment_and_keeps_every_other_row() {
         .unwrap();
     assert_eq!(
         month_tally(&storage, "app.example", NOW).await.unwrap(),
-        1034
+        1234,
+        "retired after its bytes left: still counted"
     );
     assert_eq!(rows(&storage).await.len(), 4, "no row is deleted");
 }

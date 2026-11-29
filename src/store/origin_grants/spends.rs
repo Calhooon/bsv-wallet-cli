@@ -2,7 +2,9 @@
 //! W7): the satoshis an originator's admitted spends hold in a UTC month,
 //! one row per spend keyed per flow, and the writers the served doors
 //! call (`createAction`'s open row, settled or dropped, `signAction`'s
-//! txid, `abortAction`'s delete).
+//! txid, `abortAction`'s delete of a row whose bytes never left). The
+//! month counts a payment from the answer that carried its signed bytes,
+//! or their hand-over to a broadcaster (#692).
 
 use anyhow::Result;
 use bsv_wallet_toolbox::StorageSqlx;
@@ -10,10 +12,16 @@ use bsv_wallet_toolbox::StorageSqlx;
 use super::{ensure, key_of, month_of, Refused};
 
 /// The month's tally: the satoshis `origin_spends` holds for the
-/// originator (any name of its host) in the UTC month of `now`, leaving
-/// out a row whose transaction is `failed` (#692). Every road that retires
-/// a payment of ours ends at that word, so none of them has to drop the
-/// row, and a payment its own proof brings back counts again.
+/// originator (any name of its host) in the UTC month of `now` (#692). A
+/// row counts from its opening; once its payment's signed bytes left
+/// (`left_at`: the answer that carried them, or their hand-over to a
+/// broadcaster) neither an abort nor a retire takes it out, and it leaves
+/// the month only when its payment can never be mined: its transaction, of
+/// the row's user, `failed` with its request `doubleSpend`, the word the
+/// wallet library writes when another transaction spending an input of it
+/// holds a proof the wallet checked. A row whose bytes never left is
+/// deleted by its own road (the toolbox's refusal, a clean refusal
+/// answered 502, an abort).
 ///
 /// # Errors
 ///
@@ -26,7 +34,10 @@ pub async fn month_tally(storage: &StorageSqlx, originator: &str, now: i64) -> R
         "SELECT COALESCE(SUM(s.satoshis), 0) FROM origin_spends s \
          WHERE s.originator = ? AND s.month = ? \
            AND NOT EXISTS (SELECT 1 FROM transactions t \
-                           WHERE t.txid = s.txid AND t.status = 'failed')",
+                           WHERE t.txid = s.txid AND t.user_id = s.user_id \
+                             AND t.status = 'failed' \
+                             AND EXISTS (SELECT 1 FROM proven_tx_reqs r \
+                                         WHERE r.txid = t.txid AND r.status = 'doubleSpend'))",
     )
     .bind(key)
     .bind(month_of(now)?)
@@ -189,9 +200,11 @@ pub async fn signed(storage: &StorageSqlx, reference: &str, txid: &str, now: i64
 }
 
 /// `abortAction`'s success: the originator's spend rows `name` names, as
-/// the toolbox resolves it (a reference, else a txid), deleted, so an
-/// aborted template and an aborted `noSend` action both leave the tally.
-/// Answers the rows deleted.
+/// the toolbox resolves it (a reference, else a txid), whose signed bytes
+/// never left, deleted, so an aborted template leaves the tally; a row
+/// whose bytes left (a `noSend` action answered, a template `signAction`
+/// signed) stays counted through the abort (#692). Answers the rows
+/// deleted.
 ///
 /// # Errors
 ///
@@ -201,7 +214,8 @@ pub async fn unspent(storage: &StorageSqlx, originator: &str, name: &str) -> Res
     let (key, _) = key_of(originator)?;
     let mut tx = storage.write_tx().await?;
     let deleted = sqlx::query(
-        "DELETE FROM origin_spends WHERE originator = ?2 AND (reference = ?1 OR txid = ?1)",
+        "DELETE FROM origin_spends WHERE originator = ?2 AND (reference = ?1 OR txid = ?1) \
+         AND left_at IS NULL",
     )
     .bind(name)
     .bind(&key)

@@ -521,9 +521,10 @@ pub async fn create_action(
             && super::broadcast_follow_up::tx_status(wallet.storage(), &txid_hex).await
                 == Some("failed".to_string())
         {
-            // Retired, its inputs released: the spend leaves the tally.
+            // Retired, its inputs released, no bytes answered: the spend
+            // leaves the tally on a clean refusal, and stays after a fault.
             if let Some(open) = &open {
-                open.drop_row(&wallet).await;
+                open.retired(&wallet, &txid_hex).await;
             }
             return Err(AppError::broadcast_rejected(&txid_hex));
         }
