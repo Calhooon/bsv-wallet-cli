@@ -46,8 +46,8 @@ pub async fn run(ctx: &WalletContext) -> Result<()> {
 }
 
 // The default basket's spendable sum, read from the store: the rows
-// [`run`] counts (`store::default_basket_sats`).
-pub(crate) use crate::store::default_basket_sats;
+// [`run`] counts (`store::refusal_hold::default_basket_sats`).
+pub(crate) use crate::store::refusal_hold::default_basket_sats;
 
 /// The basket name a repair pass reports a row under; a row in no basket
 /// reads `(no basket)`.

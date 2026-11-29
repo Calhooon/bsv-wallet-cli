@@ -307,18 +307,8 @@ impl ReconcileBroadcastsReport {
             .iter()
             .filter(|r| matches!(r.outcome, PoisonOutcome::Refused { .. }))
             .count();
-        // The holds' counts, only when a hold was opened or found open.
-        let holds = if self.refusal_held.is_empty() && self.held_open.is_empty() {
-            String::new()
-        } else {
-            format!(
-                " refusal_held={} held_open={}",
-                self.refusal_held.len(),
-                self.held_open.len()
-            )
-        };
         format!(
-            "reconcile-broadcasts{}: sse_events={} candidates={} fresh={} probed={} chain_seen={} chain_mined={} held={} inconclusive={} absent={} fatal={} refusal_hints={} retired_roots={} retired_txs={} climbed={} restored={} ({} sats) kept_locked={} invalidated={} ({} sats) internalized={} alive={} refused={} kept_announced={} locked_due={} locked_restored={} ({} sats) locked_spent={} locked_unknown={}{holds}",
+            "reconcile-broadcasts{}: sse_events={} candidates={} fresh={} probed={} chain_seen={} chain_mined={} held={} inconclusive={} absent={} fatal={} refusal_hints={} retired_roots={} retired_txs={} climbed={} restored={} ({} sats) kept_locked={} invalidated={} ({} sats) internalized={} alive={} refused={} kept_announced={} locked_due={} locked_restored={} ({} sats) locked_spent={} locked_unknown={}{}",
             if execute { "" } else { " (dry run)" },
             self.sse_events,
             self.candidates,
@@ -348,6 +338,20 @@ impl ReconcileBroadcastsReport {
             self.locked.restored_sats,
             self.locked.spent,
             self.locked.unknown,
+            self.holds_counts(),
+        )
+    }
+
+    /// The holds' counts for [`Self::summary`], only when a hold was opened
+    /// or found open: ` refusal_held=N held_open=M`.
+    fn holds_counts(&self) -> String {
+        if self.refusal_held.is_empty() && self.held_open.is_empty() {
+            return String::new();
+        }
+        format!(
+            " refusal_held={} held_open={}",
+            self.refusal_held.len(),
+            self.held_open.len()
         )
     }
 }
