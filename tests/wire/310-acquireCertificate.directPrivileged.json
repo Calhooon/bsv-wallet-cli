@@ -1,0 +1,41 @@
+{
+  "world": "certificate-privacy",
+  "request": {
+    "method": "POST",
+    "path": "/acquireCertificate",
+    "headers": {
+      "origin": "http://wire.test"
+    },
+    "json": {
+      "acquisitionProtocol": "direct",
+      "certifier": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+      "fields": {
+        "name": "Dg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg682dOrizlyHurhOwIoW2E75+IgXXFWtLfXXw=="
+      },
+      "keyringForSubject": {
+        "name": "Dw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw+yjKuVcDbO9efkiFXVtspIbhATgrV7c2cLwYAsCCu84144ctRgR9bnD68C86pkbKM="
+      },
+      "keyringRevealer": "certifier",
+      "privileged": true,
+      "privilegedReason": "wire privileged",
+      "revocationOutpoint": "3333333333333333333333333333333333333333333333333333333333333333.0",
+      "serialNumber": "DQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0=",
+      "signature": "304402207829a5ffcc18aecbdbbc497e01aafc5d6083bccae1acf4863fc480926fce73a202203e508f8f7fef70a0444acd0665fd356258b745b10af07b9e0c7477de3abc6ab2",
+      "type": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY="
+    }
+  },
+  "response": {
+    "status": 501,
+    "headers": {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-origin": "http://wire.test",
+      "access-control-expose-headers": "retry-after",
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers"
+    },
+    "json": {
+      "code": "PRIVILEGED_NOT_SUPPORTED",
+      "message": "acquireCertificate: privileged is not supported: this wallet holds no privileged keyring, and a privileged request is never answered with the everyday key"
+    }
+  }
+}
