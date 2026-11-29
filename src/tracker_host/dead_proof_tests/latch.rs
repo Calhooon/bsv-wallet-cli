@@ -27,16 +27,22 @@ fn reorg_taking(root: &str) -> ChainEvent {
     decode_envelope(reorg_at_900(&gone, root).to_string().as_bytes()).unwrap()
 }
 
+/// That reorg, fed to `state` against the new branch (another root at
+/// 900); the new branch.
+fn reorged(state: &mut State, root: &str) -> HeaderSnapshot {
+    let new = snapshot(&[(900, header(900, &fixture_txid(0xef), 0))]);
+    let event = Input::Evidence(Evidence::Chain(reorg_taking(root)));
+    assert_eq!(state.step(&opts().params(), &new, event), Ok(()));
+    new
+}
+
 /// `state` under the reorg that took `root`'s header at 900 and then a
 /// recheck, both against the new branch: the word is `want`, unmarked.
 fn assert_latched(mut state: State, root: &str, want: &Word) {
-    let params = opts().params();
-    let new = snapshot(&[(900, header(900, &fixture_txid(0xef), 0))]);
-    let event = Input::Evidence(Evidence::Chain(reorg_taking(root)));
-    assert_eq!(state.step(&params, &new, event), Ok(()));
+    let new = reorged(&mut state, root);
     assert_eq!(state.word(), want);
     assert_eq!(
-        state.step(&params, &new, Input::Evidence(Evidence::Recheck)),
+        state.step(&opts().params(), &new, Input::Evidence(Evidence::Recheck)),
         Ok(())
     );
     assert_eq!(state.word(), want);
@@ -89,9 +95,7 @@ fn the_same_reorg_takes_a_mined_word_to_stale() {
     let proof = Input::Evidence(Evidence::Proof(Proof::new(txid.clone(), path).unwrap()));
     assert_eq!(state.step(&params, &old, proof), Ok(()));
     assert_eq!(word_label(state.word()), "mined");
-    let new = snapshot(&[(900, header(900, &fixture_txid(0xef), 0))]);
-    let event = Input::Evidence(Evidence::Chain(reorg_taking(&txid)));
-    let _ = state.step(&params, &new, event);
+    reorged(&mut state, &txid);
     assert_eq!(word_label(state.word()), "stale");
 }
 

@@ -197,40 +197,35 @@ fn word_lists(strings: &str) -> Vec<(String, Vec<String>)> {
 fn every_list_of_the_stored_words_holds_to_the_trackers_labels() {
     let labels = word_labels();
     assert!(labels.iter().any(|l| l == "built"), "{labels:?}");
-    let mut faults = Vec::new();
-    let mut seen = 0;
-    for s in arch_support::sources() {
-        for (n, (code, bare)) in s.code.lines().zip(s.bare.lines()).enumerate() {
-            let line = Line {
-                source: &s,
-                number: n + 1,
-                code,
-                bare,
-            };
-            for (list, words) in word_lists(&line.strings()) {
-                seen += 1;
-                let at = format!("{}:{}: {list}", s.file, n + 1);
-                if !list.ends_with("')") {
-                    faults.push(format!(
-                        "{at}: a list of the stored words is read on one line"
-                    ));
-                }
-                for word in &words {
-                    if word != HANDED && !labels.contains(word) {
-                        faults.push(format!("{at}: `{word}` is no label of the tracker's words"));
-                    }
-                }
-                let built = words.iter().any(|w| w == "built");
-                let handed = words.iter().any(|w| w == HANDED);
-                let excused = BUILT_WITHOUT_HANDED
-                    .iter()
-                    .any(|(file, written, _)| *file == s.file && *written == list);
-                if built && !handed && !excused {
-                    faults.push(format!("{at}: names `built` and not `{HANDED}`"));
+    let faults = std::cell::RefCell::new(Vec::new());
+    let found = arch_support::hits(|line| {
+        let lists = word_lists(&line.strings());
+        for (list, words) in &lists {
+            let at = format!("{}:{}: {list}", line.source.file, line.number);
+            let mut faults = faults.borrow_mut();
+            if !list.ends_with("')") {
+                faults.push(format!(
+                    "{at}: a list of the stored words is read on one line"
+                ));
+            }
+            for word in words {
+                if word != HANDED && !labels.contains(word) {
+                    faults.push(format!("{at}: `{word}` is no label of the tracker's words"));
                 }
             }
+            let built = words.iter().any(|w| w == "built");
+            let handed = words.iter().any(|w| w == HANDED);
+            let excused = BUILT_WITHOUT_HANDED
+                .iter()
+                .any(|(file, written, _)| *file == line.source.file && written == list);
+            if built && !handed && !excused {
+                faults.push(format!("{at}: names `built` and not `{HANDED}`"));
+            }
         }
-    }
+        lists.len()
+    });
+    let seen = found.len();
+    let faults = faults.into_inner();
     assert!(seen > 0, "no list of the stored words was found");
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
