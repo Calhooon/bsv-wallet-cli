@@ -343,3 +343,55 @@ async fn every_grant_row_reads_its_state_ceiling_and_tally_once() {
         ]
     );
 }
+
+/// A transaction of ours under `txid` at `status`, as the toolbox's store
+/// holds one (reference unique per row).
+async fn ours(storage: &StorageSqlx, txid: &str, status: &str) {
+    sqlx::query(
+        "INSERT INTO transactions (user_id, txid, status, reference, description, satoshis, \
+         version, lock_time, is_outgoing, created_at, updated_at) \
+         VALUES ((SELECT user_id FROM users LIMIT 1), ?1, ?2, ?1, 'a spend', -1, 1, 0, 1, \
+         CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+    )
+    .bind(txid)
+    .bind(status)
+    .execute(storage.writer())
+    .await
+    .unwrap();
+}
+
+/// #692: the tally leaves out a row whose transaction is `failed`, by
+/// whichever road it failed (here the word `cleanup-abandoned` writes);
+/// a standing payment, a row whose transaction the store does not hold and
+/// a deferred row keep their sums, and every row stays on the table.
+#[tokio::test]
+async fn the_tally_leaves_out_a_failed_payment_and_keeps_every_other_row() {
+    let (_dir, storage) = wallet_db().await;
+    let (standing, failed, unheld) = ("aa".repeat(32), "bb".repeat(32), "cc".repeat(32));
+    ours(&storage, &standing, "unproven").await;
+    ours(&storage, &failed, "unproven").await;
+    for (flow, sats) in [
+        (Flow::Signed(&standing), 1000),
+        (Flow::Signed(&failed), 200),
+        (Flow::Signed(&unheld), 30),
+        (Flow::Deferred("cmVm"), 4),
+    ] {
+        spent(&storage, "app.example", flow, sats, NOW)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        month_tally(&storage, "app.example", NOW).await.unwrap(),
+        1234
+    );
+    sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
+        .bind(&failed)
+        .execute(storage.writer())
+        .await
+        .unwrap();
+    assert_eq!(
+        month_tally(&storage, "app.example", NOW).await.unwrap(),
+        1034
+    );
+    assert_eq!(rows(&storage).await.len(), 4, "no row is deleted");
+}
