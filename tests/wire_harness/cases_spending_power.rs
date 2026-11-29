@@ -92,30 +92,21 @@ async fn record_past_the_ceiling(r: &mut Recorder) {
     // ceiling while the owner lists the rows (GET /origins): its row of
     // kind spending, renewal true, the prompt naming the ceiling and the
     // month's tally; the spending grant row with this month's spend.
-    let listed = listed_holding(r, "spending.owner.origins.renewal", spend(exact(2))).await;
+    let listed = r
+        .case_owned(
+            "spending.owner.origins.renewal",
+            "spending",
+            get("/origins")
+                .without("origin")
+                .header("host", "127.0.0.1:3322"),
+            Some(Owner {
+                holding: vec![spend(exact(2))],
+                ..Owner::default()
+            }),
+        )
+        .await;
     assert!(listed
         .body
         .as_ref()
         .is_some_and(|b| b.compact().contains(r#""renewal":true"#)));
-}
-
-/// The owner's listing (`GET /origins`) of the `spending` world while the
-/// page's `held` call waits on its prompt, recorded as `name`.
-pub(crate) async fn listed_holding(
-    r: &mut Recorder,
-    name: &str,
-    held: crate::wire_support::Req,
-) -> super::recorder::Recorded {
-    r.case_owned(
-        name,
-        "spending",
-        get("/origins")
-            .without("origin")
-            .header("host", "127.0.0.1:3322"),
-        Some(Owner {
-            holding: vec![held],
-            ..Owner::default()
-        }),
-    )
-    .await
 }
