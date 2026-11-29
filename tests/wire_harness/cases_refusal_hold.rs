@@ -86,8 +86,9 @@ pub(crate) async fn world(
     HashMap::from([(height, txid)])
 }
 
-/// The world of the not-spendable coin (#646) or of the refusal hold, by
-/// `name`: the two worlds of one coin a door must never offer.
+/// The rows of a world its own module plants, by `name`: the received
+/// rule's, the not-spendable coin's (#646), the refusal hold's and the held
+/// internalize's.
 pub(crate) async fn world_named(
     name: &str,
     storage: &StorageSqlx,
@@ -95,7 +96,11 @@ pub(crate) async fn world_named(
     key: &PrivateKey,
 ) -> HashMap<u32, String> {
     match name {
+        "received-rule" => super::cases_received_rule::world(storage, identity, key).await,
         "not-spendable" => super::cases_not_spendable::world(storage, identity, key).await,
+        "internalize-held" => {
+            super::held_world::seed_internalize_held(storage, identity, key).await
+        }
         _ => world(storage, identity, key).await,
     }
 }

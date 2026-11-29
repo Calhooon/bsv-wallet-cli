@@ -10,8 +10,8 @@ use bsv_wallet_toolbox::{Services, StorageSqlx, WalletStorageWriter};
 
 use super::arc_stub::arc_stub;
 pub(crate) use super::arc_stub::ArcPosts;
+use super::cases_refusal_hold::world_named;
 pub(crate) use super::world_names::{known_world, WORLDS};
-use super::{cases_received_rule, cases_refusal_hold};
 use crate::wire_support::{header_stub, services, Req, CLOSED, J, ROOT_KEY};
 
 pub(crate) use super::payments::{stranger_key, stranger_payment, Payment};
@@ -636,12 +636,8 @@ impl World {
             "headers-down" => seed(storage, &identity, false, true).await,
             "funded" | "spending" => return seed_funded(storage, &identity, key).await,
             "internalize" => return seed_internalize(storage, &identity, key).await,
-            "received-rule" => return cases_received_rule::world(storage, &identity, key).await,
-            "not-spendable" | "refusal-held" => {
-                return cases_refusal_hold::world_named(name, storage, &identity, key).await
-            }
-            "internalize-held" => {
-                return super::held_world::seed_internalize_held(storage, &identity, key).await
+            "received-rule" | "not-spendable" | "refusal-held" | "internalize-held" => {
+                return world_named(name, storage, &identity, key).await
             }
             "pin-spend" | "review-race" => {
                 let roots = seed_funded(storage, &identity, key).await;
