@@ -5,6 +5,29 @@ Releases before 0.7.0 carry their notes in the release commit's message
 
 ## [Unreleased]
 
+## [0.18.13] - 2026-11-29
+
+This release is one security fix of this crate: advisory GHSA-v9v8-f47p-46f8, severity high, published with the release. Before this release a wallet served with no bearer token answered a web page of any origin. Who should act: anyone who runs `daemon` or `serve` without `AUTH_TOKEN` on a machine where a web browser is used. Upgrade (`cargo install bsv-wallet-cli --version 0.18.13 --locked`), or set `AUTH_TOKEN`, which ends it on any version. Nothing else rides in this release: no pin moves, and every test of this line keeps its name and its answer; the one that reads a cross-origin header now lists its caller's host in its own setup.
+
+### Security
+
+What a wallet served with no bearer token answers now (`src/server/browser_gate.rs`):
+
+- **`ALLOWED_ORIGINS`**, read at start beside `AUTH_TOKEN`, names the hosts whose web pages the wallet answers: comma-separated, each a host with an optional port and no scheme (`app.example`, `localhost:5173`, `127.0.0.1`), read in any case; an entry answers every port of its host, over `http` and `https` alike. An entry with a scheme, credentials, a path, a query or a fragment refuses the start, naming the rule. Unset or blank lists none. On this line the list governs a browser's calls alone.
+- **A page of a host not listed is refused.** A call its browser marks as leaving its page (a preflight, or a `Sec-Fetch-Site` line whose value is not `same-origin` or `none`: `cross-site`, `same-site`, an unknown value, a list in one line, or a line that is not text; every line is read, so one such line among others marks the call) whose `Origin` host the list does not name, or that carries no `Origin`, is answered 403 `ORIGIN_NOT_ALLOWED` before its body is read and before anything is built or signed, with a message that says what the operator does and one `browser_call_refused` line at warn. It rests on no browser's prompt.
+- **A name not allowed is refused.** On a loopback bind, a request addressed to a host name other than `localhost` or a listed host is answered 403 `HOST_NOT_ALLOWED`; a name ending in `.localhost` is answered only when it is listed; an address (`127.0.0.1`, `[::1]`) is answered. Every `Host` line and the request line's authority are judged, and each must pass; a `Host` line that is not text is refused. A bind beyond loopback (`--allow-no-token`) is not judged.
+- **Only a listed origin is granted.** An origin the list does not name gets no `access-control-*` header, on a preflight and on an answer alike; a listed origin's headers are unchanged. `POST /permission-audit/reset` now asks for a JSON body as every other door that changes state does: a request that declares none is 415. `POST /arc-callback` carries its own token and is outside both refusals.
+- **The inspector** (`bsv-wallet ui`) answers a request addressed to `localhost` or an address, and refuses any other name, a name ending in `.localhost` among them; it grants no cross-origin call.
+
+### What an operator must do
+
+- A browser application that calls this wallet with no bearer token: list its host in `ALLOWED_ORIGINS` (for example `ALLOWED_ORIGINS=app.example` or `ALLOWED_ORIGINS=localhost`) and restart the wallet. Under `serve-fleet`, set it in the process's environment: a seat's `.env` line is not read.
+- A program that reaches a loopback wallet by a host name other than `localhost`: call it by its address or as `localhost`, list the name in `ALLOWED_ORIGINS`, or set `AUTH_TOKEN`.
+- What does not change: a program's calls (a call with none of a browser's marks: the x402 skill, the MCP companion, an app's payer, `curl`) get the same status and body; a wallet with `AUTH_TOKEN` set answers every call unchanged, the bearer its guard. `ServerConfig` is unchanged for a crate that builds the server; `server::make_router_listing` and `server::run_listing` take the list, and `make_router` and `run` list none.
+- On the 0.19 line, in each prerelease from 0.19.0-beta.7 to 0.19.0-beta.10, the list has the same name and entry form, and there it is asked of a program's calls too: a program that sends `Origin: http://localhost` lists its originator (`ALLOWED_ORIGINS=localhost`).
+
+The way back: `cargo install bsv-wallet-cli --version 0.18.12 --locked` brings back the earlier answers, and with them what the advisory describes.
+
 ## [0.18.12] - 2026-11-29
 
 The stable line's roll-up: `bsv-wallet-toolbox-rs` `=0.13.9` to `=0.13.10`, a security patch of the wallet library, and `bsv-rs` `=0.8.15` to `=0.8.16`, in its release page's words "A security patch for the stable line: the follow-up to the 64-byte merkle-proof fix (0.8.15)", which closes the advisory GHSA-3h6g-mj4h-rw57. Every test of this line answers the same on each hop: 658 of 658, the same names and answers before and after each move. `bsv-tracker` `=0.8.0` is unchanged (its requirement of `bsv-rs` and the toolbox's admit 0.8.16; the lock holds one `bsv-rs`). No source line and no test of this crate moves. `Cargo.toml` moves the two requirements and this crate's version; `Cargo.lock` moves three rows: `bsv-wallet-toolbox-rs` (0.13.9 to 0.13.10), `bsv-rs` (0.8.15 to 0.8.16), each its version and checksum, and this crate's own (0.18.11 to 0.18.12).
