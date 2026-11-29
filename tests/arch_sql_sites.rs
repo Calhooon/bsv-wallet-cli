@@ -72,9 +72,9 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the reconciler's reads of the toolbox's tables",
     ),
     (
-        "src/chain_feed.rs",
+        "src/chain_feed_status.rs",
         5,
-        "the feed's reorg marks on proven rows",
+        "the feed's status in tracker_meta, read and written (moved whole from src/chain_feed.rs, #710)",
     ),
     ("src/commands/balance.rs", 1, "the balance's direct sums"),
     ("src/commands/cleanup_abandoned.rs", 28, "a repair pass"),
