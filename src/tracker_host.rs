@@ -1253,20 +1253,14 @@ pub enum CancelRecord {
 }
 
 /// The tracker row of `txid` as the cancel reads it ([`CancelRecord`]).
-/// Nothing is replayed and nothing written: a store with no tracker table
-/// has no tracker row, so it reads as [`CancelRecord::Absent`] and its
-/// schema is left as it is (a refused cancel writes no schema, #660); a
-/// cancel that posts makes the tables at its door ([`door`]).
+/// Nothing is replayed and nothing written; a store with no tracker table
+/// has no row and keeps its schema ([`load_if_tracked`], #660).
 ///
 /// # Errors
 ///
 /// The tracker tables' widening or the row's read.
 pub async fn cancel_record(storage: &StorageSqlx, txid: &str) -> Result<CancelRecord> {
-    if !crate::store::has_column(storage.pool(), "tracker_states", "txid").await? {
-        return Ok(CancelRecord::Absent);
-    }
-    ensure_tables(storage).await?;
-    Ok(match load_stored(storage, txid).await? {
+    Ok(match load_if_tracked(storage, txid).await? {
         None => CancelRecord::Absent,
         Some(Err(held)) => CancelRecord::Held(held.fault),
         Some(Ok(row)) => CancelRecord::Row {
@@ -3921,6 +3915,22 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
         kind,
         moved,
     })
+}
+
+/// The stored row of `txid` for the cancel ([`cancel_record`]): a store
+/// with no tracker table has no tracker row, so it answers `None` and its
+/// schema is left as it is (a refused cancel writes no schema, #660); a
+/// table there is widened as every read widens it. A cancel that posts
+/// makes the tables at the tracker's door ([`door`]).
+async fn load_if_tracked(
+    storage: &StorageSqlx,
+    txid: &str,
+) -> Result<Option<std::result::Result<TrackedRow, HeldRow>>> {
+    if !crate::store::has_column(storage.pool(), "tracker_states", "txid").await? {
+        return Ok(None);
+    }
+    ensure_tables(storage).await?;
+    load_stored(storage, txid).await
 }
 
 #[cfg(test)]
