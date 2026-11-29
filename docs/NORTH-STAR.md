@@ -48,19 +48,19 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 <!-- scoreboard:begin -->
 | row | value | measured | record |
 |---|---:|---|---|
-| ratchet `clippy_pedantic` | 815 |  | `docs/ratchets.json` at e19ff02 |
-| ratchet `unwrap_expect_outside_tests` | 4 |  | `docs/ratchets.json` at e19ff02 |
-| ratchet `files_over_800_lines` | 10 |  | `docs/ratchets.json` at e19ff02 |
-| ratchet `tests_files_over_800_lines` | 3 |  | `docs/ratchets.json` at e19ff02 |
-| ratchet `functions_over_60_lines` | 82 |  | `docs/ratchets.json` at e19ff02 |
-| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at e19ff02 |
-| ratchet `duplicated_tokens` | 31222 |  | `docs/ratchets.json` at e19ff02 |
-| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at e19ff02 |
+| ratchet `clippy_pedantic` | 815 |  | `docs/ratchets.json` at 220ccfc |
+| ratchet `unwrap_expect_outside_tests` | 4 |  | `docs/ratchets.json` at 220ccfc |
+| ratchet `files_over_800_lines` | 10 |  | `docs/ratchets.json` at 220ccfc |
+| ratchet `tests_files_over_800_lines` | 3 |  | `docs/ratchets.json` at 220ccfc |
+| ratchet `functions_over_60_lines` | 81 |  | `docs/ratchets.json` at 220ccfc |
+| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at 220ccfc |
+| ratchet `duplicated_tokens` | 31166 |  | `docs/ratchets.json` at 220ccfc |
+| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at 220ccfc |
 | wire fixtures | 300 |  | `tests/wire/MANIFEST.json` |
 | consumers' fixtures | 48 over 7 consumers |  | `tests/wire_consumers/` |
 | architecture rules | 8 |  | `tests/arch_*.rs` |
 | arch rule A1 allowlist | 0 files, 0 sites |  | `tests/arch_env_reads.rs` ALLOWED |
-| arch rule A2 allowlist | 14 files, 257 sites |  | `tests/arch_sql_sites.rs` ALLOWED |
+| arch rule A2 allowlist | 14 files, 253 sites |  | `tests/arch_sql_sites.rs` ALLOWED |
 | arch rule A3 allowlist | 6 files, 48 sites |  | `tests/arch_explorer_sites.rs` ALLOWED |
 | arch rule A4 allowlist | 4 files, 4 sites |  | `tests/arch_no_unwrap.rs` ALLOWED |
 | arch rule A5 allowlist | 5 files, 11 sites |  | `tests/arch_no_prefix_errors.rs` ALLOWED |
