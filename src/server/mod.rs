@@ -782,6 +782,9 @@ fn host_route_fault(e: &anyhow::Error, code: &str) -> Response {
 }
 
 #[cfg(test)]
+mod hold_doors_tests;
+
+#[cfg(test)]
 mod lenient_json_tests;
 
 #[cfg(test)]

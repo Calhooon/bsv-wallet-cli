@@ -259,6 +259,7 @@ async fn the_daemon_keeps_an_announced_transaction_absent_everywhere() {
     assert!(report.abandoned.is_empty(), "{:?}", report.abandoned);
     assert_eq!(tx_status(&storage, &t).await, "unproven");
     assert_eq!(output_state(&storage, coin).await.0, 0);
+    assert_no_hold(&storage, &t).await;
 }
 
 /// The other way: no broadcaster ever took T (its post drew no accepting
@@ -1408,7 +1409,25 @@ async fn the_by_hand_pass_retires_nothing_on_one_broadcasters_rejected_row() {
         .await;
         assert_eq!(report.retired_txids(), Vec::<String>::new(), "{status}");
         assert_kept(&storage, &t, status, coin, t_row).await;
+        assert_no_hold(&storage, &t).await;
     }
+}
+
+/// No hold on record for T: one provider's word, or a fault, opens none.
+async fn assert_no_hold(storage: &StorageSqlx, t: &str) {
+    assert!(
+        !crate::refusal_hold::is_held(storage.pool(), t)
+            .await
+            .unwrap(),
+        "no hold opened"
+    );
+    assert!(
+        crate::refusal_hold::open_holds(storage.pool())
+            .await
+            .unwrap()
+            .is_empty(),
+        "no hold on record"
+    );
 }
 
 /// The control: the same T, with the definitive absence present (the
@@ -1664,4 +1683,93 @@ async fn a_held_row_whose_input_a_competitors_confirmed_spend_takes_ends_competi
     );
     assert_eq!(output_state(&storage, other).await, (1, None), "restored");
     assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("competitor"));
+}
+
+/// T's hold ended `proof` at `ended`, its payment still not `completed`.
+async fn a_hold_ended_on_a_proof(storage: &StorageSqlx, t: &str, ended: i64) {
+    let opened = crate::refusal_hold::open(storage, t, Road::Daemon, ABSENT, ended - 60).await;
+    assert!(opened.unwrap().is_some());
+    let by = crate::refusal_hold::EndedBy::Proof;
+    assert!(crate::refusal_hold::end(storage, t, by, ended)
+        .await
+        .unwrap());
+}
+
+/// Row (2): a hold that ended on a proof, when that proof no longer stands
+/// (the payment not `completed`, the tracker's reading not offered), is
+/// opened again on the definitive absence under `hold`, at place 1 and at
+/// place 2: the same row, its end cleared, `refusal_held` carrying
+/// `reopened = true` and the earlier end's hour; the payment is not retired.
+#[tokio::test]
+#[ignore = "planted before the hold's reopening: an ended row reads as retire"]
+async fn a_hold_ended_on_a_proof_is_opened_again_when_its_payment_is_definitively_absent() {
+    let ended = Utc::now().timestamp() - 600;
+    for place in [1, 2] {
+        let t = if place == 1 { "a5" } else { "a6" }.repeat(32);
+        let (storage, coin, t_row) = refused_once(&t, "sending").await;
+        a_hold_ended_on_a_proof(&storage, &t, ended).await;
+        let (markers, _guard) = crate::test_support::Markers::capture();
+        if place == 1 {
+            let report = by_hand(
+                &storage,
+                RefusedPaymentCoins::Hold,
+                REJECTED_WORD,
+                Some(NO_RECORD),
+            )
+            .await;
+            assert_eq!(report.retired_txids(), Vec::<String>::new(), "place 1");
+            assert_eq!(report.refusal_held, vec![t.clone()], "place 1");
+        } else {
+            let report = absent_pass(&storage, HOLD).await;
+            assert!(report.dead_txids().is_empty(), "{:?}", report.dead_txids());
+            assert_eq!(report.held, vec![t.clone()], "place 2");
+        }
+        assert_held(&storage, &t, "sending", coin, t_row).await;
+        assert_eq!(
+            ended_by(&storage, &t).await,
+            None,
+            "place {place}: its end cleared"
+        );
+        let lines = markers.named("refusal_held");
+        assert_eq!(lines.len(), 1, "place {place}: {lines:?}");
+        let field = |name: &str| lines[0].fields.get(name).cloned();
+        assert_eq!(field("reopened").as_deref(), Some("true"), "place {place}");
+        assert_eq!(
+            field("earlier_end"),
+            Some(ended.to_string()),
+            "place {place}"
+        );
+    }
+}
+
+/// Row (2)'s control: under `release` such a payment is retired as before,
+/// at both places; and a row ended `operator` is never opened again.
+#[tokio::test]
+async fn a_hold_ended_on_a_proof_is_not_opened_again_under_release() {
+    let ended = Utc::now().timestamp() - 600;
+    let t = "a7".repeat(32);
+    let (storage, coin, _) = refused_once(&t, "sending").await;
+    a_hold_ended_on_a_proof(&storage, &t, ended).await;
+    let report = by_hand(&storage, RELEASE_COINS, REJECTED_WORD, Some(NO_RECORD)).await;
+    assert_eq!(report.retired_txids(), vec![t.clone()], "place 1");
+    assert_retired_with_its_bytes(&storage, &t, (coin, 1)).await;
+    let t = "a8".repeat(32);
+    let (storage, _, _) = spent_coin_fixture(&t, "sending", "unsent").await;
+    a_hold_ended_on_a_proof(&storage, &t, ended).await;
+    let report = absent_pass(&storage, CLEANUP_RELEASE).await;
+    assert_eq!(report.abandoned, vec![t.clone()], "place 2");
+    let t = "a9".repeat(32);
+    let (storage, _, _) = spent_coin_fixture(&t, "sending", "unsent").await;
+    let opened = crate::refusal_hold::open(&storage, &t, Road::Daemon, ABSENT, ended - 60).await;
+    assert!(opened.unwrap().is_some());
+    let by = crate::refusal_hold::EndedBy::Operator;
+    assert!(crate::refusal_hold::end(&storage, &t, by, ended)
+        .await
+        .unwrap());
+    let report = absent_pass(&storage, HOLD).await;
+    assert!(
+        report.held.is_empty(),
+        "an operator's end is never opened again"
+    );
+    assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("operator"));
 }
