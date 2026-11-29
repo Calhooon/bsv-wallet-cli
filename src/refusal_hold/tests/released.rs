@@ -15,7 +15,7 @@ use bsv_wallet_toolbox::StorageSqlx;
 use super::{ended, held, opts, payment, row_of, set_req, set_tx, NOW};
 use crate::broadcast_verify::BroadcastVerifier;
 use crate::refusal_hold::release::{Refusal, Releaser, Verdict};
-use crate::refusal_hold::{close_ended, end, CloseReport, EndedBy, RELEASED_LOOKBACK_SECS};
+use crate::refusal_hold::{close_ended, end, CloseReport, EndedBy};
 use crate::store::refusal_hold::seam::{self, At};
 use crate::test_support::{fixture_txid, Fixture, Markers};
 use crate::tracker_host::tests::wallet_storage;
@@ -219,21 +219,18 @@ async fn the_close_step_opens_again_a_released_hold_whose_payment_was_posted() {
     assert_eq!(again.len(), 1, "logged once");
 }
 
-/// F2's bounds: a hold the operator ended whose payment stays failed, one
-/// ended `proof` or `competitor` (its payment's words live), and one the
-/// operator ended more than [`RELEASED_LOOKBACK_SECS`] before the step are
-/// left as they are; nothing is logged.
+/// F2's bounds: a hold the operator ended whose payment stays failed, and
+/// one ended `proof` or `competitor` (its payment's words live), are left
+/// as they are; nothing is logged.
 #[tokio::test]
 async fn the_close_step_leaves_a_released_hold_that_stays_failed_and_other_ends() {
     let (markers, _guard) = Markers::capture();
-    let day = RELEASED_LOOKBACK_SECS;
     let cases = [
-        (0x85, EndedBy::Operator, false, 60),
-        (0x86, EndedBy::Proof, true, 60),
-        (0x87, EndedBy::Competitor, true, 60),
-        (0x88, EndedBy::Operator, true, day + 1),
+        (0x85, EndedBy::Operator, false),
+        (0x86, EndedBy::Proof, true),
+        (0x87, EndedBy::Competitor, true),
     ];
-    for (seed, by, live, after) in cases {
+    for (seed, by, live) in cases {
         let (storage, t, _) = a_hold(seed).await;
         if by == EndedBy::Operator {
             released(&storage, &t).await;
@@ -243,10 +240,186 @@ async fn the_close_step_leaves_a_released_hold_that_stays_failed_and_other_ends(
         if live {
             posted(&storage, &t).await;
         }
-        close_at(&storage, NOW + after).await;
+        close_at(&storage, NOW + 60).await;
         let ended_by = ended(&storage, &t).await.1;
         assert_eq!(ended_by.as_deref(), Some(by.as_str()), "{seed:#x}");
     }
     let lines = markers.named("refusal_hold_reopened_after_release");
     assert!(lines.is_empty(), "{lines:?}");
+}
+
+/// The look-back is the hold's whole life: a hold the operator ended long
+/// before its payment's post lands (a daemon stopped and started again a
+/// month later) is opened again by the close step, its line logged once.
+#[tokio::test]
+async fn the_close_step_opens_again_a_hold_released_a_month_before_the_post() {
+    let (storage, t, coin) = released_then_posted(0x88).await;
+    let (markers, _guard) = Markers::capture();
+    close_at(&storage, NOW + 30 * 86_400).await;
+    open_again_once(&storage, &t, &coin, &markers).await;
+}
+
+/// A hold of seed `seed` the operator released, its payment then written
+/// live by a post ([`posted`]): (storage, its txid, its coin).
+async fn released_then_posted(seed: u8) -> (StorageSqlx, String, (String, i64)) {
+    let (storage, t, coin) = a_hold(seed).await;
+    released(&storage, &t).await;
+    posted(&storage, &t).await;
+    (storage, t, coin)
+}
+
+/// `t`'s hold is open again, `coin` in the gate's list again, and one
+/// `refusal_hold_reopened_after_release` line at error is logged.
+async fn open_again_once(storage: &StorageSqlx, t: &str, coin: &(String, i64), markers: &Markers) {
+    assert_eq!(ended(storage, t).await, (None, None), "open again");
+    assert!(
+        the_gate_holds(storage, coin).await,
+        "held at the gate again"
+    );
+    let lines = markers.named("refusal_hold_reopened_after_release");
+    let one_at_error = matches!(lines.as_slice(), [l] if l.level == Some(tracing::Level::ERROR));
+    assert!(one_at_error, "one line at error: {lines:?}");
+}
+
+/// The close step's read over the hold table ([`HOLD_ROWS`]): the plan
+/// SQLite takes with the operator's ended holds read (whenever they ended)
+/// is the plan of the open holds' read alone: one scan of the hold table,
+/// the payment's two words read by index for the row and for the filter
+/// that fetches only a released hold whose payment is alive again; the
+/// whole-life look-back adds no scan. The plan is printed for the record.
+///
+/// [`HOLD_ROWS`]: crate::store::refusal_hold::HOLD_ROWS
+#[tokio::test]
+async fn the_whole_life_look_back_takes_the_open_holds_plan() {
+    let (storage, t, _) = a_hold(0x89).await;
+    released(&storage, &t).await;
+    let plan = |released: bool| {
+        let sql = format!(
+            "EXPLAIN QUERY PLAN {}",
+            crate::store::refusal_hold::HOLD_ROWS
+        );
+        let pool = storage.pool().clone();
+        async move {
+            let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(&sql)
+                .bind(released)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            rows.into_iter().map(|r| r.3).collect::<Vec<_>>()
+        }
+    };
+    let (whole_life, open_alone) = (plan(true).await, plan(false).await);
+    println!("{whole_life:#?}");
+    assert_eq!(whole_life, open_alone);
+    let scans: Vec<&String> = whole_life
+        .iter()
+        .filter(|d| d.starts_with("SCAN"))
+        .collect();
+    assert_eq!(
+        scans.len(),
+        1,
+        "one scan, of the hold table: {whole_life:?}"
+    );
+    assert!(scans[0].starts_with("SCAN h"), "{whole_life:?}");
+    for table in ["t", "r"] {
+        assert!(
+            whole_life
+                .iter()
+                .any(|d| d.starts_with(&format!("SEARCH {table} USING")) && d.contains("INDEX")),
+            "{table} read by index: {whole_life:?}"
+        );
+    }
+}
+
+/// A payment left `failed` with its request `sending` (a release that met
+/// a post) is a breach whose line says that state: its hold stands.
+#[tokio::test]
+async fn the_breach_line_names_a_release_that_met_a_post() {
+    let (storage, t, _) = a_hold(0x8a).await;
+    set_tx(&storage, &t, "failed").await;
+    set_req(&storage, &t, "sending").await;
+    let (markers, _guard) = Markers::capture();
+    let report = close_at(&storage, NOW + 60).await;
+    assert_eq!(report.breaches, [t.as_str()]);
+    assert_eq!(ended(&storage, &t).await, (None, None), "the hold stands");
+    let lines = markers.named("refusal_hold_breach");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0].message.as_deref(),
+        Some(
+            "a held payment reads failed with its request sending: a release that met a post; \
+             its hold stands"
+        )
+    );
+}
+
+/// The close step alone at `interval` seconds, run for `for_ms`
+/// milliseconds on the test's own task (one step a whole interval after
+/// its start), its clock at `at`.
+async fn the_pass_off_for(storage: &StorageSqlx, at: i64, for_ms: u64) {
+    let (services, tick) = (MockWalletServices::builder().build(), opts());
+    let clock = crate::tracker_host::tests::FixedClock(u64::try_from(at).unwrap());
+    let mut ticks = crate::broadcast_reconcile::LoopTicks::new(storage, 1).await;
+    let alone =
+        crate::broadcast_reconcile::close_step_alone(storage, &services, &clock, &tick, &mut ticks);
+    let ran = tokio::time::timeout(std::time::Duration::from_millis(for_ms), alone).await;
+    assert!(ran.is_err(), "the step alone never returns");
+}
+
+/// Row 1: with the served pass off (`BROADCAST_RECONCILE=0`) the loop runs
+/// the close step alone at its interval: a hold the operator ended whose
+/// payment a post wrote live is open again after one interval, its error
+/// line logged once over two intervals.
+#[tokio::test]
+async fn with_the_pass_off_a_released_hold_whose_payment_was_posted_is_open_again() {
+    let (storage, t, coin) = released_then_posted(0x8b).await;
+    let (markers, _guard) = Markers::capture();
+    the_pass_off_for(&storage, NOW + 60, 1_500).await;
+    open_again_once(&storage, &t, &coin, &markers).await;
+    the_pass_off_for(&storage, NOW + 120, 1_500).await;
+    let again = markers.named("refusal_hold_reopened_after_release");
+    assert_eq!(again.len(), 1, "logged once");
+}
+
+/// Row 1's cost: with no hold on record the loop with the pass off reads
+/// the record's tables' existence and nothing else. The store here has no
+/// table at all, so any read past `sqlite_master` fails and its fault is
+/// logged at warn: over two intervals no line of any kind is logged and no
+/// table is created.
+#[tokio::test]
+async fn with_the_pass_off_and_no_hold_only_the_existence_check_is_read() {
+    let storage = StorageSqlx::in_memory().await.unwrap();
+    let lines = Lines::default();
+    let _guard = lines.capture();
+    the_pass_off_for(&storage, NOW, 2_500).await;
+    let logged = lines.0.lock().unwrap().clone();
+    assert!(logged.is_empty(), "{logged:?}");
+    let tables: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master")
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    assert_eq!(tables, 0, "no table created");
+}
+
+/// Every line logged on this thread while a [`Lines::capture`] guard
+/// lives, by level and fields, whatever its target.
+#[derive(Clone, Default)]
+struct Lines(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Lines {
+    fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        use tracing_subscriber::layer::SubscriberExt;
+        crate::test_support::init();
+        let subscriber = tracing_subscriber::registry().with(self.clone());
+        tracing::subscriber::set_default(subscriber)
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Lines {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut marked = crate::test_support::Marked::default();
+        event.record(&mut marked);
+        let line = format!("{} {:?}", event.metadata().level(), marked.fields);
+        self.0.lock().unwrap().push(line);
+    }
 }

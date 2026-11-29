@@ -313,9 +313,7 @@ pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>
         let tx = tx.clone();
         tokio::spawn(async move {
             let res = server::run(state, port, server_config).await;
-            if let Some(handle) = reconcile {
-                handle.abort();
-            }
+            reconcile.abort();
             let _ = tx.send((port, res)).await;
         });
     }

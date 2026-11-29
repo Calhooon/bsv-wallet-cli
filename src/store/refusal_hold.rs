@@ -171,21 +171,29 @@ type HoldRow = (
     Option<i64>,
 );
 
-/// The hold rows `open` (the open holds) or `open` and every hold ended
-/// `operator` at `released_since` or later, by `opened_at` and txid.
-async fn hold_rows(reader: &SqlitePool, released_since: Option<i64>) -> Result<Vec<HoldRow>> {
-    Ok(sqlx::query_as(
-        "SELECT h.txid, h.opened_at, h.road, h.reason, h.held_inputs, h.held_satoshis, \
-         (SELECT t.status FROM transactions t WHERE t.txid = h.txid LIMIT 1), \
-         (SELECT r.status FROM proven_tx_reqs r WHERE r.txid = h.txid LIMIT 1), \
-         h.ended_at FROM refusal_holds h WHERE h.ended_at IS NULL \
-         OR (? IS NOT NULL AND h.ended_by = 'operator' AND h.ended_at >= ?) \
-         ORDER BY h.opened_at, h.txid",
-    )
-    .bind(released_since)
-    .bind(released_since)
-    .fetch_all(reader)
-    .await?)
+/// The read of [`hold_rows`]: every open hold, and with `?1` every hold
+/// ended `operator`, whenever it ended (its whole life), whose payment is
+/// alive again: its transaction reads a word other than `failed`, or its
+/// request one other than `invalid` and `doubleSpend` (the filter of
+/// `refusal_hold::alive_again`, so a released hold whose payment stays
+/// failed is never fetched); by `opened_at` and txid.
+pub(crate) const HOLD_ROWS: &str = "SELECT h.txid, h.opened_at, h.road, h.reason, \
+     h.held_inputs, h.held_satoshis, \
+     (SELECT t.status FROM transactions t WHERE t.txid = h.txid LIMIT 1) AS tx, \
+     (SELECT r.status FROM proven_tx_reqs r WHERE r.txid = h.txid LIMIT 1) AS req, \
+     h.ended_at FROM refusal_holds h WHERE h.ended_at IS NULL \
+     OR (?1 AND h.ended_by = 'operator' AND (COALESCE(tx, 'failed') <> 'failed' \
+     OR COALESCE(req, 'invalid') NOT IN ('invalid', 'doubleSpend'))) \
+     ORDER BY h.opened_at, h.txid";
+
+/// The hold rows: the open holds, and with `released` every hold the
+/// operator ended whose payment is alive again, whenever it ended
+/// ([`HOLD_ROWS`]).
+async fn hold_rows(reader: &SqlitePool, released: bool) -> Result<Vec<HoldRow>> {
+    Ok(sqlx::query_as(HOLD_ROWS)
+        .bind(released)
+        .fetch_all(reader)
+        .await?)
 }
 
 /// A row as an [`OpenHold`], with its end's time.
@@ -214,7 +222,7 @@ pub async fn open_holds(reader: &SqlitePool) -> Result<Vec<OpenHold>> {
     if !readable(reader).await? {
         return Ok(Vec::new());
     }
-    let rows = hold_rows(reader, None).await?;
+    let rows = hold_rows(reader, false).await?;
     Ok(rows.into_iter().map(|r| hold_of(r).0).collect())
 }
 
