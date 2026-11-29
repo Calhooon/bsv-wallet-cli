@@ -920,6 +920,6 @@ async fn a_held_payment_below_a_received_root_is_a_breach_not_a_competitor() {
         .await
         .unwrap();
     assert!(report.ended.is_empty(), "{report:?}");
-    assert_eq!(report.breaches, [member.clone()]);
+    assert_eq!(report.breaches, std::slice::from_ref(&member));
     assert!(is_held(storage.pool(), &member).await.unwrap());
 }
