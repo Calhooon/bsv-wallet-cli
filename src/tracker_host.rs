@@ -1253,12 +1253,18 @@ pub enum CancelRecord {
 }
 
 /// The tracker row of `txid` as the cancel reads it ([`CancelRecord`]).
-/// Nothing is replayed and nothing written.
+/// Nothing is replayed and nothing written: a store with no tracker table
+/// has no tracker row, so it reads as [`CancelRecord::Absent`] and its
+/// schema is left as it is (a refused cancel writes no schema, #660); a
+/// cancel that posts makes the tables at its door ([`door`]).
 ///
 /// # Errors
 ///
-/// The tracker tables' make or the row's read.
+/// The tracker tables' widening or the row's read.
 pub async fn cancel_record(storage: &StorageSqlx, txid: &str) -> Result<CancelRecord> {
+    if !crate::store::has_column(storage.pool(), "tracker_states", "txid").await? {
+        return Ok(CancelRecord::Absent);
+    }
     ensure_tables(storage).await?;
     Ok(match load_stored(storage, txid).await? {
         None => CancelRecord::Absent,
