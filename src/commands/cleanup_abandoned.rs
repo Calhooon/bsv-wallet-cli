@@ -511,11 +511,19 @@ where
             report.absent_announced.push(txid.clone());
             continue;
         }
-        if verdict == Verdict::DeadAbsent
-            && crate::refusal_hold::hold_on_absence(storage, &txid, holding, execute, now).await?
-        {
-            report.held.push(txid.clone());
-            continue;
+        if verdict == Verdict::DeadAbsent {
+            let at = crate::refusal_hold::hold_on_absence(storage, &txid, holding, execute, now);
+            match at.await? {
+                crate::refusal_hold::AtAbsence::Held => {
+                    report.held.push(txid.clone());
+                    continue;
+                }
+                crate::refusal_hold::AtAbsence::Open => {
+                    report.held_open.push(txid.clone());
+                    continue;
+                }
+                crate::refusal_hold::AtAbsence::Retire => {}
+            }
         }
         match verdict {
             Verdict::Kept => report.kept.push(txid.clone()),
