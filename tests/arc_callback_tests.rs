@@ -8,6 +8,10 @@
 mod chain_tracker;
 use chain_tracker::TestChainTracker;
 
+#[path = "../src/test_support/tx.rs"]
+#[allow(dead_code)]
+mod tx;
+
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::transaction::MerklePath;
 use bsv_wallet_cli::arc_ingest::PROOF_NOT_ACCEPTED;
@@ -24,11 +28,26 @@ use tempfile::TempDir;
 const CB_TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const WALLET_BEARER: &str = "wallet-bearer-secret";
 
+/// Four bytes that are no transaction: the seed of a cell that stores no
+/// proof, where the bytes are never read.
+const PLACEHOLDER: &[u8] = &[1, 0, 0, 0];
+
+/// A transaction built by hand, distinct by `tag`, and its txid: the bytes
+/// a cell that stores a proof seeds under the txid they hash to.
+fn built(tag: u8) -> (Vec<u8>, String) {
+    let raw = tx::raw_tx(
+        &[(&format!("{tag:02x}").repeat(32), 0)],
+        &[(1_000, vec![0x51])],
+    );
+    let txid = tx::txid_of(&raw);
+    (raw, txid)
+}
+
 /// Spin up a server with a callback token + wallet bearer auth configured.
 /// Returns (base_url, client, sqlite pool for direct verification, tempdir).
 async fn setup_with_callback(
     chain_tracker: Option<Arc<dyn bsv_sdk::transaction::ChainTracker>>,
-    seed: Option<(&str, &str, &str)>, // (txid, req_status, tx_status)
+    seed: Option<(&str, &[u8], &str, &str)>, // (txid, raw_tx, req_status, tx_status)
 ) -> (String, Client, sqlx::SqlitePool, TempDir) {
     let tmp = TempDir::new().expect("temp dir");
     let db_path = tmp.path().join("test.db");
@@ -58,7 +77,7 @@ async fn setup_with_callback(
     // Keep a pool handle for post-request verification.
     let pool = storage.writer().clone();
 
-    if let Some((txid, req_status, tx_status)) = seed {
+    if let Some((txid, raw_tx, req_status, tx_status)) = seed {
         let (user, _) = storage
             .find_or_insert_user(&identity_key)
             .await
@@ -67,11 +86,12 @@ async fn setup_with_callback(
         sqlx::query(
             r#"
             INSERT INTO proven_tx_reqs (txid, status, attempts, history, notified, notify, raw_tx, created_at, updated_at)
-            VALUES (?, ?, 0, '{}', 0, '{}', X'01000000', ?, ?)
+            VALUES (?, ?, 0, '{}', 0, '{}', ?, ?, ?)
             "#,
         )
         .bind(txid)
         .bind(req_status)
+        .bind(raw_tx)
         .bind(now)
         .bind(now)
         .execute(&pool)
@@ -81,12 +101,13 @@ async fn setup_with_callback(
             r#"
             INSERT INTO transactions (user_id, txid, status, reference, description, satoshis,
                                       version, lock_time, raw_tx, is_outgoing, created_at, updated_at)
-            VALUES (?, ?, ?, 'ref-arc-cb', 'arc callback test', -500, 1, 0, X'01000000', 1, ?, ?)
+            VALUES (?, ?, ?, 'ref-arc-cb', 'arc callback test', -500, 1, 0, ?, 1, ?, ?)
             "#,
         )
         .bind(user.user_id)
         .bind(txid)
         .bind(tx_status)
+        .bind(raw_tx)
         .bind(now)
         .bind(now)
         .execute(&pool)
@@ -176,7 +197,7 @@ async fn rejects_missing_and_wrong_token() {
 async fn exempt_from_wallet_bearer_and_accepts_both_token_headers() {
     let txid = "e".repeat(64);
     let (base, client, pool, _tmp) =
-        setup_with_callback(None, Some((&txid, "sending", "sending"))).await;
+        setup_with_callback(None, Some((&txid, PLACEHOLDER, "sending", "sending"))).await;
 
     // Authorization: Bearer <callback-token> (ARC webhook convention), and
     // NO wallet bearer — proves the route is exempt from wallet auth.
@@ -217,7 +238,7 @@ async fn exempt_from_wallet_bearer_and_accepts_both_token_headers() {
 async fn a_pushed_double_spend_word_is_a_hint_that_writes_no_word() {
     let txid = "d".repeat(64);
     let (base, client, pool, _tmp) =
-        setup_with_callback(None, Some((&txid, "unmined", "unproven"))).await;
+        setup_with_callback(None, Some((&txid, PLACEHOLDER, "unmined", "unproven"))).await;
 
     let resp = client
         .post(format!("{base}/arc-callback"))
@@ -251,7 +272,7 @@ fn coinbase_bump(txid: &str, height: u32) -> (MerklePath, String) {
 
 #[tokio::test]
 async fn mined_webhook_with_merkle_path_ingests_proof() {
-    let txid = "a".repeat(64);
+    let (raw, txid) = built(0xa1);
     let height = 850_000u32;
 
     // Synthetic BUMP that validates: coinbase-style single-tx block, so the
@@ -263,7 +284,7 @@ async fn mined_webhook_with_merkle_path_ingests_proof() {
 
     let (base, client, pool, _tmp) = setup_with_callback(
         Some(Arc::new(tracker)),
-        Some((&txid, "unmined", "unproven")),
+        Some((&txid, &raw, "unmined", "unproven")),
     )
     .await;
 
@@ -309,7 +330,7 @@ async fn mined_webhook_with_bad_proof_is_rejected_not_stored() {
 
     let (base, client, pool, _tmp) = setup_with_callback(
         Some(Arc::new(tracker)),
-        Some((&txid, "unmined", "unproven")),
+        Some((&txid, PLACEHOLDER, "unmined", "unproven")),
     )
     .await;
 
@@ -357,7 +378,7 @@ async fn mined_webhook_without_a_chain_tracker_is_refused_and_not_stored() {
     let (_, bump_hex) = coinbase_bump(&txid, height);
 
     let (base, client, pool, _tmp) =
-        setup_with_callback(None, Some((&txid, "unmined", "unproven"))).await;
+        setup_with_callback(None, Some((&txid, PLACEHOLDER, "unmined", "unproven"))).await;
 
     let resp = client
         .post(format!("{base}/arc-callback"))
@@ -533,6 +554,21 @@ const PROBE_BLOCK_MERKLE_ROOT: &str =
 /// The BRC-74 BUMP exactly as served/pushed by arcade v0.10.1.
 const PROBE_MERKLE_PATH_HEX: &str = "fe23a20e000b023d02019d93f86e4547df0683c3fd4b96cb7071d03b820478cad3d790ae387ee44b103c009bb4bf617a1afdb045f7e1381120856c24e16114c2133d9b37f03ac76528ba86011f006a509c76fc529037078b683b1c19683dd1af8c00d286b8442f8441ea457c0576010e001c73319bf6272d1fe9a4fa62afc8ee112cd14a812956fe0d50bcdaecfee0888301060074df620703883f9f3ba538abbc05a8de30750cdaf6f802bc5cb011a8cb25ccee01020074f9ea21e36f08ef06ffe2b36492bec3f652a4dc1ebaa0b357d954bb1ef8c92401000016ccdba8d1e69a1dfe9d38dd34b13cec2bdc01c472caa476156203a4001d41200101007fba9bf8a9aec9aee46b7871672086a4c0a50b13b518281c553e113e1de505300101009806315c33bb607b5cf2684f872a491cd4cb78a211daf3259c4ed31a7999955101010024a960be0c782aec7773308785c18d09eeeaf291e97cf4d4d3354eb71d0ac47d0101003d7127e87becd268466fd08900113e0430d8fa97e290615f1d0635389e4632650101004c3f71da7a45399a39e2fc0f37d36ace62e5c612ad64c75197ff5ce31de38e97";
 
+/// The probe transaction's bytes, read once from a public explorer and held
+/// here by their hash alone ([`production_fixture_bytes_hash_to_the_probe_txid`]).
+const PROBE_RAW_TX_HEX: &str = "0100000001aa41420960dc86eae919bd6fb4fd144cd0208b2fe5d1408823f10a9b5b6cbabe010000006a4730440220397914df484d68b49f360cc6efa23183089292a618ac0abfd5df11cadf4ab8ab0220032b46eb5cfec829a06ff1ee691ae65e0ed9b0b515f9422d1def2ef1a7edb42c412102fa61b522d2ef76c5dccba27715dbf4acd00db88c08269c665b61e590e880d6e8feffffff02f4010000000000001976a9149c9cc7aafab3a5a31b6bb7c617ee4f866132963a88ac9c160000000000001976a9149ed9b922e8bac98b3036ac58d0821dd5a49aad5888ac00000000";
+
+/// [`PROBE_RAW_TX_HEX`] as bytes.
+fn probe_raw_tx() -> Vec<u8> {
+    hex::decode(PROBE_RAW_TX_HEX).expect("fixture hex")
+}
+
+/// The probe's bytes are the probe transaction's: they hash to its txid.
+#[test]
+fn production_fixture_bytes_hash_to_the_probe_txid() {
+    assert_eq!(tx::txid_of(&probe_raw_tx()), PROBE_TXID);
+}
+
 /// The production BUMP must compute to the block's TRUE merkle root for the
 /// probe txid — proving parser + root computation against real chain data.
 #[test]
@@ -551,7 +587,7 @@ async fn production_fixture_webhook_ingests_proof() {
 
     let (base, client, pool, _tmp) = setup_with_callback(
         Some(Arc::new(tracker)),
-        Some((PROBE_TXID, "unmined", "unproven")),
+        Some((PROBE_TXID, &probe_raw_tx(), "unmined", "unproven")),
     )
     .await;
 
@@ -591,7 +627,7 @@ async fn production_fixture_tampered_path_rejected() {
 
     let (base, client, pool, _tmp) = setup_with_callback(
         Some(Arc::new(tracker)),
-        Some((PROBE_TXID, "unmined", "unproven")),
+        Some((PROBE_TXID, PLACEHOLDER, "unmined", "unproven")),
     )
     .await;
 
@@ -662,9 +698,10 @@ async fn sse_inline_proof_latches_without_webhook_or_fetch() {
     let now = chrono::Utc::now();
     sqlx::query(
         "INSERT INTO proven_tx_reqs (txid, status, attempts, history, notified, notify, raw_tx, created_at, updated_at) \
-         VALUES (?, 'unmined', 0, '{}', 0, '{}', X'01000000', ?, ?)",
+         VALUES (?, 'unmined', 0, '{}', 0, '{}', ?, ?, ?)",
     )
     .bind(PROBE_TXID)
+    .bind(probe_raw_tx())
     .bind(now)
     .bind(now)
     .execute(&pool)
@@ -673,10 +710,11 @@ async fn sse_inline_proof_latches_without_webhook_or_fetch() {
     sqlx::query(
         "INSERT INTO transactions (user_id, txid, status, reference, description, satoshis, \
          version, lock_time, raw_tx, is_outgoing, created_at, updated_at) \
-         VALUES (?, ?, 'unproven', 'ref-sse', 'sse inline test', -500, 1, 0, X'01000000', 1, ?, ?)",
+         VALUES (?, ?, 'unproven', 'ref-sse', 'sse inline test', -500, 1, 0, ?, 1, ?, ?)",
     )
     .bind(user.user_id)
     .bind(PROBE_TXID)
+    .bind(probe_raw_tx())
     .bind(now)
     .bind(now)
     .execute(&pool)

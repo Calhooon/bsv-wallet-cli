@@ -17,6 +17,10 @@
 mod chain_tracker;
 use chain_tracker::TestChainTracker;
 
+#[path = "../src/test_support/tx.rs"]
+#[allow(dead_code)]
+mod tx;
+
 use async_trait::async_trait;
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::transaction::{ChainTracker, ChainTrackerError, MerklePath};
@@ -83,9 +87,22 @@ impl ChainTracker for SharedTracker {
 
 /// A server with a callback token and the wallet's headers behind `headers`,
 /// one transaction seeded at `(req, tx)` status.
+/// Four bytes that are no transaction: the seed of a cell that stores no
+/// proof, where the bytes are never read.
+const PLACEHOLDER: &[u8] = &[1, 0, 0, 0];
+
+/// A transaction built by hand and its txid: the bytes a cell that stores
+/// a proof seeds under the txid they hash to.
+fn built() -> (Vec<u8>, String) {
+    let raw = tx::raw_tx(&[(&"ab".repeat(32), 0)], &[(1_000, vec![0x51])]);
+    let txid = tx::txid_of(&raw);
+    (raw, txid)
+}
+
 async fn server_with(
     headers: Arc<Headers>,
     txid: &str,
+    raw_tx: &[u8],
     req: &str,
     tx: &str,
 ) -> (String, Client, sqlx::SqlitePool, TempDir) {
@@ -117,10 +134,11 @@ async fn server_with(
     let now = chrono::Utc::now();
     sqlx::query(
         "INSERT INTO proven_tx_reqs (txid, status, attempts, history, notified, notify, raw_tx, created_at, updated_at) \
-         VALUES (?, ?, 0, '{}', 0, '{}', X'01000000', ?, ?)",
+         VALUES (?, ?, 0, '{}', 0, '{}', ?, ?, ?)",
     )
     .bind(txid)
     .bind(req)
+    .bind(raw_tx)
     .bind(now)
     .bind(now)
     .execute(&pool)
@@ -129,11 +147,12 @@ async fn server_with(
     sqlx::query(
         "INSERT INTO transactions (user_id, txid, status, reference, description, satoshis, \
          version, lock_time, raw_tx, is_outgoing, created_at, updated_at) \
-         VALUES (?, ?, ?, 'ref-arcade-vector', 'arcade webhook vector', -500, 1, 0, X'01000000', 1, ?, ?)",
+         VALUES (?, ?, ?, 'ref-arcade-vector', 'arcade webhook vector', -500, 1, 0, ?, 1, ?, ?)",
     )
     .bind(user.user_id)
     .bind(txid)
     .bind(tx)
+    .bind(raw_tx)
     .bind(now)
     .bind(now)
     .execute(&pool)
@@ -221,10 +240,11 @@ async fn every_arcade_webhook_body_gets_the_toolbox_verdict() {
         let Some(expect) = case["expect"]["toolbox_push"].as_str() else {
             continue;
         };
-        let txid = "ab".repeat(32);
+        let (raw, txid) = built();
         let headers = Arc::new(Headers::default());
         headers.set(&[(&txid, HEIGHT)], HEIGHT + 1);
-        let (base, client, pool, _tmp) = server_with(headers, &txid, "sending", "sending").await;
+        let (base, client, pool, _tmp) =
+            server_with(headers, &txid, &raw, "sending", "sending").await;
         let body = serde_json::to_string(&case["body"])
             .unwrap()
             .replace("{TXID}", &txid)
@@ -269,7 +289,8 @@ async fn every_arcade_webhook_body_gets_the_toolbox_verdict() {
 async fn an_undefined_word_is_refused_with_its_reason() {
     let txid = "ab".repeat(32);
     let headers = Arc::new(Headers::default());
-    let (base, client, pool, _tmp) = server_with(headers, &txid, "unmined", "unproven").await;
+    let (base, client, pool, _tmp) =
+        server_with(headers, &txid, PLACEHOLDER, "unmined", "unproven").await;
     let body = format!(r#"{{"txid":"{txid}","txStatus":"NOT_A_STATUS"}}"#);
     let (code, answer) = post(&base, &client, &body).await;
     assert_eq!(code, 200, "{answer}");
@@ -292,7 +313,8 @@ async fn a_path_on_a_word_that_is_not_mined_is_not_stored() {
     let txid = "ab".repeat(32);
     let headers = Arc::new(Headers::default());
     headers.set(&[(&txid, HEIGHT)], HEIGHT + 1);
-    let (base, client, pool, _tmp) = server_with(headers, &txid, "unmined", "unproven").await;
+    let (base, client, pool, _tmp) =
+        server_with(headers, &txid, PLACEHOLDER, "unmined", "unproven").await;
     let body = serde_json::json!({
         "txid": txid,
         "txStatus": "MINED_IN_STALE_BLOCK",
@@ -327,7 +349,7 @@ async fn webhook_mined_then_reorg_unmined_then_mined_again_re_anchors_and_never_
     assert_eq!(seq["name"], "latch_mined_unmined_mined_again");
     let steps = seq["steps"].as_array().unwrap().clone();
     assert_eq!(steps.len(), 3);
-    let txid = "ab".repeat(32);
+    let (raw, txid) = built();
     let a1 = HEIGHT;
     let b3 = HEIGHT + 2;
     let fill = |step: &Value| {
@@ -345,7 +367,7 @@ async fn webhook_mined_then_reorg_unmined_then_mined_again_re_anchors_and_never_
     let headers = Arc::new(Headers::default());
     headers.set(&[(&txid, a1)], a1 + 1);
     let (base, client, pool, _tmp) =
-        server_with(headers.clone(), &txid, "unmined", "unproven").await;
+        server_with(headers.clone(), &txid, &raw, "unmined", "unproven").await;
     let (code, answer) = post(&base, &client, &fill(&steps[0])).await;
     assert_eq!(code, 200, "{answer}");
     assert_eq!(action_of(&answer), "ProofIngested", "{answer}");
