@@ -15,9 +15,11 @@
 //!    [`pull_bound`] (half the interval). Nothing reads the feed between
 //!    passes, and the daemon runs no timer of its own for it. With the
 //!    pass off (`BROADCAST_RECONCILE=0`) the feed is pulled at use
-//!    ([`FeedAtUse`]): the spend gate reads one page before its creators
-//!    when the last pull at use began an interval ago or more, under
-//!    [`AT_USE_DEADLINE`]; none while the host is idle.
+//!    ([`FeedAtUse`]): the served `createAction`'s spend gate begins one
+//!    page read before its creators when the last pull at use began an
+//!    interval ago or more, waits for it [`AT_USE_DEADLINE`] at most, and
+//!    the read lands for the next act when it ends later; none while the
+//!    host is idle.
 //! 2. Each item's event `kind` is read before anything else. An item of
 //!    kind `unreadable` (a row the header service could not read) stops
 //!    the pull there. Every other goes through `bsv_tracker::decode_envelope`
@@ -61,7 +63,7 @@
 //! `serve` holds no puller and reads no feed; neither does a daemon with
 //! `CHAINTRACKS_URL=off`. A daemon with the served pass turned off
 //! (`BROADCAST_RECONCILE=0`) stores the state `passOff` and `pace` `use`
-//! until a spend's gate pulls a page.
+//! until the served `createAction` pulls a page.
 //!
 //! # Load
 //!
@@ -94,10 +96,11 @@ pub const PAGE_CAP: usize = 20;
 /// read never holds the pass longer.
 pub const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The whole of a pull at use ([`FeedAtUse`]): one page and its
-/// deliveries. A healthy page read is one statement and answers in well
-/// under a second; past this the spend goes on with what the host holds,
-/// so a feed that is down delays an answer by this at most.
+/// The act's wait for its pull at use ([`FeedAtUse`]). A healthy page read
+/// is one statement and answers in well under a second; past this the act
+/// goes on with what the host holds and the pull finishes outside it
+/// (within [`pull_bound`]), so a feed that is down delays an answer by this
+/// at most.
 pub const AT_USE_DEADLINE: Duration = Duration::from_secs(3);
 
 /// The longest pause a refusal starts: a 429 without `Retry-After`, a
@@ -178,9 +181,10 @@ pub struct FeedStatus {
     /// feed's lag is `now - updatedAt` plus the header service's own.
     pub updated_at: u64,
     /// What pulls the feed: `pass`, the served pass before its tick; `use`,
-    /// with the pass off, a spend's gate about to read its creators, once
-    /// a pass's interval at most while the host acts and never while it is
-    /// idle. A status stored before this field reads as `pass`.
+    /// with the pass off, the served `createAction` about to read its
+    /// creators, once a pass's interval at most while the host acts and
+    /// never while it is idle. A status stored before this field reads as
+    /// `pass`.
     #[serde(default = "pace_pass")]
     pub pace: String,
     /// While `state` is `paused`: seconds since the epoch until which no
@@ -751,7 +755,7 @@ impl FeedPuller {
 
 #[path = "chain_feed_at_use.rs"]
 mod at_use;
-pub use at_use::FeedAtUse;
+pub use at_use::{AtUseWorker, FeedAtUse};
 
 #[path = "chain_feed_pause.rs"]
 mod pause;

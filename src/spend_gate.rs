@@ -346,10 +346,11 @@ pub struct GateOptions {
     /// command, whose offer it never changes.
     pub genesis_hold: Vec<PreGenesisCoin>,
     /// The daemon's feed pulled at use (#618): set when its served pass is
-    /// off (`BROADCAST_RECONCILE=0`), so a gate about to read its creators
-    /// reads one page of the header service's feed before them, once a pass's
-    /// interval at most ([`crate::chain_feed::FeedAtUse`]). `None` for
-    /// `serve`, every command, and a daemon whose pass pulls the feed.
+    /// off (`BROADCAST_RECONCILE=0`), so the served `createAction`'s gate,
+    /// about to read its creators, begins one page read of the header
+    /// service's feed and waits for it the act's deadline at most, once a
+    /// pass's interval at most ([`crate::chain_feed::FeedAtUse`]). `None`
+    /// for `serve`, every command, and a daemon whose pass pulls the feed.
     pub feed_at_use: Option<std::sync::Arc<crate::chain_feed::FeedAtUse>>,
 }
 

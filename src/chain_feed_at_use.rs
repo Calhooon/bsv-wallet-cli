@@ -18,21 +18,37 @@ use crate::tracker_host::{self, TickOptions};
 /// interval ago or more. One read an interval while the host acts, none
 /// while it is idle: no timer runs.
 ///
-/// The pull runs to its end outside the act (#710): in a task of its own,
-/// within the whole pull's bound ([`pull_bound`], half the interval), and
-/// what it delivers lands for the next use. The act that began it waits
-/// for it [`AT_USE_DEADLINE`] at most and then judges on what the wallet
-/// holds; it writes nothing after its deadline (the pull writes its own
-/// status when it ends). One pull in flight at most: an act that finds one
-/// in flight, an earlier act's, does not wait on it. The pull holds its
-/// own handles of the store and the services, never the spending lock; a
-/// delivery takes the store's writer only for its own transaction.
+/// The pull runs to its end outside the act (#710): the act hands it to the
+/// tenant's [`AtUseWorker`], which runs it within the whole pull's bound
+/// ([`pull_bound`], half the interval), and what it delivers lands for the
+/// next use. The act waits for it [`AT_USE_DEADLINE`] at most and then
+/// judges on what the wallet holds; it writes nothing after its deadline
+/// (the pull writes its own status when it ends). One pull in flight at
+/// most: an act that finds one in flight, an earlier act's, does not wait
+/// on it. The worker holds its own handles of the store and the services,
+/// never the spending lock; a delivery takes the store's writer only for
+/// its own transaction.
 pub struct FeedAtUse {
+    puller: Arc<tokio::sync::Mutex<FeedPuller>>,
+    clock: Arc<dyn Clock + Send + Sync>,
+    deadline: Duration,
+    jobs: tokio::sync::mpsc::Sender<Job>,
+}
+
+/// One pull at use an act began: its options, and where its report goes.
+type Job = (TickOptions, tokio::sync::oneshot::Sender<PullReport>);
+
+/// The pulls at use of one tenant, run outside the acts that begin them,
+/// one at a time. The tenant's server task runs it beside the server
+/// (`daemon_tenant::start`), so it ends with the server; a pull dropped
+/// there leaves nothing half-written (a delivery and its cursor are one
+/// transaction).
+pub struct AtUseWorker {
     puller: Arc<tokio::sync::Mutex<FeedPuller>>,
     storage: StorageSqlx,
     services: Arc<dyn WalletServices>,
     clock: Arc<dyn Clock + Send + Sync>,
-    deadline: Duration,
+    jobs: tokio::sync::mpsc::Receiver<Job>,
 }
 
 impl std::fmt::Debug for FeedAtUse {
@@ -53,28 +69,41 @@ impl Clock for Shared<'_> {
 }
 
 impl FeedAtUse {
-    /// `puller`, pulled at use on the system's clock into `storage` (the
-    /// tenant's store, the one its gate reads) through `services`.
+    /// `puller`, pulled at use on `clock` into `storage` (the tenant's
+    /// store, the one its gate reads) through `services`, and the worker
+    /// that runs its pulls (run it beside the tenant's server).
     #[must_use]
     pub fn new(
         puller: FeedPuller,
-        storage: StorageSqlx,
-        services: Arc<dyn WalletServices>,
-    ) -> Self {
-        Self {
-            puller: Arc::new(tokio::sync::Mutex::new(puller)),
+        (storage, services): (StorageSqlx, Arc<dyn WalletServices>),
+        clock: impl Clock + Send + Sync + 'static,
+    ) -> (Self, AtUseWorker) {
+        let puller = Arc::new(tokio::sync::Mutex::new(puller));
+        let clock: Arc<dyn Clock + Send + Sync> = Arc::new(clock);
+        let (jobs, queue) = tokio::sync::mpsc::channel(1);
+        let worker = AtUseWorker {
+            puller: Arc::clone(&puller),
             storage,
             services,
-            clock: Arc::new(tracker_host::SystemClock),
+            clock: Arc::clone(&clock),
+            jobs: queue,
+        };
+        let at_use = Self {
+            puller,
+            clock,
             deadline: AT_USE_DEADLINE,
-        }
+            jobs,
+        };
+        (at_use, worker)
     }
 
-    /// The same, on `clock`.
+    /// The same, on the system's clock.
     #[must_use]
-    pub fn with_clock(mut self, clock: impl Clock + Send + Sync + 'static) -> Self {
-        self.clock = Arc::new(clock);
-        self
+    pub fn on_system_clock(
+        puller: FeedPuller,
+        handles: (StorageSqlx, Arc<dyn WalletServices>),
+    ) -> (Self, AtUseWorker) {
+        Self::new(puller, handles, tracker_host::SystemClock)
     }
 
     /// The same, under another deadline for the act's wait.
@@ -94,43 +123,29 @@ impl FeedAtUse {
     /// under a pass's interval ago), when one is in flight (not waited
     /// on), or when the deadline passed first: the pull then goes on to its
     /// end, at most the whole pull's bound, and the next act reads what it
-    /// delivered. Past the bound it is dropped (a delivery's transaction
-    /// with it, its cursor unstored), its status says it could not look,
-    /// and the next due pull reads again from the stored cursor.
+    /// delivered.
     pub async fn pull_if_due(&self, opts: &TickOptions) -> Option<PullReport> {
-        let Ok(mut puller) = Arc::clone(&self.puller).try_lock_owned() else {
-            return None;
-        };
-        let now = self.clock.now();
-        if puller
-            .used_at
-            .is_some_and(|at| now < at.saturating_add(puller.interval_secs))
+        let (reply, report) = tokio::sync::oneshot::channel();
         {
-            return None;
+            let Ok(mut puller) = self.puller.try_lock() else {
+                return None;
+            };
+            let now = self.clock.now();
+            if puller
+                .used_at
+                .is_some_and(|at| now < at.saturating_add(puller.interval_secs))
+            {
+                return None;
+            }
+            self.jobs.try_send((opts.clone(), reply)).ok()?;
+            puller.used_at = Some(now);
         }
-        puller.used_at = Some(now);
-        let (storage, services) = (self.storage.clone(), Arc::clone(&self.services));
-        let (clock, opts) = (Arc::clone(&self.clock), opts.clone());
-        let task = tokio::spawn(async move {
-            let clock = Shared(&*clock);
-            let bound = pull_bound(puller.interval_secs);
-            let work = puller.pull_within((1, bound), (&storage, &*services), &clock, &opts);
-            if let Ok(report) = tokio::time::timeout(bound, work).await {
-                return report;
-            }
-            let secs = bound.as_secs();
-            puller.could_not_look(now, format!("the pull at use passed its bound of {secs} s"));
-            puller.status.updated_at = clock.now();
-            write_status(&storage, &puller.status).await;
-            PullReport {
-                pages: 1,
-                ..PullReport::default()
-            }
-        });
-        match tokio::time::timeout(self.deadline, task).await {
+        match tokio::time::timeout(self.deadline, report).await {
             Ok(Ok(report)) => Some(report),
-            Ok(Err(e)) => {
-                tracing::warn!(error = %e, "chain feed: the pull at use ended without its report");
+            Ok(Err(_)) => {
+                tracing::warn!(
+                    "chain feed: the pull at use ended without its report (its worker stopped)"
+                );
                 None
             }
             Err(_) => {
@@ -141,6 +156,41 @@ impl FeedAtUse {
                 );
                 None
             }
+        }
+    }
+}
+
+impl AtUseWorker {
+    /// Run the pulls the acts begin, one at a time, until the acts' handle
+    /// ([`FeedAtUse`]) is gone.
+    pub async fn run(mut self) {
+        while let Some((opts, reply)) = self.jobs.recv().await {
+            let report = self.pull(&opts).await;
+            // The act may have stopped waiting: the report is its, if so.
+            reply.send(report).ok();
+        }
+    }
+
+    /// One page within the whole pull's bound. Past the bound the pull is
+    /// dropped (a delivery's transaction with it, its cursor unstored), its
+    /// status says it could not look, and the next due pull reads again
+    /// from the stored cursor.
+    async fn pull(&self, opts: &TickOptions) -> PullReport {
+        let mut puller = self.puller.lock().await;
+        let clock = Shared(&*self.clock);
+        let now = clock.now();
+        let bound = pull_bound(puller.interval_secs);
+        let work = puller.pull_within((1, bound), (&self.storage, &*self.services), &clock, opts);
+        if let Ok(report) = tokio::time::timeout(bound, work).await {
+            return report;
+        }
+        let secs = bound.as_secs();
+        puller.could_not_look(now, format!("the pull at use passed its bound of {secs} s"));
+        puller.status.updated_at = clock.now();
+        write_status(&self.storage, &puller.status).await;
+        PullReport {
+            pages: 1,
+            ..PullReport::default()
         }
     }
 }

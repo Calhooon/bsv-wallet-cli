@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::StorageSqlx;
 
-use super::h5_tests::{at_use, AtUse, Steps};
+use super::h5_tests::{at_use, at_use_beside, AtUse, Steps};
 use super::pull_tests::{fork_at_900, pass_at, tip_age};
 use super::tests::{clock, mined_at_900, page_of, reads, stub, word, Answer, Shared};
 use super::*;
@@ -157,9 +157,7 @@ impl Tenant {
             .with_interval(60)
             .with_pauses(pauses.clone());
         let pull = if at_use {
-            Pull::Use(
-                FeedAtUse::new(puller, storage.clone(), services.clone()).with_clock(steps.clone()),
-            )
+            Pull::Use(at_use_beside(puller, (&storage, &services), steps))
         } else {
             Pull::Pass(Box::new(puller))
         };

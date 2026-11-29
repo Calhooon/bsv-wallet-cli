@@ -113,10 +113,12 @@ pub async fn start(
     // only while the page says `hasMore`, none between passes
     // (`chain_feed`, #618). `off` has no header service and so no feed.
     // With the pass off (`BROADCAST_RECONCILE=0`) the feed is pulled at
-    // use: the spend gate reads one page before its creators when the
-    // last was read a pass's interval ago or more, under a short
-    // deadline, and none while the host is idle (no timer).
-    let (feed, feed_at_use) = match config.services.header_service()? {
+    // use: the served `createAction`'s spend gate begins one page read
+    // before its creators when the last began a pass's interval ago or
+    // more, waits for it a short deadline at most, and the read runs to
+    // its end beside the server (#710); none while the host is idle (no
+    // timer).
+    let (feed, at_use) = match config.services.header_service()? {
         Some(feed_url) => {
             let pass_runs = config.reconcile.enabled;
             let puller = crate::chain_feed::FeedPuller::open(
@@ -133,16 +135,14 @@ pub async fn start(
                 (Some(puller), None)
             } else {
                 eprintln!(
-                    "[{port}] Chain-event feed: {feed_url}/events (pulled at use: a spend's gate, once an interval at most; BROADCAST_RECONCILE=0)"
+                    "[{port}] Chain-event feed: {feed_url}/events (pulled at use: the served createAction, once an interval at most; BROADCAST_RECONCILE=0)"
                 );
                 // The pull at use holds its own handles: it runs to its
                 // end outside the act that began it (#710).
-                let at_use = crate::chain_feed::FeedAtUse::new(
-                    puller,
-                    StorageSqlx::clone(&storage_arc),
-                    services_arc.clone(),
-                );
-                (None, Some(Arc::new(at_use)))
+                let handles = (StorageSqlx::clone(&storage_arc), services_arc.clone() as _);
+                let (at_use, worker) =
+                    crate::chain_feed::FeedAtUse::on_system_clock(puller, handles);
+                (None, Some((Arc::new(at_use), worker)))
             }
         }
         None => (None, None),
@@ -168,7 +168,7 @@ pub async fn start(
     let arcade_token = arcade_rt.as_ref().map(|rt| rt.callback_token.clone());
     let server_config = ServerConfig {
         feed: crate::chain_feed::ServedFeed {
-            at_use: feed_at_use,
+            at_use: at_use.as_ref().map(|(at_use, _)| at_use.clone()),
             pauses: Some(pauses.clone()),
         },
         ..ServerConfig::from_config(config, chain, arcade_token)?
@@ -377,12 +377,34 @@ pub async fn start(
         }
     }
 
-    let server = tokio::spawn(server::run(wallet_state, port, server_config));
+    let worker = at_use.map(|(_, worker)| worker);
+    let server = tokio::spawn(serve_and_pull(wallet_state, port, server_config, worker));
     Ok(TenantHandle {
         port,
         monitor,
         server,
     })
+}
+
+/// The tenant's server, and beside it in the same task the pulls at use
+/// its `createAction` begins (#710): they run outside the act that began
+/// them and end with the server (a pull dropped there leaves nothing
+/// half-written).
+async fn serve_and_pull(
+    wallet_state: server::handlers::WalletState,
+    port: u16,
+    config: ServerConfig,
+    worker: Option<crate::chain_feed::AtUseWorker>,
+) -> Result<()> {
+    let serve = server::run(wallet_state, port, config);
+    let Some(worker) = worker else {
+        return serve.await;
+    };
+    tokio::pin!(serve);
+    tokio::select! {
+        served = &mut serve => served,
+        () = worker.run() => serve.await,
+    }
 }
 
 /// Wait one extra poll tick after a busy store. Reset because the default
