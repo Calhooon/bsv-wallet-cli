@@ -181,13 +181,16 @@ module.exports = {
       assert(balanceAfter.heldByRefusedPayments === undefined, `balance names no hold after: ${JSON.stringify(balanceAfter)}`);
       // The retire's rule: back at once on an explorer's clean unspent, else
       // asked again by the locked-input re-check and never offered before.
+      // Behind the wall the wallet library's own explorer providers take no
+      // base address, so their ask cannot be answered and is never read as
+      // unspent: the coin waits for the re-check, and that branch alone is
+      // asserted here. The coin-back branch is pinned by the unit witnesses
+      // `release_held_execute_releases_on_a_fresh_definitive_absence` (T30)
+      // and `the_librarys_chain_retire_restores_a_held_input_and_the_gate_still_holds_it`
+      // (R10) until those providers take a base address behind the wall.
       const recheck = sql(walletC, `SELECT c.last_verdict FROM locked_input_checks c JOIN outputs o ON o.output_id = c.output_id JOIN transactions s ON s.transaction_id = o.transaction_id WHERE s.txid = '${funding.txid}' AND o.vout = 0`);
-      if (restored === '1/') {
-        assert(balanceAfter.satoshis === COIN, `C's coin is back: its balance is the coin, ${balanceAfter.satoshis}`);
-      } else {
-        assert(restored.startsWith('0/') && recheck !== '', `C's coin waits for the re-check: ${restored}, verdict ${recheck}`);
-        assert(balanceAfter.satoshis === 0, `a coin waiting for the re-check is not offered: balance ${balanceAfter.satoshis}`);
-      }
+      assert(restored.startsWith('0/') && recheck !== '', `C's coin waits for the re-check: ${restored}, verdict ${recheck}`);
+      assert(balanceAfter.satoshis === 0, `a coin waiting for the re-check is not offered: balance ${balanceAfter.satoshis}`);
 
       // 5. A second release is refused.
       const again = run(walletC, ['release-held', txid, '--execute']);
@@ -200,7 +203,7 @@ module.exports = {
       const health2 = await walletC.client.get('health');
       assert(health2.refusalHolds.open === 0 && health2.refusalHolds.satoshis === 0, `GET /health names no hold after: ${JSON.stringify(health2.refusalHolds)}`);
 
-      return { txid, held: COIN, released: true, coinAfter: restored === '1/' ? 'returned' : `re-check (${recheck})`, listedIn402: Boolean(listed), path: 'CLI' };
+      return { txid, held: COIN, released: true, coinAfter: `re-check (${recheck})`, listedIn402: Boolean(listed), path: 'CLI' };
     } catch (e) {
       keep = true;
       throw e;
