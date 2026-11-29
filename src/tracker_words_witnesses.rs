@@ -202,6 +202,25 @@ async fn answering(code: StatusCode, body: &'static str) -> String {
 // The daemon's abandoned-transaction ticker and `cleanup-abandoned`
 // ---------------------------------------------------------------------------
 
+/// `cleanup-abandoned --execute` (the ticker's pass) under `holding`, every
+/// candidate absent everywhere and every input unspent.
+async fn absent_pass(
+    storage: &StorageSqlx,
+    holding: Holding,
+) -> crate::commands::cleanup_abandoned::ReconcileReport {
+    reconcile_with(
+        storage,
+        holding,
+        0,
+        30,
+        true,
+        |_txid| async { absent_everywhere() },
+        |_src, _vout| async { InputSpend::Unspent },
+    )
+    .await
+    .unwrap()
+}
+
 /// RED at 0.7.2: Arcade accepted T (its request `unmined`) and still holds
 /// it; the chain index has not seen it for longer than the threshold. 0.7.2
 /// abandoned it (`failed`, its coin released). The rule: a broadcaster took
@@ -236,17 +255,7 @@ async fn the_daemon_keeps_an_announced_transaction_absent_past_the_threshold() {
 async fn the_daemon_keeps_an_announced_transaction_absent_everywhere() {
     let t = "a2".repeat(32);
     let (storage, coin, _) = spent_coin_fixture(&t, "unproven", "unmined").await;
-    let report = reconcile_with(
-        &storage,
-        HOLD,
-        0,
-        30,
-        true,
-        |_txid| async { absent_everywhere() },
-        |_src, _vout| async { InputSpend::Unspent },
-    )
-    .await
-    .unwrap();
+    let report = absent_pass(&storage, HOLD).await;
     assert!(report.abandoned.is_empty(), "{:?}", report.abandoned);
     assert_eq!(tx_status(&storage, &t).await, "unproven");
     assert_eq!(output_state(&storage, coin).await.0, 0);
@@ -261,17 +270,7 @@ async fn the_daemon_keeps_an_announced_transaction_absent_everywhere() {
 async fn the_daemon_abandons_a_transaction_no_broadcaster_took_under_release() {
     let t = "a3".repeat(32);
     let (storage, coin, _) = spent_coin_fixture(&t, "sending", "unsent").await;
-    let report = reconcile_with(
-        &storage,
-        CLEANUP_RELEASE,
-        0,
-        30,
-        true,
-        |_txid| async { absent_everywhere() },
-        |_src, _vout| async { InputSpend::Unspent },
-    )
-    .await
-    .unwrap();
+    let report = absent_pass(&storage, CLEANUP_RELEASE).await;
     assert_eq!(report.abandoned, vec![t.clone()]);
     assert_eq!(tx_status(&storage, &t).await, "failed");
     assert_eq!(
@@ -1538,17 +1537,7 @@ async fn the_by_hand_pass_holds_on_the_definitive_absence_under_hold() {
 async fn cleanup_holds_on_the_definitive_absence_under_hold() {
     let t = "93".repeat(32);
     let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
-    let report = reconcile_with(
-        &storage,
-        HOLD,
-        0,
-        30,
-        true,
-        |_txid| async { absent_everywhere() },
-        |_src, _vout| async { InputSpend::Unspent },
-    )
-    .await
-    .unwrap();
+    let report = absent_pass(&storage, HOLD).await;
     assert!(report.abandoned.is_empty(), "{:?}", report.abandoned);
     assert_eq!(report.failed, 0);
     assert_eq!(report.held, vec![t.clone()]);
@@ -1606,17 +1595,7 @@ async fn an_open_hold_is_never_retired_under_release() {
     let report = by_hand(&storage, RELEASE_COINS, REJECTED_WORD, Some(NO_RECORD)).await;
     assert_eq!(report.retired_txids(), Vec::<String>::new());
     assert_eq!(report.held_open, vec![t.clone()], "place 1");
-    let report = reconcile_with(
-        &storage,
-        CLEANUP_RELEASE,
-        0,
-        30,
-        true,
-        |_txid| async { absent_everywhere() },
-        |_src, _vout| async { InputSpend::Unspent },
-    )
-    .await
-    .unwrap();
+    let report = absent_pass(&storage, CLEANUP_RELEASE).await;
     assert!(report.dead_txids().is_empty(), "{:?}", report.dead_txids());
     assert_eq!(report.held_open, vec![t.clone()], "place 2");
     assert_held(&storage, &t, "sending", coin, t_row).await;

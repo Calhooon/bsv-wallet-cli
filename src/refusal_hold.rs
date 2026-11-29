@@ -394,7 +394,7 @@ pub async fn alarm_at_share(storage: &StorageSqlx, report: &CloseReport) -> Resu
     if report.open == 0 || held == 0 {
         return Ok(false);
     }
-    let basket = crate::store::default_basket_sats(storage.pool()).await? + held;
+    let basket = crate::store::refusal_hold::default_basket_sats(storage.pool()).await? + held;
     if !past_share(held, basket) {
         return Ok(false);
     }

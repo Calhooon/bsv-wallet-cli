@@ -247,7 +247,7 @@ async fn broadcast_now_requires_sign_and_process() {
     broadcast_case(json!({"signAndProcess": true}), true).await;
 }
 
-async fn retired_broadcast() {
+async fn retired_broadcast() -> World {
     let w = World::new(Presence::Absent, false).await;
     let (status, answer) = w.create(json!({})).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
@@ -259,6 +259,7 @@ async fn retired_broadcast() {
             .unwrap();
     assert_eq!(failed, 1);
     assert!(w.calls.probes.load(Ordering::SeqCst) >= 2);
+    w
 }
 
 /// T16 (c) of the hold default: the served follow-up's inline retire is
@@ -271,20 +272,14 @@ async fn the_served_follow_up_retires_inline_under_hold_and_opens_no_hold() {
         crate::config::DEFAULT_REFUSED_PAYMENT_COINS,
         crate::config::RefusedPaymentCoins::Hold
     );
-    let w = World::new(Presence::Absent, false).await;
-    let (status, answer) = w.create(json!({})).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
-    assert_eq!(answer["code"], "BROADCAST_REJECTED");
+    let w = retired_broadcast().await;
     let pool = w.wallet.storage().pool();
-    let failed: Vec<String> =
+    let failed: String =
         sqlx::query_scalar("SELECT txid FROM transactions WHERE status = 'failed'")
-            .fetch_all(pool)
+            .fetch_one(pool)
             .await
             .unwrap();
-    assert_eq!(failed.len(), 1, "{failed:?}");
-    assert!(!crate::refusal_hold::is_held(pool, &failed[0])
-        .await
-        .unwrap());
+    assert!(!crate::refusal_hold::is_held(pool, &failed).await.unwrap());
     assert!(crate::refusal_hold::open_holds(pool)
         .await
         .unwrap()

@@ -426,6 +426,11 @@ async fn a_held_payment_failed_by_another_road_stays_open_and_logs_the_breach() 
     );
 }
 
+/// The clock at [`NOW`].
+fn at_now() -> crate::tracker_host::tests::FixedClock {
+    crate::tracker_host::tests::FixedClock(u64::try_from(NOW).unwrap())
+}
+
 /// One pass under `serve` over a store holding one refused payment of
 /// 1,500 sats (held) and a spendable coin of `spendable` sats in the
 /// default basket, with the error lines it logged.
@@ -440,8 +445,7 @@ async fn a_pass_beside_a_hold(
     held(&storage, &txid).await;
     coin(&storage, &fixture_txid(0x92), 0, spendable, None).await;
     let (markers, _guard) = Markers::capture();
-    let clock = crate::tracker_host::tests::FixedClock(u64::try_from(NOW).unwrap());
-    let report = served_pass(&storage, &silent(), &clock).await;
+    let report = served_pass(&storage, &silent(), &at_now()).await;
     (report, markers.named("refusal_holds_share"))
 }
 
@@ -467,8 +471,7 @@ async fn the_served_pass_logs_at_error_at_the_share() {
 #[tokio::test]
 async fn a_quiet_served_pass_line_is_unchanged() {
     let (storage, _) = wallet_storage().await;
-    let clock = crate::tracker_host::tests::FixedClock(u64::try_from(NOW).unwrap());
-    let report = served_pass(&storage, &silent(), &clock).await;
+    let report = served_pass(&storage, &silent(), &at_now()).await;
     assert_eq!(report.summary(), QUIET_LINE);
     let (report, _) = a_pass_beside_a_hold(100_000).await;
     let line = report.summary();
