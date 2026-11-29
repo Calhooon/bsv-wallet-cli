@@ -511,3 +511,88 @@ fn format_bytes(bytes: u64) -> String {
         format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
     }
 }
+
+#[cfg(test)]
+mod host_rule_tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    async fn inspector() -> Router {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE outputs (id INTEGER PRIMARY KEY, satoshis INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        router(Arc::new(AppState {
+            pool,
+            db_path: ":memory:".to_string(),
+        }))
+    }
+
+    async fn answer(app: &Router, method: &str, path: &str, host: &str) -> (StatusCode, String) {
+        let mut b = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", host);
+        let body = if method == "POST" {
+            b = b.header("content-type", "application/json");
+            axum::body::Body::from(r#"{"sql":"SELECT COUNT(*) AS n FROM outputs"}"#)
+        } else {
+            axum::body::Body::empty()
+        };
+        let response = app.clone().oneshot(b.body(body).unwrap()).await.unwrap();
+        let status = response.status();
+        assert!(
+            !response
+                .headers()
+                .keys()
+                .any(|k| k.as_str().starts_with("access-control-")),
+            "the inspector grants no cross-origin call"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    /// T13. The inspector refuses a request addressed to a foreign name or
+    /// a name under `.localhost`, 403 `HOST_NOT_ALLOWED`; its own page and
+    /// its `/api` reads under `localhost` and under the address are
+    /// answered. The refusal's line writes the caller's `Host` quoted.
+    #[tokio::test]
+    async fn the_inspector_answers_its_own_names_and_refuses_a_foreign_one() {
+        let app = inspector().await;
+        let (log, guard) = crate::server::browser_gate::refusal_log::capture();
+        let (status, _) = answer(&app, "GET", "/", "a\" code=none b=\"c").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            log.fields().get("host").map(String::as_str),
+            Some(r#""a\" code=none b=\"c""#)
+        );
+        drop(guard);
+        for host in ["inspector.example:9321", "x.localhost:9321", "x.localhost"] {
+            for path in ["/", "/api/stats", "/api/tables"] {
+                let (status, body) = answer(&app, "GET", path, host).await;
+                println!("T13 {path} {host}: {status} {body}");
+                assert_eq!(status, StatusCode::FORBIDDEN, "{path} {host}");
+                assert!(body.contains("HOST_NOT_ALLOWED"), "{body}");
+            }
+        }
+        let (status, _) = answer(&app, "POST", "/api/query", "inspector.example").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        for host in ["localhost:9321", "127.0.0.1:9321", "[::1]:9321"] {
+            let (status, body) = answer(&app, "GET", "/", host).await;
+            assert_eq!(status, StatusCode::OK, "{host}");
+            assert!(
+                body.contains("<html") || body.contains("<!DOCTYPE"),
+                "{host}"
+            );
+            let (status, body) = answer(&app, "GET", "/api/tables", host).await;
+            assert_eq!(status, StatusCode::OK, "{host}: {body}");
+            assert!(body.contains("outputs"), "{body}");
+            let (status, body) = answer(&app, "POST", "/api/query", host).await;
+            assert_eq!(status, StatusCode::OK, "{host}: {body}");
+            assert!(body.contains("\"n\""), "{body}");
+        }
+    }
+}

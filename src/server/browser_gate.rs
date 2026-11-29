@@ -517,3 +517,320 @@ pub(crate) fn declares_json(headers: &HeaderMap) -> bool {
         _ => false,
     }
 }
+
+/// The fields of the last `browser_call_refused` line, each as the log's
+/// text writes it (`?` quoted, `%` as it is), for the tests here and in
+/// the inspector.
+#[cfg(test)]
+pub(crate) mod refusal_log {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[derive(Clone, Default)]
+    pub(crate) struct RefusalLog(Arc<Mutex<HashMap<String, String>>>);
+
+    /// Capture this thread's events until the guard drops.
+    pub(crate) fn capture() -> (RefusalLog, tracing::subscriber::DefaultGuard) {
+        let log = RefusalLog::default();
+        let subscriber = tracing_subscriber::registry().with(log.clone());
+        let guard = tracing::subscriber::set_default(subscriber);
+        // A callsite another test reached with no subscriber may hold a
+        // cached "never": ask every callsite again.
+        tracing::callsite::rebuild_interest_cache();
+        (log, guard)
+    }
+
+    impl RefusalLog {
+        pub(crate) fn fields(&self) -> HashMap<String, String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    struct Fields<'a>(&'a mut HashMap<String, String>);
+
+    impl tracing::field::Visit for Fields<'_> {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0
+                .insert(field.name().to_string(), format!("{value:?}"));
+        }
+
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0
+                .insert(field.name().to_string(), format!("{value:?}"));
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RefusalLog {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = HashMap::new();
+            event.record(&mut Fields(&mut fields));
+            if fields.get("message").map(String::as_str) == Some("browser_call_refused") {
+                *self.0.lock().unwrap() = fields;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T8, the 0.19 line's rows for the same rule: `ALLOWED_ORIGINS` holds
+    /// originators (a host with an optional port, no scheme), lowercased at
+    /// read; unset or blank lists none; an entry in any other form refuses
+    /// the list by its rule at start, never stripped to its host. An entry
+    /// grants its hostname, every port of that host.
+    #[test]
+    fn allowed_origins_are_originators_or_refused() {
+        assert_eq!(
+            AllowedOrigins::parse("").unwrap(),
+            AllowedOrigins::default()
+        );
+        assert_eq!(
+            AllowedOrigins::parse(" ").unwrap(),
+            AllowedOrigins::default()
+        );
+        let list =
+            AllowedOrigins::parse("localhost, App.Example:8443,,127.0.0.1,e2e-test,[::1]:3000")
+                .unwrap();
+        assert_eq!(
+            list.entries(),
+            [
+                "localhost",
+                "app.example:8443",
+                "127.0.0.1",
+                "e2e-test",
+                "[::1]:3000"
+            ]
+        );
+        for admitted in [
+            "http://localhost:5173",
+            "https://APP.example",
+            "https://app.example:9999",
+            "http://127.0.0.1:8080",
+            "http://e2e-test",
+            "http://[::1]:4000",
+        ] {
+            assert!(list.admits_origin(admitted), "{admitted}");
+        }
+        for not in [
+            "https://other.example",
+            "https://app.example.evil",
+            "null",
+            "",
+            "http://127.0.0.2",
+        ] {
+            assert!(!list.admits_origin(not), "{not}");
+        }
+        for (entry, rule) in [
+            ("http://localhost", "without a URL scheme"),
+            ("HTTPS://APP.EXAMPLE:8443", "without a URL scheme"),
+            ("ftp://localhost", "without a URL scheme"),
+            ("localhost/", "a path"),
+            ("localhost/app", "a path"),
+            ("user@localhost", "credentials"),
+            ("localhost?x=1", "a query"),
+            ("localhost#x", "a fragment"),
+            ("*", "a DNS hostname"),
+            ("*.example", "a DNS hostname"),
+            ("app_example", "a DNS hostname"),
+            ("-app.example", "a DNS hostname"),
+            ("localhost:", "a DNS hostname"),
+            ("localhost:99999", "a DNS hostname"),
+            ("localhost:port", "a DNS hostname"),
+        ] {
+            let e = AllowedOrigins::parse(&format!("localhost,{entry}")).unwrap_err();
+            assert_eq!(e.entry(), entry);
+            let shown = e.to_string();
+            assert!(
+                shown.starts_with(&format!("ALLOWED_ORIGINS is {entry:?}, which is not "))
+                    && shown.contains(rule)
+                    && shown.contains("prepareOriginator")
+                    && shown.ends_with(": set it so, or unset it for the default"),
+                "{entry}: {shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_host_rule_reads_the_name_without_its_port() {
+        let none = AllowedOrigins::default();
+        for passes in [
+            "localhost",
+            "LOCALHOST",
+            "localhost.",
+            "localhost:3322",
+            "127.0.0.1:3322",
+            "[::1]:3322",
+            "[::1]",
+            "10.0.0.2",
+        ] {
+            assert!(host_allowed(Some(passes), &none), "{passes}");
+        }
+        assert!(host_allowed(None, &none));
+        // An empty or blank `Host` names nothing: it passes, as no `Host` does.
+        assert!(host_allowed(Some(""), &none));
+        assert!(host_allowed(Some("   "), &none));
+        // After a bracketed address only a port may follow.
+        for refused in [
+            "[::1]evil.test",
+            "[::1]:evil",
+            "[::1]x:3322",
+            "[::1].",
+            "[::1]:3322:1",
+        ] {
+            assert!(!host_allowed(Some(refused), &none), "{refused}");
+        }
+        for refused in [
+            "wallet.example",
+            "evil.test:3322",
+            "localhost.example",
+            "wallet.localhost",
+            "wallet.localhost:3322",
+            "X.LOCALHOST.",
+        ] {
+            assert!(!host_allowed(Some(refused), &none), "{refused}");
+        }
+        let listed = AllowedOrigins::parse("Wallet.Example:8443,wallet.localhost").unwrap();
+        assert!(host_allowed(Some("wallet.example:3322"), &listed));
+        assert!(host_allowed(Some("WALLET.EXAMPLE."), &listed));
+        assert!(host_allowed(Some("wallet.localhost:3322"), &listed));
+        assert!(!host_allowed(Some("other.localhost"), &listed));
+    }
+
+    /// Every name a request is addressed to is judged: each `Host` line
+    /// and the request line's authority must pass; a `Host` line that is
+    /// not text is refused; none passes.
+    #[test]
+    fn the_host_rule_judges_every_host_line_and_the_authority() {
+        let none = AllowedOrigins::default();
+        let hosts = |lines: &[&[u8]]| {
+            let mut h = HeaderMap::new();
+            for line in lines {
+                h.append(
+                    axum::http::header::HOST,
+                    HeaderValue::from_bytes(line).unwrap(),
+                );
+            }
+            h
+        };
+        let path: Uri = "/isAuthenticated".parse().unwrap();
+        assert_eq!(
+            request_host_allowed(&HeaderMap::new(), &path, &none),
+            Ok(())
+        );
+        assert_eq!(
+            request_host_allowed(&hosts(&[b"localhost:3322"]), &path, &none),
+            Ok(())
+        );
+        for lines in [
+            &[b"localhost".as_slice(), b"evil.example"][..],
+            &[b"evil.example".as_slice(), b"localhost"][..],
+        ] {
+            assert_eq!(
+                request_host_allowed(&hosts(lines), &path, &none),
+                Err(Some("evil.example".to_string()))
+            );
+        }
+        assert_eq!(
+            request_host_allowed(&hosts(&[b"local\xffhost"]), &path, &none),
+            Err(None)
+        );
+        let absolute: Uri = "http://evil.example:3322/isAuthenticated".parse().unwrap();
+        assert_eq!(
+            request_host_allowed(&hosts(&[b"localhost"]), &absolute, &none),
+            Err(Some("evil.example".to_string()))
+        );
+        assert_eq!(
+            request_host_allowed(&HeaderMap::new(), &absolute, &none),
+            Err(Some("evil.example".to_string()))
+        );
+        let own: Uri = "http://127.0.0.1:3322/isAuthenticated".parse().unwrap();
+        assert_eq!(
+            request_host_allowed(&hosts(&[b"localhost"]), &own, &none),
+            Ok(())
+        );
+    }
+
+    /// The refusal's warn line writes the caller's `Host` and `Origin`
+    /// quoted, so their bytes read as one field each.
+    #[test]
+    fn the_refusal_line_writes_the_callers_host_and_origin_quoted() {
+        let (log, _guard) = refusal_log::capture();
+        refuse(
+            HOST_NOT_ALLOWED,
+            String::new(),
+            "/getPublicKey",
+            "a\" mark=none b=\"c",
+            Some("http://x\"y"),
+            "host",
+        );
+        let fields = log.fields();
+        assert_eq!(
+            fields.get("host").map(String::as_str),
+            Some(r#""a\" mark=none b=\"c""#)
+        );
+        assert_eq!(
+            fields.get("origin").map(String::as_str),
+            Some(r#""http://x\"y""#)
+        );
+        assert_eq!(fields.get("mark").map(String::as_str), Some("host"));
+    }
+
+    /// Every `Sec-Fetch-Site` line is read: any value but `same-origin` or
+    /// `none` marks the call; `cross-site` and `same-site` are named, any
+    /// other mark is `other`; no such line is no mark.
+    #[test]
+    fn the_mark_is_read_from_every_sec_fetch_site_line() {
+        let marked = |lines: &[&[u8]]| {
+            let mut h = HeaderMap::new();
+            for line in lines {
+                h.append("sec-fetch-site", HeaderValue::from_bytes(line).unwrap());
+            }
+            mark_of(&Method::POST, &h)
+        };
+        assert_eq!(marked(&[]), None);
+        assert_eq!(marked(&[b"same-origin"]), None);
+        assert_eq!(marked(&[b" None "]), None);
+        assert_eq!(marked(&[b"same-origin", b"none"]), None);
+        assert_eq!(marked(&[b"Cross-Site"]), Some("cross-site"));
+        assert_eq!(marked(&[b"same-site"]), Some("same-site"));
+        assert_eq!(marked(&[b"same-origin", b"cross-site"]), Some("cross-site"));
+        assert_eq!(marked(&[b"cross-site", b"same-origin"]), Some("cross-site"));
+        assert_eq!(marked(&[b"cross-site, same-origin"]), Some("other"));
+        assert_eq!(marked(&[b"same-origin, same-origin"]), Some("other"));
+        assert_eq!(marked(&[b"unheard-of"]), Some("other"));
+        assert_eq!(marked(&[b""]), Some("other"));
+        assert_eq!(marked(&[b"cross\xffsite"]), Some("other"));
+        let mut preflight = HeaderMap::new();
+        preflight.insert(
+            "access-control-request-method",
+            HeaderValue::from_static("POST"),
+        );
+        assert_eq!(mark_of(&Method::OPTIONS, &preflight), Some("preflight"));
+    }
+
+    #[test]
+    fn a_json_body_is_declared_by_its_type() {
+        let with = |ct: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(
+                axum::http::header::CONTENT_TYPE,
+                HeaderValue::from_str(ct).unwrap(),
+            );
+            declares_json(&h)
+        };
+        assert!(with("application/json"));
+        assert!(with("Application/JSON; charset=utf-8"));
+        assert!(with("application/problem+json"));
+        assert!(!with("text/plain"));
+        assert!(!with("application/x-www-form-urlencoded"));
+        assert!(!with("multipart/form-data; boundary=x"));
+        assert!(!declares_json(&HeaderMap::new()));
+    }
+}
