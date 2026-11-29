@@ -17,7 +17,7 @@ fn derived(rest: &Value) -> Value {
 }
 
 /// `body` with `extra` merged in.
-fn with(body: &Value, extra: &Value) -> Value {
+pub(crate) fn with(body: &Value, extra: &Value) -> Value {
     let mut body = body.clone();
     body.as_object_mut()
         .unwrap()
@@ -82,7 +82,7 @@ async fn bodies(base: &str, client: &Client) -> Vec<(&'static str, Value, bool)>
 }
 
 /// The status and the body of one call.
-async fn call(client: &Client, url: &str, body: Value) -> (u16, Value) {
+pub(crate) async fn call(client: &Client, url: &str, body: Value) -> (u16, Value) {
     let resp = post_json(client, url, body).await;
     let status = resp.status().as_u16();
     (status, resp.json().await.unwrap())
