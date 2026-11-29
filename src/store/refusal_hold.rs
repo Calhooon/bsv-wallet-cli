@@ -15,7 +15,11 @@ use anyhow::Result;
 use bsv_wallet_toolbox::StorageSqlx;
 use sqlx::SqlitePool;
 
+mod released;
 mod upgrade;
+#[cfg(test)]
+pub use released::seam;
+pub use released::{holds_to_close, payment_words, reopen_released};
 pub use upgrade::{
     hold_upgraded, retired_awaiting_recheck, upgrade_marked, would_hold_upgraded, Retired,
 };
@@ -153,7 +157,8 @@ pub async fn held_outpoints(reader: &SqlitePool) -> Result<Vec<(String, u32)>> {
         .collect())
 }
 
-/// An open hold's row as [`open_holds`] reads it.
+/// A hold's row as [`open_holds`] and [`holds_to_close`] read it: the
+/// hold, its payment's two words, and its end's time (`None` while open).
 type HoldRow = (
     String,
     i64,
@@ -163,7 +168,41 @@ type HoldRow = (
     i64,
     Option<String>,
     Option<String>,
+    Option<i64>,
 );
+
+/// The hold rows `open` (the open holds) or `open` and every hold ended
+/// `operator` at `released_since` or later, by `opened_at` and txid.
+async fn hold_rows(reader: &SqlitePool, released_since: Option<i64>) -> Result<Vec<HoldRow>> {
+    Ok(sqlx::query_as(
+        "SELECT h.txid, h.opened_at, h.road, h.reason, h.held_inputs, h.held_satoshis, \
+         (SELECT t.status FROM transactions t WHERE t.txid = h.txid LIMIT 1), \
+         (SELECT r.status FROM proven_tx_reqs r WHERE r.txid = h.txid LIMIT 1), \
+         h.ended_at FROM refusal_holds h WHERE h.ended_at IS NULL \
+         OR (? IS NOT NULL AND h.ended_by = 'operator' AND h.ended_at >= ?) \
+         ORDER BY h.opened_at, h.txid",
+    )
+    .bind(released_since)
+    .bind(released_since)
+    .fetch_all(reader)
+    .await?)
+}
+
+/// A row as an [`OpenHold`], with its end's time.
+fn hold_of(row: HoldRow) -> (OpenHold, Option<i64>) {
+    let (txid, opened_at, road, reason, held_inputs, held_satoshis, tx, req, ended_at) = row;
+    let hold = OpenHold {
+        txid,
+        opened_at,
+        road,
+        reason,
+        held_inputs,
+        held_satoshis,
+        tx_status: tx,
+        req_status: req,
+    };
+    (hold, ended_at)
+}
 
 /// Every open hold, the oldest first, with its payment's transaction and
 /// request words.
@@ -175,29 +214,8 @@ pub async fn open_holds(reader: &SqlitePool) -> Result<Vec<OpenHold>> {
     if !readable(reader).await? {
         return Ok(Vec::new());
     }
-    let rows: Vec<HoldRow> = sqlx::query_as(
-        "SELECT h.txid, h.opened_at, h.road, h.reason, h.held_inputs, h.held_satoshis, \
-         (SELECT t.status FROM transactions t WHERE t.txid = h.txid LIMIT 1), \
-         (SELECT r.status FROM proven_tx_reqs r WHERE r.txid = h.txid LIMIT 1) \
-         FROM refusal_holds h WHERE h.ended_at IS NULL ORDER BY h.opened_at, h.txid",
-    )
-    .fetch_all(reader)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(txid, opened_at, road, reason, held_inputs, held_satoshis, tx, req)| OpenHold {
-                txid,
-                opened_at,
-                road,
-                reason,
-                held_inputs,
-                held_satoshis,
-                tx_status: tx,
-                req_status: req,
-            },
-        )
-        .collect())
+    let rows = hold_rows(reader, None).await?;
+    Ok(rows.into_iter().map(|r| hold_of(r).0).collect())
 }
 
 /// What an open found: a hold opened, an open row already there, a row
@@ -596,8 +614,9 @@ pub async fn basket_beside_holds(reader: &SqlitePool) -> Result<u64> {
 /// End `txid`'s open hold by the operator's `release-held`, and write the
 /// note `{"what":"operatorRelease"}` on its request's history, in one
 /// transaction; with `retire_already_made` the note says so
-/// (`"retireAlreadyMade":true`: an earlier run retired the payment and
-/// stopped before the hold's end). Answers whether an open hold was ended
+/// (`"retireAlreadyMade":true`: the payment was already failed when this
+/// run found it, so the run retired nothing and ended the hold on the
+/// fresh definitive absence). Answers whether an open hold was ended
 /// (nothing is written when none was).
 ///
 /// # Errors
