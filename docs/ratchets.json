@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "commit": "6cef3fbb6e90bf549f1f1d8f38fd7da6af020643",
+  "commit": "65121f9055bb5ae1b1f7b8afe78486849842905a",
   "toolchain": {
     "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
     "clippy": "clippy 0.1.98 (48a229ceae 2026-09-01)"
@@ -10,13 +10,13 @@
     "clippy_toml": "7277d8419d80a6030cc579d1bedd3cc70eb495dd53eaea9074a3d7482e787f96"
   },
   "ratchets": {
-    "clippy_pedantic": 815,
+    "clippy_pedantic": 814,
     "unwrap_expect_outside_tests": 4,
     "files_over_800_lines": 10,
     "tests_files_over_800_lines": 3,
     "functions_over_60_lines": 81,
     "cognitive_complexity_over_25": 18,
-    "duplicated_tokens": 31176,
+    "duplicated_tokens": 31171,
     "missing_docs": 126
   },
   "detail": {
@@ -34,15 +34,15 @@
         "lines": 2099
       },
       "src": {
-        "files": 201,
-        "lines": 81566
+        "files": 208,
+        "lines": 83705
       },
       "tests": {
         "files": 105,
         "lines": 25125
       }
     },
-    "test_files": 214,
+    "test_files": 217,
     "files_over_800_lines": [
       {
         "path": "src/tracker_host.rs",
@@ -54,19 +54,19 @@
       },
       {
         "path": "src/commands/cleanup_abandoned.rs",
-        "lines": 2548
+        "lines": 2567
       },
       {
         "path": "src/spend_gate.rs",
-        "lines": 2349
+        "lines": 2361
       },
       {
         "path": "src/broadcast_reconcile.rs",
-        "lines": 2141
+        "lines": 2155
       },
       {
         "path": "src/server/handlers.rs",
-        "lines": 1676
+        "lines": 1692
       },
       {
         "path": "mcp/src/main.rs",
@@ -92,7 +92,7 @@
       },
       {
         "path": "src/tracker_words_witnesses.rs",
-        "lines": 1773
+        "lines": 1776
       },
       {
         "path": "src/chain_feed_tests.rs",
@@ -108,7 +108,7 @@
     "duplicated_blocks": 503,
     "clippy_pedantic_by_lint": {
       "clippy::doc_markdown": 233,
-      "clippy::uninlined_format_args": 154,
+      "clippy::uninlined_format_args": 153,
       "clippy::missing_errors_doc": 81,
       "clippy::must_use_candidate": 70,
       "clippy::cast_possible_truncation": 41,
