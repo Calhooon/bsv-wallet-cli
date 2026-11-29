@@ -766,12 +766,11 @@ impl Refusal {
                 c.coins, c.satoshis, c.cap
             )?;
         }
-        // TODO(L3): name `bsv-wallet actions --held` once lane L3 adds it.
         if let Some((payments, sats)) = self.refusal_holds.as_deref() {
             write!(
                 f,
-                "; {sats} sats are held by {payments} refused payment(s) until a proof or a \
-                 competitor's checked proof ends each hold"
+                "; {sats} sats are held by {payments} refused payment(s) until their proof or the \
+                 operator (bsv-wallet actions --held)"
             )?;
         }
         write!(f, ")")
@@ -1399,20 +1398,31 @@ const LOST: &str = "lost: the store marks it not spendable";
 /// The hold of an input of an open refusal hold (place 4,
 /// [`crate::refusal_hold`]): whatever the coin's `spendable` column reads,
 /// it is never offered while the hold of `holder` is open.
-// TODO(L3): name the operator once lane L3 adds `bsv-wallet release-held`.
-fn refusal_held_reason(holder: &str) -> String {
-    format!(
-        "held: an input of refused payment {holder} until its proof or a competitor's checked proof"
-    )
+/// A hold of road `upgrade` (a payment already `failed` before the hold
+/// setting) ends by the operator's `bsv-wallet release-held` or its own
+/// proof alone: the close step asks it nothing else.
+fn refusal_held_reason((holder, upgrade): &(String, bool)) -> String {
+    if *upgrade {
+        format!(
+            "held: an input of refused payment {holder}, held since the upgrade (retired before \
+             the hold setting; its inputs were waiting for the re-check), until bsv-wallet \
+             release-held or its own proof"
+        )
+    } else {
+        format!(
+            "held: an input of refused payment {holder} until its proof, a competitor's checked \
+             proof or the operator (bsv-wallet release-held)"
+        )
+    }
 }
 
 /// The word of a coin an open refusal hold lists.
 const REFUSAL_HELD: &str = "held";
 
 /// The inputs of the open refusal holds, by outpoint, with the holding
-/// payment's txid; empty (and no table read but `sqlite_master`) when no
+/// payment's txid and whether its hold is of road `upgrade`; empty (and no table read but `sqlite_master`) when no
 /// hold is on record.
-type RefusalHeld = HashMap<(String, i64), String>;
+type RefusalHeld = HashMap<(String, i64), (String, bool)>;
 
 /// The named record of a failed transaction, whatever its spendable flag.
 const FAILED: &str = "its transaction is failed: never offered";
@@ -2327,10 +2337,15 @@ async fn refusal(
         bsv_sdk::Error::WalletRefusal { message, .. } => message.clone(),
         other => other.to_string(),
     };
+    // A failed read of the holds' sum leaves the clause out and is logged:
+    // it never turns the 402 into a 500.
     let refusal_holds = match crate::store::refusal_hold::open_sum(coins.storage.pool()).await {
         Ok((0, _)) => None,
         Ok(sum) => Some(Box::new(sum)),
-        Err(fault) => return GateError::Gate(fault),
+        Err(fault) => {
+            tracing::warn!(error = %fault, "refusal holds: the held sum was not read; the 402 names none");
+            None
+        }
     };
     GateError::Refused(Refusal {
         toolbox,

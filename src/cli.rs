@@ -390,7 +390,13 @@ pub enum Commands {
         #[arg(long)]
         to: std::path::PathBuf,
     },
-    /// Find unproven txs that aren't on chain, mark failed, restore their inputs
+    /// Find unproven txs that aren't on chain. Under REFUSED_PAYMENT_COINS=hold (the
+    /// default) a payment no broadcaster took, refused by the broadcaster and absent
+    /// from every chain index, is held: its inputs stay locked until its proof, a
+    /// competitor's checked proof or `release-held` (`actions --held` lists the holds);
+    /// under `release` it is marked failed and its inputs restored. An open hold is
+    /// never retired here under either value. A tx whose input another confirmed tx
+    /// spent is marked failed under either value
     CleanupAbandoned {
         /// Apply changes (default is dry-run)
         #[arg(long)]
@@ -416,10 +422,14 @@ pub enum Commands {
         #[arg(long)]
         execute: bool,
     },
-    /// Probe unproven txs for network presence (broadcaster, chain index), credit the
-    /// broadcast memory, and retire a REJECTED tx no broadcaster took, together with
-    /// every unproven descendant (inputs released only on chain verification); one a
-    /// broadcaster took, or an absence past BROADCAST_ABSENCE_MINUTES, is named and kept
+    /// Probe unproven txs for network presence (broadcaster, chain index) and credit the
+    /// broadcast memory. A tx no broadcaster took, REJECTED by the broadcaster and absent
+    /// from every chain index, is held under REFUSED_PAYMENT_COINS=hold (the default):
+    /// its inputs stay locked until its proof, a competitor's checked proof or
+    /// `release-held` (`actions --held` lists the holds); under `release` it is retired
+    /// with every unproven descendant (inputs released only on chain verification). An
+    /// open hold is never retired here under either value; one a broadcaster took, or an
+    /// absence past BROADCAST_ABSENCE_MINUTES, is named and kept
     ReconcileBroadcasts {
         /// Apply changes (default is dry-run; probes run either way)
         #[arg(long)]

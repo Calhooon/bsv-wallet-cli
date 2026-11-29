@@ -43,7 +43,8 @@ async fn a_flipped_input(identity: &str, held: bool) -> (StorageSqlx, String, St
 /// Place 4's reason for an input of the open hold of `refused`.
 fn place_4_reason(refused: &str) -> String {
     format!(
-        "held: an input of refused payment {refused} until its proof or a competitor's checked proof"
+        "held: an input of refused payment {refused} until its proof, a competitor's checked \
+         proof or the operator (bsv-wallet release-held)"
     )
 }
 
@@ -100,8 +101,8 @@ async fn the_402_names_the_held_sum_only_when_a_hold_is_open() {
         let message = refusal.to_string();
         println!("held {held}: {} {message}", refusal.code());
         assert_eq!(refusal.code(), "INSUFFICIENT_FUNDS");
-        let clause = "; 6000 sats are held by 1 refused payment(s) until a proof or a \
-                      competitor's checked proof ends each hold)";
+        let clause = "; 6000 sats are held by 1 refused payment(s) until their proof or the \
+                      operator (bsv-wallet actions --held))";
         assert_eq!(message.contains(clause), held, "{message}");
         assert_eq!(message.contains("refused payment"), held, "{message}");
     }

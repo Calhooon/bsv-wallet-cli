@@ -623,29 +623,29 @@ pub async fn tx_status(reader: &SqlitePool, txid: &str) -> Result<Option<String>
 }
 
 /// Every outpoint an open hold lists, `(source txid lowercased, vout)`, with
-/// the txid of the hold that lists it (the gate's place 4). A store without
-/// the tables answers none.
+/// the txid of the hold that lists it and whether that hold is of road
+/// `upgrade` (the gate's place 4). A store without the tables answers none.
 ///
 /// # Errors
 ///
 /// A failed read.
 pub async fn held_inputs(
     reader: &SqlitePool,
-) -> Result<std::collections::HashMap<(String, i64), String>> {
+) -> Result<std::collections::HashMap<(String, i64), (String, bool)>> {
     if !readable(reader).await? {
         return Ok(std::collections::HashMap::new());
     }
-    let rows: Vec<(String, i64, String)> = sqlx::query_as(
-        "SELECT i.source_txid, i.vout, h.txid FROM refusal_hold_inputs i \
+    let rows: Vec<(String, i64, String, bool)> = sqlx::query_as(
+        "SELECT i.source_txid, i.vout, h.txid, h.road = 'upgrade' FROM refusal_hold_inputs i \
          JOIN refusal_holds h ON h.txid = i.txid \
          WHERE h.ended_at IS NULL ORDER BY h.opened_at, h.txid",
     )
     .fetch_all(reader)
     .await?;
     let mut held = std::collections::HashMap::new();
-    for (source, vout, holder) in rows {
+    for (source, vout, holder, upgrade) in rows {
         held.entry((source.to_ascii_lowercase(), vout))
-            .or_insert(holder);
+            .or_insert((holder, upgrade));
     }
     Ok(held)
 }

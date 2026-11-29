@@ -18,7 +18,8 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Resul
         ctx.config.reconcile.absence_minutes,
         broadcast_reconcile::arcade_sse_for(&ctx.config.services, ctx.chain, &ctx.db_path),
         ctx.config.host.refused_payment_coins,
-    );
+    )
+    .with_tick(crate::tracker_host::TickOptions::from_config(&ctx.config));
     println!(
         "Reconciling broadcasts{} (absence threshold {} min, up to {} probe(s){})...",
         if execute { "" } else { " [dry run]" },
@@ -157,12 +158,15 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Resul
     }
     for txid in &report.refusal_held {
         println!(
-            "    {} (no broadcaster took it): its inputs stay locked until its proof or a competitor's checked proof: {txid}",
+            "    {} (no broadcaster took it): its inputs stay locked until its proof, a competitor's checked proof or bsv-wallet release-held: {txid}",
             if execute { "held" } else { "would be held" }
         );
     }
     for txid in &report.held_open {
         println!("    its hold is open, not retired: {txid}");
+    }
+    if !report.held_open.is_empty() {
+        println!("{}", super::cleanup_abandoned::OPEN_HOLD_NOTE);
     }
     for txid in &report.refusal_hints {
         println!(

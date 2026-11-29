@@ -1293,7 +1293,19 @@ pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
             .await
             .map_err(abort_pre_check_fault)?
     {
-        return Err(AppError::new(Kind::Conflict, abort_refusal_text(&refused)));
+        let upgrade = match &refused {
+            crate::retire_guard::AbortRefusal::Held(txid) => {
+                crate::store::refusal_hold::open_hold_of(wallet.storage().pool(), txid)
+                    .await
+                    .map_err(abort_pre_check_fault)?
+                    .is_some_and(|(_, road, _)| road == crate::refusal_hold::Road::Upgrade.as_str())
+            }
+            crate::retire_guard::AbortRefusal::Taken(_) => false,
+        };
+        return Err(AppError::new(
+            Kind::Conflict,
+            abort_refusal_text(&refused, upgrade),
+        ));
     }
     wallet
         .abort_action(args, Some(originator))
@@ -1301,19 +1313,23 @@ pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
         .map_err(AppError::from)
 }
 
-/// The 409's text for an abort the host refuses.
-fn abort_refusal_text(refused: &crate::retire_guard::AbortRefusal) -> String {
+/// The 409's text for an abort the host refuses; `upgrade` when the held
+/// payment's hold is of road `upgrade`.
+fn abort_refusal_text(refused: &crate::retire_guard::AbortRefusal, upgrade: bool) -> String {
     match refused {
         crate::retire_guard::AbortRefusal::Taken(txid) => format!(
             "Invalid operation: a broadcaster took transaction {txid}; it is not aborted. It stays, \
              re-asked, until a proof, a node verdict or a competitor's checked proof decides it"
         ),
-        // TODO(L3): name the operator's `bsv-wallet release-held` once lane
-        // L3 adds it.
+        crate::retire_guard::AbortRefusal::Held(txid) if upgrade => format!(
+            "Invalid operation: transaction {txid} is held since the upgrade: retired before the \
+             hold setting; its inputs were waiting for the re-check; it is not aborted. It stays \
+             until bsv-wallet release-held, or its own proof"
+        ),
         crate::retire_guard::AbortRefusal::Held(txid) => format!(
             "Invalid operation: transaction {txid} is held: a broadcaster refused it and no chain \
              index knows it, after its bytes were answered; it is not aborted. It stays until its \
-             proof or a competitor's checked proof"
+             proof, a competitor's checked proof or the operator's bsv-wallet release-held"
         ),
     }
 }

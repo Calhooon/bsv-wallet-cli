@@ -78,8 +78,44 @@ fn held_abort_text(txid: &str) -> String {
     format!(
         "Invalid operation: transaction {txid} is held: a broadcaster refused it and no chain \
          index knows it, after its bytes were answered; it is not aborted. It stays until its \
-         proof or a competitor's checked proof"
+         proof, a competitor's checked proof or the operator's bsv-wallet release-held"
     )
+}
+
+/// Row 7: the abort of a held payment of road `upgrade` (already `failed`
+/// before the hold setting) is refused 409 with the upgrade's words: it
+/// ends by `bsv-wallet release-held` or its own proof, and this host never
+/// asked the broadcaster or the chain indexes of it.
+#[tokio::test]
+async fn abort_of_an_upgrade_row_is_refused_409_with_the_upgrade_words() {
+    let root = PrivateKey::random();
+    let (storage, txid, input) = refused(&root.public_key().to_hex(), 0xc4, false).await;
+    let road = crate::refusal_hold::Road::Upgrade;
+    let reason = crate::refusal_hold::UPGRADE_REASON;
+    crate::refusal_hold::open(&storage, &txid, road, reason, 1_800_000_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = state(&storage, &txid, input).await;
+    let wallet = wallet_of(storage, root).await;
+    let args = AbortActionArgs {
+        reference: txid.clone(),
+    };
+    let refused = crate::server::handlers::abort_guarded(&wallet, args, "witness.local")
+        .await
+        .expect_err("refused");
+    let response = axum::response::IntoResponse::into_response(refused);
+    let (status, _, body) = crate::test_support::response_answer(response).await;
+    assert_eq!(status, axum::http::StatusCode::CONFLICT);
+    assert_eq!(
+        body["message"],
+        format!(
+            "Invalid operation: transaction {txid} is held since the upgrade: retired before the \
+             hold setting; its inputs were waiting for the re-check; it is not aborted. It stays \
+             until bsv-wallet release-held, or its own proof"
+        )
+    );
+    assert_eq!(state(wallet.storage(), &txid, input).await, before);
 }
 
 /// T23: the abort of a held payment, by its reference and by its txid, is
