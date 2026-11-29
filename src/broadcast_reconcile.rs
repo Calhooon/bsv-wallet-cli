@@ -158,6 +158,9 @@ pub struct ReconcileOptions {
     /// `REFUSED_PAYMENT_COINS`: under `hold` the definitive absence of a
     /// payment no broadcaster took opens a hold and retires nothing.
     pub refused_coins: RefusedPaymentCoins,
+    /// The tracker's reading's options (`SPEND_DEPTH`), which place 1 asks
+    /// a hold that ended on a proof by.
+    pub tick: TickOptions,
 }
 
 impl ReconcileOptions {
@@ -181,7 +184,16 @@ impl ReconcileOptions {
             max_locked_checks: max_probes.max(DEFAULT_MAX_LOCKED_CHECKS),
             sse,
             refused_coins,
+            tick: TickOptions::default(),
         }
+    }
+
+    /// These options with the tracker's reading `tick`
+    /// ([`TickOptions::from_config`] at the command).
+    #[must_use]
+    pub fn with_tick(mut self, tick: TickOptions) -> Self {
+        self.tick = tick;
+        self
     }
 }
 
@@ -544,8 +556,7 @@ async fn at_the_absence(
         return Ok(Absence::Retire);
     }
     let now = Utc::now().timestamp();
-    let tick = TickOptions::default();
-    let proof = Some((services, &tick));
+    let proof = Some((services, &opts.tick));
     let at = crate::refusal_hold::hold_on_absence(storage, txid, holding, opts.execute, now, proof);
     Ok(match at.await? {
         crate::refusal_hold::AtAbsence::Held => Absence::Held,
@@ -1908,6 +1919,7 @@ mod tests {
             max_locked_checks: 20,
             sse: None,
             refused_coins: RefusedPaymentCoins::Release,
+            tick: TickOptions::default(),
         };
 
         let report = run_pass(&storage, &services, &verifier, &opts)
@@ -2053,6 +2065,7 @@ mod tests {
             max_locked_checks: 20,
             sse: None,
             refused_coins: RefusedPaymentCoins::Release,
+            tick: TickOptions::default(),
         };
         let report = run_pass(&storage, &services, &verifier, &opts)
             .await
@@ -2123,6 +2136,7 @@ mod tests {
             max_locked_checks: 20,
             sse: None,
             refused_coins: RefusedPaymentCoins::Release,
+            tick: TickOptions::default(),
         };
 
         let started = std::time::Instant::now();

@@ -97,6 +97,8 @@ pub struct ReconcileReport {
     pub stale_reqs_kept: Vec<String>,
     /// Whether `execute` actually applied the cleanup.
     pub applied: bool,
+    /// Whether the pass ran with `--execute` (a dry run says "would").
+    pub executed: bool,
     /// Transactions transitioned `unproven`/`sending` -> `failed`.
     pub failed: u64,
     /// `proven_tx_reqs` rows moved to `invalid` (the failed transactions'
@@ -473,6 +475,7 @@ where
     let pool = storage.pool();
     let mut report = ReconcileReport {
         absence_minutes,
+        executed: execute,
         balance_before: default_basket_sats(pool).await?,
         ..ReconcileReport::default()
     };
@@ -696,21 +699,37 @@ pub(crate) fn held_lines(report: &ReconcileReport) -> Vec<String> {
     if report.held.is_empty() && report.held_open.is_empty() {
         return Vec::new();
     }
+    // A dry run says what --execute would do; --execute says what it did.
+    let (head, row) = if report.executed {
+        ("Held", "hold")
+    } else {
+        ("Would hold", "would hold")
+    };
     let mut lines = vec![format!(
-        "  Held, a refused payment's inputs locked until its proof or a competitor's checked proof: {}    Hold already open (not probed): {}",
+        "  {head}, a refused payment's inputs locked until its proof, a competitor's checked proof or bsv-wallet release-held: {}    Hold already open (not probed): {}",
         report.held.len(),
         report.held_open.len()
     )];
     for txid in &report.held {
         lines.push(format!(
-            "    hold (absent everywhere, and no broadcaster ever took it): {txid}"
+            "    {row} (absent everywhere, and no broadcaster ever took it): {txid}"
         ));
     }
     for txid in &report.held_open {
         lines.push(format!("    keep (its hold is open): {txid}"));
     }
+    if !report.held_open.is_empty() {
+        lines.push(OPEN_HOLD_NOTE.to_string());
+    }
     lines
 }
+
+/// Said once a run beside an open hold, under either value of
+/// `REFUSED_PAYMENT_COINS`.
+pub(crate) const OPEN_HOLD_NOTE: &str = "  An open hold is never retired here, under either value \
+     of REFUSED_PAYMENT_COINS: `release` governs new absences alone; an open hold ends by its \
+     proof, a competitor's checked proof or bsv-wallet release-held (bsv-wallet actions --held \
+     lists them).";
 
 /// What abandoning does to one tracked input, from its chain answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

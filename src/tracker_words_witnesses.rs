@@ -350,6 +350,7 @@ async fn the_by_hand_pass_keeps_a_transaction_the_broadcaster_holds_absent_past_
         max_locked_checks: 20,
         sse: None,
         refused_coins: RefusedPaymentCoins::Release,
+        tick: crate::tracker_host::TickOptions::default(),
     };
     let report = run_pass(&storage, &services, &verifier, &opts)
         .await

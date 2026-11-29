@@ -189,7 +189,8 @@ async fn ended_on_a_proof(
         reopened = true,
         earlier_end,
         "refused payment held again: the proof its hold ended on no longer stands, and it is \
-         absent everywhere; its inputs stay locked until its proof or a competitor's checked proof"
+         absent everywhere; its inputs stay locked until its proof, a competitor's checked proof \
+         or the operator (bsv-wallet release-held {txid} --execute)"
     );
     Ok(AtAbsence::Held)
 }
@@ -343,10 +344,8 @@ pub async fn open_or_say(
             held_inputs = o.held_inputs,
             held_satoshis = o.held_satoshis,
             setting = "hold",
-            // TODO(L3): name the operator's command, `bsv-wallet release-held
-            // <txid> --execute`, once lane L3 (hold-operator) adds it.
-            "refused payment held: a broadcaster refused it and no chain index knows it; \
-             its inputs stay locked until its proof or a competitor's checked proof"
+            "refused payment held: its coins stay locked until its proof, a competitor's checked \
+             proof or the operator (bsv-wallet release-held {txid} --execute)"
         );
     }
     Ok(opening)
@@ -578,10 +577,9 @@ pub async fn alarm_at_share(storage: &StorageSqlx, report: &CloseReport, now: i6
         held_satoshis = held,
         basket_satoshis = basket,
         share = "1/4",
-        // TODO(L3): name `bsv-wallet actions --held` and `bsv-wallet
-        // release-held` once lane L3 (hold-operator) adds them.
         "refused payments hold {held} of {basket} sats of the default basket, a quarter or \
-         more; each stays held until its proof or a competitor's checked proof"
+         more: bsv-wallet actions --held; each stays until its proof, a competitor's checked \
+         proof or bsv-wallet release-held"
     );
     Ok(true)
 }
