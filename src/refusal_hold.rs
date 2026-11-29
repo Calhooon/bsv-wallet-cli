@@ -31,11 +31,70 @@
 use anyhow::Result;
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
+use crate::config::RefusedPaymentCoins;
 pub use crate::store::refusal_hold::{held_outpoints, is_held, open_holds, OpenHold, Opened};
 use crate::tracker_host::TickOptions;
 
 #[cfg(test)]
 mod tests;
+
+/// The reason places 1 and 2 record for the definitive absence: the
+/// broadcaster's own negative and every voting chain index's clean 404.
+pub const ABSENCE_REASON: &str = "refused by the broadcaster, absent from every chain index";
+
+/// What a place does with a refused payment on the definitive absence: the
+/// setting it runs under and the road it opens a hold by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holding {
+    /// `REFUSED_PAYMENT_COINS`.
+    pub coins: RefusedPaymentCoins,
+    /// The place's road in the record.
+    pub road: Road,
+}
+
+impl Holding {
+    /// The place `road` under `coins`.
+    #[must_use]
+    pub const fn new(coins: RefusedPaymentCoins, road: Road) -> Self {
+        Self { coins, road }
+    }
+
+    /// Whether the place opens a hold (`hold`) rather than retiring
+    /// (`release`).
+    #[must_use]
+    pub const fn holds(self) -> bool {
+        matches!(self.coins, RefusedPaymentCoins::Hold)
+    }
+}
+
+/// A place's step on the definitive absence of `txid`, a payment no
+/// broadcaster took and with no open hold: under `release` nothing, and the
+/// place retires as before; under `hold` a hold is opened (on a dry run
+/// nothing is written and the payment would be held). Answers whether the
+/// payment is held, so the place does not retire it. A payment that holds
+/// no input of ours has nothing to hold, and the place retires it as under
+/// `release`.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn hold_on_absence(
+    storage: &StorageSqlx,
+    txid: &str,
+    holding: Holding,
+    execute: bool,
+    now: i64,
+) -> Result<bool> {
+    if !holding.holds() {
+        return Ok(false);
+    }
+    if !execute {
+        return Ok(true);
+    }
+    Ok(open(storage, txid, holding.road, ABSENCE_REASON, now)
+        .await?
+        .is_some())
+}
 
 /// The road that opened a hold, as the record stores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

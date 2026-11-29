@@ -16,6 +16,7 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Resul
         max_probes,
         ctx.config.reconcile.absence_minutes,
         broadcast_reconcile::arcade_sse_for(&ctx.config.services, ctx.chain, &ctx.db_path),
+        ctx.config.host.refused_payment_coins,
     );
     println!(
         "Reconciling broadcasts{} (absence threshold {} min, up to {} probe(s){})...",

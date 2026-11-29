@@ -226,6 +226,7 @@ pub async fn start(
                     check_wallet.services(),
                     reconcile_chain,
                     &reconcile_config,
+                    crate::refusal_hold::Road::Daemon,
                     reconcile_min_age_secs,
                     true,
                 )

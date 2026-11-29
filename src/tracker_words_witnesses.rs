@@ -42,6 +42,8 @@ use crate::broadcast_verify::{
     BroadcastVerification, BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
 use crate::commands::cleanup_abandoned::{reconcile_with, InputSpend};
+use crate::config::RefusedPaymentCoins;
+use crate::refusal_hold::{Holding, Road};
 
 const OLD: &str = "2026-01-01T00:00:00+00:00";
 
@@ -210,6 +212,7 @@ async fn the_daemon_keeps_an_announced_transaction_absent_past_the_threshold() {
     let (storage, coin, _) = spent_coin_fixture(&t, "unproven", "unmined").await;
     let report = reconcile_with(
         &storage,
+        HOLD,
         0,
         30,
         true,
@@ -235,6 +238,7 @@ async fn the_daemon_keeps_an_announced_transaction_absent_everywhere() {
     let (storage, coin, _) = spent_coin_fixture(&t, "unproven", "unmined").await;
     let report = reconcile_with(
         &storage,
+        HOLD,
         0,
         30,
         true,
@@ -257,6 +261,7 @@ async fn the_daemon_abandons_a_transaction_no_broadcaster_took() {
     let (storage, coin, _) = spent_coin_fixture(&t, "sending", "unsent").await;
     let report = reconcile_with(
         &storage,
+        CLEANUP_RELEASE,
         0,
         30,
         true,
@@ -340,6 +345,7 @@ async fn the_by_hand_pass_keeps_a_transaction_the_broadcaster_holds_absent_past_
         absence_minutes: 30,
         max_locked_checks: 20,
         sse: None,
+        refused_coins: RefusedPaymentCoins::Release,
     };
     let report = run_pass(&storage, &services, &verifier, &opts)
         .await
@@ -1315,6 +1321,7 @@ async fn assert_retired_with_its_bytes(storage: &StorageSqlx, t: &str, coin: (i6
 /// `None`), with the toolbox's mock services.
 async fn by_hand(
     storage: &StorageSqlx,
+    coins: RefusedPaymentCoins,
     broadcaster: (StatusCode, &'static str),
     chain: Option<(StatusCode, &'static str)>,
 ) -> crate::broadcast_reconcile::ReconcileBroadcastsReport {
@@ -1326,7 +1333,7 @@ async fn by_hand(
     let verifier = BroadcastVerifier::explicit(true, &broadcaster, chain.as_deref());
     let opts = ReconcileOptions {
         execute: true,
-        ..ReconcileOptions::for_command(true, 20, 30, None)
+        ..ReconcileOptions::for_command(true, 20, 30, None, coins)
     };
     let report = run_pass(storage, &MockWalletServices::new(), &verifier, &opts)
         .await
@@ -1334,6 +1341,19 @@ async fn by_hand(
     println!("{}", report.summary(true));
     report
 }
+
+/// The value before the hold: a refused payment is retired, its inputs
+/// returned on their rules.
+const RELEASE_COINS: RefusedPaymentCoins = RefusedPaymentCoins::Release;
+
+/// `cleanup-abandoned` under the default, `hold`.
+const HOLD: Holding = Holding::new(RefusedPaymentCoins::Hold, Road::CleanupAbandoned);
+
+/// `cleanup-abandoned` under `release`, the value before the hold.
+const CLEANUP_RELEASE: Holding = Holding::new(RefusedPaymentCoins::Release, Road::CleanupAbandoned);
+
+/// The daemon's ticker under the default, `hold`.
+const TICKER: Holding = Holding::new(RefusedPaymentCoins::Hold, Road::Daemon);
 
 const REJECTED_WORD: (StatusCode, &str) = (StatusCode::OK, r#"{"txid":"x","txStatus":"REJECTED"}"#);
 const NO_RECORD: (StatusCode, &str) = (
@@ -1378,7 +1398,13 @@ async fn the_by_hand_pass_retires_nothing_on_one_broadcasters_rejected_row() {
     for (t, status) in [("f3".repeat(32), "unproven"), ("f4".repeat(32), "sending")] {
         let (storage, coin, t_row) = refused_once(&t, status).await;
         let busy = (StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"busy"}"#);
-        let report = by_hand(&storage, NO_RECORD, Some(busy)).await;
+        let report = by_hand(
+            &storage,
+            crate::config::DEFAULT_REFUSED_PAYMENT_COINS,
+            NO_RECORD,
+            Some(busy),
+        )
+        .await;
         assert_eq!(report.retired_txids(), Vec::<String>::new(), "{status}");
         assert_kept(&storage, &t, status, coin, t_row).await;
     }
@@ -1392,7 +1418,7 @@ async fn the_by_hand_pass_retires_nothing_on_one_broadcasters_rejected_row() {
 async fn the_by_hand_pass_retires_on_the_definitive_absence_and_keeps_the_bytes() {
     for (t, status) in [("f5".repeat(32), "unproven"), ("f6".repeat(32), "sending")] {
         let (storage, coin, _) = refused_once(&t, status).await;
-        let report = by_hand(&storage, REJECTED_WORD, Some(NO_RECORD)).await;
+        let report = by_hand(&storage, RELEASE_COINS, REJECTED_WORD, Some(NO_RECORD)).await;
         assert_eq!(report.retired_txids(), vec![t.clone()], "{status}");
         assert_retired_with_its_bytes(&storage, &t, (coin, 1)).await;
     }
@@ -1433,7 +1459,13 @@ async fn the_by_hand_pass_counts_no_faulted_chain_index_toward_absence() {
     ] {
         let t = "f8".repeat(32);
         let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
-        let report = by_hand(&storage, REJECTED_WORD, chain).await;
+        let report = by_hand(
+            &storage,
+            crate::config::DEFAULT_REFUSED_PAYMENT_COINS,
+            REJECTED_WORD,
+            chain,
+        )
+        .await;
         assert_eq!(report.retired_txids(), Vec::<String>::new(), "{chain:?}");
         assert!(report.fatal.is_empty(), "{chain:?}: named fatal");
         assert_eq!(report.refusal_hints, vec![t.clone()], "{chain:?}: a hint");
@@ -1479,7 +1511,13 @@ async fn ended_by(storage: &StorageSqlx, t: &str) -> Option<String> {
 async fn the_by_hand_pass_holds_on_the_definitive_absence_under_hold() {
     for (t, status) in [("91".repeat(32), "unproven"), ("92".repeat(32), "sending")] {
         let (storage, coin, t_row) = refused_once(&t, status).await;
-        let report = by_hand(&storage, REJECTED_WORD, Some(NO_RECORD)).await;
+        let report = by_hand(
+            &storage,
+            RefusedPaymentCoins::Hold,
+            REJECTED_WORD,
+            Some(NO_RECORD),
+        )
+        .await;
         assert_eq!(report.retired_txids(), Vec::<String>::new(), "{status}");
         let line = report.summary(true);
         assert!(line.contains(" refusal_held=1"), "{status}: {line}");
@@ -1491,12 +1529,12 @@ async fn the_by_hand_pass_holds_on_the_definitive_absence_under_hold() {
 /// opens a hold: T is not abandoned, keeps its word, and G's coin stays
 /// spent by T.
 #[tokio::test]
-#[ignore = "planted ahead of its source: place 2 opens no hold at this base"]
 async fn cleanup_holds_on_the_definitive_absence_under_hold() {
     let t = "93".repeat(32);
     let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
     let report = reconcile_with(
         &storage,
+        HOLD,
         0,
         30,
         true,
@@ -1507,6 +1545,7 @@ async fn cleanup_holds_on_the_definitive_absence_under_hold() {
     .unwrap();
     assert!(report.abandoned.is_empty(), "{:?}", report.abandoned);
     assert_eq!(report.failed, 0);
+    assert_eq!(report.held, vec![t.clone()]);
     assert_held(&storage, &t, "sending", coin, t_row).await;
 }
 
@@ -1514,7 +1553,6 @@ async fn cleanup_holds_on_the_definitive_absence_under_hold() {
 /// presence probe runs on the tick that opens the hold and never again,
 /// while each input is asked its spend on both ticks.
 #[tokio::test]
-#[ignore = "planted ahead of its source: place 2 opens no hold at this base"]
 async fn the_ticker_probes_a_held_row_once() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let t = "94".repeat(32);
@@ -1523,6 +1561,7 @@ async fn the_ticker_probes_a_held_row_once() {
     for _ in 0..2 {
         reconcile_with(
             &storage,
+            TICKER,
             0,
             30,
             true,
@@ -1543,12 +1582,40 @@ async fn the_ticker_probes_a_held_row_once() {
     assert_held(&storage, &t, "sending", coin, t_row).await;
 }
 
+/// T14 (change 1): T's hold is open, the setting is `release`, and the
+/// definitive absence is read again: neither place 1 nor place 2 retires
+/// it, each names it held, and G's coin stays spent by T.
+#[tokio::test]
+async fn an_open_hold_is_never_retired_under_release() {
+    let t = "96".repeat(32);
+    let (storage, coin, t_row) = refused_once(&t, "sending").await;
+    let now = Utc::now().timestamp();
+    let opened = crate::refusal_hold::open(&storage, &t, Road::Daemon, ABSENT, now).await;
+    assert!(opened.unwrap().is_some());
+    let report = by_hand(&storage, RELEASE_COINS, REJECTED_WORD, Some(NO_RECORD)).await;
+    assert_eq!(report.retired_txids(), Vec::<String>::new());
+    assert_eq!(report.held_open, vec![t.clone()], "place 1");
+    let report = reconcile_with(
+        &storage,
+        CLEANUP_RELEASE,
+        0,
+        30,
+        true,
+        |_txid| async { absent_everywhere() },
+        |_src, _vout| async { InputSpend::Unspent },
+    )
+    .await
+    .unwrap();
+    assert!(report.dead_txids().is_empty(), "{:?}", report.dead_txids());
+    assert_eq!(report.held_open, vec![t.clone()], "place 2");
+    assert_held(&storage, &t, "sending", coin, t_row).await;
+}
+
 /// T15: a held T with two inputs, one of them spent by a competitor whose
 /// proof checked (`SpentBy { confirmed: true }`), through the ticker:
 /// `DeadConflict` retires T by the conflict path, the spent input is
 /// relinquished, the other restored, and the hold ends `competitor`.
 #[tokio::test]
-#[ignore = "planted ahead of its source: cleanup's conflict path ends no hold at this base"]
 async fn a_held_row_whose_input_a_competitors_confirmed_spend_takes_ends_competitor() {
     let t = "95".repeat(32);
     let (storage, spent, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
@@ -1577,6 +1644,7 @@ async fn a_held_row_whose_input_a_competitors_confirmed_spend_takes_ends_competi
     let competitor = "cc".repeat(32);
     let report = reconcile_with(
         &storage,
+        TICKER,
         0,
         30,
         true,
