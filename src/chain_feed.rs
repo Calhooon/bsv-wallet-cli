@@ -58,7 +58,10 @@
 //!    hour. The pause is the process's ([`FeedPauses`], #710): no tenant
 //!    asks that header service before `pausedUntil`, then one request,
 //!    whichever tenant is due; the same answer starts the same pause again
-//!    for all, and a 200 ends it for all.
+//!    for all, and a 200 (a page read whole) ends it for all. Any other
+//!    answer, or none, keeps it: the next one request is one pass's
+//!    interval later, by whichever tenant is due then; a tenant that answer
+//!    stops is stopped alone.
 //!
 //! `serve` holds no puller and reads no feed; neither does a daemon with
 //! `CHAINTRACKS_URL=off`. A daemon with the served pass turned off
@@ -670,15 +673,17 @@ impl FeedPuller {
 
     /// One request to `url` on `ticket`, the process's leave
     /// ([`FeedPauses`]): a 429 or a 403 is recorded as the pause of every
-    /// pull of the process; any other answer ends a pause this request was
-    /// the end of. No answer (a timeout) records nothing.
+    /// pull of the process; any other answer that is not a success keeps a
+    /// pause this request was the end of. A success hands the ticket back:
+    /// only a page read whole ends a pause ([`pause::Heard::Page`]). No
+    /// answer (a timeout) drops the ticket, which keeps the pause.
     async fn request<C: Clock>(
         &self,
         ticket: pause::Ticket,
         url: &str,
         timeout: Duration,
         clock: &C,
-    ) -> std::result::Result<reqwest::Response, Asked> {
+    ) -> std::result::Result<(reqwest::Response, pause::Ticket), Asked> {
         let resp = self
             .client
             .get(url)
@@ -687,13 +692,12 @@ impl FeedPuller {
             .await
             .map_err(Asked::Failed)?;
         if resp.status().is_success() {
-            ticket.answer(None);
-            return Ok(resp);
+            return Ok((resp, ticket));
         }
         let leg = self.refusal(resp, clock.now()).await;
         ticket.answer(match &leg {
-            Leg::Pause { until, detail, .. } => Some((*until, detail.clone())),
-            _ => None,
+            Leg::Pause { until, detail, .. } => pause::Heard::Refused(*until, detail.clone()),
+            _ => pause::Heard::Other,
         });
         Err(Asked::Refused(leg))
     }
@@ -719,7 +723,7 @@ impl FeedPuller {
             let url = format!("{}/events?since={since}", self.base);
             let ticket = self
                 .pauses
-                .ask(&self.base, clock.now())
+                .ask(&self.base, (clock.now(), self.interval_secs))
                 .map_err(|(until, detail)| Leg::Pause {
                     until,
                     detail,
@@ -737,11 +741,11 @@ impl FeedPuller {
                     Err(Leg::Transient(format!("GET /events{what}: {e}")))
                 }
             };
-            let resp = match self
+            let (resp, ticket) = match self
                 .request(ticket, &url, self.page_timeout.min(left), clock)
                 .await
             {
-                Ok(resp) => resp,
+                Ok(answered) => answered,
                 Err(Asked::Failed(e)) => return failed("", e),
                 Err(Asked::Refused(leg)) => return Err(leg),
             };
@@ -753,6 +757,7 @@ impl FeedPuller {
                 Ok(page) => page,
                 Err(e) => return Err(self.fault("decode", None, format!("a page: {e}"))),
             };
+            ticket.answer(pause::Heard::Page);
             for item in &page.events {
                 let before = self.status.delivered;
                 self.deliver(storage, services, clock, opts, item).await?;
