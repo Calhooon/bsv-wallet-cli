@@ -685,3 +685,31 @@ pub async fn open_hold_of(
     .fetch_optional(reader)
     .await?)
 }
+
+/// The default basket's spendable sum ([`default_basket_sats`]) less every
+/// coin an open hold lists: the basket beside the held sum, so a held input
+/// whose column a library step flipped back is counted once, as held. A
+/// store without the record's tables answers the plain sum.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn basket_beside_holds(reader: &SqlitePool) -> Result<u64> {
+    if !readable(reader).await? {
+        return default_basket_sats(reader).await;
+    }
+    let sats: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(o.satoshis), 0) FROM outputs o \
+         JOIN transactions t ON t.transaction_id = o.transaction_id \
+         JOIN output_baskets b ON b.basket_id = o.basket_id \
+         WHERE o.spendable = 1 \
+           AND t.status IN ('completed', 'unproven', 'nosend', 'sending') \
+           AND b.name = 'default' AND b.is_deleted = 0 \
+           AND NOT EXISTS (SELECT 1 FROM refusal_hold_inputs i \
+             JOIN refusal_holds h ON h.txid = i.txid AND h.ended_at IS NULL \
+             WHERE i.source_txid = t.txid AND i.vout = o.vout)",
+    )
+    .fetch_one(reader)
+    .await?;
+    Ok(sats.max(0) as u64)
+}

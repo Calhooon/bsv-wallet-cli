@@ -525,7 +525,7 @@ const SHARE: &str = "share";
 
 /// The served pass's error line at the share: when the open holds' sum `S`
 /// is at least a quarter of the default basket as it stands (`B`, its
-/// spendable sum plus `S`, since the held coins are not spendable), log
+/// spendable sum, less any coin an open hold lists, plus `S`), log
 /// `refusal_holds_share` at error when the sum crosses the share, then once
 /// [`SHARE_LINE_EVERY_SECS`] while it stays past it; the pass that finds it
 /// back under the share logs `refusal_holds_under_share` at info, once.
@@ -540,7 +540,7 @@ pub async fn alarm_at_share(storage: &StorageSqlx, report: &CloseReport, now: i6
     let basket = if report.open == 0 || held == 0 {
         0
     } else {
-        crate::store::refusal_hold::default_basket_sats(storage.pool()).await? + held
+        crate::store::refusal_hold::basket_beside_holds(storage.pool()).await? + held
     };
     let last = with_share(|m| m.last(SHARE).copied());
     if !past_share(held, basket) {
