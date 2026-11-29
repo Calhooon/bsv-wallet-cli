@@ -319,16 +319,19 @@ pub(crate) fn proof_services(
     )
 }
 
-/// The phantom once seen by an index (a shared memory marker, not a
-/// broadcaster endpoint) and unknown to the status source now, under the
-/// funding block's header: the services a respend is built and posted on.
-pub(crate) async fn seen_once_absent_now(f: &Fixture) -> MockWalletServices {
+/// The phantom once accepted by the network's marker (a shared memory
+/// marker, not a broadcaster endpoint, so the phantom check does not ask it
+/// to answer now) and unknown to the status source now, under the funding
+/// block's header: the services a respend is built and posted on. The
+/// marker says `accepted`: a recorded `seen` refuses the cancel (#660,
+/// R10; `cancel.rs`).
+pub(crate) async fn accepted_once_absent_now(f: &Fixture) -> MockWalletServices {
     f.wallet
         .storage()
         .record_broadcast_status(
             &f.phantom,
             bsv_wallet_toolbox::BROADCAST_PROVIDER_NETWORK,
-            bsv_wallet_toolbox::BROADCAST_STATUS_SEEN,
+            bsv_wallet_toolbox::BROADCAST_STATUS_ACCEPTED,
         )
         .await
         .unwrap();

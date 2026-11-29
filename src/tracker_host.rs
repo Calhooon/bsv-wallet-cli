@@ -1231,6 +1231,47 @@ pub async fn stored_tier(storage: &StorageSqlx, txid: &str) -> Result<Option<&'s
     }
 }
 
+/// What this host's tracker row of `txid` holds for the respend's cancel
+/// (#660, R8 and R10; [`crate::respend`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelRecord {
+    /// The tracker holds no row for it.
+    Absent,
+    /// A row whose stored hints do not read ([`HeldRow`], #612): the fault.
+    Held(String),
+    /// The stored word, and the source of the earliest hint heard on the
+    /// row that says the network saw the transaction: a `seen`, or a
+    /// broadcaster's `mined` claim, which no hint of a later word undoes.
+    Row {
+        /// The word as stored.
+        word: String,
+        /// The hint's source, when one says the network saw it.
+        seen_by: Option<String>,
+    },
+}
+
+/// The tracker row of `txid` as the cancel reads it ([`CancelRecord`]).
+/// Nothing is replayed and nothing written.
+///
+/// # Errors
+///
+/// The tracker tables' make or the row's read.
+pub async fn cancel_record(storage: &StorageSqlx, txid: &str) -> Result<CancelRecord> {
+    ensure_tables(storage).await?;
+    Ok(match load_stored(storage, txid).await? {
+        None => CancelRecord::Absent,
+        Some(Err(held)) => CancelRecord::Held(held.fault),
+        Some(Ok(row)) => CancelRecord::Row {
+            word: row.stored_word.unwrap_or_else(|| "unknown".to_string()),
+            seen_by: row
+                .hints
+                .iter()
+                .find(|h| matches!(h.status, HintStatus::Seen | HintStatus::Mined { .. }))
+                .map(|h| h.source.clone()),
+        },
+    })
+}
+
 // ---------------------------------------------------------------------------
 // What a broadcaster answered to a transaction the host just handed over
 // ---------------------------------------------------------------------------
