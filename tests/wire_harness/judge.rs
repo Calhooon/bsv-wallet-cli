@@ -82,7 +82,7 @@ pub(crate) const APP_CODES: [(u16, &str); 17] = [
 
 /// The router's own codes (`src/server/mod.rs`), by status; each must be
 /// answered at least once.
-const ROUTER_CODES: [(u16, &str); 8] = [
+const ROUTER_CODES: [(u16, &str); 9] = [
     (401, "UNAUTHORIZED"),
     (404, "CALLBACK_DISABLED"),
     (404, "NOT_FOUND"),
@@ -91,6 +91,7 @@ const ROUTER_CODES: [(u16, &str); 8] = [
     (413, "TOO_LARGE"),
     (500, "ERR_CHAIN_FEED"),
     (500, "ERR_TX_WORD"),
+    (500, "ERR_HEALTH"),
 ];
 
 /// Every code the corpus judges: a fixture whose code is in neither list is

@@ -136,9 +136,11 @@ pub(crate) async fn record(r: &mut Recorder) {
     r.case("health.none", "fresh", get("/health")).await;
     let health = r.case("health.refusalHeld", WORLD, get("/health")).await;
     assert_eq!(health.value("/refusalHolds/open"), 1);
+    let fault = r.case("health.hostFault", "broken-holds", get("/health")).await;
+    assert_eq!(fault.value("/code"), "ERR_HEALTH");
 }
 
-/// The manifest's notes of rows 301 to 305.
+/// The manifest's notes of rows 301 to 306.
 pub(crate) fn notes() -> Vec<(String, String)> {
     [
         (
@@ -160,6 +162,10 @@ pub(crate) fn notes() -> Vec<(String, String)> {
         (
             "305-health.refusalHeld.json",
             "The hold default for a refused payment's coins (the owner's word of 2026-11-28), the refusal-held world: a mined coin spent by our refused payment 7a7a..7a (sending, its request unsent), whose hold is open, then the coin's column flipped back to spendable with no spender. Every added key and clause appears only while a hold is open; new, recorded last, so no file before it moves. GET /health with the hold open: one hold of 40000 sats, the basket beside it 40000 (the flipped input counted once, as held), pastShare true.",
+        ),
+        (
+            "306-health.hostFault.json",
+            "The hold default: GET /health over a store fault, the broken-holds world (the hold record's two tables there to read and keeping none of the columns the read asks): 500 ERR_HEALTH, the host routes' fault, as /chain-feed's ERR_CHAIN_FEED and /tx/{txid}'s ERR_TX_WORD. New, recorded last, so no file before it moves.",
         ),
     ]
     .into_iter()
