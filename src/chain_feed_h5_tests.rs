@@ -427,8 +427,8 @@ async fn coin_at_900() -> (StorageSqlx, i64, MockWalletServices, String) {
             .unwrap();
     }
     let services = MockWalletServices::builder().build();
-    services.set_header_for_height(header(900, &txid, 0));
     services.set_tip_header(header_with_hash(900, &"0a".repeat(32), 0));
+    services.set_header_for_height(header(900, &txid, 0));
     let report = run_served_pass_once(&storage, &services).await;
     assert_eq!(
         word(&storage, &txid).await.0,
