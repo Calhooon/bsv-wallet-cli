@@ -55,7 +55,7 @@ cargo test --test integration
 
 # E2E tests (Node.js, requires funder wallet on :3320)
 # See "E2E Testing" section below for full setup.
-node tests/e2e/run.js                   # all 30 scenarios
+node tests/e2e/run.js                   # all 36 scenarios
 node tests/e2e/run.js --scenario 16     # single scenario
 node tests/e2e/run.js --dry-run         # setup only, no scenarios
 node tests/e2e/run.js --skip-woc        # skip WoC verification (faster)
@@ -65,7 +65,7 @@ Environment variables: `ROOT_KEY` (required, set by `bsv-wallet init`), `SPEND_D
 
 ## E2E Testing
 
-The E2E test suite (`tests/e2e/`) is a Node.js harness that spawns fresh wallets and runs 30 scenarios covering the HTTP API, CLI commands, MCP server, and database inspector UI.
+The E2E test suite (`tests/e2e/`) is a Node.js harness that spawns fresh wallets and runs 36 scenarios covering the HTTP API, CLI commands, MCP server, and database inspector UI.
 
 ### E2E Funder Wallet
 
@@ -96,7 +96,7 @@ cd e2e-funder && ../target/release/bsv-wallet init
 cd e2e-funder && ../target/release/bsv-wallet daemon --port 3320 &
 ```
 
-### Scenario Coverage (30 scenarios)
+### Scenario Coverage (36 scenarios)
 
 | # | Name | Tests | Cost |
 |---|------|-------|------|
@@ -116,6 +116,8 @@ cd e2e-funder && ../target/release/bsv-wallet daemon --port 3320 &
 | 28 | Browser gate: a granted origin | the listed `http://app.example` is answered, with an agreeing `Originator` too; under `AUTH_TOKEN` 401 without the bearer, answered with it | 0 sats |
 | 29 | Browser gate: a revoked origin (b: delisted and restarted) | answered, then removed from `ALLOWED_ORIGINS` and restarted: refused; the scenario's expired grant is #414's | 0 sats |
 | 30 | Browser gate: a disagreeing originator | an `Originator` header or a body `originator` naming another host than the `Origin` is 400 `VALIDATION_ERROR`, nothing reaching a door | 0 sats |
+| 31-35 | Browser gate: spending, the probe record, the open doors' bound, a brief reconnect, the grant surfaces | the browser gate's later scenes (#411) | 0 sats |
+| 36 | A refused payment's hold (hermetic alone) | A third wallet C (:3372) with a coin the stub mines for it: the stub's broadcaster refuses C's payment (`POST /_stub/reject`) and both voting chain indexes answer 404. `reconcile-broadcasts --execute` opens the hold: `balance` names the held line, `actions --held` lists it, a `createAction` over the offered sum is the 402 naming the held sum; `cleanup-abandoned --execute` leaves it held; `release-held` without `--execute` writes nothing; with it, exit 0 and `released:`, the payment retired, its coin to the locked-input re-check (behind the wall the toolbox's own explorers cannot look, toolbox #98); a second `--execute` is refused `no_hold`; `GET /health` names one open hold, then none | 0 sats |
 
 ### Dependencies
 
