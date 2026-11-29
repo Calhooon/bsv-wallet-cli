@@ -9,6 +9,7 @@ use super::{assess, create_action, headers_with, opts, pay, GateError, UserCoins
 use crate::test_support::coins::{mined_coin, storage_for};
 use crate::test_support::fixture_txid;
 use bsv_sdk::primitives::PrivateKey;
+use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::{StorageSqlx, Wallet};
 
 /// The block of the held coin, and the header service's tip.
@@ -106,4 +107,132 @@ async fn the_402_names_the_held_sum_only_when_a_hold_is_open() {
         assert_eq!(message.contains(clause), held, "{message}");
         assert_eq!(message.contains("refused payment"), held, "{message}");
     }
+}
+
+/// R10: the wallet library's own chain retire, not a hand-written flip. A
+/// failed root of ours (its request `invalid`) has a held payment below it,
+/// which spends one of the root's outputs and a mined coin from outside the
+/// chain. The sweep's retire from the root asks the coin of the services,
+/// which answer it unspent, so the library restores it (its column reads
+/// spendable, no spender). A spend that needs the coin is then the 402 with
+/// the coin in `held` (place 4's reason), nothing built, the hold open.
+#[tokio::test]
+async fn the_librarys_chain_retire_restores_a_held_input_and_the_gate_still_holds_it() {
+    let root_key = PrivateKey::random();
+    let (storage, user, basket) = storage_for(&root_key.public_key().to_hex()).await;
+    let (coin, coin_id) = mined_coin(&storage, (user, basket), 0xe5, 6_000, MINED_AT).await;
+    let root = fixture_txid(0xe6);
+    let root_row =
+        crate::test_support::holds::refused_payment(&storage, user, &root, "ref-e6").await;
+    let root_out = crate::test_support::coins::coin(
+        &storage,
+        (user, basket),
+        &fixture_txid(0xe8),
+        true,
+        None,
+        500,
+        90,
+    )
+    .await;
+    let held_payment = fixture_txid(0xe7);
+    let held_row =
+        crate::test_support::holds::refused_payment(&storage, user, &held_payment, "ref-e7").await;
+    for (sql, a, b) in [
+        (
+            "UPDATE outputs SET transaction_id = ? WHERE output_id = ?",
+            root_row,
+            root_out,
+        ),
+        (
+            "UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?",
+            held_row,
+            root_out,
+        ),
+        (
+            "UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?",
+            held_row,
+            coin_id,
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(a)
+            .bind(b)
+            .execute(storage.writer())
+            .await
+            .unwrap();
+    }
+    for sql in [
+        "UPDATE transactions SET status = 'failed' WHERE txid = ?",
+        "UPDATE proven_tx_reqs SET status = 'invalid' WHERE txid = ?",
+    ] {
+        sqlx::query(sql)
+            .bind(&root)
+            .execute(storage.writer())
+            .await
+            .unwrap();
+    }
+    crate::test_support::holds::hold_open(&storage, &held_payment).await;
+    let services = MockWalletServices::builder()
+        .is_utxo_response(MockResponse::Success(true))
+        .build();
+    services.set_header_for_height(crate::tracker_host::tests::header(MINED_AT, &coin, 0));
+    services.set_tip_header(crate::tracker_host::tests::header_with_hash(
+        MINED_AT, &coin, 0,
+    ));
+    let sweep = crate::broadcast_reconcile::run_sweep(&storage, &services, true, 30)
+        .await
+        .unwrap();
+    let restored: u32 = sweep.poison.iter().map(|p| p.restored).sum();
+    assert_eq!(
+        restored, 1,
+        "the library restored the held payment's outside input"
+    );
+    let (spendable, spent_by): (i64, Option<i64>) =
+        sqlx::query_as("SELECT spendable, spent_by FROM outputs WHERE output_id = ?")
+            .bind(coin_id)
+            .fetch_one(storage.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        (spendable, spent_by),
+        (1, None),
+        "its column reads spendable, no spender"
+    );
+    assert!(crate::refusal_hold::is_held(storage.pool(), &held_payment)
+        .await
+        .unwrap());
+
+    let wallet = Wallet::new(Some(root_key), storage, services)
+        .await
+        .unwrap();
+    let mut gate = opts(1, true);
+    gate.spend_depth = 1;
+    let refusal = match create_action(&wallet, pay(4_000), "gate.local", &gate).await {
+        Err(GateError::Refused(refusal)) => refusal,
+        Ok(_) => panic!("built over a held input"),
+        Err(other) => panic!("not the gate's refusal: {other}"),
+    };
+    assert_eq!(refusal.code(), "INSUFFICIENT_FUNDS");
+    let listed = refusal
+        .held
+        .iter()
+        .find(|h| h.outpoint == format!("{coin}.0"));
+    assert_eq!(
+        listed.map(|h| h.reason.clone()),
+        Some(place_4_reason(&held_payment)),
+        "{:?}",
+        refusal.held
+    );
+    let built: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM transactions WHERE status = 'unsigned' OR status = 'unprocessed'",
+    )
+    .fetch_one(wallet.storage().pool())
+    .await
+    .unwrap();
+    assert_eq!(built, 0, "nothing built");
+    assert!(
+        crate::refusal_hold::is_held(wallet.storage().pool(), &held_payment)
+            .await
+            .unwrap()
+    );
 }
