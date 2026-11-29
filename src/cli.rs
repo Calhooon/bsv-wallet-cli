@@ -404,7 +404,7 @@ pub enum Commands {
         #[arg(long)]
         to: std::path::PathBuf,
     },
-    /// Find unproven txs that aren't on chain. Under REFUSED_PAYMENT_COINS=hold (the
+    /// Find unproven txs that aren't on chain. Under `REFUSED_PAYMENT_COINS=hold` (the
     /// default) a payment no broadcaster took, refused by the broadcaster and absent
     /// from every chain index, is held: its inputs stay locked until its proof, a
     /// competitor's checked proof or `release-held` (`actions --held` lists the holds);
@@ -438,7 +438,7 @@ pub enum Commands {
     },
     /// Probe unproven txs for network presence (broadcaster, chain index) and credit the
     /// broadcast memory. A tx no broadcaster took, REJECTED by the broadcaster and absent
-    /// from every chain index, is held under REFUSED_PAYMENT_COINS=hold (the default):
+    /// from every chain index, is held under `REFUSED_PAYMENT_COINS=hold` (the default):
     /// its inputs stay locked until its proof, a competitor's checked proof or
     /// `release-held` (`actions --held` lists the holds); under `release` it is retired
     /// with every unproven descendant (inputs released only on chain verification). An

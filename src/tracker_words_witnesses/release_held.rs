@@ -4,12 +4,11 @@
 //! local HTTP fixtures on `127.0.0.1:0` for the broadcaster and the chain
 //! index ([`super::answering`]); nothing reaches the network.
 
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use axum::routing::get;
-use axum::Router;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::StorageSqlx;
 
@@ -60,31 +59,47 @@ async fn run(
     target: &Target,
     execute: bool,
 ) -> Vec<crate::commands::release_held::Answer> {
-    let services = MockWalletServices::new();
-    let tick = TickOptions::default();
-    let releaser = Releaser {
-        storage,
-        services: &services,
-        verifier,
-        tick: &tick,
-        absence_minutes: 30,
-    };
+    let (services, tick) = (MockWalletServices::new(), TickOptions::default());
+    let releaser = releaser(storage, &services, verifier, &tick);
     answers(&releaser, target, execute, NOW).await.unwrap()
+}
+
+/// The releaser over the mock services, with `BROADCAST_ABSENCE_MINUTES` 30.
+fn releaser<'a>(
+    storage: &'a StorageSqlx,
+    services: &'a MockWalletServices,
+    verifier: &'a BroadcastVerifier,
+    tick: &'a TickOptions,
+) -> Releaser<'a> {
+    Releaser {
+        storage,
+        services,
+        verifier,
+        tick,
+        absence_minutes: 30,
+    }
 }
 
 /// `release-held --execute <t>`'s verdict over the definitive absence.
 async fn release(storage: &StorageSqlx, t: &str) -> Verdict {
-    let services = MockWalletServices::new();
-    let tick = TickOptions::default();
+    let (services, tick) = (MockWalletServices::new(), TickOptions::default());
     let v = verifier(REJECTED_WORD, NO_RECORD).await;
-    let releaser = Releaser {
-        storage,
-        services: &services,
-        verifier: &v,
-        tick: &tick,
-        absence_minutes: 30,
-    };
-    releaser.release(t, NOW).await.unwrap()
+    let r = releaser(storage, &services, &v, &tick)
+        .release(t, NOW)
+        .await;
+    r.unwrap()
+}
+
+/// `release-held --execute <t>` released its 5,000 sats: the hold ended
+/// `operator`, T `failed`.
+async fn assert_released(storage: &StorageSqlx, t: &str) {
+    let verdict = release(storage, t).await;
+    assert!(
+        matches!(verdict, Verdict::Released(ref h) if h.held_satoshis == 5000),
+        "{verdict:?}"
+    );
+    assert_eq!(ended_by(storage, t).await.as_deref(), Some("operator"));
+    assert_eq!(tx_status(storage, t).await, "failed");
 }
 
 /// The store as a refusal must leave it: the hold rows, every output's
@@ -100,7 +115,7 @@ async fn snapshot(storage: &StorageSqlx, tables: bool) -> String {
          FROM refusal_hold_inputs ORDER BY 1",
     ] {
         let rows: Vec<HoldRow> = sqlx::query_as(sql).fetch_all(storage.pool()).await.unwrap();
-        out.push_str(&format!("{rows:?}\n"));
+        writeln!(out, "{rows:?}").unwrap();
     }
     let outputs: Vec<(i64, i64, Option<i64>)> =
         sqlx::query_as("SELECT output_id, spendable, spent_by FROM outputs ORDER BY output_id")
@@ -117,14 +132,14 @@ async fn snapshot(storage: &StorageSqlx, tables: bool) -> String {
             .fetch_all(storage.pool())
             .await
             .unwrap();
-    out.push_str(&format!("{outputs:?}\n{txs:?}\n{reqs:?}"));
+    write!(out, "{outputs:?}\n{txs:?}\n{reqs:?}").unwrap();
     if tables {
         let names: Vec<String> =
             sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
                 .fetch_all(storage.pool())
                 .await
                 .unwrap();
-        out.push_str(&format!("\n{names:?}"));
+        write!(out, "\n{names:?}").unwrap();
     }
     out
 }
@@ -179,13 +194,7 @@ async fn release_held_execute_releases_on_a_fresh_definitive_absence() {
     let t = "c2".repeat(32);
     let (storage, coin, _) = held(&t, "sending", "unsent", Road::ReconcileBroadcasts).await;
     let (markers, _guard) = crate::test_support::Markers::capture();
-    let verdict = release(&storage, &t).await;
-    assert!(
-        matches!(verdict, Verdict::Released(ref h) if h.held_satoshis == 5000),
-        "{verdict:?}"
-    );
-    assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("operator"));
-    assert_eq!(tx_status(&storage, &t).await, "failed");
+    assert_released(&storage, &t).await;
     assert_eq!(output_state(&storage, coin).await.0, 1, "G's coin is back");
     let history: String = sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")
         .bind(&t)
@@ -243,24 +252,22 @@ async fn release_held_execute_is_refused_on_a_fresh_sighting() {
     }
 }
 
-/// A local server counting the requests it answers (404 to each).
+/// A local port counting the connections made to it (any ask of the
+/// broadcaster or a chain index is one); each is closed at once.
 async fn counting() -> (String, Arc<AtomicUsize>) {
     let hits = Arc::new(AtomicUsize::new(0));
-    let seen = hits.clone();
-    let handler = move || {
-        let seen = seen.clone();
-        async move {
-            seen.fetch_add(1, Ordering::SeqCst);
-            StatusCode::NOT_FOUND
-        }
-    };
-    let app = Router::new().fallback(get(handler));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let counted = Arc::clone(&hits);
     tokio::spawn(async move {
-        axum::serve(listener, app).await.ok();
+        while let Ok((socket, _)) = listener.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
     });
-    (format!("http://{addr}"), hits)
+    (base, hits)
 }
 
 /// T32: a request that reads `sending` (a post in flight) is refused
@@ -310,10 +317,7 @@ async fn release_held_execute_closes_on_a_proof_and_frees_nothing() {
 async fn release_held_execute_on_an_upgrade_row_closes_it() {
     let t = "c6".repeat(32);
     let (storage, coin, _) = held(&t, "failed", "invalid", Road::Upgrade).await;
-    let verdict = release(&storage, &t).await;
-    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
-    assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("operator"));
-    assert_eq!(tx_status(&storage, &t).await, "failed");
+    assert_released(&storage, &t).await;
     storage
         .recheck_locked_inputs(&MockWalletServices::new(), 20, true)
         .await
