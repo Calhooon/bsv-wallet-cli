@@ -1,13 +1,12 @@
 //! A transaction of exactly 64 bytes is never taken as proven by a merkle
 //! path (BRC-237; bsv-rs's advisory GHSA-jjhc-7hvh-c3hm), at the served
 //! doors, in the `funded` world: this host screens every bundle a caller
-//! hands to a door of the wallet library, and an entry that carries a BUMP
-//! index and is exactly 64 bytes is refused by name before the door, 400
-//! `VALIDATION_ERROR`, nothing asked, stored or posted. The subject is the
-//! witnesses' data (`src/test_support/proof_64.rs`), whose block root the
-//! header stub answers at [`AT`]: without the screen the door took the
-//! subject and the ancestor (200, stored) and built a template on the
-//! source. The accepting side of a proven BEEF is 286. Recorded last, so
+//! hands to a door of the wallet library, and an entry of exactly 64 bytes
+//! that names a BUMP or that any merkle path of the bundle carries is
+//! refused by name before the door, 400 `VALIDATION_ERROR`, nothing asked,
+//! stored or posted. The subject is the witnesses' data
+//! (`src/test_support/proof_64.rs`), whose block root the header stub
+//! answers at [`AT`]. The accepting side of a proven BEEF is 286. Recorded last, so
 //! no file before them moves.
 
 use serde_json::json;
@@ -111,10 +110,10 @@ async fn record_source(r: &mut Recorder, txid: &str, input_beef: Vec<u8>) {
 
 pub(crate) fn notes() -> Vec<(String, String)> {
     [
-        ("295-internalizeAction.proof64.provenSubject.json", "BRC-237 (GHSA-jjhc-7hvh-c3hm): a basket insertion whose subject is a transaction of exactly 64 bytes under a merkle path whose root the header stub answers: refused by the host's screen before the door, 400 VALIDATION_ERROR naming the transaction and the rule; nothing stored (299), nothing posted. Without the screen: 200, stored. New; recorded last, so no file before it moves."),
-        ("296-internalizeAction.proof64.provenAncestor.json", "BRC-237: the same entry as the proven ancestor of an unproven subject: the screen reads every entry, 400 VALIDATION_ERROR naming the ancestor; nothing stored (299). Without the screen: 200, stored."),
-        ("297-internalizeAction.proof64.foreignBump.json", "BRC-237: the 64-byte subject under a BUMP index naming a BUMP that does not carry it: 400 VALIDATION_ERROR by the rule, before the door (whose own answer is Invalid BEEF at its byte, TxidNotInBump); nothing stored (299)."),
-        ("298-createAction.proof64.provenSource.json", "BRC-237: createAction with the 64-byte entry as a proven source in inputBEEF: 400 VALIDATION_ERROR naming the transaction and the rule, before the spend gate reads a coin; nothing built. Without the screen: 200, an unsigned template on it."),
+        ("295-internalizeAction.proof64.provenSubject.json", "BRC-237 (GHSA-jjhc-7hvh-c3hm): a basket insertion whose subject is a transaction of exactly 64 bytes under a merkle path whose root the header stub answers: refused by the host's screen before the door, 400 VALIDATION_ERROR naming the transaction and the rule; nothing stored (299), nothing posted. New; recorded last, so no file before it moves."),
+        ("296-internalizeAction.proof64.provenAncestor.json", "BRC-237: the same entry as the proven ancestor of an unproven subject: the screen reads every entry, 400 VALIDATION_ERROR naming the ancestor; nothing stored (299)."),
+        ("297-internalizeAction.proof64.foreignBump.json", "BRC-237: the 64-byte subject under a BUMP index naming a BUMP that does not carry it: 400 VALIDATION_ERROR by the rule, before the door; nothing stored (299)."),
+        ("298-createAction.proof64.provenSource.json", "BRC-237: createAction with the 64-byte entry as a proven source in inputBEEF: 400 VALIDATION_ERROR naming the transaction and the rule, before the spend gate reads a coin; nothing built."),
         ("299-listOutputs.proof64.basket.json", "BRC-237: the basket after 295 to 298 holds nothing: the refusals stored nothing."),
     ]
     .into_iter()
