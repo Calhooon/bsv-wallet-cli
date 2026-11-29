@@ -91,6 +91,8 @@ pub struct ServerConfig {
     /// ([`crate::spend_gate::HEADER_RETRY_PAUSE`], never configured); the
     /// wire harness sets it short (#506).
     pub header_retry_pause: std::time::Duration,
+    /// The daemon's feed pulled at use, its pass off (#618; `None`: none).
+    pub feed_at_use: Option<Arc<crate::chain_feed::FeedAtUse>>,
 }
 
 impl Default for ServerConfig {
@@ -107,6 +109,7 @@ impl Default for ServerConfig {
             callback_token: None,
             settings: Arc::new(Config::default()),
             header_retry_pause: crate::spend_gate::HEADER_RETRY_PAUSE,
+            feed_at_use: None,
         }
     }
 }
@@ -133,9 +136,6 @@ impl ServerConfig {
         Ok(Self {
             auth_token: server.auth_token.as_ref().map(owned),
             allowed_origins: AllowedOrigins::new(server.allowed_origins.iter().cloned())?,
-            held: powers::Held::default(),
-            probes: probes::Probes::default(),
-            bounds: open_bounds::OpenBounds::default(),
             tls: tls.map(|(cert_path, key_path)| TlsConfig {
                 cert_path,
                 key_path,
@@ -144,7 +144,7 @@ impl ServerConfig {
             bind_addr: server.bind_addr,
             callback_token: arcade_token.or_else(|| services.callback_token.as_ref().map(owned)),
             settings: settings.clone(),
-            header_retry_pause: crate::spend_gate::HEADER_RETRY_PAUSE,
+            ..Self::default()
         })
     }
 }
@@ -269,6 +269,7 @@ async fn heal_owed(
 fn gate_options(config: &ServerConfig) -> crate::spend_gate::GateOptions {
     crate::spend_gate::GateOptions {
         header_retry_pause: config.header_retry_pause,
+        feed_at_use: config.feed_at_use.clone(),
         ..crate::spend_gate::GateOptions::from_config(&config.settings)
     }
 }

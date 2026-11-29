@@ -558,7 +558,7 @@ async fn follow_up_of(storage: &StorageSqlx, txid: &str) -> Option<String> {
 }
 
 /// The reorg of the draft's step 3 on the feed: `reorg(900, 1, [A1], B2)`.
-fn reorg_of_a1(a1_hash: &str, txid: &str) -> Value {
+pub(super) fn reorg_of_a1(a1_hash: &str, txid: &str) -> Value {
     json!({
         "v": 1, "kind": "reorg", "forkHeight": 900, "depth": 1,
         "deactivatedHeaders": [eh(900, a1_hash, &"b0".repeat(32), txid)],
