@@ -603,10 +603,12 @@ impl FeedPuller {
     #[cfg(test)]
     fn panic_if_hooked(&self) {
         use std::sync::atomic::Ordering;
-        let hooked = self
-            .panic_deliveries
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
-        assert!(hooked.is_err(), "a delivery panicked (the test's hook)");
+        // One task pulls at a time: a load and a store are the count's.
+        let left = self.panic_deliveries.load(Ordering::SeqCst);
+        if left > 0 {
+            self.panic_deliveries.store(left - 1, Ordering::SeqCst);
+        }
+        assert!(left == 0, "a delivery panicked (the test's hook)");
     }
 
     /// One request to `url` on `ticket`, the process's leave
