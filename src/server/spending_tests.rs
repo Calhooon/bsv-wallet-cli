@@ -344,7 +344,9 @@ async fn the_renewal_prompt_past_the_ceiling_names_the_ceiling_and_the_tally() {
         .unwrap();
     assert_eq!(
         serde_json::to_value(shown.json()).unwrap()["pending"][0]["asked"],
-        "spend 2500 satoshis past this month's ceiling of 3000 (1000 spent)"
+        "spend 2500 satoshis past this month's ceiling of 3000 \
+         (1000 spent, 1000 of it signed and unsettled)",
+        "the noSend spend's answer carried its bytes and it is not yet proven"
     );
     w.answer(row.pending_id, Answer::Grant, Some(5000)).await;
     assert_eq!(call.await.unwrap().0, 200);

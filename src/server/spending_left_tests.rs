@@ -31,7 +31,6 @@ async fn held_past_the_month(w: &World, n: usize) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "red at the base: the abort deletes the spend's row, the month reads 0"]
 async fn a_nosend_payment_whose_bytes_were_answered_counts_through_its_abort() {
     let w = World::new(2).await;
     w.ceiling(3000).await;
@@ -48,7 +47,6 @@ async fn a_nosend_payment_whose_bytes_were_answered_counts_through_its_abort() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "red at the base: the abort deletes the spend's row, the month reads 0"]
 async fn a_deferred_payment_signed_by_sign_action_counts_through_its_abort() {
     let w = World::new(2).await;
     w.ceiling(3000).await;

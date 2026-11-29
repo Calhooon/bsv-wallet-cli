@@ -168,8 +168,9 @@ fn now() -> Result<i64> {
 
 /// One grant row's line (section (4)), from its one reading (#533): the
 /// state (`granted`, `expired` or `revoked`), the kind and the key; a
-/// spending row's ceiling and the month's tally, `at the ceiling` once
-/// the tally has reached it; the grant's time and its expiry; the revoke's
+/// spending row's ceiling and the month's tally, of it the signed and
+/// unsettled sum when there is one (#692), `at the ceiling` once the
+/// tally has reached it; the grant's time and its expiry; the revoke's
 /// time on a revoked row.
 fn grant_line(g: &GrantShown) -> String {
     let r = &g.row;
@@ -188,7 +189,13 @@ fn grant_line(g: &GrantShown) -> String {
         } else {
             ""
         };
-        parts.push(format!("{ceiling} ({spent} spent {month}{reached})"));
+        let unsettled = match g.unsettled_this_month {
+            Some(u) if u > 0 => format!(", {u} signed and unsettled"),
+            _ => String::new(),
+        };
+        parts.push(format!(
+            "{ceiling} ({spent} spent {month}{unsettled}{reached})"
+        ));
     }
     let expires = if r.expiry == 0 {
         "never".to_string()

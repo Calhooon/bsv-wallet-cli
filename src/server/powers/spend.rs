@@ -88,7 +88,7 @@ impl Asker {
             Standing::Expired(_) => return Ok(Some(true)),
             Standing::None => return Ok(Some(false)),
         };
-        let spent = grants::month_tally(storage, &admitted.originator, now)
+        let grants::Month { spent, unsettled } = grants::month(storage, &admitted.originator, now)
             .await
             .map_err(|e| refused(&e))?;
         if row
@@ -103,6 +103,7 @@ impl Asker {
             grant_id = row.grant_id,
             ceiling = row.amount,
             spent,
+            unsettled,
             amount,
             call,
             "browser gate: past the spending ceiling, held as a renewal"

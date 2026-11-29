@@ -106,7 +106,6 @@ async fn another_users_transaction_of_the_same_txid_moves_nothing_in_the_month()
 /// only while a payment whose bytes left is not yet proven; with none it
 /// is the keys it was.
 #[tokio::test]
-#[ignore = "red at the base: the owner's view names no signed and unsettled sum"]
 async fn the_owners_view_names_the_unsettled_sum_only_above_zero() {
     let (_dir, storage) = wallet_db().await;
     let me = user(&storage).await;

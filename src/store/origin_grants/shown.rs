@@ -1,6 +1,7 @@
 //! The rows as the owner reads them (section (4)): each grant row read once
 //! at `now` ([`GrantShown`]: its state, and a spending row's ceiling, the
-//! month's tally and whether the tally has reached the ceiling), the
+//! month's tally, of it the signed and unsettled sum, and whether the
+//! tally has reached the ceiling), the
 //! pending rows with their prompt's text, and their JSON in the section's
 //! keys and order, times in unix seconds as the rows hold them.
 //! `bsv-wallet origins` prints it (text and `--json`), the owner's door
@@ -14,7 +15,7 @@ use bsv_wallet_toolbox::StorageSqlx;
 use serde::Serialize;
 
 use super::{
-    expired, lookup, month_of, month_tally, Answer, GrantRow, Kind, Listing, PendingRow, Power,
+    expired, lookup, month, month_of, Answer, GrantRow, Kind, Listing, Month, PendingRow, Power,
     ProbeRow, Standing,
 };
 
@@ -67,8 +68,11 @@ pub struct GrantShown {
     pub state: GrantState,
     /// `spending` alone: the UTC month of `now`, `YYYY-MM` ([`month_of`]).
     pub month: Option<String>,
-    /// `spending` alone: the month's tally ([`month_tally`]).
+    /// `spending` alone: the month's tally ([`super::month_tally`]).
     pub spent_this_month: Option<i64>,
+    /// `spending` alone: of the tally, the payments whose signed bytes
+    /// left and that are not yet proven nor shown impossible (#692).
+    pub unsettled_this_month: Option<i64>,
     /// `spending` alone: the tally is at or past the ceiling, so the gate
     /// admits no further spend of a satoshi this month (it admits a call
     /// when the tally plus its amount is at most the ceiling); `false`
@@ -77,26 +81,32 @@ pub struct GrantShown {
 }
 
 impl GrantShown {
-    /// `row` read at `now`, with `spent`, the month's tally of a spending
-    /// row (ignored for another kind).
+    /// `row` read at `now`, with `read`, the month of a spending row
+    /// (ignored for another kind).
     ///
     /// # Errors
     ///
     /// A `now` outside chrono's range.
-    pub fn read(row: GrantRow, spent: Option<i64>, now: i64) -> Result<Self> {
+    pub fn read(row: GrantRow, read: Option<Month>, now: i64) -> Result<Self> {
         let state = GrantState::of(&row, now);
-        let (month, spent_this_month, ceiling_reached) = if row.kind == Kind::Spending {
-            let spent = spent.unwrap_or(0);
+        let (month, spent, unsettled, ceiling_reached) = if row.kind == Kind::Spending {
+            let Month { spent, unsettled } = read.unwrap_or_default();
             let reached = row.amount.is_some_and(|ceiling| spent >= ceiling);
-            (Some(month_of(now)?), Some(spent), Some(reached))
+            (
+                Some(month_of(now)?),
+                Some(spent),
+                Some(unsettled),
+                Some(reached),
+            )
         } else {
-            (None, None, None)
+            (None, None, None, None)
         };
         Ok(Self {
             row,
             state,
             month,
-            spent_this_month,
+            spent_this_month: spent,
+            unsettled_this_month: unsettled,
             ceiling_reached,
         })
     }
@@ -130,11 +140,11 @@ impl Shown {
     ) -> Result<Self> {
         let mut grants = Vec::with_capacity(rows.len());
         for g in rows {
-            let spent = match g.kind {
-                Kind::Spending => Some(month_tally(storage, &g.originator, now).await?),
+            let read = match g.kind {
+                Kind::Spending => Some(month(storage, &g.originator, now).await?),
                 _ => None,
             };
-            grants.push(GrantShown::read(g, spent, now)?);
+            grants.push(GrantShown::read(g, read, now)?);
         }
         let mut asked = Vec::with_capacity(pending.len());
         for p in pending {
@@ -180,6 +190,7 @@ impl Shown {
                 state: shown.state.as_str(),
                 amount: g.amount,
                 spent_this_month: shown.spent_this_month,
+                unsettled_this_month: shown.unsettled_this_month.filter(|u| *u > 0),
                 ceiling_reached: shown.ceiling_reached,
                 granted_at: g.granted_at,
                 expiry: g.expiry,
@@ -225,9 +236,9 @@ impl Shown {
     }
 }
 
-/// The ceiling of `originator`'s spending row and the month's tally, when
-/// it holds one.
-async fn past(storage: &StorageSqlx, originator: &str, now: i64) -> Result<Option<(i64, i64)>> {
+/// The ceiling of `originator`'s spending row and the month, when it holds
+/// one.
+async fn past(storage: &StorageSqlx, originator: &str, now: i64) -> Result<Option<(i64, Month)>> {
     let row = match lookup(storage, originator, &Power::Spending, now).await? {
         Standing::Live(r) | Standing::Revoked(r) | Standing::Expired(r) => r,
         Standing::None => return Ok(None),
@@ -235,10 +246,7 @@ async fn past(storage: &StorageSqlx, originator: &str, now: i64) -> Result<Optio
     let Some(ceiling) = row.amount else {
         return Ok(None);
     };
-    Ok(Some((
-        ceiling,
-        month_tally(storage, originator, now).await?,
-    )))
+    Ok(Some((ceiling, month(storage, originator, now).await?)))
 }
 
 /// A grant row in JSON, the keys of section (4) in its order.
@@ -252,6 +260,11 @@ struct GrantJson<'a> {
     state: &'a str,
     amount: Option<i64>,
     spent_this_month: Option<i64>,
+    /// #692: present only while the month holds a payment whose signed
+    /// bytes left and that is not yet settled, so a row with none is as
+    /// before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unsettled_this_month: Option<i64>,
     ceiling_reached: Option<bool>,
     granted_at: i64,
     expiry: i64,

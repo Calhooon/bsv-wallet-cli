@@ -56,7 +56,9 @@ use rows::{GrantTuple, PendingTuple};
 pub use shown::{GrantShown, GrantState, Shown, ShownJson};
 #[cfg(test)]
 pub use spends::spent;
-pub use spends::{drop_spend, month_tally, open_spend, settle_spend, signed, unspent, Flow, OPEN};
+pub use spends::{
+    drop_spend, month, month_tally, open_spend, settle_spend, signed, unspent, Flow, Month, OPEN,
+};
 pub use window::{abandon, abandoned, expire, withdraw};
 
 /// The four tables and their four indexes, `(type, name)`, as

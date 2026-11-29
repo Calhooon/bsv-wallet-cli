@@ -222,14 +222,23 @@ impl PendingRow {
 
     /// The prompt's text: the power asked, in the words every surface
     /// prints (section (3)). `past` is a spending renewal's ceiling and the
-    /// month's tally, when the originator's spending row is known.
+    /// month ([`super::Month`]), when the originator's spending row is
+    /// known: the tally, and of it the signed and unsettled sum when there
+    /// is one (#692).
     #[must_use]
-    pub fn asked(&self, past: Option<(i64, i64)>) -> String {
+    pub fn asked(&self, past: Option<(i64, super::Month)>) -> String {
         if self.kind == Kind::Spending {
             let spend = format!("spend {} satoshis", self.amount.unwrap_or(0));
             return match past {
-                Some((ceiling, spent)) if self.renewal => {
-                    format!("{spend} past this month's ceiling of {ceiling} ({spent} spent)")
+                Some((ceiling, month)) if self.renewal => {
+                    let spent = month.spent;
+                    let unsettled = match month.unsettled {
+                        0 => String::new(),
+                        u => format!(", {u} of it signed and unsettled"),
+                    };
+                    format!(
+                        "{spend} past this month's ceiling of {ceiling} ({spent} spent{unsettled})"
+                    )
                 }
                 _ => spend,
             };

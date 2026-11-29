@@ -11,6 +11,18 @@ use bsv_wallet_toolbox::StorageSqlx;
 
 use super::{ensure, key_of, month_of, Refused};
 
+/// An originator's month as the tally reads it (#692): what it counts and,
+/// of that, what is signed and unsettled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Month {
+    /// Every satoshi the month counts, the sum the ceiling is judged on
+    /// ([`month_tally`]).
+    pub spent: i64,
+    /// Of `spent`, the payments whose signed bytes left and that are
+    /// neither proven (`completed`) nor shown impossible.
+    pub unsettled: i64,
+}
+
 /// The month's tally: the satoshis `origin_spends` holds for the
 /// originator (any name of its host) in the UTC month of `now` (#692). A
 /// row counts from its opening; once its payment's signed bytes left
@@ -25,25 +37,39 @@ use super::{ensure, key_of, month_of, Refused};
 ///
 /// # Errors
 ///
+/// As [`month`].
+pub async fn month_tally(storage: &StorageSqlx, originator: &str, now: i64) -> Result<i64> {
+    Ok(month(storage, originator, now).await?.spent)
+}
+
+/// The month of `now` for the originator (any name of its host): its
+/// tally ([`month_tally`]) and, of it, the signed and unsettled sum.
+///
+/// # Errors
+///
 /// [`Refused::NotAnOriginator`], a time outside chrono's range, or the
 /// store's error.
-pub async fn month_tally(storage: &StorageSqlx, originator: &str, now: i64) -> Result<i64> {
+pub async fn month(storage: &StorageSqlx, originator: &str, now: i64) -> Result<Month> {
     ensure(storage).await?;
     let (key, _) = key_of(originator)?;
-    let total: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(s.satoshis), 0) FROM origin_spends s \
-         WHERE s.originator = ? AND s.month = ? \
-           AND NOT EXISTS (SELECT 1 FROM transactions t \
-                           WHERE t.txid = s.txid AND t.user_id = s.user_id \
-                             AND t.status = 'failed' \
-                             AND EXISTS (SELECT 1 FROM proven_tx_reqs r \
-                                         WHERE r.txid = t.txid AND r.status = 'doubleSpend'))",
+    let (spent, unsettled): (i64, i64) = sqlx::query_as(
+        "SELECT COALESCE(SUM(satoshis), 0), \
+                COALESCE(SUM(CASE WHEN left_at IS NOT NULL AND status IS NOT 'completed' \
+                             THEN satoshis ELSE 0 END), 0) \
+         FROM (SELECT s.satoshis, s.left_at, \
+                      (SELECT t.status FROM transactions t \
+                       WHERE t.txid = s.txid AND t.user_id = s.user_id \
+                       ORDER BY t.transaction_id LIMIT 1) AS status, \
+                      EXISTS (SELECT 1 FROM proven_tx_reqs r \
+                              WHERE r.txid = s.txid AND r.status = 'doubleSpend') AS lost \
+               FROM origin_spends s WHERE s.originator = ? AND s.month = ?) \
+         WHERE NOT (status IS 'failed' AND lost)",
     )
     .bind(key)
     .bind(month_of(now)?)
     .fetch_one(storage.pool())
     .await?;
-    Ok(total)
+    Ok(Month { spent, unsettled })
 }
 
 /// A spend's handle in `origin_spends`, per flow (section (1)): the txid
