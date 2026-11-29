@@ -307,11 +307,25 @@ stored cursor (0 at birth), and asks again only while the page says `hasMore`,
 at most 20 pages a pass and within half the pass's interval (30 seconds at the
 default). Nothing reads the feed between passes, and the daemon holds no stream
 and runs no timer of its own for it. With the pass off
-(`BROADCAST_RECONCILE=0`) the feed is pulled at use: when a spend's gate is
-about to read its coins' creators and the last pull at use began an interval
-ago or more, it reads one page then, under a 3-second deadline, and on a fault
-or the deadline goes on with what the wallet holds. That is one read an
-interval while the wallet spends, and none while it is idle. Each item's `kind` is read
+(`BROADCAST_RECONCILE=0`) the feed is pulled at use, by the served
+`createAction` alone: when its spend gate is about to read its coins'
+creators and the last pull at use began an interval ago or more, it begins
+one page read then. The `createAction` waits for that read 3 seconds at most
+and then judges on what the wallet holds, writing nothing of the feed after
+its wait (the read writes its own status when it ends); the read goes on outside it to its
+end, within half the interval, and what it delivers lands for the next
+`createAction`. One read is in flight at most, and a `createAction` that
+finds one in flight does not wait on it. That is one read an interval while
+the wallet spends, and none while it is idle. `send`, `split`, `drain`,
+`gift-send` and `respend` hold no puller: with the pass off they judge on
+what the daemon last pulled into the store.
+
+What a daemon whose pass is off knows of a reorg, and when: nothing while it
+is idle; at its next served `createAction`, one page, and then one page an
+interval while it spends. A backlog, or a start at cursor 0 (a new store, or
+one whose feed never ran), is caught up at that pace, one page at a time,
+the state reading `replaying` until a page says `hasMore: false`. The served
+pass (the default) reads up to 20 pages a pass and catches up sooner. Each item's `kind` is read
 before anything else (an `unreadable` item stops the pull, below);
 every other envelope goes
 through the tracker's decoder and `Tracker::on_chain` with the new branch's
@@ -338,8 +352,8 @@ read to the journal's end, `replaying` until then, `reconnecting` after a pull
 that could not look (`reconnects` counts the pulls that read again after one),
 `paused` while the header service's refusal waits (below; `pausedUntil` is
 when it ends), `stopped` after a stop, and `passOff` when
-`BROADCAST_RECONCILE=0` turns the pass off and no spend has pulled a page
-since the start. `pace` says what pulls the feed: `pass`, or `use` with the
+`BROADCAST_RECONCILE=0` turns the pass off and no served `createAction` has
+pulled a page since the start. `pace` says what pulls the feed: `pass`, or `use` with the
 pass off. A pass whose own pull read to the journal's end keeps no ring of
 tips; a pass whose pull stopped, paused, failed or stopped short of the end
 keeps its ring and rereads its mined rows, as before there was a feed.
@@ -352,7 +366,16 @@ cursor, with no skip; the status code decides, never the body's words. A 429
 waits its `Retry-After` (whole seconds), never under one pass's interval and
 never over an hour; a 429 without one, or a 403, waits an hour; then one
 request, and the same answer starts the same pause again: one request a pause,
-at most 24 a day at the hour, ending at a 200. The rows before the
+at most 24 a day at the hour, ending at a 200. The pause is the process's:
+the tenants of one `serve-fleet --daemon` share it at one header service (two
+services are two pauses), so while it stands no tenant asks, at its end one
+request is made by whichever tenant is due, and its answer is every
+tenant's; each tenant reads again from its own cursor. Every tenant's
+`GET /chain-feed` says `paused` with the one `pausedUntil` while it stands.
+Two limits: a pause is held in memory, so a daemon restarted inside one asks
+again at once (a daemon that restarts in a loop asks once a restart); and a
+`Retry-After` given as an HTTP date is read as absent, so the pause is an
+hour. The rows before the
 stop on its page are delivered. The fault is in the daemon's log and status,
 `GET /chain-feed` (`status.fault`: its kind, the cursor it stopped at, the
 offending cursor, the text), with `frozenCount`, the outpoints in the frozen

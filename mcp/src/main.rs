@@ -975,7 +975,7 @@ impl WalletMcp {
     // ── The host's own routes (not BRC-100) ───────────────────
 
     #[tool(
-        description = "The daemon's chain-event feed, pulled from the header service by the served pass before each tick, or with the pass off at use (a spend's gate, at most once an interval): its stored status (state following, replaying, reconnecting, paused until pausedUntil, stopped or passOff; pace pass or use), its cursor and, when it stopped, the fault (GET /chain-feed). What it reports rests on the header service's events, each checked against the headers the wallet holds; null status where no feed runs."
+        description = "The daemon's chain-event feed, pulled from the header service by the served pass before each tick, or with the pass off at use (the served createAction, at most once an interval; its read finishes outside the act): its stored status (state following, replaying, reconnecting, paused until pausedUntil, stopped or passOff; pace pass or use), its cursor and, when it stopped, the fault (GET /chain-feed). What it reports rests on the header service's events, each checked against the headers the wallet holds; null status where no feed runs."
     )]
     async fn chain_feed_status(&self) -> Result<CallToolResult, ErrorData> {
         let url = format!("{}/chain-feed", self.url);
