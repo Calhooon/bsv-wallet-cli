@@ -253,6 +253,10 @@ impl Config {
             ("SPEND_OWN_CHANGE", Value::Switch(h.spend_own_change)),
             ("TRACKER_AGE_SECS", h.tracker_age_secs.to_string().into()),
             ("TRACKER_MAX_ASKS", h.tracker_max_asks.to_string().into()),
+            (
+                super::refused_coins::VARIABLE,
+                h.refused_payment_coins.shown().into(),
+            ),
             ("BROADCAST_RECONCILE", Value::Switch(r.enabled)),
             (
                 "BROADCAST_RECONCILE_INTERVAL_SECS",
