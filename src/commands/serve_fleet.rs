@@ -256,9 +256,10 @@ pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>
                 e.port,
                 &ident[..12.min(ident.len())]
             );
-            let tenant = super::daemon_tenant::start(db_str, key, chain, e.port, (config, &pauses))
-                .await
-                .with_context(|| format!("starting tenant {}", e.dir.display()))?;
+            let tenant =
+                super::daemon_tenant::start(db_str, key, chain, e.port, (config, &pauses, true))
+                    .await
+                    .with_context(|| format!("starting tenant {}", e.dir.display()))?;
             let port = tenant.port;
             let server = tenant.server;
             let monitor = tenant.monitor;

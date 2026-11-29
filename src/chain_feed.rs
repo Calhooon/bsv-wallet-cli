@@ -219,7 +219,9 @@ pub async fn read_status(storage: &StorageSqlx) -> Result<Option<FeedStatus>> {
     })
 }
 
-async fn write_status(storage: &StorageSqlx, status: &FeedStatus) {
+/// Store `status`; a write that fails warns, naming `tenant` under
+/// `serve-fleet`.
+async fn write_status(storage: &StorageSqlx, status: &FeedStatus, tenant: Option<u16>) {
     let written = sqlx::query(
         "INSERT INTO tracker_meta (key, value) VALUES ('feed_status', ?) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -233,7 +235,7 @@ async fn write_status(storage: &StorageSqlx, status: &FeedStatus) {
         Err(e) => Err(e),
     };
     if let Err(e) = written {
-        tracing::warn!(error = %e, "chain feed: the status was not stored");
+        tracing::warn!(tenant, error = %e, "chain feed: the status was not stored");
     }
 }
 
@@ -310,6 +312,9 @@ pub struct FeedPuller {
     /// The process's pauses ([`FeedPauses`]): every tenant's puller holds
     /// the same, so a pause one meets holds them all.
     pauses: std::sync::Arc<FeedPauses>,
+    /// The tenant, its port, under `serve-fleet`: named by every line the
+    /// feed logs. `None` under `daemon`.
+    tenant: Option<u16>,
     /// The test's hook: this many deliveries panic (never in a build that
     /// is not a test's).
     #[cfg(test)]
@@ -336,11 +341,24 @@ impl FeedPuller {
         clock: &C,
         pass_runs: bool,
     ) -> Self {
+        Self::open_for(None, base, storage, clock, pass_runs).await
+    }
+
+    /// The same, for `tenant` (its port) under `serve-fleet`: every line
+    /// the feed logs names it (a field `tenant`); `daemon` names none
+    /// ([`FeedPuller::open`]).
+    pub async fn open_for<C: Clock>(
+        tenant: Option<u16>,
+        base: &str,
+        storage: &StorageSqlx,
+        clock: &C,
+        pass_runs: bool,
+    ) -> Self {
         let base = base.trim_end_matches('/').to_string();
         let cursor = match tracker_host::feed_cursor(storage).await {
             Ok(c) => c.to_string(),
             Err(e) => {
-                tracing::warn!(error = %e, "chain feed: the stored cursor was not read; the next pull reads it again");
+                tracing::warn!(tenant, error = %e, "chain feed: the stored cursor was not read; the next pull reads it again");
                 "?".into()
             }
         };
@@ -367,10 +385,11 @@ impl FeedPuller {
             warned_at: None,
             used_at: None,
             pauses: std::sync::Arc::default(),
+            tenant,
             #[cfg(test)]
             panic_deliveries: std::sync::Arc::default(),
         };
-        write_status(storage, &puller.status).await;
+        write_status(storage, &puller.status, tenant).await;
         puller
     }
 
@@ -456,7 +475,7 @@ impl FeedPuller {
         };
         self.settle((now, before), ended, &mut report);
         self.status.updated_at = clock.now();
-        write_status(storage, &self.status).await;
+        write_status(storage, &self.status, self.tenant).await;
         report
     }
 
@@ -480,6 +499,7 @@ impl FeedPuller {
                 self.status.state = "replaying".into();
                 self.looked();
                 tracing::info!(
+                    tenant = self.tenant,
                     marker = "chain_feed_more_to_read",
                     pages = report.pages,
                     cursor = %self.status.cursor,
@@ -495,6 +515,7 @@ impl FeedPuller {
             }) => {
                 if ours {
                     tracing::warn!(
+                        tenant = self.tenant,
                         marker = "chain_feed_paused",
                         cursor = %self.status.cursor,
                         secs = until.saturating_sub(now),
@@ -516,6 +537,7 @@ impl FeedPuller {
             }
             Err(Leg::Stop(fault)) => {
                 tracing::error!(
+                    tenant = self.tenant,
                     kind = %fault.kind,
                     cursor = %fault.cursor,
                     event_cursor = ?fault.event_cursor,
@@ -533,6 +555,7 @@ impl FeedPuller {
     fn looked(&mut self) {
         if self.failing > 0 {
             tracing::info!(
+                tenant = self.tenant,
                 marker = "chain_feed_back",
                 failed_passes = self.failing,
                 cursor = %self.status.cursor,
@@ -556,6 +579,7 @@ impl FeedPuller {
         if warn {
             self.warned_at = Some(now);
             tracing::warn!(
+                tenant = self.tenant,
                 marker = "chain_feed_could_not_look",
                 cursor = %self.status.cursor,
                 failed_passes = self.failing,
@@ -563,7 +587,7 @@ impl FeedPuller {
                 "chain feed: this pull could not look; the next pull reads again from the stored cursor (one warning an hour while this lasts)"
             );
         } else {
-            tracing::debug!(marker = "chain_feed_could_not_look", failed_passes = self.failing, error = %e, "chain feed: still could not look");
+            tracing::debug!(tenant = self.tenant, marker = "chain_feed_could_not_look", failed_passes = self.failing, error = %e, "chain feed: still could not look");
         }
         self.status.last_error = Some(e);
         self.status.state = "reconnecting".into();
@@ -662,9 +686,10 @@ impl FeedPuller {
         // The status is rewritten after every delivery (N = 1), so its
         // cursor is the stored cursor once this write lands.
         self.status.updated_at = clock.now();
-        write_status(storage, &self.status).await;
+        write_status(storage, &self.status, self.tenant).await;
         for moved in &delivery.moved {
             tracing::info!(
+                tenant = self.tenant,
                 cursor = at,
                 kind = delivery.kind,
                 txid = %moved.txid,
@@ -675,6 +700,19 @@ impl FeedPuller {
             );
         }
         Ok(())
+    }
+
+    /// A page read whole ended the process's pause, which stood `stood`
+    /// seconds: said once, by this pull.
+    fn pause_ended(&self, stood: u64) {
+        tracing::info!(
+            tenant = self.tenant,
+            marker = "chain_feed_pause_ended",
+            source = %self.base,
+            stood_secs = stood,
+            cursor = %self.status.cursor,
+            "chain feed: the header service answered at the pause's end; the pause is over for every tenant of this process"
+        );
     }
 
     /// The test's hook: a delivery panics while it holds one.
@@ -711,10 +749,13 @@ impl FeedPuller {
             return Ok((resp, ticket));
         }
         let leg = self.refusal(resp, clock.now()).await;
-        ticket.answer(match &leg {
-            Leg::Pause { until, detail, .. } => pause::Heard::Refused(*until, detail.clone()),
-            _ => pause::Heard::Other,
-        });
+        ticket.answer(
+            match &leg {
+                Leg::Pause { until, detail, .. } => pause::Heard::Refused(*until, detail.clone()),
+                _ => pause::Heard::Other,
+            },
+            clock.now(),
+        );
         Err(Asked::Refused(leg))
     }
 
@@ -773,7 +814,9 @@ impl FeedPuller {
                 Ok(page) => page,
                 Err(e) => return Err(self.fault("decode", None, format!("a page: {e}"))),
             };
-            ticket.answer(pause::Heard::Page);
+            if let Some(stood) = ticket.answer(pause::Heard::Page, clock.now()) {
+                self.pause_ended(stood);
+            }
             for item in &page.events {
                 let before = self.status.delivered;
                 self.deliver(storage, services, clock, opts, item).await?;

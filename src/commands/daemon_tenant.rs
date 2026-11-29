@@ -39,13 +39,15 @@ pub struct TenantHandle {
 /// `daemon::run` exactly, parameterized by (db, root key, port), under the
 /// process's one configuration. `pauses`: the process's pauses of the
 /// header service's feed, made once at its start and the same for every
-/// tenant (a 429 or a 403 one tenant meets holds them all, #710).
+/// tenant (a 429 or a 403 one tenant meets holds them all, #710). `fleet`:
+/// one tenant of `serve-fleet`, whose feed's lines name it by its port
+/// (`tenant`); `daemon`'s name none.
 pub async fn start(
     db: &str,
     root_key_hex: &str,
     chain: Chain,
     port: u16,
-    (config, pauses): (&Arc<Config>, &Arc<crate::chain_feed::FeedPauses>),
+    (config, pauses, fleet): (&Arc<Config>, &Arc<crate::chain_feed::FeedPauses>, bool),
 ) -> Result<TenantHandle> {
     let root_key = PrivateKey::from_hex(root_key_hex)?;
 
@@ -122,7 +124,8 @@ pub async fn start(
     let (feed, at_use) = match config.services.header_service()? {
         Some(feed_url) => {
             let pass_runs = config.reconcile.enabled;
-            let puller = crate::chain_feed::FeedPuller::open(
+            let puller = crate::chain_feed::FeedPuller::open_for(
+                fleet.then_some(port),
                 &feed_url,
                 &storage_arc,
                 &crate::tracker_host::SystemClock,

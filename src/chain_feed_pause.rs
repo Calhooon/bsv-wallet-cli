@@ -40,6 +40,8 @@ pub struct ServedFeed {
 /// One standing pause.
 #[derive(Debug, Clone)]
 struct Pause {
+    /// Seconds since the epoch when it began.
+    since: u64,
     /// Seconds since the epoch until which no request is made.
     until: u64,
     /// The refusal that started it (`HTTP 429: ...`).
@@ -161,13 +163,15 @@ impl Ticket {
     /// The header service answered: a page read whole ends the pause this
     /// ticket asked at; a refusal (a 429, a 403) is a pause's end and its
     /// refusal, every pull's; any other answer keeps a pause this ticket
-    /// asked at, its next request an interval later.
-    pub(super) fn answer(mut self, heard: Heard) {
+    /// asked at, its next request an interval later. How long the pause
+    /// stood, at `now`, when this answer ended it.
+    pub(super) fn answer(mut self, heard: Heard, now: u64) -> Option<u64> {
         self.answered = true;
         let mut map = self.pauses.map();
         match heard {
             Heard::Refused(until, detail) => {
                 let p = map.entry(self.base.clone()).or_insert(Pause {
+                    since: now,
                     until,
                     detail: detail.clone(),
                     asking: false,
@@ -183,7 +187,7 @@ impl Ticket {
                 }
             }
             Heard::Page if self.ending => {
-                map.remove(&self.base);
+                return map.remove(&self.base).map(|p| now.saturating_sub(p.since));
             }
             Heard::Other if self.ending => {
                 if let Some(p) = map.get_mut(&self.base) {
@@ -192,6 +196,7 @@ impl Ticket {
             }
             Heard::Page | Heard::Other => {}
         }
+        None
     }
 
     /// The pause this ticket asked at stands: one request an interval
