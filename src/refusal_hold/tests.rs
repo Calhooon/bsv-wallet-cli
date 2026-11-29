@@ -501,7 +501,6 @@ const HOLDING: super::Holding =
 /// and its own open is an open hold: the place's question answers held,
 /// never a retire.
 #[tokio::test]
-#[ignore = "planted before the open's three answers: a row already there reads as retire"]
 async fn a_hold_another_caller_opened_after_the_read_is_held_and_never_retired() {
     let (storage, _) = wallet_storage().await;
     let txid = payment(&storage, 0xa1, "sending", "unsent", 2_000).await;
@@ -516,7 +515,11 @@ async fn a_hold_another_caller_opened_after_the_read_is_held_and_never_retired()
     let held = super::hold_on_absence(&storage, &txid, HOLDING, true, NOW + 1)
         .await
         .unwrap();
-    assert!(held, "an open row already there is held");
+    assert_eq!(
+        held,
+        super::AtAbsence::Open,
+        "an open row already there is held"
+    );
     assert!(is_held(storage.pool(), &txid).await.unwrap());
 }
 
@@ -524,7 +527,6 @@ async fn a_hold_another_caller_opened_after_the_read_is_held_and_never_retired()
 /// holds no input of ours is not listed as one that would be held (the
 /// execute retires it); one that holds an input is.
 #[tokio::test]
-#[ignore = "planted before the dry run's read: it answers held without reading the inputs"]
 async fn the_dry_run_says_what_execute_would_do_and_writes_nothing() {
     let (storage, _) = wallet_storage().await;
     let bare = bare_payment(&storage, 0xa3).await;
@@ -538,8 +540,16 @@ async fn the_dry_run_says_what_execute_would_do_and_writes_nothing() {
                 .unwrap()
         }
     };
-    assert!(!dry(bare.clone()).await, "no input of ours: retired");
-    assert!(dry(holding.clone()).await, "an input of ours: held");
+    assert_eq!(
+        dry(bare.clone()).await,
+        super::AtAbsence::Retire,
+        "no input of ours"
+    );
+    assert_eq!(
+        dry(holding.clone()).await,
+        super::AtAbsence::Held,
+        "an input of ours"
+    );
     assert_eq!(schema(&storage).await, before, "the dry run wrote nothing");
 }
 
@@ -549,7 +559,6 @@ async fn the_dry_run_says_what_execute_would_do_and_writes_nothing() {
 /// the member's hold ends `competitor`, its end line names the root, and no
 /// breach is logged. Beside T8, whose other road stays a breach.
 #[tokio::test]
-#[ignore = "planted before the dead root's end: the close step logs a breach"]
 async fn a_held_member_of_a_root_a_competitors_proof_killed_ends_competitor() {
     let (storage, _) = wallet_storage().await;
     let user = user_of(&storage).await;
@@ -615,4 +624,34 @@ async fn the_share_line_is_logged_once_an_hour_while_the_sum_stays_past_it() {
     let under = markers.named("refusal_holds_under_share");
     assert_eq!(under.len(), 1, "{under:?}");
     assert_eq!(under[0].level, Some(tracing::Level::INFO));
+}
+
+/// Row (6): the clause's "opened" counts from the record: a hold another
+/// process stamped before the previous close step and wrote after it (the
+/// ticker stamps its pass's start) is counted on the next pass, once.
+#[tokio::test]
+async fn the_clause_counts_a_hold_stamped_before_the_previous_pass() {
+    let (storage, _) = wallet_storage().await;
+    let first = close_ended(&storage, &silent(), &opts(), NOW)
+        .await
+        .unwrap();
+    let seen: std::collections::HashSet<String> = first.read_open.iter().cloned().collect();
+    let txid = payment(&storage, 0xb9, "sending", "unsent", 900).await;
+    open(&storage, &txid, Road::Daemon, REASON, NOW - 100)
+        .await
+        .unwrap()
+        .expect("opened, stamped before the previous step");
+    let second = close_ended(&storage, &silent(), &opts(), NOW + 60)
+        .await
+        .unwrap();
+    assert_eq!(second.opened_since(&seen), 1);
+    assert_eq!(
+        second.clause(second.opened_since(&seen)),
+        "; refusal holds: 1 open (900 sats), 1 opened, 0 ended"
+    );
+    let seen: std::collections::HashSet<String> = second.read_open.iter().cloned().collect();
+    let third = close_ended(&storage, &silent(), &opts(), NOW + 120)
+        .await
+        .unwrap();
+    assert_eq!(third.opened_since(&seen), 0, "counted once");
 }

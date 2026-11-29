@@ -543,11 +543,12 @@ async fn at_the_absence(
         return Ok(Absence::Retire);
     }
     let now = Utc::now().timestamp();
-    if crate::refusal_hold::hold_on_absence(storage, txid, holding, opts.execute, now).await? {
-        Ok(Absence::Held)
-    } else {
-        Ok(Absence::Retire)
-    }
+    let at = crate::refusal_hold::hold_on_absence(storage, txid, holding, opts.execute, now);
+    Ok(match at.await? {
+        crate::refusal_hold::AtAbsence::Held => Absence::Held,
+        crate::refusal_hold::AtAbsence::Open => Absence::Open,
+        crate::refusal_hold::AtAbsence::Retire => Absence::Retire,
+    })
 }
 
 /// The poisoned-chain sweep and the locked-input re-checks alone (no SSE,
@@ -885,9 +886,10 @@ pub fn spawn_served_loop(
         "broadcast reconcile loop started"
     );
     Some(tokio::spawn(async move {
-        // The holds a pass counts opened: opened since the previous pass,
-        // or since the loop started.
-        let mut since = i64::try_from(bsv_tracker::Clock::now(&SystemClock)).unwrap_or(i64::MAX);
+        // The holds a pass counts opened: the record's open holds the
+        // previous pass's close step did not read (at the start, those open
+        // when the loop started).
+        let mut seen = open_hold_txids(wallet.storage()).await;
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // The first tick fires at once; let the server settle first.
@@ -906,9 +908,8 @@ pub fn spawn_served_loop(
             .await
             {
                 Ok(mut report) => {
-                    report.holds_opened = report.holds.opened_after(since);
-                    since =
-                        i64::try_from(bsv_tracker::Clock::now(&SystemClock)).unwrap_or(i64::MAX);
+                    report.holds_opened = report.holds.opened_since(&seen);
+                    seen = report.holds.read_open.iter().cloned().collect();
                     crate::tracker_host::record_accepted(
                         wallet.storage(),
                         &*wallet,
@@ -925,6 +926,18 @@ pub fn spawn_served_loop(
             }
         }
     }))
+}
+
+/// The txids of the record's open holds; none on a fault (the next pass
+/// then counts every open hold opened).
+async fn open_hold_txids(storage: &StorageSqlx) -> HashSet<String> {
+    match crate::refusal_hold::open_holds(storage.pool()).await {
+        Ok(holds) => holds.into_iter().map(|h| h.txid).collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "refusal holds: the open holds were not read at the loop's start");
+            HashSet::new()
+        }
+    }
 }
 
 /// What a probe report means to the reconciler.

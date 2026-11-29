@@ -34,7 +34,9 @@ use anyhow::Result;
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
 use crate::config::RefusedPaymentCoins;
-pub use crate::store::refusal_hold::{held_outpoints, is_held, open_holds, OpenHold, Opened};
+pub use crate::store::refusal_hold::{
+    held_outpoints, is_held, open_holds, OpenHold, Opened, Opening,
+};
 use crate::tracker_host::TickOptions;
 
 #[cfg(test)]
@@ -69,13 +71,26 @@ impl Holding {
     }
 }
 
+/// A place's answer on the definitive absence of a payment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtAbsence {
+    /// Held now (`hold`): opened, or on a dry run it would be.
+    Held,
+    /// Its hold is open already (another caller opened it): an open hold's
+    /// skip, never a retire.
+    Open,
+    /// Retired as before (`release`, a payment that holds no input of
+    /// ours, or a row whose hold ended).
+    Retire,
+}
+
 /// A place's step on the definitive absence of `txid`, a payment no
-/// broadcaster took and with no open hold: under `release` nothing, and the
-/// place retires as before; under `hold` a hold is opened (on a dry run
-/// nothing is written and the payment would be held). Answers whether the
-/// payment is held, so the place does not retire it. A payment that holds
-/// no input of ours has nothing to hold, and the place retires it as under
-/// `release`.
+/// broadcaster took: under `release` nothing, and the place retires as
+/// before; under `hold` a hold is opened. A row another caller opened
+/// after the place's [`is_held`] read is an open hold ([`AtAbsence::Open`]),
+/// never a retire. A payment that holds no input of ours has nothing to
+/// hold, and the place retires it as under `release`. A dry run
+/// (`execute` false) reads what the execute would find and writes nothing.
 ///
 /// # Errors
 ///
@@ -86,16 +101,20 @@ pub async fn hold_on_absence(
     holding: Holding,
     execute: bool,
     now: i64,
-) -> Result<bool> {
+) -> Result<AtAbsence> {
     if !holding.holds() {
-        return Ok(false);
+        return Ok(AtAbsence::Retire);
     }
-    if !execute {
-        return Ok(true);
-    }
-    Ok(open(storage, txid, holding.road, ABSENCE_REASON, now)
-        .await?
-        .is_some())
+    let opening = if execute {
+        open_or_say(storage, txid, holding.road, ABSENCE_REASON, now).await?
+    } else {
+        crate::store::refusal_hold::would_open(storage.pool(), txid).await?
+    };
+    Ok(match opening {
+        Opening::Opened(_) => AtAbsence::Held,
+        Opening::AlreadyOpen => AtAbsence::Open,
+        Opening::Ended(..) | Opening::NoInput => AtAbsence::Retire,
+    })
 }
 
 /// The road that opened a hold, as the record stores it.
@@ -155,8 +174,9 @@ pub struct CloseReport {
     pub open: usize,
     /// Their held satoshis.
     pub open_satoshis: i64,
-    /// When each hold still open was opened (unix seconds).
-    pub opened_at: Vec<i64>,
+    /// The holds the step read open, by txid: the record's, whoever
+    /// opened them and whatever time they were stamped with.
+    pub read_open: Vec<String>,
     /// Holds this step ended, with what ended them.
     pub ended: Vec<(String, EndedBy)>,
     /// Open holds whose payment is `failed` by another road, or gone.
@@ -164,10 +184,13 @@ pub struct CloseReport {
 }
 
 impl CloseReport {
-    /// The holds still open that were opened after `since` (unix seconds).
+    /// The holds this step read open that `seen` (the txids the previous
+    /// step read open) did not hold: the holds opened since, counted from
+    /// the record, so a hold another process stamped before the previous
+    /// step ran and wrote after it is counted once.
     #[must_use]
-    pub fn opened_after(&self, since: i64) -> usize {
-        self.opened_at.iter().filter(|at| **at > since).count()
+    pub fn opened_since(&self, seen: &std::collections::HashSet<String>) -> usize {
+        self.read_open.iter().filter(|t| !seen.contains(*t)).count()
     }
 
     /// The served pass's clause, empty when no hold is open, opened or
@@ -189,16 +212,13 @@ impl CloseReport {
     fn start(&mut self, holds: &[OpenHold]) {
         self.open = holds.len();
         self.open_satoshis = holds.iter().map(|h| h.held_satoshis).sum();
-        self.opened_at = holds.iter().map(|h| h.opened_at).collect();
+        self.read_open = holds.iter().map(|h| h.txid.clone()).collect();
     }
 
     /// `hold` ended by `by`: no longer open.
     fn ended(&mut self, hold: &OpenHold, by: EndedBy) {
         self.open = self.open.saturating_sub(1);
         self.open_satoshis -= hold.held_satoshis;
-        if let Some(i) = self.opened_at.iter().position(|at| *at == hold.opened_at) {
-            self.opened_at.remove(i);
-        }
         self.ended.push((hold.txid.clone(), by));
         with_breaches(|logged| logged.forget(&hold.txid));
     }
@@ -206,7 +226,8 @@ impl CloseReport {
 
 /// Open a hold on `txid` (the payment's inputs, as the store marks them
 /// spent by it) and log `refusal_held` at warn. `None` when nothing was
-/// recorded: a hold row was there already, or the payment holds no input.
+/// recorded: a hold row was there already, or the payment holds no input
+/// ([`open_or_say`] says which).
 ///
 /// # Errors
 ///
@@ -218,9 +239,26 @@ pub async fn open(
     reason: &str,
     now: i64,
 ) -> Result<Option<Opened>> {
-    let opened =
+    Ok(open_or_say(storage, txid, road, reason, now)
+        .await?
+        .opened())
+}
+
+/// [`open`], answering what the open found ([`Opening`]).
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn open_or_say(
+    storage: &StorageSqlx,
+    txid: &str,
+    road: Road,
+    reason: &str,
+    now: i64,
+) -> Result<Opening> {
+    let opening =
         crate::store::refusal_hold::open(storage, txid, road.as_str(), reason, now).await?;
-    if let Some(o) = opened {
+    if let Opening::Opened(o) = &opening {
         tracing::warn!(
             marker = "refusal_held",
             txid,
@@ -234,7 +272,7 @@ pub async fn open(
              its inputs stay locked until its proof or a competitor's checked proof"
         );
     }
-    Ok(opened)
+    Ok(opening)
 }
 
 /// End `txid`'s open hold and log `refusal_hold_ended` at warn. Answers
@@ -251,6 +289,24 @@ pub async fn end(storage: &StorageSqlx, txid: &str, ended_by: EndedBy, now: i64)
             txid,
             ended_by = ended_by.as_str(),
             "refused payment's hold ended"
+        );
+    }
+    Ok(ended)
+}
+
+/// End the open hold of `member`, a held payment retired as a member of
+/// `root`, a root of ours a competitor's checked proof killed: `competitor`,
+/// and `refusal_hold_ended` names the root.
+async fn end_under_root(storage: &StorageSqlx, member: &str, root: &str, now: i64) -> Result<bool> {
+    let by = EndedBy::Competitor.as_str();
+    let ended = crate::store::refusal_hold::end(storage, member, by, now).await?;
+    if ended {
+        tracing::warn!(
+            marker = "refusal_hold_ended",
+            txid = member,
+            ended_by = by,
+            root,
+            "refused payment's hold ended: a competitor's checked proof killed the root it spends"
         );
     }
     Ok(ended)
@@ -345,8 +401,17 @@ pub async fn close_into<V: WalletServices + ?Sized>(
             Word::Live => live.push(hold),
             Word::Stays => {}
             Word::Breach => {
-                log_breach(&hold);
-                report.breaches.push(hold.txid.clone());
+                let root = crate::store::refusal_hold::dead_root_of(storage.pool(), &hold.txid);
+                match root.await? {
+                    Some(root) if end_under_root(storage, &hold.txid, &root, now).await? => {
+                        report.ended(&hold, EndedBy::Competitor);
+                    }
+                    Some(_) => {}
+                    None => {
+                        log_breach(&hold);
+                        report.breaches.push(hold.txid.clone());
+                    }
+                }
             }
         }
     }

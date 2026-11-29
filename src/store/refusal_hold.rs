@@ -195,9 +195,87 @@ pub async fn open_holds(reader: &SqlitePool) -> Result<Vec<OpenHold>> {
         .collect())
 }
 
+/// What an open found: a hold opened, an open row already there, a row
+/// already there that ended, or no input of ours to hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opening {
+    /// The hold is opened (or, read without a write, would be).
+    Opened(Opened),
+    /// An open row is already there: another caller opened it.
+    AlreadyOpen,
+    /// A row is already there and its hold ended: `(ended_by, ended_at)`.
+    Ended(String, i64),
+    /// The payment holds no input of ours: nothing to hold.
+    NoInput,
+}
+
+impl Opening {
+    /// The inputs recorded, when the hold was opened.
+    #[must_use]
+    pub fn opened(self) -> Option<Opened> {
+        match self {
+            Self::Opened(o) => Some(o),
+            _ => None,
+        }
+    }
+}
+
+/// The payment's inputs as the store marks them spent by it: `(source
+/// txid, vout, satoshis)`.
+const INPUTS: &str = "SELECT s.txid, o.vout, o.satoshis FROM outputs o \
+     JOIN transactions p ON o.spent_by = p.transaction_id \
+     JOIN transactions s ON o.transaction_id = s.transaction_id \
+     WHERE p.txid = ? AND o.spendable = 0 AND s.txid IS NOT NULL \
+     ORDER BY s.txid, o.vout";
+
+/// A hold row's end, `Some((ended_by, ended_at))` once ended; `None`
+/// inside when it is open; the outer `None` when there is no row.
+type RowEnd = Option<(Option<String>, Option<i64>)>;
+
+/// What an open of `txid` would find, read on the reader alone (the dry
+/// run's answer): no table, no write.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn would_open(reader: &SqlitePool, txid: &str) -> Result<Opening> {
+    if readable(reader).await? {
+        if let Some(found) = row_end(reader, txid).await? {
+            return Ok(found);
+        }
+    }
+    let inputs: Vec<(String, i64, i64)> =
+        sqlx::query_as(INPUTS).bind(txid).fetch_all(reader).await?;
+    Ok(opening_of(&inputs))
+}
+
+/// The answer a row already there gives: open, or ended.
+async fn row_end(reader: &SqlitePool, txid: &str) -> Result<Option<Opening>> {
+    let row: RowEnd = sqlx::query_as("SELECT ended_by, ended_at FROM refusal_holds WHERE txid = ?")
+        .bind(txid)
+        .fetch_optional(reader)
+        .await?;
+    Ok(row.map(|end| match end {
+        (Some(by), Some(at)) => Opening::Ended(by, at),
+        _ => Opening::AlreadyOpen,
+    }))
+}
+
+/// The opening `inputs` make, before any row: none, or the sums.
+fn opening_of(inputs: &[(String, i64, i64)]) -> Opening {
+    if inputs.is_empty() {
+        return Opening::NoInput;
+    }
+    Opening::Opened(Opened {
+        held_inputs: i64::try_from(inputs.len()).unwrap_or(i64::MAX),
+        held_satoshis: inputs.iter().map(|(_, _, sats)| *sats).sum(),
+    })
+}
+
 /// Open a hold on `txid`: its inputs are the outputs the store marks not
 /// spendable and spent by it. Idempotent: a payment with a hold row (open
-/// or ended) or with no such input records nothing and answers `None`.
+/// or ended) or with no such input records nothing, and the answer says
+/// which ([`Opening`]).
 ///
 /// # Errors
 ///
@@ -208,28 +286,30 @@ pub async fn open(
     road: &str,
     reason: &str,
     now: i64,
-) -> Result<Option<Opened>> {
+) -> Result<Opening> {
     ensure_schema(storage).await?;
     let mut tx = storage.write_tx().await?;
-    let inputs: Vec<(String, i64, i64)> = sqlx::query_as(
-        "SELECT s.txid, o.vout, o.satoshis FROM outputs o \
-         JOIN transactions p ON o.spent_by = p.transaction_id \
-         JOIN transactions s ON o.transaction_id = s.transaction_id \
-         WHERE p.txid = ? AND o.spendable = 0 AND s.txid IS NOT NULL \
-         ORDER BY s.txid, o.vout",
-    )
-    .bind(txid)
-    .fetch_all(&mut *tx)
-    .await?;
-    if inputs.is_empty() {
-        return Ok(None);
+    // A row already there answers before the inputs: a held payment whose
+    // input a library step flipped is still held, never "no input".
+    let found: RowEnd =
+        sqlx::query_as("SELECT ended_by, ended_at FROM refusal_holds WHERE txid = ?")
+            .bind(txid)
+            .fetch_optional(&mut *tx)
+            .await?;
+    match found {
+        Some((Some(by), Some(at))) => return Ok(Opening::Ended(by, at)),
+        Some(_) => return Ok(Opening::AlreadyOpen),
+        None => {}
     }
-    let opened = Opened {
-        held_inputs: i64::try_from(inputs.len())?,
-        held_satoshis: inputs.iter().map(|(_, _, sats)| *sats).sum(),
+    let inputs: Vec<(String, i64, i64)> = sqlx::query_as(INPUTS)
+        .bind(txid)
+        .fetch_all(&mut *tx)
+        .await?;
+    let Opening::Opened(opened) = opening_of(&inputs) else {
+        return Ok(Opening::NoInput);
     };
-    let added = sqlx::query(
-        "INSERT OR IGNORE INTO refusal_holds \
+    sqlx::query(
+        "INSERT INTO refusal_holds \
          (txid, opened_at, road, reason, held_inputs, held_satoshis) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(txid)
@@ -239,12 +319,19 @@ pub async fn open(
     .bind(opened.held_inputs)
     .bind(opened.held_satoshis)
     .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if added == 0 {
-        return Ok(None);
-    }
-    for (source, vout, satoshis) in &inputs {
+    .await?;
+    insert_inputs(&mut tx, txid, &inputs).await?;
+    tx.commit().await?;
+    Ok(Opening::Opened(opened))
+}
+
+/// List `inputs` as the hold of `txid` holds them.
+async fn insert_inputs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    txid: &str,
+    inputs: &[(String, i64, i64)],
+) -> Result<()> {
+    for (source, vout, satoshis) in inputs {
         sqlx::query(
             "INSERT OR IGNORE INTO refusal_hold_inputs (txid, source_txid, vout, satoshis) \
              VALUES (?, ?, ?, ?)",
@@ -253,11 +340,43 @@ pub async fn open(
         .bind(source)
         .bind(vout)
         .bind(satoshis)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
-    tx.commit().await?;
-    Ok(Some(opened))
+    Ok(())
+}
+
+/// The root of ours whose death by a competitor's checked proof retired the
+/// held payment `txid` as a member: the parents its hold lists, followed up
+/// through failed parents of ours, to one `failed` with its request
+/// `doubleSpend` (the close step's own competitor reading). `None` when the
+/// chain reaches none.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn dead_root_of(reader: &SqlitePool, txid: &str) -> Result<Option<String>> {
+    if !readable(reader).await? {
+        return Ok(None);
+    }
+    let root: Option<String> = sqlx::query_scalar(
+        "WITH RECURSIVE up(txid, depth) AS ( \
+           SELECT i.source_txid, 1 FROM refusal_hold_inputs i WHERE i.txid = ? \
+           UNION \
+           SELECT s.txid, up.depth + 1 FROM up \
+             JOIN transactions c ON c.txid = up.txid AND c.status = 'failed' \
+             JOIN outputs o ON o.spent_by = c.transaction_id \
+             JOIN transactions s ON s.transaction_id = o.transaction_id \
+             WHERE up.depth < 64 AND s.txid IS NOT NULL) \
+         SELECT up.txid FROM up \
+           JOIN transactions t ON t.txid = up.txid AND t.status = 'failed' \
+           JOIN proven_tx_reqs r ON r.txid = up.txid AND r.status = 'doubleSpend' \
+         ORDER BY up.depth LIMIT 1",
+    )
+    .bind(txid)
+    .fetch_optional(reader)
+    .await?;
+    Ok(root)
 }
 
 /// End `txid`'s open hold, `ended_by` one of `proof`, `competitor` or
