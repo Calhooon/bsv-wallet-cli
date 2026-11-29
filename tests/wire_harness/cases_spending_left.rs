@@ -9,8 +9,9 @@
 use serde_json::json;
 
 use super::cases::exact;
+use super::cases_spending_power::listed_holding;
 use super::owner::Owner;
-use super::recorder::{get, post, Recorder};
+use super::recorder::{post, Recorder};
 use super::worlds::P2PKH;
 use crate::wire_support::BOUND;
 
@@ -62,19 +63,7 @@ pub(crate) async fn record(r: &mut Recorder) {
         .body
         .as_ref()
         .is_some_and(|b| b.compact().contains(r#""aborted":true"#)));
-    let listed = r
-        .case_owned(
-            "spending.owner.origins.afterAbort",
-            "spending",
-            get("/origins")
-                .without("origin")
-                .header("host", "127.0.0.1:3322"),
-            Some(Owner {
-                holding: vec![no_send(exact(3))],
-                ..Owner::default()
-            }),
-        )
-        .await;
+    let listed = listed_holding(r, "spending.owner.origins.afterAbort", no_send(exact(3))).await;
     assert!(listed
         .body
         .as_ref()

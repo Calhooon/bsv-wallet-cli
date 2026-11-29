@@ -48,6 +48,17 @@ async fn spend(w: &World) -> (StatusCode, Option<String>, Value) {
     (status, answer["code"].as_str().map(String::from), answer)
 }
 
+/// The page's spend, retired inline: 502 `BROADCAST_REJECTED`.
+async fn retired(w: &World) {
+    let retired = spend(w).await;
+    assert_eq!(
+        (retired.0, retired.1.as_deref()),
+        (StatusCode::BAD_GATEWAY, Some("BROADCAST_REJECTED")),
+        "{}",
+        retired.2
+    );
+}
+
 /// #692's own case: the broadcaster refuses the post (465), the probe
 /// finds the payment absent, the door retires it and answers 502 with no
 /// bytes: the spend leaves the month.
@@ -55,13 +66,7 @@ async fn spend(w: &World) -> (StatusCode, Option<String>, Value) {
 async fn a_broadcast_refused_and_retired_leaves_no_row_and_the_next_spend_is_admitted() {
     // The spend fills the ceiling's whole month.
     let w = posting(Post::Refused, Presence::Absent, 3000).await;
-    let retired = spend(&w).await;
-    assert_eq!(
-        (retired.0, retired.1.as_deref()),
-        (StatusCode::BAD_GATEWAY, Some("BROADCAST_REJECTED")),
-        "{}",
-        retired.2
-    );
+    retired(&w).await;
     assert!(
         spends(&w).await.is_empty(),
         "the retired spend kept its row"
@@ -149,13 +154,7 @@ async fn a_payment_retired_by_a_later_road_after_its_answer_stays_in_the_month()
 #[tokio::test]
 async fn a_payment_posted_into_a_fault_at_every_broadcaster_counts_through_its_retire() {
     let w = page(Presence::Absent, 3000).await;
-    let retired = spend(&w).await;
-    assert_eq!(
-        (retired.0, retired.1.as_deref()),
-        (StatusCode::BAD_GATEWAY, Some("BROADCAST_REJECTED")),
-        "{}",
-        retired.2
-    );
+    retired(&w).await;
     let txid = spends(&w).await.first().and_then(|r| r.0.clone());
     assert!(txid.is_some(), "the faulted spend kept its row");
     assert_eq!(tally(&w).await, 3000);

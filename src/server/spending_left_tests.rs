@@ -19,11 +19,8 @@ async fn aborted(w: &World, name: &str) {
 async fn held_past_the_month(w: &World, n: usize) {
     let call = w.begin(n, 1500);
     let row = w.held(1500, true).await;
-    let shown = grants::Shown::of(w.wallet.storage(), vec![], vec![row.clone()], now())
-        .await
-        .unwrap();
     assert_eq!(
-        serde_json::to_value(shown.json()).unwrap()["pending"][0]["asked"],
+        w.asked(&row).await,
         "spend 1500 satoshis past this month's ceiling of 3000 \
          (2000 spent, 2000 of it signed and unsettled)"
     );
@@ -51,14 +48,7 @@ async fn a_deferred_payment_signed_by_sign_action_counts_through_its_abort() {
     let w = World::new(2).await;
     w.ceiling(3000).await;
     let reference = w.template(0, 2000).await;
-    let spends = json!({"0": {"unlockingScript": "51"}});
-    let signed = w
-        .post(
-            "/signAction",
-            json!({"reference": reference, "spends": spends, "options": {"noSend": true}}),
-        )
-        .await;
-    assert_eq!(signed.0, 200, "{}", signed.3);
+    w.sign(&reference).await;
     aborted(&w, &reference).await;
     assert_eq!(w.tally().await, 2000, "counted through its abort");
     held_past_the_month(&w, 1).await;

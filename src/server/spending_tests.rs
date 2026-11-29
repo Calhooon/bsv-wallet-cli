@@ -130,6 +130,19 @@ impl World {
             .to_string()
     }
 
+    /// The page signs the template `reference` (`noSend`): 200, its txid.
+    async fn sign(&self, reference: &str) -> String {
+        let spends = json!({"0": {"unlockingScript": "51"}});
+        let signed = self
+            .post(
+                "/signAction",
+                json!({"reference": reference, "spends": spends, "options": {"noSend": true}}),
+            )
+            .await;
+        assert_eq!(signed.0, 200, "{}", signed.3);
+        signed.3["txid"].as_str().unwrap().to_string()
+    }
+
     /// The signed spend, sent at once and answered later (a held call).
     fn begin(&self, n: usize, satoshis: u64) -> tokio::task::JoinHandle<Read> {
         let (addr, body) = (self.addr, self.body(n, satoshis, false));
@@ -193,6 +206,14 @@ impl World {
             .await
             .unwrap();
         self.held.wake(id);
+    }
+
+    /// The prompt's text of `row`, as every surface shows it.
+    async fn asked(&self, row: &PendingRow) -> Value {
+        let shown = grants::Shown::of(self.wallet.storage(), vec![], vec![row.clone()], now())
+            .await
+            .unwrap();
+        serde_json::to_value(shown.json()).unwrap()["pending"][0]["asked"].clone()
     }
 
     async fn tally(&self) -> i64 {
@@ -339,11 +360,8 @@ async fn the_renewal_prompt_past_the_ceiling_names_the_ceiling_and_the_tally() {
     assert_eq!(w.call(0, 1000).await.0, 200);
     let call = w.begin(1, 2500);
     let row = w.held(2500, true).await;
-    let shown = grants::Shown::of(w.wallet.storage(), vec![], vec![row.clone()], now())
-        .await
-        .unwrap();
     assert_eq!(
-        serde_json::to_value(shown.json()).unwrap()["pending"][0]["asked"],
+        w.asked(&row).await,
         "spend 2500 satoshis past this month's ceiling of 3000 \
          (1000 spent, 1000 of it signed and unsettled)",
         "the noSend spend's answer carried its bytes and it is not yet proven"
@@ -380,15 +398,7 @@ async fn the_deferred_path_tallies_its_reference_then_sign_action_fills_the_txid
         vec![(None, Some(reference.clone()), 3000)]
     );
 
-    let spends = json!({"0": {"unlockingScript": "51"}});
-    let signed = w
-        .post(
-            "/signAction",
-            json!({"reference": reference, "spends": spends, "options": {"noSend": true}}),
-        )
-        .await;
-    assert_eq!(signed.0, 200, "{}", signed.3);
-    let txid = signed.3["txid"].as_str().unwrap().to_string();
+    let txid = w.sign(&reference).await;
     assert_eq!(w.spends().await, vec![(Some(txid), Some(reference), 3000)]);
 }
 
@@ -535,5 +545,6 @@ async fn a_ceiling_of_0_is_a_live_row_and_a_spend_is_held_as_a_renewal() {
     assert!(w.spends().await.is_empty());
 }
 
+#[cfg(test)]
 #[path = "spending_left_tests.rs"]
 mod left;
