@@ -711,5 +711,5 @@ pub async fn basket_beside_holds(reader: &SqlitePool) -> Result<u64> {
     )
     .fetch_one(reader)
     .await?;
-    Ok(sats.max(0) as u64)
+    Ok(u64::try_from(sats).unwrap_or(0))
 }

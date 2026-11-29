@@ -714,29 +714,7 @@ impl std::fmt::Display for Refusal {
                 self.held.len()
             )?;
         } else {
-            write!(
-                f,
-                "Insufficient funds: no offerable coin covers the action ({}; {} sats offered, {} coin(s) held back",
-                self.toolbox,
-                self.offered_satoshis,
-                self.held.len()
-            )?;
-            if let Some(c) = &self.capped {
-                write!(
-                    f,
-                    "; {} coins ({} sats) beyond the offer's cap of {}, the largest offered",
-                    c.coins, c.satoshis, c.cap
-                )?;
-            }
-            // TODO(L3): name `bsv-wallet actions --held` once lane L3 adds it.
-            if let Some((payments, sats)) = self.refusal_holds.as_deref() {
-                write!(
-                    f,
-                    "; {sats} sats are held by {payments} refused payment(s) until a proof or a \
-                     competitor's checked proof ends each hold"
-                )?;
-            }
-            write!(f, ")")?;
+            self.write_funds(f)?;
         }
         for c in &self.held {
             write!(
@@ -770,6 +748,37 @@ fn genesis_holders(held: &[HeldCoin]) -> Vec<GenesisHolder> {
         }
     }
     holders
+}
+
+impl Refusal {
+    /// The funds' refusal's first line: the toolbox's words, the sats
+    /// offered, the coins held back, the cap's and the open refusal holds'
+    /// clauses when there are any.
+    fn write_funds(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Insufficient funds: no offerable coin covers the action ({}; {} sats offered, {} coin(s) held back",
+            self.toolbox,
+            self.offered_satoshis,
+            self.held.len()
+        )?;
+        if let Some(c) = &self.capped {
+            write!(
+                f,
+                "; {} coins ({} sats) beyond the offer's cap of {}, the largest offered",
+                c.coins, c.satoshis, c.cap
+            )?;
+        }
+        // TODO(L3): name `bsv-wallet actions --held` once lane L3 adds it.
+        if let Some((payments, sats)) = self.refusal_holds.as_deref() {
+            write!(
+                f,
+                "; {sats} sats are held by {payments} refused payment(s) until a proof or a \
+                 competitor's checked proof ends each hold"
+            )?;
+        }
+        write!(f, ")")
+    }
 }
 
 impl std::error::Error for Refusal {}

@@ -193,7 +193,8 @@ pub(super) async fn answer_health(storage: &StorageSqlx) -> Response {
 
 // The host routes' handlers (not BRC-100): the router serves them.
 
-/// GET /health — the wallet's health and its open refusal holds
+/// GET /health (not BRC-100, beside `/chain-feed` and behind its auth) —
+/// the wallet's health and its open refusal holds
 /// (`crate::refusal_hold`): `{healthy, service, refusalHolds: {open,
 /// satoshis, basketSatoshis, pastShare}}`, `refusalHolds` always present.
 /// Read on the reader without a write: a write lock held elsewhere leaves
@@ -254,3 +255,6 @@ pub(super) async fn permission_audit_reset() -> Json<serde_json::Value> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hold_doors_tests;

@@ -111,7 +111,7 @@ async fn abort_of_a_held_payment_is_refused_409() {
     let wallet = wallet_of(storage, root).await;
     for reference in [format!("ref-{}", &txid[..8]), txid.clone()] {
         let args = AbortActionArgs { reference };
-        let refused = super::handlers::abort_guarded(&wallet, args, "witness.local")
+        let refused = crate::server::handlers::abort_guarded(&wallet, args, "witness.local")
             .await
             .expect_err("refused");
         let response = axum::response::IntoResponse::into_response(refused);
@@ -136,7 +136,7 @@ async fn abort_of_a_refused_payment_with_no_hold_is_the_librarys() {
     let args = AbortActionArgs {
         reference: format!("ref-{}", &txid[..8]),
     };
-    let aborted = super::handlers::abort_guarded(&wallet, args, "witness.local")
+    let aborted = crate::server::handlers::abort_guarded(&wallet, args, "witness.local")
         .await
         .unwrap();
     assert!(aborted.aborted);
@@ -161,8 +161,8 @@ async fn tx_word_carries_held_only_on_an_open_hold() {
             .execute(storage.writer())
             .await
             .unwrap();
-        let reads = super::host_reads::StoreReads { storage: &storage };
-        let response = super::host_reads::answer_tx_word(&reads, &txid).await;
+        let reads = super::StoreReads { storage: &storage };
+        let response = super::answer_tx_word(&reads, &txid).await;
         assert_eq!(response.status(), axum::http::StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -182,7 +182,7 @@ async fn tx_word_carries_held_only_on_an_open_hold() {
 
 /// `GET /health`'s body over `storage`.
 async fn health_of(storage: &StorageSqlx) -> (axum::http::StatusCode, serde_json::Value) {
-    let response = super::host_reads::answer_health(storage).await;
+    let response = super::answer_health(storage).await;
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
@@ -214,49 +214,13 @@ async fn health_names_the_open_holds_and_the_share() {
         .await
         .unwrap()
         .basket_id;
-    let (txid, id) =
-        crate::test_support::coins::mined_coin(&storage, (user.user_id, basket), 0xc9, 4_000, 900)
-            .await;
-    let spender = fixture_txid(0xca);
-    let row = sqlx::query(
-        "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx, created_at, updated_at) \
-         VALUES (?, 'sending', 'ref-health', 1, 0, 1, 0, 'refused', ?, X'01000000', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-    )
-    .bind(user.user_id)
-    .bind(&spender)
-    .execute(storage.writer())
-    .await
-    .unwrap()
-    .last_insert_rowid();
-    sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
-        .bind(row)
-        .bind(id)
-        .execute(storage.writer())
-        .await
-        .unwrap();
-    crate::test_support::coins::coin(
-        &storage,
-        (user.user_id, basket),
-        &fixture_txid(0xcb),
-        false,
-        Some(900),
-        12_000,
-        1,
-    )
-    .await;
-    let reason = crate::refusal_hold::ABSENCE_REASON;
-    let now = Utc::now().timestamp();
-    crate::refusal_hold::open(&storage, &spender, Road::Daemon, reason, now)
-        .await
-        .unwrap()
-        .expect("held");
+    held_beside(&storage, (user.user_id, basket)).await;
     let past = serde_json::json!({"healthy": true, "service": "bsv-wallet",
         "refusalHolds": {"open": 1, "satoshis": 4_000, "basketSatoshis": 16_000, "pastShare": true}});
     assert_eq!(
         health_of(&storage).await,
         (axum::http::StatusCode::OK, past.clone())
     );
-    let _ = txid;
     let mut holder = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(&db)
         .connect()
@@ -274,4 +238,44 @@ async fn health_names_the_open_holds_and_the_share() {
     );
     sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
     holder.close().await.unwrap();
+}
+
+/// A mined coin of 4,000 satoshis spent by our refused payment, whose hold
+/// is open, beside a spendable coin of 12,000.
+async fn held_beside(storage: &StorageSqlx, (user, basket): (i64, i64)) {
+    let (_, id) =
+        crate::test_support::coins::mined_coin(storage, (user, basket), 0xc9, 4_000, 900).await;
+    let spender = fixture_txid(0xca);
+    let row = sqlx::query(
+        "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx, created_at, updated_at) \
+         VALUES (?, 'sending', 'ref-health', 1, 0, 1, 0, 'refused', ?, X'01000000', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+    )
+    .bind(user)
+    .bind(&spender)
+    .execute(storage.writer())
+    .await
+    .unwrap()
+    .last_insert_rowid();
+    sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
+        .bind(row)
+        .bind(id)
+        .execute(storage.writer())
+        .await
+        .unwrap();
+    crate::test_support::coins::coin(
+        storage,
+        (user, basket),
+        &fixture_txid(0xcb),
+        false,
+        Some(900),
+        12_000,
+        1,
+    )
+    .await;
+    let reason = crate::refusal_hold::ABSENCE_REASON;
+    let now = Utc::now().timestamp();
+    crate::refusal_hold::open(storage, &spender, Road::Daemon, reason, now)
+        .await
+        .unwrap()
+        .expect("held");
 }
