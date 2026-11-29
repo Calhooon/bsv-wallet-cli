@@ -8,7 +8,8 @@
 //! and write `src/store/chain.rs` (#682), and its module
 //! `src/store/subject.rs` (the places a transaction's bytes are kept,
 //! BRC-237), and its module `src/store/refusal_hold.rs` (the hold record of
-//! a refused payment's coins), and its module `src/store/respend.rs` (the
+//! a refused payment's coins) with its upgrade pass's rows
+//! `src/store/refusal_hold/upgrade.rs`, and its module `src/store/respend.rs` (the
 //! respend's record, #660), and the toolbox itself; every other file that holds an `sqlx` query call (by
 //! path, `sqlx::query(`, or bare after a `use sqlx::query`, and that `use`
 //! itself) or an SQL statement in a string literal is listed with its
@@ -29,6 +30,7 @@ const BOUNDARY: &[&str] = &[
     "src/store/chain.rs",
     "src/store/subject.rs",
     "src/store/refusal_hold.rs",
+    "src/store/refusal_hold/upgrade.rs",
     "src/store/respend.rs",
 ];
 

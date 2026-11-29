@@ -10,9 +10,8 @@ use crate::broadcast_verify::BroadcastVerifier;
 use crate::context::WalletContext;
 
 pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Result<()> {
-    crate::refusal_hold::upgrade_when(execute, ctx.wallet.storage(), &ctx.config).await;
     let preview =
-        crate::refusal_hold::preview_when(execute, ctx.wallet.storage(), &ctx.config).await;
+        crate::refusal_hold::upgrade_when(execute, ctx.wallet.storage(), &ctx.config).await;
     let verifier = BroadcastVerifier::single_pass(ctx.chain, &ctx.config);
     let opts = ReconcileOptions::for_command(
         execute,
