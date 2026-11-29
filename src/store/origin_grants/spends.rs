@@ -10,7 +10,10 @@ use bsv_wallet_toolbox::StorageSqlx;
 use super::{ensure, key_of, month_of, Refused};
 
 /// The month's tally: the satoshis `origin_spends` holds for the
-/// originator (any name of its host) in the UTC month of `now`.
+/// originator (any name of its host) in the UTC month of `now`, leaving
+/// out a row whose transaction is `failed` (#692). Every road that retires
+/// a payment of ours ends at that word, so none of them has to drop the
+/// row, and a payment its own proof brings back counts again.
 ///
 /// # Errors
 ///
@@ -20,7 +23,10 @@ pub async fn month_tally(storage: &StorageSqlx, originator: &str, now: i64) -> R
     ensure(storage).await?;
     let (key, _) = key_of(originator)?;
     let total: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(satoshis), 0) FROM origin_spends WHERE originator = ? AND month = ?",
+        "SELECT COALESCE(SUM(s.satoshis), 0) FROM origin_spends s \
+         WHERE s.originator = ? AND s.month = ? \
+           AND NOT EXISTS (SELECT 1 FROM transactions t \
+                           WHERE t.txid = s.txid AND t.status = 'failed')",
     )
     .bind(key)
     .bind(month_of(now)?)
