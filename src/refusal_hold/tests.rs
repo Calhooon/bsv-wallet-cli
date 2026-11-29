@@ -483,3 +483,136 @@ async fn a_quiet_served_pass_line_is_unchanged() {
 
 /// The quiet served pass's line as the base writes it.
 const QUIET_LINE: &str = "served pass: 0 sse event(s); tracker tick: 0 tracked (0 new), 0 proven creator(s) adopted (0 mined, 0 proof failed), 0 hint(s), 0 announced again (0 still not final), 0 re-ask(s): 0 mined, 0 without a proof, 0 moved, 0 stale followed up (0 known, 0 announced, 0 refused (a hint), 0 the monitor's), 0 fault(s); 0 poison retirement(s), 0 kept (a broadcaster took it); locked inputs: 0 due, 0 restored, 0 spent, 0 unknown; spend guard: 0 held, 0 released";
+
+/// A payment of ours, `sending` with its request `unsent`, that holds no
+/// input of ours.
+async fn bare_payment(storage: &StorageSqlx, seed: u8) -> String {
+    let txid = fixture_txid(seed);
+    insert_tx(storage, user_of(storage).await, &txid, "sending").await;
+    set_req(storage, &txid, "unsent").await;
+    txid
+}
+
+/// Under `hold`, by `road` (the daemon's ticker).
+const HOLDING: super::Holding =
+    super::Holding::new(crate::config::RefusedPaymentCoins::Hold, Road::Daemon);
+
+/// Row (1): a row another caller opened between a place's `is_held` read
+/// and its own open is an open hold: the place's question answers held,
+/// never a retire.
+#[tokio::test]
+#[ignore = "planted before the open's three answers: a row already there reads as retire"]
+async fn a_hold_another_caller_opened_after_the_read_is_held_and_never_retired() {
+    let (storage, _) = wallet_storage().await;
+    let txid = payment(&storage, 0xa1, "sending", "unsent", 2_000).await;
+    assert!(
+        !is_held(storage.pool(), &txid).await.unwrap(),
+        "the place's read"
+    );
+    open(&storage, &txid, Road::CleanupAbandoned, REASON, NOW)
+        .await
+        .unwrap()
+        .expect("another caller's open");
+    let held = super::hold_on_absence(&storage, &txid, HOLDING, true, NOW + 1)
+        .await
+        .unwrap();
+    assert!(held, "an open row already there is held");
+    assert!(is_held(storage.pool(), &txid).await.unwrap());
+}
+
+/// Row (5): a dry run reads the inputs and writes nothing: a payment that
+/// holds no input of ours is not listed as one that would be held (the
+/// execute retires it); one that holds an input is.
+#[tokio::test]
+#[ignore = "planted before the dry run's read: it answers held without reading the inputs"]
+async fn the_dry_run_says_what_execute_would_do_and_writes_nothing() {
+    let (storage, _) = wallet_storage().await;
+    let bare = bare_payment(&storage, 0xa3).await;
+    let holding = payment(&storage, 0xa4, "sending", "unsent", 700).await;
+    let before = schema(&storage).await;
+    let dry = |txid: String| {
+        let storage = &storage;
+        async move {
+            super::hold_on_absence(storage, &txid, HOLDING, false, NOW)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(!dry(bare.clone()).await, "no input of ours: retired");
+    assert!(dry(holding.clone()).await, "an input of ours: held");
+    assert_eq!(schema(&storage).await, before, "the dry run wrote nothing");
+}
+
+/// Row (7): a held payment retired as a member of a dead root. Its root of
+/// ours died by a competitor's checked proof (`failed`, its request
+/// `doubleSpend`), the chain followed up through a failed parent of ours:
+/// the member's hold ends `competitor`, its end line names the root, and no
+/// breach is logged. Beside T8, whose other road stays a breach.
+#[tokio::test]
+#[ignore = "planted before the dead root's end: the close step logs a breach"]
+async fn a_held_member_of_a_root_a_competitors_proof_killed_ends_competitor() {
+    let (storage, _) = wallet_storage().await;
+    let user = user_of(&storage).await;
+    let root = fixture_txid(0xb1);
+    insert_tx(&storage, user, &root, "failed").await;
+    set_req(&storage, &root, "doubleSpend").await;
+    let middle = fixture_txid(0xb2);
+    insert_tx(&storage, user, &middle, "failed").await;
+    set_req(&storage, &middle, "invalid").await;
+    locked_input(&storage, &root, 0, 3_000, &middle).await;
+    let member = fixture_txid(0xb3);
+    insert_tx(&storage, user, &member, "sending").await;
+    set_req(&storage, &member, "unsent").await;
+    locked_input(&storage, &middle, 0, 2_900, &member).await;
+    held(&storage, &member).await;
+    set_tx(&storage, &member, "failed").await;
+    set_req(&storage, &member, "invalid").await;
+    let (markers, _guard) = Markers::capture();
+    let report = close_ended(&storage, &silent(), &opts(), NOW)
+        .await
+        .unwrap();
+    assert_eq!(report.ended, [(member.clone(), EndedBy::Competitor)]);
+    assert!(report.breaches.is_empty(), "{report:?}");
+    assert!(markers.named("refusal_hold_breach").is_empty());
+    let lines = markers.named("refusal_hold_ended");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0].fields.get("root").map(String::as_str),
+        Some(root.as_str())
+    );
+    assert_eq!(
+        ended(&storage, &member).await,
+        (Some(NOW), Some("competitor".to_string()))
+    );
+}
+
+/// Row (3), T17's addition: while the held sum stays past the share, the
+/// error line is logged when it crosses and then once an hour: two passes
+/// inside the hour log one line, a pass an hour on logs a second, and the
+/// pass that finds the sum back under the share logs one line at info.
+#[tokio::test]
+#[ignore = "planted before the share line's rate: every pass past the share logs it"]
+async fn the_share_line_is_logged_once_an_hour_while_the_sum_stays_past_it() {
+    let (storage, _) = wallet_storage().await;
+    let txid = payment(&storage, 0xb5, "sending", "unsent", 1_500).await;
+    held(&storage, &txid).await;
+    coin(&storage, &fixture_txid(0xb6), 0, 4_500, None).await;
+    let (markers, _guard) = Markers::capture();
+    let clock = |at: i64| crate::tracker_host::tests::FixedClock(u64::try_from(at).unwrap());
+    for at in [NOW, NOW + 60] {
+        served_pass(&storage, &silent(), &clock(at)).await;
+    }
+    assert_eq!(
+        markers.named("refusal_holds_share").len(),
+        1,
+        "inside the hour"
+    );
+    served_pass(&storage, &silent(), &clock(NOW + 3_600)).await;
+    assert_eq!(markers.named("refusal_holds_share").len(), 2, "an hour on");
+    coin(&storage, &fixture_txid(0xb7), 0, 100_000, None).await;
+    served_pass(&storage, &silent(), &clock(NOW + 3_660)).await;
+    assert_eq!(markers.named("refusal_holds_share").len(), 2);
+    let under = markers.named("refusal_holds_under_share");
+    assert_eq!(under.len(), 1, "{under:?}");
+    assert_eq!(under[0].level, Some(tracing::Level::INFO));
+}
