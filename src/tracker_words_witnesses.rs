@@ -253,10 +253,12 @@ async fn the_daemon_keeps_an_announced_transaction_absent_everywhere() {
 }
 
 /// The other way: no broadcaster ever took T (its post drew no accepting
-/// word: `sending`, the request `unsent`), and it is absent everywhere. The
-/// host may abandon `built`: failed, its coin back. Green at 0.7.2 too.
+/// word: `sending`, the request `unsent`), and it is absent everywhere.
+/// Under `release` the host may abandon `built`: failed, its coin back.
+/// Green at 0.7.2 too. T12 of the hold plan, the control of T11 (under
+/// `hold` the same T is held).
 #[tokio::test]
-async fn the_daemon_abandons_a_transaction_no_broadcaster_took() {
+async fn the_daemon_abandons_a_transaction_no_broadcaster_took_under_release() {
     let t = "a3".repeat(32);
     let (storage, coin, _) = spent_coin_fixture(&t, "sending", "unsent").await;
     let report = reconcile_with(
@@ -1411,11 +1413,13 @@ async fn the_by_hand_pass_retires_nothing_on_one_broadcasters_rejected_row() {
 }
 
 /// The control: the same T, with the definitive absence present (the
-/// broadcaster's own REJECTED and the chain index's clean 404). The by-hand
-/// pass retires T and G's coin comes back on the explorers' word. The
-/// retired T keeps its raw bytes, on its transaction row and its request.
+/// broadcaster's own REJECTED and the chain index's clean 404). Under
+/// `release` the by-hand pass retires T and G's coin comes back on the
+/// explorers' word. The retired T keeps its raw bytes, on its transaction
+/// row and its request. T10 of the hold plan, the control of T9 (under
+/// `hold` the same T is held).
 #[tokio::test]
-async fn the_by_hand_pass_retires_on_the_definitive_absence_and_keeps_the_bytes() {
+async fn the_by_hand_pass_retires_on_the_definitive_absence_and_keeps_the_bytes_under_release() {
     for (t, status) in [("f5".repeat(32), "unproven"), ("f6".repeat(32), "sending")] {
         let (storage, coin, _) = refused_once(&t, status).await;
         let report = by_hand(&storage, RELEASE_COINS, REJECTED_WORD, Some(NO_RECORD)).await;
@@ -1426,9 +1430,12 @@ async fn the_by_hand_pass_retires_on_the_definitive_absence_and_keeps_the_bytes(
 
 /// The served control: the follow-up's definitive absence on the same T
 /// retires it. G's coin stays locked by T for the locked-input re-check,
-/// and the retired T keeps its bytes.
+/// and the retired T keeps its bytes. The follow-up reads no setting: it is
+/// the one road where no answer carried the bytes, so the hold does not
+/// govern it, and it retires under `release` as under `hold` (T16).
 #[tokio::test]
-async fn the_served_follow_up_retires_on_the_definitive_absence_and_keeps_the_bytes() {
+async fn the_served_follow_up_retires_on_the_definitive_absence_and_keeps_the_bytes_under_release()
+{
     let t = "f7".repeat(32);
     let (storage, coin, _) = refused_once(&t, "sending").await;
     let services = MockWalletServices::new();
