@@ -293,6 +293,26 @@ pub(crate) fn beef_paying(lock: &[u8]) -> (Vec<u8>, String, String) {
     (beef.to_binary_atomic(&txid).unwrap(), txid, parent_txid)
 }
 
+/// [`paying`]'s payment of `inputs` inputs with its parent carried by txid
+/// alone, beside the BUMP that proves the parent's txid at
+/// [`PARENT_HEIGHT`] when `bumped` (the stable line's `txid_only_beef`):
+/// its `AtomicBEEF`, its txid and the parent's.
+pub(crate) fn txid_alone_paying(
+    lock: &[u8],
+    inputs: u32,
+    bumped: bool,
+) -> (Vec<u8>, String, String) {
+    let (parent, child) = paying(lock, inputs);
+    let mut beef = Beef::new();
+    if bumped {
+        beef.merge_bump(MerklePath::from_coinbase_txid(&parent.id(), PARENT_HEIGHT));
+    }
+    beef.merge_txid_only(parent.id());
+    beef.merge_raw_tx(child.to_binary(), None).unwrap();
+    let txid = child.id();
+    (beef.to_binary_atomic(&txid).unwrap(), txid, parent.id())
+}
+
 /// `beef_paying`'s parent of `inputs` outputs of 1,000 satoshis, each
 /// locked by a script `00` spends, and its child spending every one to one
 /// output of 4500 locked by `lock`.
