@@ -707,3 +707,7 @@ mod pull_tests;
 #[cfg(test)]
 #[path = "chain_feed_h5_tests.rs"]
 mod h5_tests;
+
+#[cfg(test)]
+#[path = "chain_feed_f3_tests.rs"]
+mod f3_tests;

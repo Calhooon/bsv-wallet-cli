@@ -395,10 +395,10 @@ async fn a_whole_pull_is_bound_by_half_the_interval() {
 
 /// A clock the test moves.
 #[derive(Clone)]
-struct Steps(Arc<AtomicU64>);
+pub(super) struct Steps(pub(super) Arc<AtomicU64>);
 
 impl Steps {
-    fn at(&self, t: u64) {
+    pub(super) fn at(&self, t: u64) {
         self.0.store(t, Ordering::SeqCst);
     }
 }
@@ -413,7 +413,7 @@ impl Clock for Steps {
 /// the tip, adopted by one served pass with no feed. The creator's txid is
 /// that of the bytes both its rows store (an empty transaction's), so its
 /// proof binds wherever the host reads the bytes behind a path.
-async fn coin_at_900() -> (StorageSqlx, i64, MockWalletServices, String) {
+pub(super) async fn coin_at_900() -> (StorageSqlx, i64, MockWalletServices, String) {
     let (storage, user) = wallet_storage().await;
     let raw = bsv_sdk::transaction::Transaction::new().to_binary();
     let txid = crate::test_support::txid_of(&raw);
@@ -459,7 +459,7 @@ async fn run_served_pass_once(
 
 /// The served pass off (`BROADCAST_RECONCILE=0`): the feed pulled at use,
 /// at the default 60-second interval, under `deadline`.
-async fn pulled_at_use(
+pub(super) async fn pulled_at_use(
     base: &str,
     storage: &StorageSqlx,
     steps: &Steps,
@@ -475,7 +475,7 @@ async fn pulled_at_use(
 
 /// One act of the host: the spend gate's read of its coins, with the feed
 /// pulled at use or without one.
-async fn act(
+pub(super) async fn act(
     storage: &StorageSqlx,
     user: i64,
     services: &MockWalletServices,
