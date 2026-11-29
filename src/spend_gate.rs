@@ -748,7 +748,7 @@ fn genesis_holders(held: &[HeldCoin]) -> Vec<GenesisHolder> {
 }
 
 impl Refusal {
-    /// The funds' refusal's first line: the toolbox's words, the sats
+    /// The funds' refusal's opening line: the toolbox's words, the sats
     /// offered, the coins held back, the cap's and the open refusal holds'
     /// clauses when there are any.
     fn write_funds(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -631,10 +631,10 @@ async fn the_share_line_is_logged_once_an_hour_while_the_sum_stays_past_it() {
 #[tokio::test]
 async fn the_clause_counts_a_hold_stamped_before_the_previous_pass() {
     let (storage, _) = wallet_storage().await;
-    let first = close_ended(&storage, &silent(), &opts(), NOW)
+    let earlier = close_ended(&storage, &silent(), &opts(), NOW)
         .await
         .unwrap();
-    let seen: std::collections::HashSet<String> = first.read_open.iter().cloned().collect();
+    let seen: std::collections::HashSet<String> = earlier.read_open.iter().cloned().collect();
     let txid = payment(&storage, 0xb9, "sending", "unsent", 900).await;
     open(&storage, &txid, Road::Daemon, REASON, NOW - 100)
         .await

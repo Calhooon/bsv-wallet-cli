@@ -201,7 +201,7 @@ pub(super) async fn answer_health(storage: &StorageSqlx) -> Response {
 
 // The host routes' handlers (not BRC-100): the router serves them.
 
-/// GET /health (not BRC-100, beside `/chain-feed` and behind its auth) —
+/// GET /health (not BRC-100, beside `/chain-feed` and behind its auth):
 /// the wallet's health and its open refusal holds
 /// (`crate::refusal_hold`): `{healthy, service, refusalHolds: {open,
 /// satoshis, basketSatoshis, pastShare}}`, `refusalHolds` always present.
