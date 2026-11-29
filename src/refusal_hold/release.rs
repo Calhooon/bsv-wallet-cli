@@ -255,7 +255,7 @@ impl Releaser<'_> {
     }
 
     /// Step 5 on a live payment: the retire `release` would have run, the
-    /// guard over its set first, and the request claimed just before the
+    /// guard over its set ahead of it, and the request claimed just before the
     /// library's write ([`claim_request`]): a post started since step 2 is
     /// refused `sending` there. `Some` refusal when it retired nothing.
     ///
