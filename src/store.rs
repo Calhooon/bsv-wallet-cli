@@ -319,8 +319,7 @@ pub fn sqlx_is_busy(e: &sqlx::Error) -> bool {
 /// again, as the served pass's header move does through `moved_from`. Its
 /// `asks` stand, so a check that fails again pauses one doubling longer.
 /// A row of the tick's own (an unproven transaction under its re-ask
-/// pause) is not one of them. `handed` stands beside `built`: a proven
-/// row is adopted, not posted again. The rows changed.
+/// pause) is not one of them; `handed` stands beside `built`. The rows changed.
 ///
 /// # Errors
 ///
