@@ -1,0 +1,32 @@
+{
+  "world": "refusal-held",
+  "request": {
+    "method": "GET",
+    "path": "/tx/7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+    "headers": {
+      "origin": "http://wire.test"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-origin": "http://wire.test",
+      "access-control-expose-headers": "retry-after",
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers"
+    },
+    "json": {
+      "evidence": null,
+      "height": null,
+      "held": {
+        "reason": "refused by the broadcaster, absent from every chain index",
+        "road": "daemon",
+        "since": 1800000000
+      },
+      "reask": null,
+      "txid": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+      "word": "built"
+    }
+  }
+}

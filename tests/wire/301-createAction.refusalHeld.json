@@ -1,0 +1,48 @@
+{
+  "world": "refusal-held",
+  "request": {
+    "method": "POST",
+    "path": "/createAction",
+    "headers": {
+      "origin": "http://wire.test"
+    },
+    "json": {
+      "description": "wire refusal held",
+      "options": {
+        "randomizeOutputs": false
+      },
+      "outputs": [
+        {
+          "lockingScript": "76a914dbc0a7c84983c5bf199b7b2d41b3acf0408ee5aa88ac",
+          "outputDescription": "an output",
+          "satoshis": 1000
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 402,
+    "headers": {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-origin": "http://wire.test",
+      "access-control-expose-headers": "retry-after",
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers"
+    },
+    "json": {
+      "code": "INSUFFICIENT_FUNDS",
+      "held": [
+        {
+          "ageMinutes": "<uint:2>",
+          "origin": "received",
+          "outpoint": "661f9664faeeceafdcb46b72404e41de011fdbf9628ac1bc961df35795209b69.0",
+          "reason": "held: an input of refused payment 7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a until its proof or a competitor's checked proof",
+          "satoshis": 40000,
+          "word": "held"
+        }
+      ],
+      "message": "Insufficient funds: no offerable coin covers the action (Insufficient funds: need 1005, have 0; 0 sats offered, 1 coin(s) held back; 40000 sats are held by 1 refused payment(s) until a proof or a competitor's checked proof ends each hold)\n  661f9664faeeceafdcb46b72404e41de011fdbf9628ac1bc961df35795209b69.0 40000 sats: held, received, <minutes> min old: held: an input of refused payment 7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a until its proof or a competitor's checked proof",
+      "offeredSatoshis": 0
+    }
+  }
+}

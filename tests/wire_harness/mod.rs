@@ -22,6 +22,7 @@ pub(crate) mod cases_page_bounds;
 pub(crate) mod cases_probes;
 pub(crate) mod cases_proof_64;
 pub(crate) mod cases_received_rule;
+pub(crate) mod cases_refusal_hold;
 pub(crate) mod cases_routes;
 pub(crate) mod cases_scripts;
 pub(crate) mod cases_send_with;
