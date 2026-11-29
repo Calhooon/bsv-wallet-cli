@@ -126,3 +126,32 @@ pub(crate) async fn record(r: &mut Recorder) {
     let health = r.case("health.refusalHeld", WORLD, get("/health")).await;
     assert_eq!(health.value("/refusalHolds/open"), 1);
 }
+
+/// The manifest's notes of rows 301 to 305.
+pub(crate) fn notes() -> Vec<(String, String)> {
+    [
+        (
+            "301-createAction.refusalHeld.json",
+            "The hold default for a refused payment's coins (the owner's word of 2026-11-28), the refusal-held world: a mined coin spent by our refused payment 7a7a..7a (sending, its request unsent), whose hold is open, then the coin's column flipped back to spendable with no spender. Every added key and clause appears only while a hold is open; new, recorded last, so no file before it moves. 402 INSUFFICIENT_FUNDS: the flipped input is in held[] with the word held and place 4's reason, nothing offered, and the message gains the holds' clause.",
+        ),
+        (
+            "302-abortAction.refusalHeld.json",
+            "The hold default for a refused payment's coins (the owner's word of 2026-11-28), the refusal-held world: a mined coin spent by our refused payment 7a7a..7a (sending, its request unsent), whose hold is open, then the coin's column flipped back to spendable with no spender. Every added key and clause appears only while a hold is open; new, recorded last, so no file before it moves. 409 CONFLICT: the abort of the held payment by its reference is refused with place 3's text; nothing freed.",
+        ),
+        (
+            "303-tx.refusalHeld.json",
+            "The hold default for a refused payment's coins (the owner's word of 2026-11-28), the refusal-held world: a mined coin spent by our refused payment 7a7a..7a (sending, its request unsent), whose hold is open, then the coin's column flipped back to spendable with no spender. Every added key and clause appears only while a hold is open; new, recorded last, so no file before it moves. GET /tx/{txid} of the held payment: its word with the added key held, {since, road, reason}.",
+        ),
+        (
+            "304-health.none.json",
+            "The hold default: GET /health, a new host read of the wallet's router, in the fresh world with no hold: refusalHolds all zeros. New, recorded last.",
+        ),
+        (
+            "305-health.refusalHeld.json",
+            "The hold default for a refused payment's coins (the owner's word of 2026-11-28), the refusal-held world: a mined coin spent by our refused payment 7a7a..7a (sending, its request unsent), whose hold is open, then the coin's column flipped back to spendable with no spender. Every added key and clause appears only while a hold is open; new, recorded last, so no file before it moves. GET /health with the hold open: one hold of 40000 sats, the basket beside it 40000 (the flipped input counted once, as held), pastShare true.",
+        ),
+    ]
+    .into_iter()
+    .map(|(f, n)| (f.to_string(), n.to_string()))
+    .collect()
+}
