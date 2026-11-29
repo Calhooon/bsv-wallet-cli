@@ -758,17 +758,41 @@ word is the other chain's is refused at open (#639). A `--testnet` store made by
 a release pinning the toolbox at 0.14.0-beta.3 or below (every 0.18.x and
 earlier, 0.19.0-beta.1 and beta.3) reads `main`: opened with `--testnet` it is
 refused, and the refusal says not to run it without `--testnet` and names the
-repair. `bsv-wallet [--testnet] repair-chain [--execute] [--unchecked] [--json]`
-sets the word to the command's chain (`--testnet`: `test`). It builds no wallet
-and asks no service but the header service (`CHAINTRACKS_URL`). Its evidence is
-the store's newest stored proofs (three at most) against the header at each
-proof's height: `agrees`, `disagrees` (any one does not), or `none` (no proof,
-`CHAINTRACKS_URL=off`, or a header that could not be read). It is a dry run by
-default. `--execute` writes the word when the evidence agrees, when it is
-`none` only with `--unchecked` too (the report says the word was written with
-no evidence), and never when it disagrees: the heights are named and nothing
-is written. `init` over a store of the other chain and the inspector `ui` are
-refused by the same check.
+repair, with the store's `--db` when it is not the default `wallet.db`.
+`bsv-wallet [--testnet] repair-chain [--execute] [--unchecked] [--json]` sets
+the word to the command's chain (`--testnet`: `test`). It builds no wallet and
+asks no service but the header service (`CHAINTRACKS_URL`).
+
+The evidence, from what each observation can prove. The command reads which
+chain the header service serves: its block 0 against mainnet's and testnet's
+genesis hashes, so the service is the command's chain's, the other chain's, or
+unknown (neither hash, a fault, or `CHAINTRACKS_URL=off`); `--json`'s
+`header_service_chain` is `main`, `test` or `unknown` with its reason. It then
+compares the store's newest stored proofs (three at most), and only when none
+of those is on the service the oldest three as well, with the header at each
+proof's height. A proof whose root is the header's is proof that the store
+holds a transaction mined on the service's chain; a root that differs proves
+nothing (a stale proof after a reorg, or another chain's: one service cannot
+tell them apart), nor does a header that could not be read. So:
+
+- `agrees`: a proof is on the command's chain's service. Each proof that
+  differs is named, with the `reproof` to run after the repair.
+- `disagrees`: a proof is on the other chain's service, so the store is that
+  chain's. Refused under every flag, `--unchecked` too; the text says how to
+  open the store.
+- `none`: nothing positive either way, always with its reason (no proof, no
+  header service, a service of unknown chain, a service of the other chain on
+  which nothing could be compared, or nothing found on the command's chain).
+  The command does not compare on a chain whose service is not the one
+  configured.
+
+It is a dry run by default. `--execute` writes the word on `agrees`; on `none`
+only with `--unchecked` too, the owner's own word over `none` and over nothing
+else (the report says the word was written with no evidence and repeats the
+reason). Every command line it prints carries the store's `--db`, and it says
+to stop a daemon running on the store before `--execute` and start it after: a
+running daemon keeps the word it read at its start. `init` over a store of the
+other chain and the inspector `ui` are refused by the same check.
 
 ## Build and gate
 
