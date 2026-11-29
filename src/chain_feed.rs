@@ -301,6 +301,10 @@ pub struct FeedPuller {
     /// The process's pauses ([`FeedPauses`]): every tenant's puller holds
     /// the same, so a pause one meets holds them all.
     pauses: std::sync::Arc<FeedPauses>,
+    /// The test's hook: this many deliveries panic (never in a build that
+    /// is not a test's).
+    #[cfg(test)]
+    panic_deliveries: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 fn page_client(timeout: Duration) -> reqwest::Client {
@@ -353,6 +357,8 @@ impl FeedPuller {
             warned_at: None,
             used_at: None,
             pauses: std::sync::Arc::default(),
+            #[cfg(test)]
+            panic_deliveries: std::sync::Arc::default(),
         };
         write_status(storage, &puller.status).await;
         puller
@@ -609,6 +615,8 @@ impl FeedPuller {
         item: &PageItem,
     ) -> std::result::Result<(), Leg> {
         let cursor = item.cursor.as_str();
+        #[cfg(test)]
+        self.panic_if_hooked();
         if item.event.get("kind").and_then(serde_json::Value::as_str) == Some("unreadable") {
             let fault = item
                 .event
@@ -648,6 +656,16 @@ impl FeedPuller {
             );
         }
         Ok(())
+    }
+
+    /// The test's hook: a delivery panics while it holds one.
+    #[cfg(test)]
+    fn panic_if_hooked(&self) {
+        use std::sync::atomic::Ordering;
+        let hooked = self
+            .panic_deliveries
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        assert!(hooked.is_err(), "a delivery panicked (the test's hook)");
     }
 
     /// One request to `url` on `ticket`, the process's leave
@@ -755,7 +773,7 @@ impl FeedPuller {
 
 #[path = "chain_feed_at_use.rs"]
 mod at_use;
-pub use at_use::{AtUseWorker, FeedAtUse};
+pub use at_use::{serve_beside, AtUseTask, AtUseWorker, FeedAtUse};
 
 #[path = "chain_feed_pause.rs"]
 mod pause;

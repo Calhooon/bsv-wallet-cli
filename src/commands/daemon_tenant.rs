@@ -117,8 +117,8 @@ pub async fn start(
     // use: the served `createAction`'s spend gate begins one page read
     // before its creators when the last began a pass's interval ago or
     // more, waits for it a short deadline at most, and the read runs to
-    // its end beside the server (#710); none while the host is idle (no
-    // timer).
+    // its end in a task of its own beside the server (#710); none while
+    // the host is idle (no timer).
     let (feed, at_use) = match config.services.header_service()? {
         Some(feed_url) => {
             let pass_runs = config.reconcile.enabled;
@@ -387,10 +387,10 @@ pub async fn start(
     })
 }
 
-/// The tenant's server, and beside it in the same task the pulls at use
-/// its `createAction` begins (#710): they run outside the act that began
-/// them and end with the server (a pull dropped there leaves nothing
-/// half-written).
+/// The tenant's server, and beside it the task of the pulls at use its
+/// `createAction` begins (#710; lane F4: a task of its own, joined when the
+/// server ends, so a panic in a pull reaches neither the server nor the
+/// fleet; `chain_feed::serve_beside`).
 async fn serve_and_pull(
     wallet_state: server::handlers::WalletState,
     port: u16,
@@ -398,14 +398,7 @@ async fn serve_and_pull(
     worker: Option<crate::chain_feed::AtUseWorker>,
 ) -> Result<()> {
     let serve = server::run(wallet_state, port, config);
-    let Some(worker) = worker else {
-        return serve.await;
-    };
-    tokio::pin!(serve);
-    tokio::select! {
-        served = &mut serve => served,
-        () = worker.run() => serve.await,
-    }
+    crate::chain_feed::serve_beside(serve, worker, port).await
 }
 
 /// Wait one extra poll tick after a busy store. Reset because the default

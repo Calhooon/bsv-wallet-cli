@@ -507,7 +507,7 @@ pub(super) fn at_use_beside(
 ) -> FeedAtUse {
     let handles = (storage.clone(), services.clone() as Arc<_>);
     let (feed, worker) = FeedAtUse::new(puller, handles, steps.clone());
-    tokio::spawn(worker.run());
+    tokio::spawn(worker.run(0));
     feed
 }
 
