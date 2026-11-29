@@ -76,15 +76,31 @@ pub(crate) async fn record(r: &mut Recorder) {
     )
     .await;
 
-    record_source(r, &planted.txid, planted.beef().to_binary().unwrap()).await;
+    let source = planted.beef().to_binary().unwrap();
+    record_source(
+        r,
+        "createAction.proof64.provenSource",
+        &planted.txid,
+        source,
+    )
+    .await;
     basket_listing(r, "listOutputs.proof64.basket", WORLD, BASKET).await;
+    // The same source, a merkle path of the bundle carrying it.
+    let carried = planted.carried_beef(&[]);
+    record_source(
+        r,
+        "createAction.proof64.carriedSource",
+        &planted.txid,
+        carried,
+    )
+    .await;
 }
 
 /// The 64-byte entry as a proven source of `txid` in a caller's
-/// `inputBEEF`.
-async fn record_source(r: &mut Recorder, txid: &str, input_beef: Vec<u8>) {
+/// `inputBEEF`, recorded as `name`.
+async fn record_source(r: &mut Recorder, name: &str, txid: &str, input_beef: Vec<u8>) {
     r.case(
-        "createAction.proof64.provenSource",
+        name,
         WORLD,
         post(
             "/createAction",
@@ -115,6 +131,7 @@ pub(crate) fn notes() -> Vec<(String, String)> {
         ("297-internalizeAction.proof64.foreignBump.json", "BRC-237: the 64-byte subject under a BUMP index naming a BUMP that does not carry it: 400 VALIDATION_ERROR by the rule, before the door; nothing stored (299)."),
         ("298-createAction.proof64.provenSource.json", "BRC-237: createAction with the 64-byte entry as a proven source in inputBEEF: 400 VALIDATION_ERROR naming the transaction and the rule, before the spend gate reads a coin; nothing built."),
         ("299-listOutputs.proof64.basket.json", "BRC-237: the basket after 295 to 298 holds nothing: the refusals stored nothing."),
+        ("300-createAction.proof64.carriedSource.json", "BRC-237: createAction with the 64-byte entry as a source in inputBEEF that a merkle path of the bundle carries: 400 VALIDATION_ERROR naming the transaction and the rule, before the spend gate reads a coin; nothing built. New; recorded last, so no file before it moves."),
     ]
     .into_iter()
     .map(|(f, n)| (f.to_string(), n.to_string()))
