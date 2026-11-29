@@ -27,6 +27,7 @@ pub(crate) mod cases_routes;
 pub(crate) mod cases_scripts;
 pub(crate) mod cases_send_with;
 pub(crate) mod cases_spending;
+pub(crate) mod cases_spending_left;
 pub(crate) mod cases_spending_power;
 pub(crate) mod cases_switch;
 pub(crate) mod cases_window;
