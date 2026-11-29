@@ -832,7 +832,7 @@ async fn close_holds<C: bsv_tracker::Clock>(
         tracing::warn!(error = %e, "refusal holds: the close step failed this pass");
         return report;
     }
-    if let Err(e) = crate::refusal_hold::alarm_at_share(storage, &report).await {
+    if let Err(e) = crate::refusal_hold::alarm_at_share(storage, &report, now).await {
         tracing::warn!(error = %e, "refusal holds: the default basket's sum was not read this pass");
     }
     report
