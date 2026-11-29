@@ -3929,3 +3929,37 @@ async fn the_toolbox_allocates_a_stale_coin_the_gate_offers() {
         "the stale creator's coin funds the action"
     );
 }
+
+/// A creator whose bytes the store cannot produce is held under the
+/// store's words under every rule: a hold of its own kind, never the header
+/// service's ("headers unavailable"), which a wait does not cure. A header
+/// service's fault keeps its own reason.
+#[test]
+fn a_creator_the_store_holds_no_bytes_of_is_held_on_the_stores_cause() {
+    let txid = crate::test_support::fixture_txid(0xf8);
+    let unread = CreatorReading {
+        word: "mined",
+        depth: 0,
+        suspect: false,
+        door: false,
+        fault: Some(crate::proof_length::NOT_READ.to_string()),
+        headers_fault: false,
+    };
+    for (gate, origin) in every_rule(&txid) {
+        assert_eq!(
+            hold_reason(&unread, origin, (&txid, 0), &gate).as_deref(),
+            Some(crate::proof_length::NO_BYTES),
+            "{origin:?}, {gate:?}"
+        );
+    }
+    let service = CreatorReading {
+        fault: Some("no header service answered".to_string()),
+        headers_fault: true,
+        ..unread
+    };
+    let (gate, origin) = every_rule(&txid).into_iter().next().unwrap();
+    assert_eq!(
+        hold_reason(&service, origin, (&txid, 0), &gate).as_deref(),
+        Some("headers unavailable: no header service answered")
+    );
+}
