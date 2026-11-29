@@ -8,7 +8,10 @@
 //! chain, and no block here is one: its leaves are chosen bytes.
 
 use bsv_sdk::primitives::hash::sha256d;
-use bsv_sdk::transaction::{Beef, MerklePath, MerklePathLeaf};
+use bsv_sdk::script::LockingScript;
+use bsv_sdk::transaction::{
+    Beef, MerklePath, MerklePathLeaf, Transaction, TransactionInput, TransactionOutput,
+};
 
 /// A transaction of exactly 64 bytes: version 1, one input (its outpoint
 /// `aa..aa:0`, an empty unlocking script), one output of 1,000 satoshis
@@ -16,17 +19,39 @@ use bsv_sdk::transaction::{Beef, MerklePath, MerklePathLeaf};
 /// pushing one item satisfies), lock time 0. Its two halves are the block's
 /// two left leaves: a test block's nodes are any 32 bytes.
 fn sixty_four_bytes() -> Vec<u8> {
-    let mut raw = 1u32.to_le_bytes().to_vec();
-    raw.push(1);
-    raw.extend_from_slice(&[0xaa; 32]);
-    raw.extend_from_slice(&0u32.to_le_bytes());
-    raw.push(0);
-    raw.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
-    raw.push(1);
-    raw.extend_from_slice(&1_000u64.to_le_bytes());
-    raw.extend_from_slice(&[4, 0x75, 0x51, 0x61, 0x61]);
-    raw.extend_from_slice(&0u32.to_le_bytes());
-    raw
+    one_in_one_out(&"aa".repeat(32), 1_000, &[0x75, 0x51, 0x61, 0x61])
+}
+
+/// A transaction: version 1, one input (output 0 of
+/// `source`, an empty unlocking script, final), one output of `satoshis`
+/// locked by `script` (shorter than 76 bytes), lock time 0.
+pub fn one_in_one_out(source: &str, satoshis: u64, script: &[u8]) -> Vec<u8> {
+    let mut tx = Transaction::new();
+    tx.set_version(1);
+    tx.inputs_mut().push(TransactionInput {
+        source_txid: Some(source.to_string()),
+        source_output_index: 0,
+        sequence: 0xffff_ffff,
+        ..Default::default()
+    });
+    tx.outputs_mut().push(TransactionOutput {
+        satoshis: Some(satoshis),
+        locking_script: LockingScript::from_binary(script).expect("a script"),
+        change: false,
+    });
+    tx.to_binary()
+}
+
+/// The control's bytes: one input (`11..11:0`), one output of 5,000
+/// satoshis locked by `OP_1`.
+pub fn control_raw() -> Vec<u8> {
+    one_in_one_out(&"11".repeat(32), 5_000, &[0x51])
+}
+
+/// An unproven child spending output 0 of `txid`: 900 satoshis locked by
+/// `OP_1`.
+pub fn child_of(txid: &str) -> Vec<u8> {
+    one_in_one_out(txid, 900, &[0x51])
 }
 
 /// A hash as a txid or a root is displayed.

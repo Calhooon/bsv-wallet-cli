@@ -22,9 +22,20 @@ const WORLD: &str = "funded";
 const BASKET: &str = "wire scripts";
 
 fn insertion(atomic: &[u8], description: &str) -> serde_json::Value {
+    insertion_into(BASKET, atomic, description)
+}
+
+/// A basket insertion of output 0 of `atomic` into `basket`.
+pub(crate) fn insertion_into(basket: &str, atomic: &[u8], description: &str) -> serde_json::Value {
     json!({"tx": atomic, "outputs": [{"outputIndex": 0, "protocol": "basket insertion",
-        "insertionRemittance": {"basket": BASKET}}],
+        "insertionRemittance": {"basket": basket}}],
         "description": description})
+}
+
+/// The row `name`: `basket`'s listing in `world`.
+pub(crate) async fn basket_listing(r: &mut Recorder, name: &str, world: &str, basket: &str) {
+    r.case(name, world, post("/listOutputs", json!({"basket": basket})))
+        .await;
 }
 
 pub(crate) async fn record(r: &mut Recorder) {
@@ -76,12 +87,7 @@ pub(crate) async fn record(r: &mut Recorder) {
         ),
     )
     .await;
-    r.case(
-        "listOutputs.scripts.basket",
-        WORLD,
-        post("/listOutputs", json!({"basket": BASKET})),
-    )
-    .await;
+    basket_listing(r, "listOutputs.scripts.basket", WORLD, BASKET).await;
 }
 
 pub(crate) fn notes() -> Vec<(String, String)> {

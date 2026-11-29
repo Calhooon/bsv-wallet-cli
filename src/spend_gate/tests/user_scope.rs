@@ -3,6 +3,7 @@
 //! frozen set (#221).
 
 use super::*;
+use crate::test_support::fixture_txid;
 use axum::response::IntoResponse;
 
 struct TwoUsers {
@@ -30,7 +31,7 @@ async fn two_users() -> TwoUsers {
         .find_or_create_default_basket(owner.user_id)
         .await
         .unwrap();
-    let txid = crate::test_support::fixture_txid(0xab);
+    let txid = fixture_txid(0xab);
     let output = coin(
         &storage,
         (owner.user_id, basket.basket_id),
@@ -41,11 +42,11 @@ async fn two_users() -> TwoUsers {
         5,
     )
     .await;
-    let services = headers_with(&crate::test_support::fixture_txid(0x0c), 900, 900);
+    let services = headers_with(&"0c".repeat(32), 900, 900);
     let owner = Wallet::new(
         Some(other_root),
         storage.clone(),
-        headers_with(&crate::test_support::fixture_txid(0x0c), 900, 900),
+        headers_with(&"0c".repeat(32), 900, 900),
     )
     .await
     .unwrap();
@@ -81,7 +82,7 @@ async fn refusal_response(w: &TwoUsers, txid: &str, scoped: bool) -> serde_json:
 async fn not_held(scoped: bool) {
     let w = two_users().await;
     let before = stored_rows(w.wallet.storage()).await;
-    let absent = crate::test_support::fixture_txid(0xcd);
+    let absent = fixture_txid(0xcd);
     let foreign = refusal_response(&w, &w.txid, scoped).await;
     let missing = refusal_response(&w, &absent, scoped).await;
     assert_eq!(foreign["code"], "VALIDATION_ERROR");
@@ -220,7 +221,7 @@ async fn my_assessment(w: &TwoUsers, me: i64, gate: &GateOptions) -> Assessment 
 /// so this user's change is offered through both doors and names nothing.
 #[tokio::test]
 async fn another_users_failed_transaction_leaves_our_child_offered() {
-    let child = crate::test_support::fixture_txid(0xc1);
+    let child = fixture_txid(0xc1);
     let (w, me, _) = with_my_coin(&child, true).await;
     let storage = w.wallet.storage();
     fail(storage, &w.txid).await;
@@ -250,7 +251,7 @@ async fn another_users_failed_transaction_leaves_our_child_offered() {
 /// still names it.
 #[tokio::test]
 async fn another_users_label_never_reaches_our_respend() {
-    let shared = crate::test_support::fixture_txid(0xc2);
+    let shared = fixture_txid(0xc2);
     let (w, me, owner) = with_my_coin(&shared, true).await;
     let storage = w.wallet.storage();
     let theirs: i64 = sqlx::query_scalar(
@@ -321,7 +322,7 @@ async fn another_users_015_records_never_reach_our_rules() {
     let w = two_users().await;
     let (me, owner) = w.user_ids().await;
     let storage = w.wallet.storage();
-    let by_reference = crate::test_support::fixture_txid(0xc4);
+    let by_reference = fixture_txid(0xc4);
     let basket = storage.find_or_create_default_basket(owner).await.unwrap();
     coin(
         storage,
@@ -366,7 +367,7 @@ async fn another_users_015_records_never_reach_our_rules() {
 /// stays every user's.
 #[tokio::test]
 async fn another_users_frozen_coin_is_not_in_our_frozen_set() {
-    let mine = crate::test_support::fixture_txid(0xc3);
+    let mine = fixture_txid(0xc3);
     let (w, me, owner) = with_my_coin(&mine, false).await;
     let storage = w.wallet.storage();
     freeze(storage, &w.txid, 7).await;

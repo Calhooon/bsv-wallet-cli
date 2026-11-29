@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::test_support::coins::{coin, mined_coin, mined_coin_with_lock, storage_for};
+use crate::test_support::fixture_txid;
 use crate::tracker_host::tests::{header, header_with_hash};
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::wallet::{CreateActionOptions, CreateActionOutput, WalletInterface};
@@ -31,11 +32,7 @@ const LOCK: &str = "76a914dbc0a7c84983c5bf199b7b2d41b3acf0408ee5aa88ac";
 fn headers_with(txid: &str, height: u32, tip: u32) -> MockWalletServices {
     let services = MockWalletServices::builder().build();
     services.set_header_for_height(header(height, txid, 0));
-    services.set_tip_header(header_with_hash(
-        tip,
-        &crate::test_support::fixture_txid(0x0c),
-        0,
-    ));
+    services.set_tip_header(header_with_hash(tip, &"0c".repeat(32), 0));
     if tip == height {
         services.set_tip_header(header_with_hash(tip, txid, 0));
     }
@@ -102,10 +99,9 @@ fn reason_of(a: &Assessment, txid: &str) -> Option<String> {
 /// with no block (a payment received, no proof) is not.
 #[tokio::test]
 async fn at_depth_one_the_tip_is_offered_and_no_block_is_not() {
-    let (storage, user, basket) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xab))).await;
-    let tip = crate::test_support::fixture_txid(0xa1);
-    let none = crate::test_support::fixture_txid(0xa2);
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
+    let tip = fixture_txid(0xa1);
+    let none = fixture_txid(0xa2);
     let at_tip = coin(&storage, (user, basket), &tip, false, Some(900), 5_000, 30).await;
     coin(&storage, (user, basket), &none, false, None, 5_000, 4).await;
     let services = headers_with(&tip, 900, 900);
@@ -158,11 +154,10 @@ async fn at_depth_one_the_tip_is_offered_and_no_block_is_not() {
 /// `SPEND_OWN_CHANGE=1` and held under `0`.
 #[tokio::test]
 async fn own_change_is_offered_under_the_rule_and_held_without_it() {
-    let (storage, user, basket) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xab))).await;
-    let made = crate::test_support::fixture_txid(0xb1);
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
+    let made = fixture_txid(0xb1);
     let id = coin(&storage, (user, basket), &made, true, None, 7_000, 2).await;
-    let services = headers_with(&crate::test_support::fixture_txid(0x0c), 900, 900);
+    let services = headers_with(&"0c".repeat(32), 900, 900);
 
     let on = assess(
         UserCoins::new(&storage, user),
@@ -195,11 +190,10 @@ async fn own_change_is_offered_under_the_rule_and_held_without_it() {
 /// host settings; the reason names the door's word that would offer it.
 #[tokio::test]
 async fn a_received_pending_coin_is_held_under_both_settings() {
-    let (storage, user, basket) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xab))).await;
-    let received = crate::test_support::fixture_txid(0xc1);
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
+    let received = fixture_txid(0xc1);
     coin(&storage, (user, basket), &received, false, None, 9_000, 1).await;
-    let services = headers_with(&crate::test_support::fixture_txid(0x0c), 900, 900);
+    let services = headers_with(&"0c".repeat(32), 900, 900);
     for own_change in [true, false] {
         let a = assess(
             UserCoins::new(&storage, user),
@@ -250,9 +244,9 @@ fn pay(satoshis: u64) -> CreateActionArgs {
 async fn the_refusal_lists_every_coin_held_back_with_its_reason() {
     let root = PrivateKey::random();
     let (storage, user, basket) = storage_for(&root.public_key().to_hex()).await;
-    let shallow = crate::test_support::fixture_txid(0xd1);
-    let received = crate::test_support::fixture_txid(0xd2);
-    let made = crate::test_support::fixture_txid(0xd3);
+    let shallow = fixture_txid(0xd1);
+    let received = fixture_txid(0xd2);
+    let made = fixture_txid(0xd3);
     coin(
         &storage,
         (user, basket),
@@ -332,10 +326,9 @@ async fn the_refusal_lists_every_coin_held_back_with_its_reason() {
 /// (unproven)`: an input spent for good, never a hold (#53).
 #[tokio::test]
 async fn a_consumed_coin_is_listed_as_spent_by_its_spender() {
-    let (storage, user, basket) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xab))).await;
-    let parent = crate::test_support::fixture_txid(0xe1);
-    let spender = crate::test_support::fixture_txid(0xe2);
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
+    let parent = fixture_txid(0xe1);
+    let spender = fixture_txid(0xe2);
     let id = coin(&storage, (user, basket), &parent, true, Some(900), 5_000, 9).await;
     let holder_row = coin(&storage, (user, basket), &spender, true, None, 1, 1).await;
     let spender_tx: i64 =
@@ -362,13 +355,12 @@ async fn a_consumed_coin_is_listed_as_spent_by_its_spender() {
 /// is left as it is.
 #[tokio::test]
 async fn the_heal_at_start_restores_the_holds_a_015_process_left() {
-    let (storage, user, basket) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xab))).await;
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
     assert_eq!(heal_holds(&storage).await.unwrap(), 0, "no table, no heal");
     let held = coin(
         &storage,
         (user, basket),
-        &crate::test_support::fixture_txid(0xf1),
+        &fixture_txid(0xf1),
         true,
         None,
         5_000,
@@ -378,7 +370,7 @@ async fn the_heal_at_start_restores_the_holds_a_015_process_left() {
     let not_change = coin(
         &storage,
         (user, basket),
-        &crate::test_support::fixture_txid(0xf2),
+        &fixture_txid(0xf2),
         true,
         None,
         5_000,
@@ -461,7 +453,7 @@ async fn the_commands_heal_reads_first_and_heals_only_a_hold() {
     use sqlx::{ConnectOptions, Connection};
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("wallet.db");
-    let identity = "02".to_string() + &crate::test_support::fixture_txid(0xab);
+    let identity = "02".to_string() + &fixture_txid(0xab);
     let storage = StorageSqlx::open(path.to_str().unwrap()).await.unwrap();
     storage.migrate("heal", &identity).await.unwrap();
     storage.make_available().await.unwrap();
@@ -474,7 +466,7 @@ async fn the_commands_heal_reads_first_and_heals_only_a_hold() {
     let held = coin(
         &storage,
         (user.user_id, basket),
-        &crate::test_support::fixture_txid(0xf3),
+        &fixture_txid(0xf3),
         true,
         None,
         5_000,
@@ -525,7 +517,7 @@ async fn a_served_request_retries_the_heal_a_failed_start_owed() {
     let held = coin(
         &storage,
         (user, basket),
-        &crate::test_support::fixture_txid(0xf4),
+        &fixture_txid(0xf4),
         true,
         None,
         5_000,
@@ -586,12 +578,11 @@ async fn a_served_request_retries_the_heal_a_failed_start_owed() {
 /// above the tip (0 blocks deep) is held either way, failing closed.
 #[tokio::test]
 async fn the_door_word_offers_a_received_pending_coin_and_nothing_else() {
-    let (storage, user, basket) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xab))).await;
-    let received = crate::test_support::fixture_txid(0xa5);
-    let made = crate::test_support::fixture_txid(0xa6);
-    let at_tip = crate::test_support::fixture_txid(0xa7);
-    let above = crate::test_support::fixture_txid(0xa8);
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
+    let received = fixture_txid(0xa5);
+    let made = fixture_txid(0xa6);
+    let at_tip = fixture_txid(0xa7);
+    let above = fixture_txid(0xa8);
     let r = coin(&storage, (user, basket), &received, false, None, 4_000, 3).await;
     let m = coin(&storage, (user, basket), &made, true, None, 3_000, 2).await;
     let t = coin(
@@ -676,8 +667,7 @@ async fn a_015_rule_table(storage: &StorageSqlx) {
 /// read writes nothing (no table is made on a store without one).
 #[tokio::test]
 async fn a_015_record_of_the_word_keeps_answering() {
-    let (storage, user, basket) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xab))).await;
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
     assert!(action_rules(&storage, user)
         .await
         .unwrap()
@@ -690,7 +680,7 @@ async fn a_015_record_of_the_word_keeps_answering() {
         "a read makes no table"
     );
     a_015_rule_table(&storage).await;
-    let under = crate::test_support::fixture_txid(0xb7);
+    let under = fixture_txid(0xb7);
     // The record names an action of this user's (#221: a record is read
     // through the user's transaction it names).
     coin(&storage, (user, basket), &under, true, None, 1_000, 1).await;
@@ -708,7 +698,7 @@ async fn a_015_record_of_the_word_keeps_answering() {
     let shown = crate::server::handlers::with_rules(
         serde_json::json!({"totalActions": 2, "actions": [
             {"txid": under, "status": "unproven"},
-            {"txid": crate::test_support::fixture_txid(0xb8), "status": "completed"},
+            {"txid": fixture_txid(0xb8), "status": "completed"},
         ]}),
         &rules,
     );
@@ -740,10 +730,9 @@ async fn freeze(storage: &StorageSqlx, txid: &str, cursor: u64) {
 /// mined or not, rule or no rule, and never clears it.
 #[tokio::test]
 async fn a_frozen_outpoint_is_held_under_every_rule() {
-    let (storage, user, basket) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xab))).await;
-    let mined = crate::test_support::fixture_txid(0xc7);
-    let received = crate::test_support::fixture_txid(0xc8);
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
+    let mined = fixture_txid(0xc7);
+    let received = fixture_txid(0xc8);
     coin(&storage, (user, basket), &mined, false, Some(900), 5_000, 9).await;
     coin(&storage, (user, basket), &received, false, None, 5_000, 9).await;
     freeze(&storage, &mined, 7).await;
@@ -787,8 +776,7 @@ struct LostCoins {
 }
 
 async fn lost_coins() -> LostCoins {
-    let (storage, user, basket) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xab))).await;
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
     let [lost, consumed, spendable, spender] =
         [0xc9, 0xca, 0xcb, 0xcc].map(crate::test_support::fixture_txid);
     let lost_id = coin(&storage, (user, basket), &lost, true, Some(900), 5_000, 9).await;
@@ -1064,12 +1052,11 @@ async fn under_delayed_broadcast_the_spendable_coin_funds_beside_a_lost_one() {
 /// it `lost`, never offered under the word that would reach it.
 #[tokio::test]
 async fn the_scoped_word_does_not_offer_a_named_lost_coin() {
-    let (storage, user, basket) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xcd))).await;
-    let lost = crate::test_support::fixture_txid(0xb5);
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"cd".repeat(32))).await;
+    let lost = fixture_txid(0xb5);
     let id = coin(&storage, (user, basket), &lost, false, None, 4_000, 3).await;
     lose(&storage, id).await;
-    let services = headers_with(&crate::test_support::fixture_txid(0x0c), 900, 900);
+    let services = headers_with(&"0c".repeat(32), 900, 900);
     let gate =
         opts(1, true).with_allow_pending(AllowPending::ReceivedOnly(vec![(lost.clone(), 0)]));
     let a = assess(UserCoins::new(&storage, user), &services, &gate, None)
@@ -1102,12 +1089,12 @@ fn named_input(txid: &str) -> bsv_sdk::wallet::CreateActionInput {
 async fn a_named_change_coin_is_offered_then_refused_by_the_toolbox_and_held_without_the_rule() {
     let root = PrivateKey::random();
     let (storage, user, basket) = storage_for(&root.public_key().to_hex()).await;
-    let txid = crate::test_support::fixture_txid(0xd8);
+    let txid = fixture_txid(0xd8);
     coin(&storage, (user, basket), &txid, true, None, 8_000, 5).await;
     let wallet = Wallet::new(
         Some(root),
         storage,
-        headers_with(&crate::test_support::fixture_txid(0x0c), 900, 900),
+        headers_with(&"0c".repeat(32), 900, 900),
     )
     .await
     .unwrap();
@@ -1184,9 +1171,9 @@ fn assert_own_change_hold<T: std::fmt::Debug>(result: Result<T, GateError>, txid
 async fn a_named_input_the_gate_would_hold_is_refused() {
     let root = PrivateKey::random();
     let (storage, user, basket) = storage_for(&root.public_key().to_hex()).await;
-    let received = crate::test_support::fixture_txid(0xd7);
+    let received = fixture_txid(0xd7);
     coin(&storage, (user, basket), &received, false, None, 8_000, 5).await;
-    let services = headers_with(&crate::test_support::fixture_txid(0x0c), 900, 900);
+    let services = headers_with(&"0c".repeat(32), 900, 900);
     let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
     let mut args = pay(1_000);
     args.inputs = Some(vec![named_input(&received)]);
@@ -1235,13 +1222,9 @@ async fn a_named_input_the_wallet_does_not_hold_is_refused_at_the_gate() {
     let (deep, _) = mined_coin(&storage, (user, basket), 0xd1, 50_000, 800).await;
     let services = MockWalletServices::builder().build();
     services.set_header_for_height(header(800, &deep, 0));
-    services.set_tip_header(header_with_hash(
-        901,
-        &crate::test_support::fixture_txid(0x0d),
-        0,
-    ));
+    services.set_tip_header(header_with_hash(901, &"0d".repeat(32), 0));
     let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
-    let absent = crate::test_support::fixture_txid(0xd9);
+    let absent = fixture_txid(0xd9);
     let before = stored_rows(wallet.storage()).await;
     for named in [
         vec![named_input(&absent)],
@@ -1278,7 +1261,7 @@ async fn a_named_input_the_callers_beef_carries_is_left_to_the_toolbox() {
     let mut puzzle = bsv_sdk::transaction::Transaction::new();
     puzzle
         .add_input(bsv_sdk::transaction::TransactionInput::new(
-            crate::test_support::fixture_txid(0xe4),
+            fixture_txid(0xe4),
             0,
         ))
         .unwrap();
@@ -1400,10 +1383,7 @@ async fn an_unspendable_coin_in_the_lazy_offer_falls_through_to_every_coin() {
         .await
         .unwrap();
     let mut ids = Vec::new();
-    for (spends, satoshis) in [
-        (crate::test_support::fixture_txid(0xe1), 90_000u64),
-        (parent.clone(), 30_000),
-    ] {
+    for (spends, satoshis) in [(fixture_txid(0xe1), 90_000u64), (parent.clone(), 30_000)] {
         let mut creator = bsv_sdk::transaction::Transaction::new();
         creator
             .add_input(bsv_sdk::transaction::TransactionInput::new(spends, 0))
@@ -1599,11 +1579,7 @@ async fn an_offer_at_the_cap_runs_and_one_past_sqlites_limit_does_not() {
     let (deep, deep_id) = mined_coin(&storage, (user, basket), 0xf1, 50_000, 800).await;
     let services = MockWalletServices::builder().build();
     services.set_header_for_height(header(800, &deep, 0));
-    services.set_tip_header(header_with_hash(
-        900,
-        &crate::test_support::fixture_txid(0x0f),
-        0,
-    ));
+    services.set_tip_header(header_with_hash(900, &"0f".repeat(32), 0));
     let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
     let template = || {
         let mut args = pay(1_000);
@@ -1692,7 +1668,7 @@ async fn a_template_under_the_word_carries_its_label_and_keeps_it_aborted() {
     let mut parent = bsv_sdk::transaction::Transaction::new();
     parent
         .add_input(bsv_sdk::transaction::TransactionInput::new(
-            crate::test_support::fixture_txid(0xaa),
+            fixture_txid(0xaa),
             0,
         ))
         .unwrap();
@@ -1921,8 +1897,7 @@ async fn labels_of(storage: &StorageSqlx, reference: &str) -> Vec<String> {
 /// label first.
 #[tokio::test]
 async fn a_015_template_record_answers_before_and_after_its_signing() {
-    let (storage, user, _) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xab))).await;
+    let (storage, user, _) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
     a_015_rule_table(&storage).await;
     let read = || action_rules(&storage, user);
     let pool = storage.writer();
@@ -1955,7 +1930,7 @@ async fn a_015_template_record_answers_before_and_after_its_signing() {
         vec![("unsigned".to_string(), Some("received-pending".to_string()))]
     );
 
-    let signed = crate::test_support::fixture_txid(0xe2);
+    let signed = fixture_txid(0xe2);
     sqlx::query(
         "UPDATE transactions SET txid = ?, status = 'unproven' WHERE reference = 'tmpl-ref'",
     )
@@ -2099,11 +2074,7 @@ async fn the_gate_writes_nothing_after_the_door() {
     let services = MockWalletServices::builder().build();
     services.set_header_for_height(header(800, &deep, 0));
     services.set_header_for_height(header(801, &deep2, 0));
-    services.set_tip_header(header_with_hash(
-        901,
-        &crate::test_support::fixture_txid(0x0d),
-        0,
-    ));
+    services.set_tip_header(header_with_hash(901, &"0d".repeat(32), 0));
     let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
     // The tables a first read makes, made now: the count is the action's.
     crate::tracker_host::frozen_count(wallet.storage())
@@ -2170,7 +2141,7 @@ fn the_refusal_as_json_is_the_routes_body() {
         toolbox: "Insufficient funds: need 30005, have 0".to_string(),
         offered_satoshis: 0,
         held: vec![HeldCoin {
-            outpoint: format!("{}.0", crate::test_support::fixture_txid(0x9b)),
+            outpoint: format!("{}.0", fixture_txid(0x9b)),
             satoshis: 3_000,
             word: "unknown".to_string(),
             origin: Origin::Received,
@@ -2189,7 +2160,7 @@ fn the_refusal_as_json_is_the_routes_body() {
     assert_eq!(json["offeredSatoshis"], 0);
     assert_eq!(
         json["held"][0]["outpoint"],
-        format!("{}.0", crate::test_support::fixture_txid(0x9b))
+        format!("{}.0", fixture_txid(0x9b))
     );
     assert_eq!(json["held"][0]["satoshis"], 3_000);
     assert_eq!(json["held"][0]["origin"], "received");
@@ -2280,7 +2251,7 @@ async fn create_action_beside_a_monitor_shaped_writer_answers_no_store_error() {
     let mut parent = bsv_sdk::transaction::Transaction::new();
     parent
         .add_input(bsv_sdk::transaction::TransactionInput::new(
-            crate::test_support::fixture_txid(0xaa),
+            fixture_txid(0xaa),
             0,
         ))
         .unwrap();
@@ -2424,7 +2395,7 @@ async fn the_daemons_monitor_and_its_served_create_action_share_one_writer() {
     let mut parent = bsv_sdk::transaction::Transaction::new();
     parent
         .add_input(bsv_sdk::transaction::TransactionInput::new(
-            crate::test_support::fixture_txid(0xab),
+            fixture_txid(0xab),
             0,
         ))
         .unwrap();
@@ -2563,11 +2534,7 @@ async fn a_busy_before_the_door_answers_503_with_nothing_posted_and_the_coins_un
     let (deep, _) = mined_coin(&storage, (user.user_id, basket), 0xc1, 50_000, 800).await;
     let services = MockWalletServices::builder().post_beef_success().build();
     services.set_header_for_height(header(800, &deep, 0));
-    services.set_tip_header(header_with_hash(
-        900,
-        &crate::test_support::fixture_txid(0x0e),
-        0,
-    ));
+    services.set_tip_header(header_with_hash(900, &"0e".repeat(32), 0));
     let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
     let before = store_state(wallet.storage()).await;
     // The ceiling at once: the lock is held until the end, so SQLite's
@@ -2648,7 +2615,7 @@ async fn a_busy_before_the_door_answers_503_with_nothing_posted_and_the_coins_un
 /// #53: the spent-by reason names the spender's state, never a hold.
 #[test]
 fn the_spent_by_reason_names_the_spenders_state() {
-    let t = crate::test_support::fixture_txid(0xe2);
+    let t = fixture_txid(0xe2);
     assert_eq!(
         spent_by_reason(&t, None),
         format!("spent by {t} (unproven)")
@@ -2680,15 +2647,14 @@ fn the_spent_by_reason_names_the_spenders_state() {
 /// own change keeps its own rule.
 #[tokio::test]
 async fn the_scoped_word_offers_only_the_named_received_coins() {
-    let (storage, user, basket) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xcd))).await;
-    let named = crate::test_support::fixture_txid(0xb1);
-    let other = crate::test_support::fixture_txid(0xb2);
-    let made = crate::test_support::fixture_txid(0xb3);
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"cd".repeat(32))).await;
+    let named = fixture_txid(0xb1);
+    let other = fixture_txid(0xb2);
+    let made = fixture_txid(0xb3);
     let n = coin(&storage, (user, basket), &named, false, None, 4_000, 3).await;
     coin(&storage, (user, basket), &other, false, None, 5_000, 3).await;
     let m = coin(&storage, (user, basket), &made, true, None, 3_000, 2).await;
-    let services = headers_with(&crate::test_support::fixture_txid(0x0c), 900, 900);
+    let services = headers_with(&"0c".repeat(32), 900, 900);
     let scoped = AllowPending::ReceivedOnly(vec![(named.clone(), 0)]);
 
     let gate = opts(1, true).with_allow_pending(scoped.clone());
@@ -2853,7 +2819,7 @@ async fn scope_wallet() -> (Wallet<StorageSqlx, MockWalletServices>, [String; 17
     let root = PrivateKey::random();
     let (storage, user, basket) = storage_for(&root.public_key().to_hex()).await;
     let coins = scope_table(&storage, (user, basket)).await;
-    let services = headers_with(&crate::test_support::fixture_txid(0x0c), 900, 900);
+    let services = headers_with(&"0c".repeat(32), 900, 900);
     (
         Wallet::new(Some(root), storage, services).await.unwrap(),
         coins,
@@ -2953,10 +2919,7 @@ async fn a_named_coin_that_is_not_a_received_spendable_coin_is_refused_before_th
         .into_iter()
         .chain(SCOPED_WORD_DOMAIN_READINGS)
         .filter_map(|(i, why, _)| why.map(|why| (coins[i].clone(), why)))
-        .chain(std::iter::once((
-            crate::test_support::fixture_txid(0xc9),
-            NOT_HELD,
-        )));
+        .chain(std::iter::once((fixture_txid(0xc9), NOT_HELD)));
     for (txid, why) in cases {
         let gate = opts(1, true).with_allow_pending(AllowPending::ReceivedOnly(vec![
             (coins[0].clone(), 0),
@@ -3315,7 +3278,7 @@ async fn wallet_with_signable_funding() -> Wallet<StorageSqlx, MockWalletService
 #[test]
 fn the_word_is_parsed_from_the_route_and_the_flags() {
     use serde_json::json;
-    let t1 = crate::test_support::fixture_txid(0xa1);
+    let t1 = fixture_txid(0xa1);
     let t2 = "A2".repeat(32);
     assert_eq!(AllowPending::from_json(None).unwrap(), AllowPending::Off);
     assert_eq!(
@@ -3497,9 +3460,8 @@ async fn assert_faulted_hold(coins: UserCoins<'_>, services: &MockWalletServices
 
 /// A silent header service holds either stored shape, preserving the word.
 async fn assert_faulted_stale_creator(completed: bool) {
-    let (storage, user, basket) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xab))).await;
-    let txid = crate::test_support::fixture_txid(0xe2);
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
+    let txid = fixture_txid(0xe2);
     if completed {
         coin(&storage, (user, basket), &txid, false, Some(900), 6_000, 5).await;
         crate::tracker_host::tests::stale_row(&storage, &txid, 900).await;
@@ -3589,7 +3551,7 @@ async fn faulted_creator_without_a_tracker_row_reads_unknown() {
 
 #[test]
 fn faulted_creator_is_held_before_any_word_or_rule_is_read() {
-    let txid = crate::test_support::fixture_txid(0xe3);
+    let txid = fixture_txid(0xe3);
     for word in [
         "unknown",
         "built",
@@ -3698,7 +3660,7 @@ async fn a_named_input_held_on_the_fault_alone_is_could_not_verify_now() {
             .fetch_one(wallet.storage().pool())
             .await
             .unwrap();
-    let received = crate::test_support::fixture_txid(0xe2);
+    let received = fixture_txid(0xe2);
     coin(
         wallet.storage(),
         (user, basket),
@@ -3754,17 +3716,12 @@ async fn stale_coin(storage: &StorageSqlx, ub: (i64, i64), txid: &str, made: boo
 /// the word: the block left the chain and the transaction is confirming.
 #[tokio::test]
 async fn a_stale_creator_is_offered_under_the_rule_a_pending_one_is() {
-    let (storage, user, basket) =
-        storage_for(&("02".to_string() + &crate::test_support::fixture_txid(0xab))).await;
-    let (made, named, other) = (
-        crate::test_support::fixture_txid(0xf1),
-        crate::test_support::fixture_txid(0xf2),
-        crate::test_support::fixture_txid(0xf3),
-    );
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
+    let (made, named, other) = (fixture_txid(0xf1), fixture_txid(0xf2), fixture_txid(0xf3));
     let m = stale_coin(&storage, (user, basket), &made, true).await;
     let n = stale_coin(&storage, (user, basket), &named, false).await;
     let o = stale_coin(&storage, (user, basket), &other, false).await;
-    let services = headers_with(&crate::test_support::fixture_txid(0x0c), 900, 900);
+    let services = headers_with(&"0c".repeat(32), 900, 900);
     let held = |hint: &str| format!("{STALE}; received, confirming again; {hint}");
     let scoped = AllowPending::ReceivedOnly(vec![(named.clone(), 0)]);
     let cases = [
@@ -3809,7 +3766,7 @@ async fn a_stale_creator_is_offered_under_the_rule_a_pending_one_is() {
 /// for either origin, the reason byte for byte as before.
 #[test]
 fn a_dead_creator_is_never_offered_under_any_rule() {
-    let txid = crate::test_support::fixture_txid(0xf4);
+    let txid = fixture_txid(0xf4);
     let gates = [
         opts(1, true),
         opts(1, true).with_allow_received(true),
@@ -3869,7 +3826,7 @@ fn marked(word: &'static str, door: bool, depth: u64) -> CreatorReading {
 /// a `stale` word (`stale()` clears it), so this guards a later crate.
 #[test]
 fn a_suspect_stale_creator_is_held_under_every_rule() {
-    let txid = crate::test_support::fixture_txid(0xf6);
+    let txid = fixture_txid(0xf6);
     let reading = marked("stale", false, 0);
     for (gate, origin) in every_rule(&txid) {
         assert_eq!(
@@ -3885,7 +3842,7 @@ fn a_suspect_stale_creator_is_held_under_every_rule() {
 /// not.
 #[test]
 fn a_suspect_pending_creator_is_held_under_every_rule() {
-    let txid = crate::test_support::fixture_txid(0xf7);
+    let txid = fixture_txid(0xf7);
     let readings = [
         marked("seen", false, 0),
         marked("built", false, 0),
@@ -3917,7 +3874,7 @@ async fn the_toolbox_allocates_a_stale_coin_the_gate_offers() {
     let (storage, user, basket) = storage_for(&root.public_key().to_hex()).await;
     let (txid, id) = mined_coin(&storage, (user, basket), 0xf5, 50_000, 900).await;
     crate::tracker_host::tests::stale_row(&storage, &txid, 900).await;
-    let services = headers_with(&crate::test_support::fixture_txid(0x0c), 900, 905);
+    let services = headers_with(&"0c".repeat(32), 900, 905);
     let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
     let gate = opts(1, true).with_allow_received(true);
     let result = create_action(&wallet, delayed(), "gate.local", &gate)
@@ -3936,7 +3893,7 @@ async fn the_toolbox_allocates_a_stale_coin_the_gate_offers() {
 /// service's fault keeps its own reason.
 #[test]
 fn a_creator_the_store_holds_no_bytes_of_is_held_on_the_stores_cause() {
-    let txid = crate::test_support::fixture_txid(0xf8);
+    let txid = fixture_txid(0xf8);
     let unread = CreatorReading {
         word: "mined",
         depth: 0,

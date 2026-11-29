@@ -48,6 +48,7 @@ pub enum SubjectRefusal {
 
 impl SubjectRefusal {
     /// The marker the refusal is logged under.
+    #[must_use]
     pub const fn marker(self) -> &'static str {
         match self {
             Self::SixtyFour => "tracker_subject_64_bytes",
@@ -58,6 +59,7 @@ impl SubjectRefusal {
     /// The refusal as the tracker's check fault: the rule is an invalid
     /// proof; no bytes is a fault of the header side's kind, could not
     /// look, which no host road reads as a verdict on the path.
+    #[must_use]
     pub fn check_error(self) -> CheckError {
         match self {
             Self::SixtyFour => CheckError::InvalidProof(RULE.to_string()),
@@ -73,11 +75,15 @@ impl SubjectRefusal {
 /// row's own BEEFs ([`crate::tracker_host::held_raws`]). The hash is the
 /// binding: bytes that do not hash to `txid` are no bytes of it, wherever
 /// they were found.
+///
+/// # Errors
+///
+/// The store's fault when a place could not be read.
 pub async fn read_subject(
     storage: &StorageSqlx,
     txid: &str,
 ) -> anyhow::Result<Result<(), SubjectRefusal>> {
-    let mut found = crate::store::stored_raws(storage.pool(), txid).await?;
+    let mut found = crate::store::subject::stored_raws(storage.pool(), txid).await?;
     found.extend(crate::tracker_host::held_raws(storage, txid).await?);
     Ok(judge(found.iter().map(Vec::as_slice), txid))
 }
@@ -106,6 +112,10 @@ fn is_the_transaction_of(raw: &[u8], txid: &str) -> bool {
 /// The tracker crate's [`Proof`] of `txid` under `path`, built only on
 /// [`read_subject`]'s `Ok`: `subject` is its answer, `None` when it was
 /// not read (could not look). A refusal is logged under its marker.
+///
+/// # Errors
+///
+/// The refusal's check fault, or the tracker crate's for the path.
 pub fn bind(
     txid: &str,
     subject: Option<Result<(), SubjectRefusal>>,
@@ -151,6 +161,10 @@ impl std::error::Error for ProvenSixtyFour {}
 /// without a path, are left to the door. Kept at the pin of a fixed key
 /// library as a second check: a door below this host is not the only one
 /// that reads a path.
+///
+/// # Errors
+///
+/// [`ProvenSixtyFour`], naming the entry.
 pub fn screen_beef(beef: &[u8]) -> Result<(), ProvenSixtyFour> {
     match Beef::from_binary(beef) {
         Ok(beef) => screen_parsed(&beef),
@@ -159,6 +173,10 @@ pub fn screen_beef(beef: &[u8]) -> Result<(), ProvenSixtyFour> {
 }
 
 /// [`screen_beef`] on a BEEF already read.
+///
+/// # Errors
+///
+/// [`ProvenSixtyFour`], naming the entry.
 pub fn screen_parsed(beef: &Beef) -> Result<(), ProvenSixtyFour> {
     for entry in &beef.txs {
         if entry.bump_index().is_none() {

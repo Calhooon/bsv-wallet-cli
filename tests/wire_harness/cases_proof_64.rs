@@ -10,11 +10,10 @@
 //! source. The accepting side of a proven BEEF is 286. Recorded last, so
 //! no file before them moves.
 
-use bsv_sdk::script::LockingScript;
-use bsv_sdk::transaction::{Transaction, TransactionInput, TransactionOutput};
 use serde_json::json;
 
-use super::proof_64_data::{ordinary, sixty_four};
+use super::cases_scripts::{basket_listing, insertion_into};
+use super::proof_64_data::{child_of, control_raw, ordinary, sixty_four};
 use super::recorder::{post, Recorder};
 
 const WORLD: &str = "funded";
@@ -30,28 +29,7 @@ pub(crate) fn root() -> (u32, String) {
 }
 
 fn insertion(atomic: &[u8], description: &str) -> serde_json::Value {
-    json!({"tx": atomic, "outputs": [{"outputIndex": 0, "protocol": "basket insertion",
-        "insertionRemittance": {"basket": BASKET}}],
-        "description": description})
-}
-
-/// An ordinary transaction: one input, one output of 5,000 satoshis locked
-/// by `OP_1`.
-fn control_raw() -> Vec<u8> {
-    let mut tx = Transaction::new();
-    tx.set_version(1);
-    tx.inputs_mut().push(TransactionInput {
-        source_txid: Some("11".repeat(32)),
-        source_output_index: 0,
-        sequence: 0xffff_ffff,
-        ..Default::default()
-    });
-    tx.outputs_mut().push(TransactionOutput {
-        satoshis: Some(5_000),
-        locking_script: LockingScript::from_binary(&[0x51]).unwrap(),
-        change: false,
-    });
-    tx.to_binary()
+    insertion_into(BASKET, atomic, description)
 }
 
 pub(crate) async fn record(r: &mut Recorder) {
@@ -67,22 +45,13 @@ pub(crate) async fn record(r: &mut Recorder) {
     .await;
 
     // The same entry as a proven ancestor of an unproven subject.
-    let mut child = Transaction::new();
-    child.set_version(1);
-    child.inputs_mut().push(TransactionInput {
-        source_txid: Some(planted.txid.clone()),
-        source_output_index: 0,
-        sequence: 0xffff_ffff,
-        ..Default::default()
-    });
-    child.outputs_mut().push(TransactionOutput {
-        satoshis: Some(900),
-        locking_script: LockingScript::from_binary(&[0x51]).unwrap(),
-        change: false,
-    });
+    let child = child_of(&planted.txid);
+    let child_txid = bsv_sdk::transaction::Transaction::from_binary(&child)
+        .unwrap()
+        .id();
     let mut beef = planted.beef();
-    beef.merge_raw_tx(child.to_binary(), None).unwrap();
-    let atomic = beef.to_binary_atomic(&child.id()).unwrap();
+    beef.merge_raw_tx(child, None).unwrap();
+    let atomic = beef.to_binary_atomic(&child_txid).unwrap();
     r.case(
         "internalizeAction.proof64.provenAncestor",
         WORLD,
@@ -108,7 +77,13 @@ pub(crate) async fn record(r: &mut Recorder) {
     )
     .await;
 
-    // The entry as a proven source in a caller's inputBEEF.
+    record_source(r, &planted.txid, planted.beef().to_binary().unwrap()).await;
+    basket_listing(r, "listOutputs.proof64.basket", WORLD, BASKET).await;
+}
+
+/// The 64-byte entry as a proven source of `txid` in a caller's
+/// `inputBEEF`.
+async fn record_source(r: &mut Recorder, txid: &str, input_beef: Vec<u8>) {
     r.case(
         "createAction.proof64.provenSource",
         WORLD,
@@ -116,9 +91,9 @@ pub(crate) async fn record(r: &mut Recorder) {
             "/createAction",
             json!({
                 "description": "wire proof64 source",
-                "inputBEEF": planted.beef().to_binary().unwrap(),
+                "inputBEEF": input_beef,
                 "inputs": [{
-                    "outpoint": format!("{}.0", planted.txid),
+                    "outpoint": format!("{txid}.0"),
                     "unlockingScriptLength": 1,
                     "inputDescription": "the carried source",
                 }],
@@ -130,12 +105,6 @@ pub(crate) async fn record(r: &mut Recorder) {
                 "options": {"signAndProcess": false, "randomizeOutputs": false},
             }),
         ),
-    )
-    .await;
-    r.case(
-        "listOutputs.proof64.basket",
-        WORLD,
-        post("/listOutputs", json!({"basket": BASKET})),
     )
     .await;
 }
