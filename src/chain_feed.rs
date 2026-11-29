@@ -790,3 +790,7 @@ mod h5_tests;
 #[cfg(test)]
 #[path = "chain_feed_f3_tests.rs"]
 mod f3_tests;
+
+#[cfg(test)]
+#[path = "chain_feed_f4_tests.rs"]
+mod f4_tests;
