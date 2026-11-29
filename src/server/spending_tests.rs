@@ -530,3 +530,6 @@ async fn a_ceiling_of_0_is_a_live_row_and_a_spend_is_held_as_a_renewal() {
     assert_eq!(w.grant_rows().await, 1);
     assert!(w.spends().await.is_empty());
 }
+
+#[path = "spending_left_tests.rs"]
+mod left;
