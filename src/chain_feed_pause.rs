@@ -113,21 +113,48 @@ impl FeedPauses {
         })
     }
 
-    /// `status` as `GET /chain-feed` serves it: while a pause stands at its
-    /// source, `paused` with the pause's one `pausedUntil` and refusal,
-    /// whichever tenant met it. A stop is the tenant's own and is kept.
-    #[must_use]
-    pub fn served(&self, status: Option<FeedStatus>) -> Option<FeedStatus> {
-        let mut status = status?;
-        if status.state != "stopped" {
-            if let Some(p) = self.map().get(&status.source) {
-                status.state = "paused".into();
-                status.paused_until = Some(p.until);
-                status.last_error = Some(p.detail.clone());
-            }
-        }
-        Some(status)
+    /// The pause standing at `base` at `now`, if any: its end and its
+    /// refusal. One whose end has passed is not standing, though its one
+    /// request has yet to be made.
+    fn standing(&self, base: &str, now: u64) -> Option<(u64, String)> {
+        self.map()
+            .get(base)
+            .filter(|p| now < p.until)
+            .map(|p| (p.until, p.detail.clone()))
     }
+}
+
+/// `status` as `GET /chain-feed` serves it at `now` (#710): while a pause of
+/// the process (`pauses`) stands at its source, `paused` with the pause's
+/// one `pausedUntil`, in the future, and its refusal, whichever tenant met
+/// it. Otherwise a stored `paused` row is served as the state it held
+/// before the pause (stored beside it, `before_pause`; a row stored without
+/// it, `reconnecting`: the next pull reads again) with no `pausedUntil`, so
+/// a `pausedUntil` in the past is never served. A stop is the tenant's own
+/// and is kept.
+#[must_use]
+pub fn served(
+    status: Option<FeedStatus>,
+    pauses: Option<&FeedPauses>,
+    now: u64,
+) -> Option<FeedStatus> {
+    let mut status = status?;
+    let standing = pauses.and_then(|p| p.standing(&status.source, now));
+    let before = status.before_pause.take();
+    match standing {
+        Some(_) if status.state == "stopped" => {}
+        Some((until, detail)) => {
+            status.state = "paused".into();
+            status.paused_until = Some(until);
+            status.last_error = Some(detail);
+        }
+        None if status.state == "paused" => {
+            status.state = before.unwrap_or_else(|| "reconnecting".into());
+            status.paused_until = None;
+        }
+        None => {}
+    }
+    Some(status)
 }
 
 impl Ticket {

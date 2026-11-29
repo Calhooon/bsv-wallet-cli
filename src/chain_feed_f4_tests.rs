@@ -159,7 +159,6 @@ async fn chain_feed_through_router(tenant: &Tenant, pauses: &Arc<FeedPauses>, ba
 /// 200 while `A` is idle: `A`'s read says the state it held before the
 /// pause (`following`, stored beside the pause) and no `pausedUntil`.
 #[tokio::test]
-#[ignore = "red at the base: an idle tenant's stored paused row is served with its past pausedUntil"]
 async fn a_stored_paused_row_is_served_as_its_earlier_state_once_the_pause_is_over() {
     let refused = || paused_by(429, Some("120"));
     let (shared, pauses, steps, [a, mut b]) = fleet_paused(false, &refused).await;
@@ -442,4 +441,52 @@ async fn the_workers_task_ends_and_is_joined_when_its_tenants_server_ends() {
         .pull_if_due(&crate::tracker_host::tests::opts())
         .await
         .is_none());
+}
+
+/// (3) A row stored before `beforePause` existed still reads, every field
+/// with its meaning; served with no pause standing, its `paused` is
+/// `reconnecting` (the next pull reads again) with no `pausedUntil`. And a
+/// pause whose end has passed, its one request not yet made, is never
+/// served as `paused` with that past `pausedUntil`: the row says its
+/// earlier state; one second before its end it is `paused`.
+#[tokio::test]
+async fn an_older_paused_row_still_reads_and_a_past_paused_until_is_never_served() {
+    let older = serde_json::json!({
+        "source": "http://127.0.0.1:9", "state": "paused", "cursor": "5",
+        "delivered": 1, "reconnects": 0, "fault": null,
+        "lastError": "HTTP 429: not now", "updatedAt": 1, "pace": "pass",
+        "pausedUntil": 61,
+    });
+    let row: FeedStatus = serde_json::from_value(older.clone()).unwrap();
+    assert_eq!(row.before_pause, None);
+    assert_eq!(
+        serde_json::to_value(&row).unwrap(),
+        older,
+        "it writes back the same"
+    );
+    let served_row = served(Some(row), None, 62).unwrap();
+    assert_eq!(
+        (&*served_row.state, served_row.paused_until),
+        ("reconnecting", None)
+    );
+
+    let refused = || paused_by(429, Some("120"));
+    let (_shared, pauses, steps, [a, _b]) = fleet_paused(false, &refused).await;
+    let until = steps.now() + 120;
+    let stored = read_status(&a.storage).await.unwrap();
+    assert_eq!(
+        stored.as_ref().unwrap().before_pause.as_deref(),
+        Some("following")
+    );
+    let at = |now| served(stored.clone(), Some(&pauses), now).unwrap();
+    assert_eq!(
+        (&*at(until - 1).state, at(until - 1).paused_until),
+        ("paused", Some(until))
+    );
+    assert_eq!(
+        (&*at(until).state, at(until).paused_until),
+        ("following", None)
+    );
+    let wire = serde_json::to_value(at(until)).unwrap();
+    assert!(wire.get("beforePause").is_none(), "never served: {wire}");
 }

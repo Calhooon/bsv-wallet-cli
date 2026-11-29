@@ -85,10 +85,8 @@ impl TxReads for StoreReads<'_> {
 /// type; the status as the process's pauses serve it (`pauses`).
 async fn read_feed(reads: &impl ChainFeedReads, pauses: Option<&FeedPauses>) -> Result<Value> {
     let status = reads.status().await?;
-    let status = match pauses {
-        Some(pauses) => pauses.served(status),
-        None => status,
-    };
+    let now = bsv_tracker::Clock::now(&crate::tracker_host::SystemClock);
+    let status = crate::chain_feed::served(status, pauses, now);
     let cursor = reads.cursor().await?;
     let frozen = reads.frozen().await?;
     Ok(json!({
@@ -222,7 +220,9 @@ pub(super) async fn permission_audit() -> Json<serde_json::Value> {
 /// GET /chain-feed — the feed's stored status and cursor (`chain_feed`).
 /// `{"status": null}` where no feed ran (`serve`, or `CHAINTRACKS_URL=off`).
 /// While a pause of the process stands, `paused` with its one
-/// `pausedUntil`, whichever tenant met it (#710).
+/// `pausedUntil`, whichever tenant met it (#710); once none stands, a
+/// stored `paused` row is served as the state it held before the pause,
+/// with no `pausedUntil` (#710, lane F4).
 pub(super) async fn chain_feed_status(
     axum::extract::State(wallet): axum::extract::State<super::handlers::WalletState>,
     axum::Extension(config): axum::Extension<super::ServerConfig>,
