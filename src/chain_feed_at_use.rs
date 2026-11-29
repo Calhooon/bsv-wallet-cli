@@ -121,7 +121,7 @@ impl FeedAtUse {
     /// One page, when due, begun outside the act; its report when it ends
     /// inside the deadline. `None` when no pull is due (the last began
     /// under a pass's interval ago), when one is in flight (not waited
-    /// on), or when the deadline passed first: the pull then goes on to its
+    /// on), or when the deadline passed before it ended: the pull then goes on to its
     /// end, at most the whole pull's bound, and the next act reads what it
     /// delivered.
     pub async fn pull_if_due(&self, opts: &TickOptions) -> Option<PullReport> {
