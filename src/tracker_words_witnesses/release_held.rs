@@ -422,26 +422,82 @@ async fn rejecting_while_a_post_starts(storage: &StorageSqlx, t: &str) -> String
 #[tokio::test]
 async fn release_held_refuses_a_request_that_turned_sending_before_the_retire() {
     let t = "d4".repeat(32);
-    let (storage, coin, t_row) = held(&t, "sending", "unsent", Road::ReconcileBroadcasts).await;
-    let b = rejecting_while_a_post_starts(&storage, &t).await;
+    let storage = refused_while_a_post_starts(&t, "sending").await;
+    assert_eq!(tx_status(&storage, &t).await, "sending");
+}
+
+/// T (`t_status`, its request `unsent`, its hold open) released while a
+/// post starts as the broadcaster answers step 4: refused `sending`, the
+/// coin still spent by T, the hold open and the request at the post's word
+/// `sending`. Answers the store.
+async fn refused_while_a_post_starts(t: &str, t_status: &str) -> StorageSqlx {
+    let (storage, coin, t_row) = held(t, t_status, "unsent", Road::ReconcileBroadcasts).await;
+    let b = rejecting_while_a_post_starts(&storage, t).await;
     let c = answering(NO_RECORD.0, NO_RECORD.1).await;
     let got = run(
         &storage,
         &BroadcastVerifier::explicit(true, &b, Some(&c)),
-        &Target::One(t.clone()),
+        &Target::One(t.to_string()),
         true,
     )
     .await;
     assert_eq!(got[0].json["refused"], "sending", "{}", got[0].text);
-    assert_eq!(tx_status(&storage, &t).await, "sending");
     assert_eq!(output_state(&storage, coin).await, (0, Some(t_row)));
-    assert_eq!(ended_by(&storage, &t).await, None, "the hold stays open");
-    let req: String = sqlx::query_scalar("SELECT status FROM proven_tx_reqs WHERE txid = ?")
-        .bind(&t)
+    assert_eq!(ended_by(&storage, t).await, None, "the hold stays open");
+    assert_eq!(
+        req_status(&storage, t).await,
+        "sending",
+        "the post's word stands"
+    );
+    storage
+}
+
+/// The request word of `t`.
+async fn req_status(storage: &StorageSqlx, t: &str) -> String {
+    sqlx::query_scalar("SELECT status FROM proven_tx_reqs WHERE txid = ?")
+        .bind(t)
         .fetch_one(storage.pool())
         .await
-        .unwrap();
-    assert_eq!(req, "sending", "the post's word stands");
+        .unwrap()
+}
+
+/// A payment already `failed` whose request still reads a live word no
+/// broadcaster's take stands behind (`unsent`, `nosend`; an `unmined`
+/// request is refused `taken` before the claim): the release claims the
+/// request as the retire's path does, so the payment reads `failed` and
+/// `invalid` afterwards, and the next close step leaves its hold ended (it
+/// is not opened again).
+#[tokio::test]
+async fn release_held_claims_the_live_request_of_a_payment_already_failed() {
+    for (seed, live) in [("da", "unsent"), ("dc", "nosend")] {
+        let t = seed.repeat(32);
+        let (storage, _, _) = held(&t, "failed", live, Road::ReconcileBroadcasts).await;
+        assert_released(&storage, &t).await;
+        assert_eq!(req_status(&storage, &t).await, "invalid", "{live}");
+        let services = MockWalletServices::new();
+        let at = NOW + 60;
+        let report =
+            crate::refusal_hold::close_ended(&storage, &services, &TickOptions::default(), at)
+                .await
+                .unwrap();
+        assert_eq!(report.open, 0, "{live}: {report:?}");
+        assert_eq!(
+            ended_by(&storage, &t).await.as_deref(),
+            Some("operator"),
+            "{live}: not opened again"
+        );
+    }
+}
+
+/// A payment already `failed` whose request turns `sending` after the
+/// command's `sending` read (while the broadcaster answers step 4) is
+/// refused `sending` at the claim: the request keeps the post's word, the
+/// coin stays spent by it, its hold stays open.
+#[tokio::test]
+async fn release_held_refuses_sending_for_a_failed_payment_whose_post_started() {
+    let t = "dd".repeat(32);
+    let storage = refused_while_a_post_starts(&t, "failed").await;
+    assert_eq!(tx_status(&storage, &t).await, "failed");
 }
 
 /// R2: each answer is printed as it is made: a fault on the later hold of

@@ -21,8 +21,10 @@
 //!    is refused `sending` and its hold stands. A retire that faults puts
 //!    the claimed request back and releases nothing. A `failed` row (road
 //!    `upgrade`, or any payment already failed when the run finds it) is
-//!    closed without a retire and the locked-input re-check returns its
-//!    coins on its rule. Then the hold ends `operator` with the note
+//!    closed without a retire, its request claimed the same way (a request
+//!    reading `sending` is refused `sending`) and the payment read again
+//!    the same way, and the locked-input re-check returns its coins on its
+//!    rule. Then the hold ends `operator` with the note
 //!    `{"what":"operatorRelease"}` on the request
 //!    (`"retireAlreadyMade":true` for a payment already failed of a road
 //!    other than `upgrade`).
@@ -206,12 +208,17 @@ impl Releaser<'_> {
         }
         // A payment already `failed` when this run finds it (an `upgrade`
         // row, failed before the hold setting, or any other road's) is not
-        // retired again: its hold ends on the fresh definitive absence.
+        // retired again: its request is claimed as the retire's is and the
+        // payment read again ([`Self::claim_failed`]), and its hold ends on
+        // the fresh definitive absence.
         let already = hold.tx_status.as_deref() == Some("failed");
-        if !already {
-            if let Some(refusal) = self.retire(&txid).await? {
-                return Ok(Verdict::Refused(refusal));
-            }
+        let refusal = if already {
+            self.claim_failed(&txid).await?
+        } else {
+            self.retire(&txid).await?
+        };
+        if let Some(refusal) = refusal {
+            return Ok(Verdict::Refused(refusal));
         }
         let made = already && hold.road != Road::Upgrade.as_str();
         let store = crate::store::refusal_hold::end_by_operator(self.storage, &txid, now, made);
@@ -290,17 +297,23 @@ impl Releaser<'_> {
             }
             Guarded::Ran(_) => {}
         }
-        let prior = match crate::store::refusal_hold::claim_request(storage, txid).await? {
-            Claim::Sending => return Ok(Some(Refusal::Sending)),
-            Claim::Moved(word) => {
-                return Ok(Some(Refusal::Taken(format!(
-                    "its request turned {word} at this moment"
-                ))))
-            }
-            Claim::Claimed(prior) => Some(prior),
-            Claim::Unclaimed => None,
-        };
-        self.retire_claimed(txid, prior).await
+        match claim(storage, txid).await? {
+            Ok(prior) => self.retire_claimed(txid, prior).await,
+            Err(refusal) => Ok(Some(refusal)),
+        }
+    }
+
+    /// Step 5 on a payment already `failed`: no retire, the same claim of
+    /// its request ([`claim`]: a request reading `sending` is refused
+    /// `sending`), then the payment read again ([`still_retired`]), so what
+    /// is released reads `invalid` (or has no request) and `failed`
+    /// afterwards. `Some` refusal when it releases nothing.
+    async fn claim_failed(&self, txid: &str) -> Result<Option<Refusal>> {
+        let storage = self.storage;
+        if let Err(refusal) = claim(storage, txid).await? {
+            return Ok(Some(refusal));
+        }
+        still_retired(storage, txid).await
     }
 
     /// The library's retire over the claimed request (`prior` the word the
@@ -330,17 +343,7 @@ impl Releaser<'_> {
             }
             return Ok(Some(not_retired(&poison.outcome)));
         }
-        #[cfg(test)]
-        crate::store::refusal_hold::seam::after_the_retire(storage, txid).await?;
-        let words = crate::store::refusal_hold::payment_words(storage.pool(), txid).await?;
-        Ok(match words {
-            (Some(tx), None) if tx == "failed" => None,
-            (Some(tx), Some(req)) if tx == "failed" && req == "invalid" => None,
-            (tx, req) => Some(Refusal::PostedWhileReleasing(
-                tx.unwrap_or_else(|| "none".to_string()),
-                req.unwrap_or_else(|| "none".to_string()),
-            )),
-        })
+        still_retired(storage, txid).await
     }
 
     /// The library's guarded poisoned-chain retire of `txid` (in test
@@ -359,6 +362,50 @@ impl Releaser<'_> {
             .retire_poisoned_chain_from(services, txid, "invalid", true, self.absence_minutes)
             .await?)
     }
+}
+
+/// Claim `txid`'s request for the release
+/// ([`crate::store::refusal_hold::claim_request`]): `Ok` with the word the
+/// claim took (`None` when it took none), or the refusal: `sending` for a
+/// post in flight, `taken` for a request that moved at this moment.
+///
+/// # Errors
+///
+/// A failed read or write.
+async fn claim(storage: &StorageSqlx, txid: &str) -> Result<Result<Option<String>, Refusal>> {
+    Ok(
+        match crate::store::refusal_hold::claim_request(storage, txid).await? {
+            Claim::Sending => Err(Refusal::Sending),
+            Claim::Moved(word) => Err(Refusal::Taken(format!(
+                "its request turned {word} at this moment"
+            ))),
+            Claim::Claimed(prior) => Ok(Some(prior)),
+            Claim::Unclaimed => Ok(None),
+        },
+    )
+}
+
+/// The payment read again in one read: `None` when it is retired (its
+/// transaction `failed`, its request `invalid` or absent); otherwise a post
+/// took it up while the release ran, refused `sending` with the two words,
+/// its hold standing. In test builds the seam's writes of a post land just
+/// before the read ([`crate::store::refusal_hold::seam`]).
+///
+/// # Errors
+///
+/// A failed read.
+async fn still_retired(storage: &StorageSqlx, txid: &str) -> Result<Option<Refusal>> {
+    #[cfg(test)]
+    crate::store::refusal_hold::seam::after_the_retire(storage, txid).await?;
+    let words = crate::store::refusal_hold::payment_words(storage.pool(), txid).await?;
+    Ok(match words {
+        (Some(tx), None) if tx == "failed" => None,
+        (Some(tx), Some(req)) if tx == "failed" && req == "invalid" => None,
+        (tx, req) => Some(Refusal::PostedWhileReleasing(
+            tx.unwrap_or_else(|| "none".to_string()),
+            req.unwrap_or_else(|| "none".to_string()),
+        )),
+    })
 }
 
 /// The end the close step's `report` made of `txid`'s hold, if it ended it.
