@@ -455,7 +455,7 @@ pub async fn run_pass(
             }
             Probe::Fatal => {
                 report.fatal.push(txid.clone());
-                match at_the_absence(storage, txid, opts).await? {
+                match at_the_absence(storage, services, txid, opts).await? {
                     Absence::Open => report.held_open.push(txid.clone()),
                     Absence::Held => report.refusal_held.push(txid.clone()),
                     Absence::Retire => {
@@ -529,6 +529,7 @@ enum Absence {
 /// under either value; under `hold` a payment no broadcaster took is held.
 async fn at_the_absence(
     storage: &StorageSqlx,
+    services: &dyn WalletServices,
     txid: &str,
     opts: &ReconcileOptions,
 ) -> Result<Absence> {
@@ -543,7 +544,9 @@ async fn at_the_absence(
         return Ok(Absence::Retire);
     }
     let now = Utc::now().timestamp();
-    let at = crate::refusal_hold::hold_on_absence(storage, txid, holding, opts.execute, now);
+    let tick = TickOptions::default();
+    let proof = Some((services, &tick));
+    let at = crate::refusal_hold::hold_on_absence(storage, txid, holding, opts.execute, now, proof);
     Ok(match at.await? {
         crate::refusal_hold::AtAbsence::Held => Absence::Held,
         crate::refusal_hold::AtAbsence::Open => Absence::Open,

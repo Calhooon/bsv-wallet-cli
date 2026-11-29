@@ -210,9 +210,13 @@ pub async fn reconcile<V: WalletServices>(
 ) -> Result<ReconcileReport> {
     let verifier = BroadcastVerifier::single_pass(chain, config);
     let pool = storage.pool();
-    reconcile_with(
+    let tick = crate::tracker_host::TickOptions::from_config(config);
+    reconcile_reading(
         storage,
-        crate::refusal_hold::Holding::new(config.host.refused_payment_coins, road),
+        (
+            crate::refusal_hold::Holding::new(config.host.refused_payment_coins, road),
+            Some((services as &dyn WalletServices, &tick)),
+        ),
         min_age_secs,
         config.reconcile.absence_minutes,
         execute,
@@ -445,10 +449,46 @@ fn has_conflict(our_txid: &str, inputs: &[InputSpend]) -> bool {
 }
 
 /// [`reconcile`] with both chain probes injected — the seam the cells drive
-/// (the real probes hit four networks; the RULE is what is under test).
+/// (the real probes hit four networks; the RULE is what is under test). No
+/// tracker reading is asked: a hold that ended on a proof is opened again
+/// on the definitive absence unless the store's transaction is `completed`
+/// ([`crate::refusal_hold::hold_on_absence`]).
+#[cfg(test)]
 pub async fn reconcile_with<P, PF, I, IF>(
     storage: &StorageSqlx,
     holding: crate::refusal_hold::Holding,
+    min_age_secs: i64,
+    absence_minutes: i64,
+    execute: bool,
+    probe: P,
+    input_spend: I,
+) -> Result<ReconcileReport>
+where
+    P: Fn(String) -> PF,
+    PF: Future<Output = PresenceReport>,
+    I: Fn(String, u32) -> IF,
+    IF: Future<Output = InputSpend>,
+{
+    reconcile_reading(
+        storage,
+        (holding, None),
+        min_age_secs,
+        absence_minutes,
+        execute,
+        probe,
+        input_spend,
+    )
+    .await
+}
+
+/// [`reconcile_with`], with the tracker's reading a hold that ended on a
+/// proof is asked by (the pair's `proof`).
+async fn reconcile_reading<P, PF, I, IF>(
+    storage: &StorageSqlx,
+    (holding, proof): (
+        crate::refusal_hold::Holding,
+        crate::refusal_hold::ProofReading<'_>,
+    ),
     min_age_secs: i64,
     absence_minutes: i64,
     execute: bool,
@@ -512,7 +552,8 @@ where
             continue;
         }
         if verdict == Verdict::DeadAbsent {
-            let at = crate::refusal_hold::hold_on_absence(storage, &txid, holding, execute, now);
+            let at =
+                crate::refusal_hold::hold_on_absence(storage, &txid, holding, execute, now, proof);
             match at.await? {
                 crate::refusal_hold::AtAbsence::Held => {
                     report.held.push(txid.clone());
