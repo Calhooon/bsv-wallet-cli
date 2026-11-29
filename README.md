@@ -788,7 +788,10 @@ What the cancel needs depends on the payment's word
   posted into timeouts, 5xx answers or 429s alone reads `built` too), and
   this wallet cannot yet tell that payment from one never handed to anyone,
   so the cancel from `built` is not built yet. A prepared action that was
-  never sent is freed by `bsv-wallet abort-action <txid>`;
+  never sent is freed by `bsv-wallet abort-action <txid>`. `abort-action` is
+  only for an action that was never handed to any broadcaster. A post that
+  ended in a fault may have been received, so the inputs of such a payment
+  are not safe to free;
 - from `announced` (a broadcaster took it), the word and the phantom check:
   every configured and previously accepting status source answers, none holds
   the payment, and the status ladder answers `unknown`. An unavailable source

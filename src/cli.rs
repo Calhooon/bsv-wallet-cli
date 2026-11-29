@@ -114,7 +114,10 @@ pub enum Commands {
     /// status source must answer and none may hold it. Refused from a payment
     /// no broadcaster has answered for (`built`: its bytes may be queued or
     /// held by a broadcaster that did not answer; a prepared action never
-    /// sent is freed by `abort-action`), once the network has seen the payment
+    /// sent is freed by `abort-action`. `abort-action` is only for an action
+    /// that was never handed to any broadcaster. A post that ended in a fault
+    /// may have been received, so the inputs of such a payment are not safe to
+    /// free), once the network has seen the payment
     /// (its word `seen`, or this wallet ever recorded it held), from `stale`,
     /// and while a proof stands for it. The cancel, the payment's word
     /// then and the second the word was said are recorded; the payment's

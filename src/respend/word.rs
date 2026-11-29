@@ -115,16 +115,26 @@ fn refused(txid: &str, label: &str, why: &str) -> anyhow::Error {
     anyhow!("respend refused: {txid}'s word is {label}: {why}; no cancel from {label}")
 }
 
-/// The refusal from `built`: what is true of the payment, and the way out
-/// of a prepared action that was never sent.
+/// The refusal from `built`: what is true of the payment, the way out of a
+/// prepared action that was never sent, and what that way out is not for
+/// (the keeper's ruling on #660: "never sent" is never "the post failed").
 fn not_yet(txid: &str) -> anyhow::Error {
     anyhow!(
         "respend refused: {txid}'s word is built: no broadcaster has answered for this payment. \
          Its bytes may be queued to post or held by a broadcaster that did not answer, so a \
          cancel could race its own payment; the cancel from built is not built yet. A prepared \
-         action that was never sent is freed by: bsv-wallet abort-action {txid}"
+         action that was never sent is freed by: bsv-wallet abort-action {txid}. {ABORT_ONLY} \
+         {FAULT_MAY_HAVE_LANDED}"
     )
 }
+
+/// What `abort-action` is for, said in the refusal from `built`.
+const ABORT_ONLY: &str =
+    "abort-action is only for an action that was never handed to any broadcaster.";
+
+/// What a faulted post is not, said in the refusal from `built`.
+const FAULT_MAY_HAVE_LANDED: &str = "A post that ended in a fault may have been \
+     received, so the inputs of such a payment are not safe to free.";
 
 fn seen(txid: &str, label: &str, by: &str) -> anyhow::Error {
     anyhow!(

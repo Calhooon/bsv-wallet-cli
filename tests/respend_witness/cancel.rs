@@ -294,6 +294,21 @@ async fn refused_from_built(f: &Fixture) -> String {
     assert!(text.contains("no broadcaster has answered"), "{text}");
     assert!(text.contains("not built yet"), "{text}");
     assert!(text.contains("bsv-wallet abort-action"), "{text}");
+    // The keeper's two sentences (#660): the pointer is for a payment never
+    // handed over, and a faulted post is not one.
+    assert!(
+        text.contains(
+            "abort-action is only for an action that was never handed to any broadcaster."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "A post that ended in a fault may have been received, so the inputs of such a \
+             payment are not safe to free."
+        ),
+        "{text}"
+    );
     text
 }
 
