@@ -113,7 +113,6 @@ async fn record(f: &Fixture, replacement: &str) -> (String, Option<String>, Opti
 /// T1: a respend with no word is refused by name, and nothing moves: no
 /// service is asked, nothing is built, posted or written.
 #[tokio::test]
-#[ignore = "red at the base: the respend asks no word, so it builds and posts"]
 async fn a_respend_with_no_word_is_refused_by_name_and_nothing_moves() {
     let f = fixture().await;
     let absent = status_source(&f.phantom, "unknown", BroadcastStatus::Unknown);

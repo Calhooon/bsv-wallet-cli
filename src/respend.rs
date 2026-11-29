@@ -29,6 +29,42 @@ use sqlx::Row;
 const WALLET_FEE_SAT_PER_KB: u64 = 101;
 const PROTOCOL: &str = "3241645161d8";
 
+/// The refusal of a respend with no word: what the act is, in a caller's
+/// terms, and the word that says it.
+pub const NO_WORD: &str = "respend refused: the word --cancel is required. A respend cancels \
+     a payment: this wallet signs a spend of that payment's inputs back to itself, and if \
+     that spend is mined the payment never is. To cancel it, type: bsv-wallet respend <txid> \
+     --cancel";
+
+/// The operator's word for the cancel (`--cancel`), and the second it was
+/// said (unix seconds), recorded on the link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Said {
+    /// When the word was said, unix seconds.
+    pub at: i64,
+}
+
+impl Said {
+    /// The word said now.
+    #[must_use]
+    pub fn now() -> Self {
+        Self {
+            at: Utc::now().timestamp(),
+        }
+    }
+}
+
+/// The word the command line carries: `--cancel` said now, or the refusal
+/// by name ([`NO_WORD`]) before anything is opened, read or asked.
+///
+/// # Errors
+///
+/// [`NO_WORD`] when `cancel` is false.
+pub fn said(cancel: bool) -> Result<Said> {
+    ensure!(cancel, NO_WORD);
+    Ok(Said::now())
+}
+
 async fn schema(storage: &StorageSqlx) -> Result<()> {
     sqlx::query("CREATE TABLE IF NOT EXISTS respend_links (phantom_id INTEGER PRIMARY KEY REFERENCES transactions(transaction_id), replacement_id INTEGER NOT NULL UNIQUE REFERENCES transactions(transaction_id), settled INTEGER NOT NULL DEFAULT 0)")
         .execute(&mut *crate::store::writer(storage).await?).await?;
@@ -101,10 +137,12 @@ async fn require_silence(
     Ok(())
 }
 
-/// Build a competitor from the wallet's exact reserved inputs and post it.
-/// No input is released and no transaction word is written on the phantom.
-/// The inputs pass `gate` (the configuration's settings; the phantom's own
-/// word for R1 (d) replaces its `allow_pending`).
+/// Build a competitor from the wallet's exact reserved inputs and post it:
+/// the cancel, under the operator's `word` alone. With no word it is
+/// refused by name ([`NO_WORD`]) before anything is read, asked, built or
+/// posted. No input is released and no transaction word is written on the
+/// phantom. The inputs pass `gate` (the configuration's settings; the
+/// phantom's own word for R1 (d) replaces its `allow_pending`).
 pub async fn build_and_post(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
@@ -112,7 +150,9 @@ pub async fn build_and_post(
     txid: &str,
     expected_sources: &[&str],
     gate: &crate::spend_gate::GateOptions,
+    word: Option<Said>,
 ) -> Result<String> {
+    let _said = word.ok_or_else(|| anyhow!(NO_WORD))?;
     let decoded = hex::decode(txid).context("respend requires a hex txid")?;
     ensure!(decoded.len() == 32, "respend requires a 32-byte txid");
     let txid = txid.to_ascii_lowercase();

@@ -2,7 +2,7 @@ use anyhow::Result;
 
 use crate::context::WalletContext;
 
-pub async fn run(ctx: &WalletContext, txid: &str) -> Result<()> {
+pub async fn run(ctx: &WalletContext, txid: &str, said: crate::respend::Said) -> Result<()> {
     // The toolbox omits failed status lookups from its answer list. Demand
     // an answer from every configured broadcaster, including failovers.
     let services = ctx.wallet.services();
@@ -20,6 +20,7 @@ pub async fn run(ctx: &WalletContext, txid: &str) -> Result<()> {
         txid,
         &sources,
         &ctx.gate(),
+        Some(said),
     )
     .await?;
     // Posted: the request's word is read tolerantly, never the error.
