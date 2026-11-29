@@ -15,14 +15,14 @@ use serde_json::{json, Value};
 
 use super::pull_tests::{fork_at_900, pass_at, puller, tip_age};
 use super::tests::{
-    answer, clock, coin_at_900, eh, fault_kind, mined_at_900, page_of, reads, reorg_of_a1, stub,
-    word, Answer, Shared,
+    answer, clock, eh, fault_kind, mined_at_900, page_of, reads, reorg_of_a1, stub, word, Answer,
+    Shared,
 };
 use super::*;
 use crate::broadcast_reconcile::ServedPassReport;
 use crate::spend_gate::{assess, Assessment, GateOptions, UserCoins};
 use crate::test_support::Markers;
-use crate::tracker_host::tests::{header_with_hash, opts};
+use crate::tracker_host::tests::{header, header_with_hash, opts, proven_coin, wallet_storage};
 use crate::tracker_host::{deliver_chain_event, feed_cursor};
 
 /// One daemon's feed against the stub: `T` mined at 900 (the tip 905, in
@@ -253,16 +253,15 @@ async fn a_404_stops_until_a_restart() {
 /// (the cursor, the rows and the counts as the earlier one left them).
 #[tokio::test]
 async fn a_cursor_delivered_twice_moves_nothing_the_second_time() {
-    let txid = "c3".repeat(32);
-    let mut r = run(vec![
+    let mut r = run(vec![]).await;
+    let txid = r.txid.clone();
+    r.shared.lock().unwrap().pages.extend([
         page_of(&[(1, fork_at_900(&txid))], false),
         // Read from the stored cursor, 2, the service answers with the
         // cursor `deliver_chain_event` delivered below (the same `since`
         // can answer another page later).
         page_of(&[(2, fork_at_900(&txid))], false),
-    ])
-    .await;
-    assert_eq!(r.txid, txid);
+    ]);
     r.pass().await;
     let after_pull = word(&r.storage, &txid).await;
     assert_eq!(
@@ -408,6 +407,54 @@ impl Clock for Steps {
     fn now(&self) -> u64 {
         self.0.load(Ordering::SeqCst)
     }
+}
+
+/// A wallet holding one 3,000-sat coin whose creator is `mined` at 900,
+/// the tip, adopted by one served pass with no feed. The creator's txid is
+/// that of the bytes both its rows store (an empty transaction's), so its
+/// proof binds wherever the host reads the bytes behind a path.
+async fn coin_at_900() -> (StorageSqlx, i64, MockWalletServices, String) {
+    let (storage, user) = wallet_storage().await;
+    let raw = bsv_sdk::transaction::Transaction::new().to_binary();
+    let txid = crate::test_support::txid_of(&raw);
+    proven_coin(&storage, user, &txid, 900, 3_000).await;
+    for table in ["transactions", "proven_txs"] {
+        sqlx::query(&format!("UPDATE {table} SET raw_tx = ? WHERE txid = ?"))
+            .bind(&raw)
+            .bind(&txid)
+            .execute(storage.writer())
+            .await
+            .unwrap();
+    }
+    let services = MockWalletServices::builder().build();
+    services.set_header_for_height(header(900, &txid, 0));
+    services.set_tip_header(header_with_hash(900, &"0a".repeat(32), 0));
+    let report = run_served_pass_once(&storage, &services).await;
+    assert_eq!(
+        word(&storage, &txid).await.0,
+        "mined",
+        "{}",
+        report.summary()
+    );
+    (storage, user, services, txid)
+}
+
+/// One served pass with no feed.
+async fn run_served_pass_once(
+    storage: &StorageSqlx,
+    services: &MockWalletServices,
+) -> ServedPassReport {
+    crate::broadcast_reconcile::run_served_pass(
+        storage,
+        services,
+        &clock(),
+        &opts(),
+        None,
+        None,
+        crate::broadcast_reconcile::DEFAULT_ABSENCE_MINUTES,
+    )
+    .await
+    .unwrap()
 }
 
 /// The served pass off (`BROADCAST_RECONCILE=0`): the feed pulled at use,
