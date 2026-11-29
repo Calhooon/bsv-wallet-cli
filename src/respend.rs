@@ -24,6 +24,8 @@ use bsv_wallet_toolbox::{
 use chrono::Utc;
 use sqlx::Row;
 
+mod word;
+
 // The pinned toolbox 0.7.4's create_action.rs:48,429. A signature can use
 // 108 bytes, so reserve that upper bound rather than underpay a long DER.
 const WALLET_FEE_SAT_PER_KB: u64 = 101;
@@ -169,10 +171,11 @@ pub async fn build_and_post(
             && !matches!(req_word.as_str(), "completed" | "doubleSpend" | "invalid"),
         "respend refused: phantom already has proof or a terminal word"
     );
-    ensure!(
-        crate::retire_guard::broadcaster_took(storage.pool(), &txid).await?,
-        "respend refused: no broadcaster took this transaction"
-    );
+    // The payment's word (#660, R8 and R10): refused by name from `seen`,
+    // from a payment this host ever recorded seen, from `stale` and every
+    // word the cancel is not open from; from `announced` (a broadcaster
+    // took it) the phantom check below as well, from `built` the word alone.
+    let at = word::word_at(storage, &txid).await?;
     // The place the record is made, and a record an earlier release made
     // widened (#660).
     crate::store::respend::ensure_schema(storage).await?;
@@ -184,7 +187,9 @@ pub async fn build_and_post(
             "respend refused: replacement already tracked; its cadence retries it"
         );
     }
-    require_silence(storage, services, &txid, expected_sources).await?;
+    if at.phantom_check {
+        require_silence(storage, services, &txid, expected_sources).await?;
+    }
 
     let raw: Vec<u8> = row
         .get::<Option<Vec<u8>>, _>("raw_tx")
@@ -376,7 +381,9 @@ pub async fn build_and_post(
         replacement_id != txid,
         "respend refused: replacement must differ from phantom"
     );
-    require_silence(storage, services, &txid, expected_sources).await?;
+    if at.phantom_check {
+        require_silence(storage, services, &txid, expected_sources).await?;
+    }
     let input_beef = beef.to_binary()?;
     let reference = format!("respend-{replacement_id}");
     let now = Utc::now();
@@ -423,16 +430,9 @@ pub async fn build_and_post(
         crate::spend_gate::label_in(&mut transaction, user_id, new_row, rule).await?;
     }
     // The cancel, its word and the payment's word then, recorded with
-    // the replacement (#660, R8). Every payment this road admits is one a
-    // broadcaster took (above): its word is `announced`.
-    crate::store::respend::record_cancel(
-        &mut transaction,
-        phantom_id,
-        new_row,
-        "announced",
-        said.at,
-    )
-    .await?;
+    // the replacement (#660, R8).
+    crate::store::respend::record_cancel(&mut transaction, phantom_id, new_row, at.label, said.at)
+        .await?;
     // Queue only a hint. The existing proof pass owns doubleSpend.
     let mut history: serde_json::Value =
         serde_json::from_str(&current.2).context("respend refused: request history malformed")?;

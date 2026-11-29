@@ -28,8 +28,8 @@ use bsv_wallet_toolbox::{
 use chain_tracker::TestChainTracker;
 
 use world::{
-    capture_markers, coin_state, fixture, headed, headers_with, proof, proof_services,
-    seen_once_absent_now, status_answer, status_source, words,
+    accepted_once_absent_now, capture_markers, coin_state, fixture, headed, headers_with, proof,
+    proof_services, status_answer, status_source, words,
 };
 
 /// The sweep's absence threshold: `BROADCAST_ABSENCE_MINUTES`' default.
@@ -164,7 +164,7 @@ async fn accepted_phantom_exits_only_when_its_deliberate_competitor_proves() {
     let s = f.wallet.storage();
     let before = words(&f).await;
     assert_eq!(before, ("unproven".into(), "unmined".into()));
-    let absent = seen_once_absent_now(&f).await;
+    let absent = accepted_once_absent_now(&f).await;
     let replacement = build_and_post(s, &absent, &f.root, &f.phantom, &["mock"])
         .await
         .expect("respend must build and post the host's competitor");

@@ -4,7 +4,8 @@
 //! R8) what the cancel was and under which word: `kind` (`cancel`, the
 //! only kind this host builds), `word_at` (the payment's tracker word when
 //! the operator said the word) and `said_at` (when, unix seconds). The
-//! logic over it is [`crate::respend`].
+//! logic over it is [`crate::respend`]. Beside it, the one read of the
+//! broadcast memory the cancel asks ([`seen_in_memory`]).
 //!
 //! The schema is the writer's alone: the respend runs [`ensure_schema`]
 //! before it writes, the place the table has been made since the respend
@@ -25,6 +26,7 @@
 
 use anyhow::Result;
 use bsv_wallet_toolbox::StorageSqlx;
+use sqlx::SqlitePool;
 
 /// The table as this release makes it.
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS respend_links (\
@@ -102,6 +104,26 @@ pub async fn record_cancel(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// The provider of a broadcast-memory row of `txid` that says the network
+/// saw it (`seen`, or a `mined` claim), read on the reader; none when the
+/// memory holds no such row or the store has no memory table.
+///
+/// # Errors
+///
+/// The reader's fault.
+pub async fn seen_in_memory(reader: &SqlitePool, txid: &str) -> Result<Option<String>> {
+    if !super::has_column(reader, "broadcast_seen", "status").await? {
+        return Ok(None);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT provider FROM broadcast_seen WHERE txid = ? AND status IN ('seen','mined') \
+         ORDER BY provider LIMIT 1",
+    )
+    .bind(txid)
+    .fetch_optional(reader)
+    .await?)
 }
 
 #[cfg(test)]
