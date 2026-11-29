@@ -105,6 +105,17 @@ pub(crate) async fn world_named(
     }
 }
 
+/// The `broken-holds` world: the hold record's two tables, spoiled: there
+/// to read, and keeping none of the columns `GET /health` reads.
+pub(crate) async fn broken_holds(storage: &StorageSqlx) {
+    for sql in [
+        "CREATE TABLE refusal_holds (txid TEXT PRIMARY KEY)",
+        "CREATE TABLE refusal_hold_inputs (txid TEXT NOT NULL)",
+    ] {
+        sqlx::query(sql).execute(storage.writer()).await.unwrap();
+    }
+}
+
 pub(crate) async fn record(r: &mut Recorder) {
     let refused = r
         .case(
