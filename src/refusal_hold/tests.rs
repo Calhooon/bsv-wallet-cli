@@ -898,7 +898,6 @@ async fn the_upgrade_preview_lists_what_the_pass_would_hold_and_writes_nothing()
 /// its request `doubleSpend` is not ended `competitor` by that row: the
 /// payment `failed` by another road stays a breach, its hold open.
 #[tokio::test]
-#[ignore = "planted red: at the base the walk ends the hold on a received transaction's words"]
 async fn a_held_payment_below_a_received_root_is_a_breach_not_a_competitor() {
     let (storage, _) = wallet_storage().await;
     let user = user_of(&storage).await;
