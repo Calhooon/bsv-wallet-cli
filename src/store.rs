@@ -19,8 +19,8 @@ use sqlx::SqlitePool;
 
 pub mod chain;
 pub use chain::{require_chain, ChainMismatch};
-
 pub mod origin_grants;
+pub mod refusal_hold;
 pub mod subject;
 
 /// The table `table` has the column `column`, read on the reader. The

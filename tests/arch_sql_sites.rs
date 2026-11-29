@@ -7,7 +7,8 @@
 //! `src/store/origin_grants/rebuild.rs` (#534), its chain word's reads
 //! and write `src/store/chain.rs` (#682), and its module
 //! `src/store/subject.rs` (the places a transaction's bytes are kept,
-//! BRC-237), and the toolbox itself; every other file that holds an `sqlx` query call (by
+//! BRC-237), and its module `src/store/refusal_hold.rs` (the hold record of
+//! a refused payment's coins), and the toolbox itself; every other file that holds an `sqlx` query call (by
 //! path, `sqlx::query(`, or bare after a `use sqlx::query`, and that `use`
 //! itself) or an SQL statement in a string literal is listed with its
 //! count, and #89 moves them behind the boundary.
@@ -26,6 +27,7 @@ const BOUNDARY: &[&str] = &[
     "src/store/origin_grants/rebuild.rs",
     "src/store/chain.rs",
     "src/store/subject.rs",
+    "src/store/refusal_hold.rs",
 ];
 
 /// The words that open an SQL statement, as they appear in a literal.

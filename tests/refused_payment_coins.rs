@@ -10,32 +10,30 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-/// The variables a run must not take from the shell.
-const UNSET: [&str; 5] = [
-    "ROOT_KEY",
-    "ARC_MODE",
-    "ARCADE",
-    "ARC_URL",
-    "REFUSED_PAYMENT_COINS",
-];
-/// The variables a run is given: no header service, and any request the
-/// run would make goes to a closed local port.
-const SET: [(&str, &str); 4] = [
-    ("CHAINTRACKS_URL", "off"),
-    ("HTTPS_PROXY", "http://127.0.0.1:9"),
-    ("HTTP_PROXY", "http://127.0.0.1:9"),
-    ("RUST_LOG", "warn"),
-];
+/// Where any request a run would make goes: a closed local port.
+const CLOSED: &str = "http://127.0.0.1:9";
 
+/// `bsv-wallet` with `args` on a wallet file in `dir`, `REFUSED_PAYMENT_COINS`
+/// set to `setting` (unset for `None`), no header service, no root key and
+/// no broadcaster setting from the shell.
 fn run(dir: &TempDir, setting: Option<&str>, args: &[&str]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bsv-wallet"));
     cmd.current_dir(dir.path())
-        .envs(SET)
         .args(["--db", "wallet.db"])
         .args(args);
-    for name in UNSET {
+    for name in [
+        "ROOT_KEY",
+        "ARC_MODE",
+        "ARCADE",
+        "ARC_URL",
+        "REFUSED_PAYMENT_COINS",
+    ] {
         cmd.env_remove(name);
     }
+    cmd.env("CHAINTRACKS_URL", "off")
+        .env("HTTPS_PROXY", CLOSED)
+        .env("HTTP_PROXY", CLOSED)
+        .env("RUST_LOG", "warn");
     if let Some(value) = setting {
         cmd.env("REFUSED_PAYMENT_COINS", value);
     }

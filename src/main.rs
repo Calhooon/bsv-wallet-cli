@@ -33,6 +33,8 @@ use bsv_wallet_cli::retire_guard;
 use bsv_wallet_cli::respend;
 // The spend guard too: every spend of the binary runs it first.
 use bsv_wallet_cli::spend_guard;
+// The hold record of a refused payment's coins: the served pass closes it.
+use bsv_wallet_cli::refusal_hold;
 // The spend gate: the guard on the toolbox's coin selection (0.10.0).
 use bsv_wallet_cli::backstop_log::{BackstopFilter, BackstopLayer};
 use bsv_wallet_cli::spend_gate;

@@ -611,12 +611,16 @@ pub struct ServedPassReport {
     pub sweep: SweepReport,
     /// The spend guard's holds and releases (`spend_guard`).
     pub guard: crate::spend_guard::GuardReport,
+    /// The refusal holds' close step ([`crate::refusal_hold::close_ended`]).
+    pub holds: crate::refusal_hold::CloseReport,
 }
 
 impl ServedPassReport {
-    /// Nothing happened this pass.
+    /// Nothing happened this pass (a refusal hold the close step ended is
+    /// something).
     pub fn is_quiet(&self) -> bool {
         self.sse_events == 0
+            && self.holds.ended.is_empty()
             && self.feed.as_ref().is_none_or(|f| f.delivered == 0)
             && self.tracker.is_quiet()
             && self.sweep.poison.is_empty()
@@ -652,7 +656,13 @@ impl ServedPassReport {
 
 /// One pass of the served loop (E3, the rulings of 2026-10-09): the SSE
 /// drain, the pull of the header service's feed, the tracker's pass, the
-/// sweep.
+/// refusal holds' close step, the sweep.
+///
+/// The close step ([`crate::refusal_hold::close_ended`]) ends an open hold
+/// on its payment's proof (the store's `completed`, or the tracker's checked
+/// `mined` word) or a competitor's checked proof, and logs a held payment
+/// failed by another road; a store with no hold record reads none and
+/// creates none.
 ///
 /// The pull (#618): with a puller (`daemon`), one page read of the feed
 /// from the stored cursor before the tick, more only while the page says
@@ -693,16 +703,36 @@ pub async fn run_served_pass<C: bsv_tracker::Clock>(
         Some(feed) => Some(feed.pull(storage, services, clock, tracker).await),
         None => None,
     };
-    let tracker = crate::tracker_host::tick(storage, services, clock, tracker).await?;
+    let tick = crate::tracker_host::tick(storage, services, clock, tracker).await?;
+    let holds = close_holds(storage, services, clock, tracker).await;
     let sweep = run_sweep(storage, services, true, absence_minutes).await?;
     let guard = crate::spend_guard::run(storage).await?;
     Ok(ServedPassReport {
         sse_events,
         feed,
-        tracker,
+        tracker: tick,
         sweep,
         guard,
+        holds,
     })
+}
+
+/// The refusal holds' close step on a served pass, after the tracker's
+/// tick: a step that fails is that pass's alone, logged at warn, and the
+/// sweep runs; the next pass reads every open hold again.
+async fn close_holds<C: bsv_tracker::Clock>(
+    storage: &StorageSqlx,
+    services: &dyn WalletServices,
+    clock: &C,
+    tracker: &TickOptions,
+) -> crate::refusal_hold::CloseReport {
+    let now = i64::try_from(clock.now()).unwrap_or(i64::MAX);
+    crate::refusal_hold::close_ended(storage, services, tracker, now)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "refusal holds: the close step failed this pass");
+            crate::refusal_hold::CloseReport::default()
+        })
 }
 
 /// Spawn the served loop: one pass every `BROADCAST_RECONCILE_INTERVAL_SECS`
