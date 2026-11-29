@@ -136,7 +136,9 @@ pub(crate) async fn record(r: &mut Recorder) {
     r.case("health.none", "fresh", get("/health")).await;
     let health = r.case("health.refusalHeld", WORLD, get("/health")).await;
     assert_eq!(health.value("/refusalHolds/open"), 1);
-    let fault = r.case("health.hostFault", "broken-holds", get("/health")).await;
+    let fault = r
+        .case("health.hostFault", "broken-holds", get("/health"))
+        .await;
     assert_eq!(fault.value("/code"), "ERR_HEALTH");
 }
 
