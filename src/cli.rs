@@ -111,6 +111,9 @@ pub enum Commands {
     Respend {
         /// Original transaction id (hex)
         txid: String,
+        /// The word that says the cancel; required
+        #[arg(long)]
+        cancel: bool,
     },
     /// Send a time-locked BSV gift to a recipient's public key
     GiftSend {
