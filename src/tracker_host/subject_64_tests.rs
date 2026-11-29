@@ -281,6 +281,9 @@ async fn a_path_for_a_subject_the_store_holds_no_bytes_of_is_could_not_look() {
             gate.fault.as_deref().is_some_and(|f| f.contains(NOT_READ)),
             "the reading's fault: {gate:?}"
         );
+        // The store's cause, never the header service's: the gate holds
+        // the coin on it without a re-read and without `Retry-After`.
+        assert!(!gate.headers_fault, "the reading's fault: {gate:?}");
     }
 }
 
