@@ -10,6 +10,7 @@ use super::{close_ended, end, held_outpoints, is_held, open, open_holds, EndedBy
 use crate::test_support::{fixture_txid, Markers};
 use crate::tracker_host::tests::{header, insert_tx, mined_at_900, opts, wallet_storage};
 
+mod released;
 mod upgrade;
 
 const REASON: &str = "refused by the broadcaster, absent from every chain index";
