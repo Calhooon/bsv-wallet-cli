@@ -1513,14 +1513,16 @@ pub struct TickOptions {
     /// reads as 1. Read by [`spend_guard`], where the host decides whether
     /// a coin may be spent.
     pub spend_depth: Height,
-    /// The daemon reads the header service's chain-event feed
-    /// ([`crate::chain_feed`]), pulled by the served pass before each tick
-    /// (#618): a chain event reaches the tracked rows through
-    /// [`deliver_chain_event`] and the crate's own recheck before the tick
-    /// reads them, so the pass keeps no ring of tips and reads no mined row
-    /// again (ruling (5) of 2026-10-20 19:4xZ: the recheck lives in the
-    /// crate's step, once, not in a host). `false` under `serve`, which
-    /// reads no feed.
+    /// The header service's chain-event feed ([`crate::chain_feed`]) is
+    /// live at this pass: the served pass's own pull, before this tick,
+    /// read it to the journal's end without a fault (#618). A chain event
+    /// then reaches the tracked rows through [`deliver_chain_event`] and
+    /// the crate's own recheck before the tick reads them, so the pass
+    /// keeps no ring of tips and reads no mined row again (ruling (5) of
+    /// 2026-10-20 19:4xZ: the recheck lives in the crate's step, once, not
+    /// in a host). `false` under `serve`, which reads no feed, and at a
+    /// pass whose pull stopped, paused, failed or stopped short of the end
+    /// (the stack's keeper, H5 as amended): the ring then reads the reorg.
     pub feed_held: bool,
     /// The toolbox's monitor runs its reorg or review task in this process
     /// (the daemon): a `stale` episode's status read and its one announce

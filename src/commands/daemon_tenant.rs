@@ -109,30 +109,34 @@ pub async fn start(
     // The header service's chain-event feed, pulled by the served pass:
     // one page read from the stored cursor before each pass's tick, more
     // only while the page says `hasMore`, none between passes
-    // (`chain_feed`, #618). `off` has no header service and so no feed;
-    // with the pass off (`BROADCAST_RECONCILE=0`) no page is read and the
-    // status says `passOff`.
-    let feed = match config.services.header_service()? {
+    // (`chain_feed`, #618). `off` has no header service and so no feed.
+    // With the pass off (`BROADCAST_RECONCILE=0`) the feed is pulled at
+    // use: the spend gate reads one page before its creators when the
+    // last was read a pass's interval ago or more, under a short
+    // deadline, and none while the host is idle (no timer).
+    let (feed, feed_at_use) = match config.services.header_service()? {
         Some(feed_url) => {
             let pass_runs = config.reconcile.enabled;
+            let puller = crate::chain_feed::FeedPuller::open(
+                &feed_url,
+                &storage_arc,
+                &crate::tracker_host::SystemClock,
+                pass_runs,
+            )
+            .await
+            .with_interval(config.reconcile.interval_secs);
             if pass_runs {
                 eprintln!("[{port}] Chain-event feed: {feed_url}/events (pulled each served pass)");
+                (Some(puller), None)
             } else {
                 eprintln!(
-                    "[{port}] Chain-event feed: {feed_url}/events not read (BROADCAST_RECONCILE=0)"
+                    "[{port}] Chain-event feed: {feed_url}/events (pulled at use: a spend's gate, once an interval at most; BROADCAST_RECONCILE=0)"
                 );
+                let at_use = crate::chain_feed::FeedAtUse::new(puller);
+                (None, Some(Arc::new(at_use)))
             }
-            Some(
-                crate::chain_feed::FeedPuller::open(
-                    &feed_url,
-                    &storage_arc,
-                    &crate::tracker_host::SystemClock,
-                    pass_runs,
-                )
-                .await,
-            )
         }
-        None => None,
+        None => (None, None),
     };
 
     // The wallet takes its store and services by value: the store's other
@@ -153,7 +157,10 @@ pub async fn start(
     let wallet_state = server::make_wallet_state(wallet);
 
     let arcade_token = arcade_rt.as_ref().map(|rt| rt.callback_token.clone());
-    let server_config = ServerConfig::from_config(config, chain, arcade_token)?;
+    let server_config = ServerConfig {
+        feed_at_use,
+        ..ServerConfig::from_config(config, chain, arcade_token)?
+    };
 
     // The served pass, as `serve` runs it (`broadcast_reconcile`): the
     // tracker's pass (the wallet's creators tracked, a proven creator
@@ -161,9 +168,10 @@ pub async fn start(
     // and the spend guard, every `BROADCAST_RECONCILE_INTERVAL_SECS`
     // (default 60; `BROADCAST_RECONCILE=0` turns it off). No SSE drain
     // here: the monitor holds Arcade's stream. With the feed pulled before
-    // each tick, the pass keeps no ring of tips: a reorg reaches the mined
-    // words through the feed and the crate's own recheck, and the pass asks a proof only for
-    // a word whose root moved (ruling (5)). A `stale` word's follow-up at
+    // each tick and caught up, the pass keeps no ring of tips: a reorg
+    // reaches the mined words through the feed and the crate's own
+    // recheck, and the pass asks a proof only for a word whose root moved
+    // (ruling (5)); a pass whose pull did not catch up reads its ring. A `stale` word's follow-up at
     // the broadcasters is the monitor's (`monitor_runs`). The task lives as
     // long as the process.
     let _served = crate::broadcast_reconcile::spawn_served_loop(

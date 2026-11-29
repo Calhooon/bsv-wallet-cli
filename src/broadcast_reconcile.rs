@@ -656,11 +656,18 @@ impl ServedPassReport {
 ///
 /// The pull (#618): with a puller (`daemon`), one page read of the feed
 /// from the stored cursor before the tick, more only while the page says
-/// `hasMore` (at most [`crate::chain_feed::PAGE_CAP`]), so an event the
+/// `hasMore` (at most [`crate::chain_feed::PAGE_CAP`], within
+/// [`crate::chain_feed::pull_bound`] of the interval), so an event the
 /// header service wrote since the last pass has moved its rows before the
 /// tick reads them. A pull that fails is that pass's alone: the tick runs
 /// and the next pass reads again from the stored cursor. Without one
 /// (`serve`) no feed is read.
+///
+/// The ring (the stack's keeper, H5 as amended): the tick keeps its ring
+/// of tips and rereads its mined rows unless the feed is live at this
+/// pass, caught up by this pass's own pull ([`crate::chain_feed::PullReport::live`]).
+/// A feed stopped, paused, failed at this pass or still catching up past
+/// the page cap leaves the reorg to the ring, as before there was a feed.
 ///
 /// No chain index is asked here. The pass used to ask WhatsOnChain and
 /// Bitails about every unproven transaction each minute; the answer it
@@ -693,7 +700,11 @@ pub async fn run_served_pass<C: bsv_tracker::Clock>(
         Some(feed) => Some(feed.pull(storage, services, clock, tracker).await),
         None => None,
     };
-    let tracker = crate::tracker_host::tick(storage, services, clock, tracker).await?;
+    let ticked = TickOptions {
+        feed_held: feed.as_ref().is_some_and(|f| f.live),
+        ..tracker.clone()
+    };
+    let tracker = crate::tracker_host::tick(storage, services, clock, &ticked).await?;
     let sweep = run_sweep(storage, services, true, absence_minutes).await?;
     let guard = crate::spend_guard::run(storage).await?;
     Ok(ServedPassReport {
@@ -721,9 +732,10 @@ pub fn spawn_serve_loop(
 /// The served loop with the SSE stream named by the caller: `daemon` passes
 /// none, its monitor holds Arcade's stream. `feed`: the caller reads the
 /// header service's chain-event feed, and each pass pulls it before its
-/// tick ([`run_served_pass`]), so the tracker's pass leaves the recheck of
-/// mined words to the crate's step on each event
-/// ([`TickOptions::feed_held`]). `monitor_runs`: the caller runs the
+/// tick ([`run_served_pass`]); a pass whose pull caught up leaves the
+/// recheck of mined words to the crate's step on each event
+/// ([`TickOptions::feed_held`]). With the pass off the caller pulls the
+/// feed at use instead ([`crate::chain_feed::FeedAtUse`]). `monitor_runs`: the caller runs the
 /// toolbox's monitor, whose reorg and review tasks follow a `stale` episode
 /// up at the broadcasters, so the pass does not ([`TickOptions::monitor_runs`]).
 pub fn spawn_served_loop(
@@ -735,17 +747,11 @@ pub fn spawn_served_loop(
 ) -> Option<tokio::task::JoinHandle<()>> {
     if !config.reconcile.enabled {
         tracing::info!("broadcast reconcile loop disabled (BROADCAST_RECONCILE=0)");
-        if feed.is_some() {
-            tracing::info!(
-                "chain feed: not read, since the served pass it rides is off (status `passOff`)"
-            );
-        }
         return None;
     }
-    let feed_held = feed.is_some();
+    let feed_pulled = feed.is_some();
     let mut feed = feed;
     let tracker = TickOptions {
-        feed_held,
         monitor_runs,
         ..TickOptions::from_config(config)
     };
@@ -756,7 +762,7 @@ pub fn spawn_served_loop(
         tracker_age_secs = tracker.age_threshold,
         tracker_max_asks = tracker.max_asks,
         sse = sse.is_some(),
-        feed_held,
+        feed_pulled,
         monitor_runs,
         "broadcast reconcile loop started"
     );

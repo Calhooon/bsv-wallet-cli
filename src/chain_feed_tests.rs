@@ -176,6 +176,33 @@ pub(super) async fn mined_at_900() -> (StorageSqlx, MockWalletServices, String) 
     (storage, services, txid)
 }
 
+/// A wallet holding one 3,000-sat coin whose creator `T` is `mined` at 900,
+/// the tip, adopted by one served pass with no feed.
+pub(super) async fn coin_at_900() -> (StorageSqlx, i64, MockWalletServices, String) {
+    let (storage, user) = wallet_storage().await;
+    let txid = "9b".repeat(32);
+    proven_coin(&storage, user, &txid, 900, 3_000).await;
+    let services = MockWalletServices::builder().build();
+    services.set_header_for_height(header(900, &txid, 0));
+    services.set_tip_header(header_with_hash(900, &"0a".repeat(32), 0));
+    crate::broadcast_reconcile::run_served_pass(
+        &storage,
+        &services,
+        &clock(),
+        &opts(),
+        None,
+        None,
+        crate::broadcast_reconcile::DEFAULT_ABSENCE_MINUTES,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        word(&storage, &txid).await,
+        ("mined".to_string(), Some(900), None)
+    );
+    (storage, user, services, txid)
+}
+
 pub(super) fn clock() -> FixedClock {
     FixedClock(Utc::now().timestamp().cast_unsigned())
 }
@@ -337,27 +364,7 @@ async fn a_split_and_its_resolution_move_no_word() {
 /// again. No word moves.
 #[tokio::test]
 async fn a_split_at_an_adopted_creators_height_holds_its_coin_until_resolved() {
-    let (storage, user) = wallet_storage().await;
-    let txid = "9b".repeat(32);
-    proven_coin(&storage, user, &txid, 900, 3_000).await;
-    let services = MockWalletServices::builder().build();
-    services.set_header_for_height(header(900, &txid, 0));
-    services.set_tip_header(header_with_hash(900, &"0a".repeat(32), 0));
-    crate::broadcast_reconcile::run_served_pass(
-        &storage,
-        &services,
-        &clock(),
-        &opts(),
-        None,
-        None,
-        crate::broadcast_reconcile::DEFAULT_ABSENCE_MINUTES,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        word(&storage, &txid).await,
-        ("mined".to_string(), Some(900), None)
-    );
+    let (storage, user, services, txid) = coin_at_900().await;
     let gate = crate::spend_gate::GateOptions {
         spend_depth: 1,
         own_change: true,

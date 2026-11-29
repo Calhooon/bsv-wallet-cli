@@ -51,6 +51,7 @@ fn opts(spend_depth: u32, own_change: bool) -> GateOptions {
         tracker: crate::tracker_host::TickOptions::default(),
         header_retry_pause: TEST_PAUSE,
         genesis_hold: Vec::new(),
+        feed_at_use: None,
     }
 }
 
