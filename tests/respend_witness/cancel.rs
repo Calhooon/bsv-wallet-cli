@@ -313,7 +313,9 @@ async fn with_the_word_from_built_the_cancel_is_refused_by_name() {
 /// post every broadcaster answered with a fault (bsv-wallet-toolbox-rs
 /// 0.14.0-beta.10 `src/storage/sqlx/process_action.rs:993`,
 /// `record_stored_post_words`: `processActionPost` with the per-broadcaster
-/// `words`, the four counts and `serviceError`).
+/// `words`, the four counts and `serviceError`). Each word is the library's
+/// `PostBeefResult` as serde writes it (`src/services/traits.rs:912-931`:
+/// no `rename_all`, so its key is `txid_results`).
 fn faulted_post_note(req: &str) -> String {
     serde_json::json!({"notes": [{
         "what": "processActionPost",
@@ -321,9 +323,9 @@ fn faulted_post_note(req: &str) -> String {
         "reqStatus": req,
         "attempts": 1,
         "words": [
-            {"name": "arcade", "status": "error", "txidResults": [], "error": "timeout", "notes": []},
-            {"name": "bitails", "status": "error", "txidResults": [], "error": "503 Service Unavailable", "notes": []},
-            {"name": "whatsonchain", "status": "error", "txidResults": [], "error": "429 Too Many Requests", "notes": []}
+            {"name": "arcade", "status": "error", "txid_results": [], "error": "timeout", "notes": []},
+            {"name": "bitails", "status": "error", "txid_results": [], "error": "503 Service Unavailable", "notes": []},
+            {"name": "whatsonchain", "status": "error", "txid_results": [], "error": "429 Too Many Requests", "notes": []}
         ],
         "successCount": 0,
         "doubleSpendCount": 0,
