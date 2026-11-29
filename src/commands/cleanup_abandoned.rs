@@ -850,6 +850,10 @@ async fn select_stale_reqs(
 }
 
 pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
+    if execute {
+        let coins = ctx.config.host.refused_payment_coins;
+        crate::refusal_hold::upgrade_at_start(ctx.wallet.storage(), coins).await;
+    }
     // Operator-initiated: no age guard (inspect every unproven tx).
     let mut report = reconcile(
         ctx.wallet.storage(),
