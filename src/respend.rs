@@ -65,12 +65,6 @@ pub fn said(cancel: bool) -> Result<Said> {
     Ok(Said::now())
 }
 
-async fn schema(storage: &StorageSqlx) -> Result<()> {
-    sqlx::query("CREATE TABLE IF NOT EXISTS respend_links (phantom_id INTEGER PRIMARY KEY REFERENCES transactions(transaction_id), replacement_id INTEGER NOT NULL UNIQUE REFERENCES transactions(transaction_id), settled INTEGER NOT NULL DEFAULT 0)")
-        .execute(&mut *crate::store::writer(storage).await?).await?;
-    Ok(())
-}
-
 async fn require_silence(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
@@ -152,7 +146,7 @@ pub async fn build_and_post(
     gate: &crate::spend_gate::GateOptions,
     word: Option<Said>,
 ) -> Result<String> {
-    let _said = word.ok_or_else(|| anyhow!(NO_WORD))?;
+    let said = word.ok_or_else(|| anyhow!(NO_WORD))?;
     let decoded = hex::decode(txid).context("respend requires a hex txid")?;
     ensure!(decoded.len() == 32, "respend requires a 32-byte txid");
     let txid = txid.to_ascii_lowercase();
@@ -179,7 +173,9 @@ pub async fn build_and_post(
         crate::retire_guard::broadcaster_took(storage.pool(), &txid).await?,
         "respend refused: no broadcaster took this transaction"
     );
-    schema(storage).await?;
+    // The place the record is made, and a record an earlier release made
+    // widened (#660).
+    crate::store::respend::ensure_schema(storage).await?;
     let previous: Option<(i64,String,String)> = sqlx::query_as("SELECT l.replacement_id,t.status,t.txid FROM respend_links l JOIN transactions t ON t.transaction_id=l.replacement_id WHERE l.phantom_id=?").bind(phantom_id).fetch_optional(storage.pool()).await?;
     if let Some((_, status, previous_txid)) = &previous {
         ensure!(
@@ -426,11 +422,17 @@ pub async fn build_and_post(
     if let Some(rule) = under_rule.as_deref() {
         crate::spend_gate::label_in(&mut transaction, user_id, new_row, rule).await?;
     }
-    sqlx::query("INSERT INTO respend_links (phantom_id,replacement_id) VALUES (?,?)")
-        .bind(phantom_id)
-        .bind(new_row)
-        .execute(&mut *transaction)
-        .await?;
+    // The cancel, its word and the payment's word then, recorded with
+    // the replacement (#660, R8). Every payment this road admits is one a
+    // broadcaster took (above): its word is `announced`.
+    crate::store::respend::record_cancel(
+        &mut transaction,
+        phantom_id,
+        new_row,
+        "announced",
+        said.at,
+    )
+    .await?;
     // Queue only a hint. The existing proof pass owns doubleSpend.
     let mut history: serde_json::Value =
         serde_json::from_str(&current.2).context("respend refused: request history malformed")?;
