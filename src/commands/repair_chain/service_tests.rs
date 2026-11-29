@@ -74,7 +74,7 @@ async fn the_mirror_names_testnet() {
 /// it. Both samples are read there (six headers and block 0).
 #[tokio::test]
 async fn nothing_on_the_other_chains_service_is_none_with_its_reason() {
-    let proofs: Vec<(u32, String)> = (0..6u8).map(|i| (H1 + u32::from(i), root(i + 1))).collect();
+    let proofs = ladder(6);
     for (flags, outcome, word) in [
         ((true, false), Outcome::Refused, "mainnet"),
         ((true, true), Outcome::WrittenUnchecked, "test"),
@@ -103,8 +103,7 @@ async fn one_proof_on_the_targets_service_agrees_and_names_the_others_for_reproo
     assert_eq!(run.evidence().verdict, Verdict::Agrees);
     assert_eq!(run.report.outcome, Outcome::Written);
     assert_eq!(run.word().await, "test");
-    let answers: Vec<&str> = run.evidence().proofs.iter().map(|p| p.answer).collect();
-    assert_eq!(answers, ["differs", "matches", "differs"]);
+    assert_eq!(run.answers(), ["differs", "matches", "differs"]);
     let note = format!(
         "The proofs at height 1600020, 1600000 are not on this chain as its header service sees \
          it (stale after a reorg, or not this chain's): run `{}` after the repair.",
@@ -120,7 +119,7 @@ async fn one_proof_on_the_targets_service_agrees_and_names_the_others_for_reproo
 /// target: `agrees` by the second sample, which the output names.
 #[tokio::test]
 async fn an_oldest_proof_on_the_target_agrees_when_the_newest_do_not() {
-    let proofs: Vec<(u32, String)> = (0..6u8).map(|i| (H1 + u32::from(i), root(i + 1))).collect();
+    let proofs = ladder(6);
     // On the service: only the oldest proof's root, at H1.
     let headers = mock(&proofs[..1]);
     let run = Run::of("mainnet", &proofs, Some(&headers), (false, false)).await;
@@ -129,8 +128,7 @@ async fn an_oldest_proof_on_the_target_agrees_when_the_newest_do_not() {
         run.json()["evidence"]["sample"],
         "the newest 3 stored proofs and the oldest 3"
     );
-    let heights: Vec<u32> = run.evidence().proofs.iter().map(|p| p.height).collect();
-    assert_eq!(heights, [H1 + 5, H1 + 4, H1 + 3, H1, H1 + 1, H1 + 2]);
+    assert_eq!(run.heights(), [H1 + 5, H1 + 4, H1 + 3, H1, H1 + 1, H1 + 2]);
     assert!(run
         .printed()
         .contains("Sample: the newest 3 stored proofs and the oldest 3"));
@@ -140,7 +138,7 @@ async fn an_oldest_proof_on_the_target_agrees_when_the_newest_do_not() {
 /// `none` with its reason; a store of fewer proofs is read once.
 #[tokio::test]
 async fn nothing_on_the_targets_service_is_none_with_its_reason() {
-    let proofs: Vec<(u32, String)> = (0..4u8).map(|i| (H1 + u32::from(i), root(i + 1))).collect();
+    let proofs = ladder(4);
     let run = Run::of("mainnet", &proofs, Some(&mock(&[])), (true, false)).await;
     assert_eq!(run.evidence().verdict, Verdict::None);
     assert_eq!(
@@ -243,10 +241,12 @@ async fn an_unknown_service_is_none_with_its_reason() {
     assert_eq!(run.word().await, "mainnet");
 }
 
-/// (g) The mock's genesis headers are the published 80 bytes, and those
-/// hash to each chain's genesis hash.
+/// (g) The mock's genesis headers are the published 80 bytes, those hash
+/// to each chain's genesis hash, and [`GENESIS_HASHES`] holds those two
+/// hashes and no other.
 #[test]
 fn genesis_headers_are_the_published_ones() {
+    let mut pinned = Vec::new();
     for (block, published, hash) in [
         (
             Block0::Main,
@@ -264,7 +264,10 @@ fn genesis_headers_are_the_published_ones() {
         let mut digest = bsv_sdk::primitives::hash::sha256d(&bytes).to_vec();
         digest.reverse();
         assert_eq!(hex::encode(digest), hash);
+        pinned.push(hash);
     }
+    assert_eq!(GENESIS_HASHES.map(|(_, h)| h).to_vec(), pinned);
+    assert_eq!(GENESIS_HASHES.map(|(c, _)| c), [Chain::Main, Chain::Test]);
 }
 
 /// (h) The refusal at open and the repair's lines carry `--db <path>`
