@@ -2,7 +2,8 @@
 //! of a refused payment's hold ([`crate::refusal_hold::release`]). Without
 //! `--execute` it prints each hold and what releasing it means, and writes
 //! nothing; `--execute` is the confirmation. A refusal exits non-zero and
-//! leaves the hold as it was.
+//! leaves the hold as it was. Each answer is printed as it is made, so a
+//! fault on a later hold of `--all` leaves the earlier lines on the screen.
 
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
@@ -10,7 +11,7 @@ use serde_json::{json, Value};
 use crate::broadcast_verify::BroadcastVerifier;
 use crate::context::WalletContext;
 use crate::refusal_hold::release::{
-    open_hold, Refusal, Releaser, Verdict, DRY_RUN_LINE, RELEASE_WARNING,
+    closed_by, open_hold, Refusal, Releaser, Verdict, DRY_RUN_LINE, RELEASE_FINAL, RELEASE_WARNING,
 };
 use crate::refusal_hold::{open_holds, OpenHold};
 use crate::tracker_host::TickOptions;
@@ -66,11 +67,15 @@ pub fn describe(hold: &OpenHold, now: i64) -> String {
 pub fn dry_answer(found: &Result<OpenHold, String>, now: i64) -> Answer {
     match found {
         Ok(hold) => Answer {
-            text: format!("{}\n{RELEASE_WARNING}", describe(hold, now)),
+            text: format!(
+                "{}\n{RELEASE_WARNING}\n{RELEASE_FINAL}",
+                describe(hold, now)
+            ),
             json: json!({
                 "txid": hold.txid, "dryRun": true, "since": hold.opened_at, "road": hold.road,
                 "reason": hold.reason, "heldInputs": hold.held_inputs,
                 "heldSatoshis": hold.held_satoshis, "warning": RELEASE_WARNING,
+                "cannotBeUndone": RELEASE_FINAL,
             }),
             refused: false,
         },
@@ -114,59 +119,151 @@ pub fn executed_answer(txid: &str, verdict: &Verdict) -> Answer {
     }
 }
 
-/// Run `release-held` over `target`, printing each hold's answer; the
-/// answers. A dry run writes nothing.
+/// Run `release-held` over `target`; the answers (the tests' read). A dry
+/// run writes nothing.
 ///
 /// # Errors
 ///
 /// A failed read or write.
+#[cfg(test)]
 pub async fn answers(
     releaser: &Releaser<'_>,
     target: &Target,
     execute: bool,
     now: i64,
 ) -> Result<Vec<Answer>> {
+    let mut out = Vec::new();
+    answers_each(releaser, target, execute, now, &mut |a| out.push(a)).await?;
+    Ok(out)
+}
+
+/// [`answers`], each handed to `each` as it is made, so a fault on a later
+/// hold leaves the earlier answers given. `--all` runs the close step once,
+/// before its holds: a hold it ended answers `closed`.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn answers_each(
+    releaser: &Releaser<'_>,
+    target: &Target,
+    execute: bool,
+    now: i64,
+    each: &mut dyn FnMut(Answer),
+) -> Result<()> {
     let found = named(releaser.storage, target).await?;
-    let mut out = Vec::with_capacity(found.len());
+    let closed = match (execute, target) {
+        (true, Target::All) => Some(releaser.close(now).await?),
+        _ => None,
+    };
     for one in &found {
         if !execute {
-            out.push(dry_answer(one, now));
+            each(dry_answer(one, now));
             continue;
         }
         let txid = match one {
             Ok(hold) => hold.txid.as_str(),
             Err(txid) => txid.as_str(),
         };
-        out.push(executed_answer(txid, &releaser.release(txid, now).await?));
+        let verdict = match closed.as_ref() {
+            Some(report) => match closed_by(report, txid) {
+                Some(by) => Verdict::Closed(by),
+                None => releaser.release_open(txid, now).await?,
+            },
+            None => releaser.release(txid, now).await?,
+        };
+        each(executed_answer(txid, &verdict));
     }
-    Ok(out)
+    Ok(())
 }
 
-/// Print `answers` as text or `--json`; fails when any was refused.
+/// Prints each answer as it is made (text) or gathers them (`--json`), and
+/// ends the command: the refusals' exit, a fault's after what was given.
+pub struct Printer<W: std::io::Write> {
+    out: W,
+    execute: bool,
+    json_output: bool,
+    rows: Vec<Value>,
+    given: usize,
+    refused: usize,
+}
+
+impl<W: std::io::Write> Printer<W> {
+    /// A printer to `out`.
+    pub const fn new(out: W, execute: bool, json_output: bool) -> Self {
+        Self {
+            out,
+            execute,
+            json_output,
+            rows: Vec::new(),
+            given: 0,
+            refused: 0,
+        }
+    }
+
+    /// One answer: its text line(s) at once, or its `--json` row.
+    pub fn answer(&mut self, a: &Answer) {
+        self.given += 1;
+        self.refused += usize::from(a.refused);
+        if self.json_output {
+            self.rows.push(a.json.clone());
+        } else {
+            let _ = writeln!(self.out, "{}", a.text);
+        }
+    }
+
+    /// The command's end after `outcome`: `--json`'s one object (with
+    /// `error` after a fault), the dry run's last line, the empty line.
+    ///
+    /// # Errors
+    ///
+    /// The fault in `outcome`, or any refused hold.
+    pub fn finish(mut self, outcome: Result<()>) -> Result<()> {
+        let dry_given = !self.execute && self.given > self.refused;
+        if self.json_output {
+            let mut doc = json!({"executed": self.execute, "holds": self.rows});
+            if let Err(e) = &outcome {
+                doc["error"] = Value::String(format!("{e:#}"));
+            }
+            let _ = writeln!(self.out, "{doc}");
+        } else if outcome.is_ok() && self.given == 0 {
+            let _ = writeln!(
+                self.out,
+                "No open hold (bsv-wallet actions --held lists them)."
+            );
+        } else if outcome.is_ok() && dry_given {
+            let _ = writeln!(self.out, "{DRY_RUN_LINE}");
+        }
+        outcome?;
+        if self.refused > 0 {
+            bail!(
+                "release-held: {} hold(s) refused; each stays as it was",
+                self.refused
+            );
+        }
+        Ok(())
+    }
+
+    /// What was written (a test's printer over a `Vec<u8>`).
+    #[cfg(test)]
+    pub fn into_inner(self) -> W {
+        self.out
+    }
+}
+
+/// Print `answers` as text or `--json`; fails when any was refused (the
+/// tests' read).
 ///
 /// # Errors
 ///
 /// Any refused hold.
+#[cfg(test)]
 pub fn print(answers: &[Answer], execute: bool, json_output: bool) -> Result<()> {
-    if json_output {
-        let rows: Vec<&Value> = answers.iter().map(|a| &a.json).collect();
-        println!("{}", json!({"executed": execute, "holds": rows}));
-    } else {
-        if answers.is_empty() {
-            println!("No open hold (bsv-wallet actions --held lists them).");
-        }
-        for a in answers {
-            println!("{}", a.text);
-        }
-        if !execute && answers.iter().any(|a| !a.refused) {
-            println!("{DRY_RUN_LINE}");
-        }
+    let mut printer = Printer::new(std::io::stdout().lock(), execute, json_output);
+    for a in answers {
+        printer.answer(a);
     }
-    let refused = answers.iter().filter(|a| a.refused).count();
-    if refused > 0 {
-        bail!("release-held: {refused} hold(s) refused; each stays as it was");
-    }
-    Ok(())
+    printer.finish(Ok(()))
 }
 
 /// `bsv-wallet release-held`.
@@ -185,6 +282,7 @@ pub async fn run(ctx: &WalletContext, target: &Target, execute: bool) -> Result<
         absence_minutes: ctx.config.reconcile.absence_minutes,
     };
     let now = chrono::Utc::now().timestamp();
-    let answers = answers(&releaser, target, execute, now).await?;
-    print(&answers, execute, ctx.json_output)
+    let mut printer = Printer::new(std::io::stdout(), execute, ctx.json_output);
+    let outcome = answers_each(&releaser, target, execute, now, &mut |a| printer.answer(&a)).await;
+    printer.finish(outcome)
 }

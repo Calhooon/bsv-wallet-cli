@@ -768,3 +768,43 @@ async fn the_upgrade_pass_does_not_run_under_release() {
     assert_eq!(report.held, [txid]);
     assert!(marker(&storage).await);
 }
+
+/// R13 (T33's other half): `release-held --execute` over a hold whose proof
+/// is the tracker's checked `mined` word (our header at 900 carries the
+/// stored path's root) closes it `proof` and frees nothing: its input stays
+/// spent by the payment, and neither the broadcaster nor a chain index is
+/// asked (the verifier's port is never reached).
+#[tokio::test]
+async fn release_held_closes_on_the_trackers_mined_word_and_frees_nothing() {
+    let carried = fixture_txid(0x71);
+    let (storage, services, _clock) = mined_at_900(&carried).await;
+    set_tx(&storage, &carried, "sending").await;
+    set_req(&storage, &carried, "unsent").await;
+    locked_input(&storage, &fixture_txid(0x72), 0, 3_000, &carried).await;
+    held(&storage, &carried).await;
+    let row = row_of(&storage, &carried).await;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let verifier = crate::broadcast_verify::BroadcastVerifier::explicit(true, &base, Some(&base));
+    let tick = opts();
+    let releaser = super::release::Releaser {
+        storage: &storage,
+        services: &services,
+        verifier: &verifier,
+        tick: &tick,
+        absence_minutes: 30,
+    };
+    let verdict = releaser.release(&carried, NOW).await.unwrap();
+    assert_eq!(verdict, super::release::Verdict::Closed(EndedBy::Proof));
+    assert_eq!(ended(&storage, &carried).await.1.as_deref(), Some("proof"));
+    assert_eq!(inputs_of(&storage, &carried).await, [(0, Some(row))]);
+    let status: String = sqlx::query_scalar("SELECT status FROM transactions WHERE txid = ?")
+        .bind(&carried)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "sending", "nothing retired");
+}
