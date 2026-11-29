@@ -304,7 +304,8 @@
     "302-abortAction.refusalHeld.json",
     "303-tx.refusalHeld.json",
     "304-health.none.json",
-    "305-health.refusalHeld.json"
+    "305-health.refusalHeld.json",
+    "306-health.hostFault.json"
   ],
   "notes": {
     "001-isAuthenticated.get.json": "#411 (the browser gate, step (b)): every served door but /arc-callback requires an Origin ALLOWED_ORIGINS names, as the MetaNet Client asks one of every path (bsv-desktop bcb6003 src/onWalletReady.ts:80-88). The recorder's GET now carries the harness's Origin, http://wire.test, which the worlds list; the answer is the one before with the CORS layer's echo of the listed origin (access-control-allow-origin), the body and status unmoved.",
@@ -484,6 +485,7 @@
     "302-abortAction.refusalHeld.json": "The hold default for a refused payment's coins (the owner's word of 2026-11-28), the refusal-held world: a mined coin spent by our refused payment 7a7a..7a (sending, its request unsent), whose hold is open, then the coin's column flipped back to spendable with no spender. Every added key and clause appears only while a hold is open; new, recorded last, so no file before it moves. 409 CONFLICT: the abort of the held payment by its reference is refused with place 3's text; nothing freed.",
     "303-tx.refusalHeld.json": "The hold default for a refused payment's coins (the owner's word of 2026-11-28), the refusal-held world: a mined coin spent by our refused payment 7a7a..7a (sending, its request unsent), whose hold is open, then the coin's column flipped back to spendable with no spender. Every added key and clause appears only while a hold is open; new, recorded last, so no file before it moves. GET /tx/{txid} of the held payment: its word with the added key held, {since, road, reason}.",
     "304-health.none.json": "The hold default: GET /health, a new host read of the wallet's router, in the fresh world with no hold: refusalHolds all zeros. New, recorded last.",
-    "305-health.refusalHeld.json": "The hold default for a refused payment's coins (the owner's word of 2026-11-28), the refusal-held world: a mined coin spent by our refused payment 7a7a..7a (sending, its request unsent), whose hold is open, then the coin's column flipped back to spendable with no spender. Every added key and clause appears only while a hold is open; new, recorded last, so no file before it moves. GET /health with the hold open: one hold of 40000 sats, the basket beside it 40000 (the flipped input counted once, as held), pastShare true."
+    "305-health.refusalHeld.json": "The hold default for a refused payment's coins (the owner's word of 2026-11-28), the refusal-held world: a mined coin spent by our refused payment 7a7a..7a (sending, its request unsent), whose hold is open, then the coin's column flipped back to spendable with no spender. Every added key and clause appears only while a hold is open; new, recorded last, so no file before it moves. GET /health with the hold open: one hold of 40000 sats, the basket beside it 40000 (the flipped input counted once, as held), pastShare true.",
+    "306-health.hostFault.json": "The hold default: GET /health over a store fault, the broken-holds world (the hold record's two tables there to read and keeping none of the columns the read asks): 500 ERR_HEALTH, the host routes' fault, as /chain-feed's ERR_CHAIN_FEED and /tx/{txid}'s ERR_TX_WORD. New, recorded last, so no file before it moves."
   }
 }
