@@ -31,6 +31,16 @@
       "word": "the captain's brief of 2026-11-03 for #539: the record written off the request's path, \"a task fed by a channel, or a write after the response is sent; no call waits on the record\"",
       "date": "2026-11-03",
       "reason": "the probe record's writer, one per served router: the gate's answers with no row are queued and written by one task, so no call waits on the record"
+    },
+    {
+      "rule": "A6",
+      "file": "src/chain_feed_at_use.rs",
+      "files": {"from": 7, "to": 8},
+      "sites": {"from": 11, "to": 12},
+      "issue": 710,
+      "word": "the captain's plan for #618, \"AFTER LANE F3 LANDED\" (1), 2026-11-29: \"the worker is a task of its own, WITH its entry in rule A6's table and the scoreboard rendered (the table is there to be added to)\"",
+      "date": "2026-11-29",
+      "reason": "the pull at use's worker, one task a tenant beside its server, ended and joined when the server ends: a panic in a pull ends that pull alone, never the tenant's server or the fleet"
     }
   ]
 }

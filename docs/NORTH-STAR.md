@@ -64,7 +64,7 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 | arch rule A3 allowlist | 6 files, 48 sites |  | `tests/arch_explorer_sites.rs` ALLOWED |
 | arch rule A4 allowlist | 4 files, 4 sites |  | `tests/arch_no_unwrap.rs` ALLOWED |
 | arch rule A5 allowlist | 5 files, 11 sites |  | `tests/arch_no_prefix_errors.rs` ALLOWED |
-| arch rule A6 allowlist | 8 files, 12 sites |  | `tests/arch_spawn_sites.rs` ALLOWED |
+| arch rule A6 allowlist | 8 files, 12 sites | the rise of `src/chain_feed_at_use.rs` recorded, #710: 7 to 8 files, 11 to 12 sites (2026-11-29) | `tests/arch_spawn_sites.rs` ALLOWED |
 | arch rule A7 allowlist | 0 files, 0 sites |  | `tests/arch_config_env.rs` ALLOWED |
 | arch rule A8 allowlist | 0 files, 0 sites |  | `tests/arch_no_error_words.rs` ALLOWED |
 | mutation floor `src/broadcast_verify.rs` | 86 | 86.0 at be4906a | `.github/workflows/nightly.yml` |
