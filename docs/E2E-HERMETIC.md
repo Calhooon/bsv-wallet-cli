@@ -1,6 +1,6 @@
 # The hermetic e2e run (#74)
 
-`E2E_HERMETIC=1 node tests/e2e/run.js` runs the 30 e2e scenarios with nothing
+`E2E_HERMETIC=1 node tests/e2e/run.js` runs the 36 e2e scenarios with nothing
 leaving the machine and no sat moving. The mainnet run (`node tests/e2e/run.js`
 against the funder daemon on :3320) is unchanged and stays the release gate;
 the hermetic run is the gate of every PR (the `e2e-hermetic` job of
@@ -144,7 +144,10 @@ a coinbase mined alone, its AtomicBEEF returned), `POST /fault`
 (`{provider, status, retryAfter?, count?, body?}`: the next `count` requests to
 that provider answer `status`, with `Retry-After` when given), `DELETE /fault`,
 `POST /forge` (`{script, satoshis}`: the forged negative of `/fund`, nothing
-held), `GET /beef/{txid}` (the AtomicBEEF of anything held), `GET /tx/{txid}` (the
+held), `POST /reject` (`{count}`: the ARC's next `count` posts are answered
+`txStatus: REJECTED` and not held, and `GET /arc/v1/tx/{txid}` of each answers
+`REJECTED` after; `count` 0 ends it; scenario 36's refused payment),
+`GET /reject` (what is left of the count and the refused txids), `GET /beef/{txid}` (the AtomicBEEF of anything held), `GET /tx/{txid}` (the
 stub's own view: block, outputs, spenders).
 
 The TSC proof of a transaction mined alone has no nodes, which the toolbox's
@@ -303,7 +306,7 @@ pass). `cargo test --locked --test e2e_hermetic`:
   `E2E_WALLET_TMP` as for any run. It fails on the suite's non-zero exit, a
   walled attempt at an undeclared host (`Walled: ... 0 new` read), an unserved
   route (`Unserved: 0`), a missing stat line, and a passed count short of
-  the scenarios (30) less those skipped, as the `e2e-hermetic` job does.
+  the scenarios (36) less those skipped, as the `e2e-hermetic` job does.
 - **The ports**: wallets A, B and C on 3370 to 3372, the browser gate scenes' D on 3374 (#411), the funder on 3373, the
   stub on 3380 and the inspector UI on 9321, fixed: one suite at a time per
   host (the Nightly's hermetic shards are one job each, `--jobs 1`). The test

@@ -35,6 +35,10 @@ class Stub {
     /** provider -> [{ status, retryAfter, count, body }] */
     this.faults = new Map();
     this.stats = { calls: {}, total: 0, leaks: {}, unserved: {}, faulted: 0 };
+    /** How many of the ARC's next posts it refuses (`POST /_stub/reject`). */
+    this.rejectNext = 0;
+    /** The txids the ARC refused: never held, their status `REJECTED`. */
+    this.rejected = new Set();
   }
 
   // ─── stats and faults ─────────────────────────────────────────────────
@@ -174,6 +178,13 @@ class Stub {
     }
     if (m('POST', /^\/fault$/)) return done(200, { faults: this.addFault(JSON.parse(body.toString())) });
     if (m('DELETE', /^\/fault$/)) { this.faults.clear(); return done(200, { faults: {} }); }
+    if (m('POST', /^\/reject$/)) {
+      const count = Number((body.length ? JSON.parse(body.toString()) : {}).count ?? 1);
+      if (!Number.isInteger(count) || count < 0) throw new HttpError(400, 'count must be a non-negative integer');
+      this.rejectNext = count;
+      return done(200, { rejectNext: this.rejectNext, rejected: [...this.rejected] });
+    }
+    if (m('GET', /^\/reject$/)) return done(200, { rejectNext: this.rejectNext, rejected: [...this.rejected] });
     if ((mm = m('GET', /^\/beef\/([0-9a-fA-F]{64})$/))) {
       try { return done(200, this.chain.beefFor(mm[1], { atomic: true }).toString('hex'), 'text/plain'); } catch (e) { return done(404, { error: e.message }); }
     }
@@ -406,6 +417,7 @@ class Stub {
       }));
     }
     if ((mm = m('GET', /^\/v1\/tx\/([0-9a-fA-F]{64})$/))) {
+      if (this.rejected.has(mm[1].toLowerCase())) return done(200, this.arcRejected(mm[1].toLowerCase()));
       const e = this.chain.get(mm[1]);
       if (!e) return done(404, arcError(404, 'Not Found', 'transaction not found'));
       return done(200, this.arcStatus(e));
@@ -414,7 +426,13 @@ class Stub {
     return this.unserved(req, 'arc', route, done);
   }
 
+  /** ARC's refusal of `txid`: a 200 with `txStatus: REJECTED`, nothing held. */
+  arcRejected(txid) {
+    return { txid, timestamp: new Date().toISOString(), extraInfo: 'stub: refused by POST /_stub/reject', merklePath: '', blockHash: '', blockHeight: 0, status: 200, title: 'OK', txStatus: 'REJECTED' };
+  }
+
   arcAnswer(answer) {
+    if (answer.status === 'rejected') return this.arcRejected(answer.txid);
     const base = { txid: answer.txid, timestamp: new Date().toISOString(), extraInfo: '', merklePath: '', blockHash: '', blockHeight: 0, status: 200, title: 'OK' };
     switch (answer.status) {
       case 'malformed': return arcError(400, 'Bad Request', answer.reason);
@@ -433,7 +451,15 @@ class Stub {
   /** One broadcast of bytes (BEEF, EF or raw): the chain's answer, or `malformed`. */
   broadcast(bytes) {
     try {
-      if (T.classifyBytes(bytes) === 'beef') return this.chain.addBeef(T.parseBeef(bytes));
+      const beef = T.classifyBytes(bytes) === 'beef' ? T.parseBeef(bytes) : null;
+      if (this.rejectNext > 0) {
+        // The switch: refused, never held, and its status REJECTED after.
+        const txid = beef ? beef.subject : T.parseTx(bytes).txid;
+        this.rejectNext -= 1;
+        this.rejected.add(txid);
+        return { status: 'rejected', txid };
+      }
+      if (beef) return this.chain.addBeef(beef);
       return this.chain.addTx(T.parseTx(bytes));
     } catch (e) {
       return { status: 'malformed', txid: null, reason: e.message };
