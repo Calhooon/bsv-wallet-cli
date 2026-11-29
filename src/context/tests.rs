@@ -397,7 +397,7 @@ async fn init_over_a_store_of_the_other_chain_is_refused_before_any_write() {
 }
 
 /// #682: after `repair-chain --execute` on testnet (the header service the
-/// toolbox's mock, carrying the legacy proof's root at its height), the
+/// toolbox's mock, serving testnet's genesis at block 0 and carrying the legacy proof's root at its height), the
 /// legacy store opens with `--testnet` and `getNetwork` answers `testnet`.
 #[tokio::test]
 async fn a_repaired_legacy_store_opens_on_testnet_and_answers_testnet() {
@@ -406,11 +406,9 @@ async fn a_repaired_legacy_store_opens_on_testnet_and_answers_testnet() {
     let root = PrivateKey::random();
     legacy_testnet_store(&db, &root).await;
     let config = configured(&db, true);
-    let headers = MockWalletServices::new();
-    headers.set_header_for_height(crate::commands::repair_chain::tests::header(
-        LEGACY_PROOF_HEIGHT,
-        &"cc".repeat(32),
-    ));
+    use crate::commands::repair_chain::tests::{serving, Block0};
+    // Testnet's header service: block 0 testnet's genesis.
+    let headers = serving(Block0::Test, &[(LEGACY_PROOF_HEIGHT, "cc".repeat(32))]);
     let storage = open_unasked(&config, &db).await.unwrap();
     let report = repair(&storage, &db, config.chain(), Some(&headers), true, false)
         .await

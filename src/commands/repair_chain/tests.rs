@@ -1,11 +1,13 @@
 //! `repair-chain`'s branches (#682). The header service of every test is
 //! the toolbox's `MockWalletServices` (its `get_header_for_height` answers
-//! the headers a test sets, by height: `bsv-wallet-toolbox-rs`
-//! 0.14.0-beta.10 `src/services/mock.rs`, `set_header_for_height` and
-//! `get_header_for_height`), through the test-only [`HeaderSource`] impl
-//! below; the one fault is the production client aimed at a closed
+//! the headers a test sets, by height, and 80 zero bytes at any other:
+//! `bsv-wallet-toolbox-rs` 0.14.0-beta.10 `src/services/mock.rs`,
+//! `set_header_for_height` and `get_header_for_height`), through the
+//! test-only [`HeaderSource`] impl below, its block 0 the genesis header a
+//! test names ([`serving`]); the one production client is aimed at a closed
 //! loopback port ([`CLOSED`]) with the process sealed ([`seal_network`]),
-//! so no test reaches any service (#637).
+//! so no test reaches any service (#637). The service's chain and the
+//! samples are `service_tests.rs`'s.
 
 use super::*;
 /// A closed loopback port (`src/test_support/seal.rs`).
@@ -23,13 +25,59 @@ impl HeaderSource for MockWalletServices {
 }
 
 /// A testnet proof height, and the roots used below.
-const H1: u32 = 1_600_000;
-const H2: u32 = 1_600_010;
-const H3: u32 = 1_600_020;
+pub(super) const H1: u32 = 1_600_000;
+pub(super) const H2: u32 = 1_600_010;
+pub(super) const H3: u32 = 1_600_020;
+
+/// The published genesis headers (80 bytes each, hex): mainnet's block 0
+/// and testnet's (testnet3's).
+pub(crate) const MAIN_GENESIS_HEADER: &str = "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a29ab5f49ffff001d1dac2b7c";
+pub(crate) const TEST_GENESIS_HEADER: &str = "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4adae5494dffff001d1aa4ae18";
+
+/// Which block 0 a mock header service serves: a chain's genesis, or a
+/// header that is neither's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Block0 {
+    Main,
+    Test,
+    Neither,
+}
+
+/// The block 0 a mock serves for `block0`: the genesis header's fields
+/// (the published header's, which `genesis_headers_are_the_published_ones`
+/// pins byte for byte), or a header of another time.
+pub(crate) fn block0(block0: Block0) -> BlockHeader {
+    let (time, nonce) = match block0 {
+        Block0::Main => (1_231_006_505, 2_083_236_893),
+        Block0::Test => (1_296_688_602, 414_098_458),
+        Block0::Neither => (1_700_000_000, 0),
+    };
+    BlockHeader {
+        version: 1,
+        previous_hash: "00".repeat(32),
+        merkle_root: "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b".to_string(),
+        time,
+        bits: 0x1d00_ffff,
+        nonce,
+        hash: String::new(),
+        height: 0,
+    }
+}
+
+/// A mock header service whose block 0 is `chain`'s and which answers
+/// `roots` at their heights.
+pub(crate) fn serving(chain: Block0, roots: &[(u32, String)]) -> MockWalletServices {
+    let headers = MockWalletServices::new();
+    headers.set_header_for_height(block0(chain));
+    for (h, r) in roots {
+        headers.set_header_for_height(header(*h, r));
+    }
+    headers
+}
 
 /// A testnet configuration over `db`, every service a closed loopback
 /// port (no test here calls `run`; `open_unasked` reads its options).
-fn config_for(db: &str) -> Config {
+pub(super) fn config_for(db: &str) -> Config {
     seal_network();
     let flags = crate::config::Flags {
         db: db.to_string(),
@@ -41,7 +89,7 @@ fn config_for(db: &str) -> Config {
     Config::from_vars(&flags, vars).expect("the configuration reads")
 }
 
-fn root(byte: u8) -> String {
+pub(super) fn root(byte: u8) -> String {
     format!("{byte:02x}").repeat(32)
 }
 
@@ -71,7 +119,7 @@ pub(crate) async fn insert_proof(pool: &sqlx::SqlitePool, txid: &str, height: u3
 }
 
 /// The repair on testnet over `storage`, as `run` drives it.
-async fn on_testnet<H: HeaderSource>(
+pub(super) async fn on_testnet<H: HeaderSource>(
     storage: &StorageSqlx,
     db: &str,
     headers: Option<&H>,
@@ -86,7 +134,7 @@ async fn on_testnet<H: HeaderSource>(
 /// A store whose settings row holds `raw` (the legacy `mainnet`, or a
 /// word), with one proof per `(height, root)`; opened as `repair-chain`
 /// opens it (made available, its word not asked).
-async fn store(db: &str, raw: &str, proofs: &[(u32, String)]) -> StorageSqlx {
+pub(super) async fn store(db: &str, raw: &str, proofs: &[(u32, String)]) -> StorageSqlx {
     let storage = StorageSqlx::open_with_options(db, StorageSqlxOptions::default())
         .await
         .unwrap();
@@ -115,7 +163,7 @@ async fn store(db: &str, raw: &str, proofs: &[(u32, String)]) -> StorageSqlx {
 }
 
 /// The settings row's word as stored, bytes and all.
-async fn raw_word(db: &str) -> String {
+pub(super) async fn raw_word(db: &str) -> String {
     let pool = sqlx::SqlitePool::connect(&format!("sqlite:{db}"))
         .await
         .unwrap();
@@ -128,30 +176,26 @@ async fn raw_word(db: &str) -> String {
 }
 
 /// The three testnet proofs of the legacy store.
-fn three() -> Vec<(u32, String)> {
+pub(super) fn three() -> Vec<(u32, String)> {
     vec![(H1, root(0x11)), (H2, root(0x22)), (H3, root(0x33))]
 }
 
-/// A mock header service answering `roots` at their heights.
-fn mock(roots: &[(u32, String)]) -> MockWalletServices {
-    let headers = MockWalletServices::new();
-    for (h, r) in roots {
-        headers.set_header_for_height(header(*h, r));
-    }
-    headers
+/// A mock testnet header service answering `roots` at their heights.
+pub(super) fn mock(roots: &[(u32, String)]) -> MockWalletServices {
+    serving(Block0::Test, roots)
 }
 
 /// One run: a fresh store holding `raw` and `proofs`, repaired on testnet
 /// with the flags against `headers`.
-struct Run {
+pub(super) struct Run {
     _dir: tempfile::TempDir,
-    db: String,
-    storage: StorageSqlx,
-    report: Report,
+    pub(super) db: String,
+    pub(super) storage: StorageSqlx,
+    pub(super) report: Report,
 }
 
 impl Run {
-    async fn of<H: HeaderSource>(
+    pub(super) async fn of<H: HeaderSource>(
         raw: &str,
         proofs: &[(u32, String)],
         headers: Option<&H>,
@@ -168,17 +212,38 @@ impl Run {
         }
     }
 
-    fn evidence(&self) -> &Evidence {
+    pub(super) fn evidence(&self) -> &Evidence {
         self.report.evidence.as_ref().unwrap()
     }
 
-    async fn word(&self) -> String {
+    pub(super) async fn word(&self) -> String {
         raw_word(&self.db).await
+    }
+
+    /// The report as `--json` prints it.
+    pub(super) fn json(&self) -> serde_json::Value {
+        serde_json::to_value(&self.report).unwrap()
+    }
+
+    /// The printed lines, joined.
+    pub(super) fn printed(&self) -> String {
+        lines(&self.report).join("\n")
+    }
+
+    /// `bsv-wallet --testnet --db <db> <rest>`: the run's store is a
+    /// temporary path of no shell character, so it is written bare.
+    pub(super) fn command(&self, rest: &str) -> String {
+        format!("bsv-wallet --testnet --db {} {rest}", self.db)
     }
 }
 
+/// The one line every dry run and write prints of a running daemon.
+pub(super) const DAEMON_LINE: &str = "A daemon running on this store keeps the chain word it \
+     read at its start: stop it before --execute and start it after.";
+
 /// The dry run (the default) writes nothing and says what `--execute`
-/// would write; the legacy `mainnet` reads `main`.
+/// would write, as a command to follow to the letter; the legacy
+/// `mainnet` reads `main`. Block 0 is read before the three proofs.
 #[tokio::test]
 async fn the_dry_run_writes_nothing_and_says_what_execute_would_write() {
     let headers = mock(&three());
@@ -190,15 +255,19 @@ async fn the_dry_run_writes_nothing_and_says_what_execute_would_write() {
     assert_eq!(run.report.outcome, Outcome::WouldWrite);
     assert!(!run.report.applied);
     assert_eq!(run.evidence().verdict, Verdict::Agrees);
-    assert_eq!(headers.call_count("get_header_for_height"), 3);
+    assert_eq!(headers.call_count("get_header_for_height"), 4);
     assert_eq!(run.word().await, "mainnet", "nothing written");
     let printed = lines(&run.report);
+    let execute = run.command("repair-chain --execute");
     assert_eq!(
-        printed.last().unwrap(),
-        "Dry run (no write). Re-run with --execute to write the chain word test."
+        printed[printed.len() - 2..],
+        [
+            DAEMON_LINE.to_string(),
+            format!("Dry run (no write). Re-run as `{execute}` to write the chain word test."),
+        ]
     );
     assert!(
-        printed.iter().any(|l| l.starts_with("Evidence: agrees")),
+        printed.iter().any(|l| l == "Evidence: agrees"),
         "{printed:?}"
     );
 }
@@ -212,7 +281,9 @@ async fn agreeing_evidence_with_execute_writes_the_word() {
     assert!(run.report.applied);
     assert_eq!(run.report.refusal, None);
     assert_eq!(run.word().await, "test");
-    assert!(lines(&run.report).contains(&"  chain word written: main -> test".to_string()));
+    let printed = lines(&run.report);
+    assert!(printed.contains(&"  chain word written: main -> test".to_string()));
+    assert!(printed.contains(&DAEMON_LINE.to_string()), "{printed:?}");
     let again = open_unasked(&config_for(&run.db), &run.db).await.unwrap();
     assert_eq!(
         crate::store::require_chain(&again, &run.db, Chain::Test),
@@ -221,41 +292,36 @@ async fn agreeing_evidence_with_execute_writes_the_word() {
     assert!(crate::store::require_chain(&again, &run.db, Chain::Main).is_err());
 }
 
-/// `none` (no proof): `--execute` alone is refused naming `--unchecked`;
-/// with `--unchecked` the word is written and the report says with no
-/// evidence. The dry run says so too.
+/// `none` (no proof): `--execute` alone is refused naming the command with
+/// `--unchecked`; with `--unchecked` the word is written and the report
+/// says with no evidence and repeats the reason. The dry run says so too.
 #[tokio::test]
 async fn no_evidence_writes_only_with_unchecked_and_says_so() {
-    let headers = MockWalletServices::new();
-    let refused = "repair-chain refused: no evidence (the store holds no proof); \
-                   --execute --unchecked writes the word test with no evidence";
-    for (flags, outcome, word, said) in [
-        (
-            (false, false),
-            Outcome::WouldWriteOnlyUnchecked,
-            "mainnet",
-            refused,
-        ),
-        (
-            (false, true),
-            Outcome::WouldWrite,
-            "mainnet",
-            "write the chain word test with no evidence.",
-        ),
-        (
-            (true, false),
-            Outcome::Refused,
-            "mainnet",
-            "Nothing written.",
-        ),
-        (
-            (true, true),
-            Outcome::WrittenUnchecked,
-            "test",
-            "main -> test, with no evidence (--unchecked)",
-        ),
+    let headers = mock(&[]);
+    for (flags, outcome, word) in [
+        ((false, false), Outcome::WouldWriteOnlyUnchecked, "mainnet"),
+        ((false, true), Outcome::WouldWrite, "mainnet"),
+        ((true, false), Outcome::Refused, "mainnet"),
+        ((true, true), Outcome::WrittenUnchecked, "test"),
     ] {
         let run = Run::of("mainnet", &[], Some(&headers), flags).await;
+        let refused = format!(
+            "repair-chain refused: no evidence (the store holds no proof); `{}` writes the word \
+             test with no evidence",
+            run.command("repair-chain --execute --unchecked")
+        );
+        let said = match outcome {
+            Outcome::WouldWriteOnlyUnchecked => format!("Dry run (no write). {refused}"),
+            Outcome::WouldWrite => format!(
+                "Dry run (no write). Re-run as `{}` to write the chain word test with no \
+                 evidence (the store holds no proof).",
+                run.command("repair-chain --execute --unchecked")
+            ),
+            Outcome::Refused => "Nothing written.".to_string(),
+            _ => "  chain word written: main -> test, with no evidence (--unchecked): the store \
+                  holds no proof"
+                .to_string(),
+        };
         assert_eq!(run.evidence().verdict, Verdict::None);
         assert_eq!(
             run.evidence().reason.as_deref(),
@@ -263,55 +329,21 @@ async fn no_evidence_writes_only_with_unchecked_and_says_so() {
         );
         assert_eq!(run.report.outcome, outcome, "{flags:?}");
         assert_eq!(run.word().await, word);
-        assert!(lines(&run.report).join("\n").ends_with(said), "{flags:?}");
+        assert!(
+            run.printed().ends_with(&said),
+            "{flags:?}: {}",
+            run.printed()
+        );
         if outcome == Outcome::Refused {
             // `run` prints the lines, then exits with the refusal.
-            assert_eq!(run.report.refusal.as_deref(), Some(refused));
+            assert_eq!(run.report.refusal.as_deref(), Some(refused.as_str()));
         }
     }
-    assert_eq!(headers.total_calls(), 0, "no proof, nothing asked");
-}
-
-/// `none` (no header service configured, `CHAINTRACKS_URL=off`).
-#[tokio::test]
-async fn no_header_service_is_no_evidence() {
-    let run = Run::of::<MockWalletServices>("mainnet", &three(), None, (true, false)).await;
-    assert_eq!(run.evidence().verdict, Verdict::None);
     assert_eq!(
-        run.evidence().reason.as_deref(),
-        Some("no header service is configured (CHAINTRACKS_URL=off)")
+        headers.call_count("get_header_for_height"),
+        4,
+        "no proof: block 0 alone, once a run"
     );
-    assert_eq!(run.report.outcome, Outcome::Refused);
-    assert_eq!(run.word().await, "mainnet");
-}
-
-/// `disagrees`: refused under every flag, naming the heights that
-/// disagreed; nothing written.
-#[tokio::test]
-async fn disagreeing_evidence_is_refused_under_every_flag() {
-    // Mainnet's header service at two of the heights: other roots.
-    let headers = mock(&[(H1, root(0x99)), (H2, root(0x22)), (H3, root(0x98))]);
-    for flags in [(false, false), (false, true), (true, false), (true, true)] {
-        let run = Run::of("mainnet", &three(), Some(&headers), flags).await;
-        assert_eq!(run.evidence().verdict, Verdict::Disagrees);
-        assert_eq!(run.evidence().disagreeing_heights(), vec![H3, H1]);
-        let refused = if flags.0 {
-            Outcome::Refused
-        } else {
-            Outcome::WouldRefuse
-        };
-        assert_eq!(run.report.outcome, refused);
-        assert!(!run.report.applied);
-        assert_eq!(
-            run.report.refusal.as_deref(),
-            Some(
-                "repair-chain refused: the stored proofs at height 1600020, 1600000 do not carry \
-                 the root of chain test's header at that height; this store is not shown to be \
-                 chain test's, and no flag writes the word against its evidence"
-            )
-        );
-        assert_eq!(run.word().await, "mainnet", "{flags:?}");
-    }
 }
 
 /// The word already right: said, nothing written, nothing asked.
@@ -329,7 +361,8 @@ async fn a_word_already_right_writes_and_asks_nothing() {
     );
 }
 
-/// Agrees at every height but [`H2`], where it faults.
+/// A testnet header service that answers every height but [`H2`], where
+/// it faults.
 struct Half(MockWalletServices);
 
 impl HeaderSource for Half {
@@ -341,58 +374,50 @@ impl HeaderSource for Half {
     }
 }
 
-/// A header service that faults is "could not look", never an answer:
-/// the production client at a closed loopback port gives `none`, and one
-/// fault beside agreeing proofs is `none` too.
+/// A fault is "could not look", never an answer: one fault beside two
+/// proofs on the target's service is `agrees` by those two (a positive is
+/// enough), the fault named and not read.
 #[tokio::test]
-async fn a_faulting_header_service_is_never_an_answer() {
-    seal_network();
-    let closed = ChaintracksServiceClient::from_url(CLOSED);
-    let run = Run::of("mainnet", &three(), Some(&closed), (true, false)).await;
-    assert_eq!(run.evidence().verdict, Verdict::None);
-    assert!(run
-        .evidence()
-        .proofs
-        .iter()
-        .all(|p| p.answer == "could not look" && p.fault.is_some() && p.header_root.is_none()));
-    assert_eq!(run.report.outcome, Outcome::Refused);
-    assert_eq!(run.word().await, "mainnet");
-
+async fn a_fault_beside_proofs_on_the_target_is_not_read_and_not_an_answer() {
     let half = Half(mock(&three()));
-    let report = on_testnet(&run.storage, &run.db, Some(&half), true, false).await;
-    let answers: Vec<&str> = report
-        .evidence
-        .unwrap()
-        .proofs
-        .iter()
-        .map(|p| p.answer)
-        .collect();
-    assert_eq!(answers, ["agrees", "could not look", "agrees"]);
-    assert_eq!(report.outcome, Outcome::Refused);
-    assert_eq!(run.word().await, "mainnet");
+    let run = Run::of("mainnet", &three(), Some(&half), (true, false)).await;
+    let answers: Vec<&str> = run.evidence().proofs.iter().map(|p| p.answer).collect();
+    assert_eq!(answers, ["matches", "could not look", "matches"]);
+    assert_eq!(run.evidence().verdict, Verdict::Agrees);
+    assert_eq!(run.report.outcome, Outcome::Written);
+    assert_eq!(run.word().await, "test");
 }
 
-/// `--json`'s fields: the same facts.
+/// `--json`'s fields: the same facts, the service's chain and the sample
+/// among them.
 #[tokio::test]
 async fn the_json_report_carries_the_same_facts() {
     let run = Run::of("mainnet", &three(), Some(&mock(&three())), (false, false)).await;
     let proofs = [(3u8, H3), (2, H2), (1, H1)].map(|(n, height)| {
         let r = root(0x11 * n);
         let txid = format!("{n:02x}").repeat(32);
-        json!({"txid": txid, "height": height, "stored_root": r, "header_root": r, "answer": "agrees", "fault": null})
+        json!({"txid": txid, "height": height, "stored_root": r, "header_root": r, "answer": "matches", "fault": null})
     });
     assert_eq!(
-        serde_json::to_value(&run.report).unwrap(),
+        run.json(),
         json!({
             "db": run.db,
             "stored": "main",
             "target": "test",
-            "evidence": {"verdict": "agrees", "reason": null, "proofs": proofs},
+            "evidence": {
+                "verdict": "agrees",
+                "reason": null,
+                "header_service_chain": "test",
+                "header_service_reason": null,
+                "sample": "the newest 3 stored proofs",
+                "proofs": proofs,
+            },
             "execute": false,
             "unchecked": false,
             "outcome": "would_write",
             "applied": false,
             "refusal": null,
+            "notes": [DAEMON_LINE],
         })
     );
 }
