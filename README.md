@@ -727,23 +727,46 @@ does not move any explorer rung or its fault/negative rules.
 
 ## Deliberate respend
 
-`respend` is the host's explicit choice to build and post a competing spend
-from a previously announced transaction's reserved inputs. It does not retire
-the original transaction or make its inputs spendable. The original remains
-tracked until the competitor's checked proof establishes the conflict.
+`bsv-wallet respend <txid> --cancel` cancels a payment of this wallet: it
+signs and posts a spend of the payment's exact inputs back to the wallet
+itself. If the cancel is mined the payment never is, and its payee receives
+nothing from it. It does not retire the original transaction or make its
+inputs spendable: the original remains tracked, its inputs reserved, until a
+checked proof decides between the two.
 
-[src/respend.rs](src/respend.rs) refuses when a current status source still
-holds the original, when a configured or previously accepting source cannot
-answer, when no broadcaster ever took it, or when it already has proof or a
-terminal word. The proof's presence is read through the retire guard's shared
-reader: the request's `proven_tx_id` or `unfail` word, or a `proven_txs` row
-for its txid. A checked proof wins from every word (the keeper's rule, #247),
-so that evidence refuses the replacement before any status lookup, whatever
-the request's other label. It also refuses missing or invalid ancestry, inputs
-that are not the wallet's reserved P2PKH outputs, changed reservations, insufficient
-fee coverage, and an already tracked replacement. Silence must be established;
-an unavailable source is not silence. A refused post of the replacement is
-still a retryable hint.
+The word `--cancel` is required. Without it the command is refused by name
+before the store is opened, so nothing is read from a service, built or
+posted. Each cancel is recorded on its link (`respend_links`): `kind`
+(`cancel`), `word_at` (the payment's tracker word when the word was said) and
+`said_at` (that second, unix seconds). A link an earlier release wrote reads
+`cancel` with no word.
+
+What the cancel needs depends on the payment's word
+([src/respend/word.rs](src/respend/word.rs)):
+
+- from `built` (no broadcaster took it), the word alone;
+- from `announced` (a broadcaster took it), the word and the phantom check:
+  every configured and previously accepting status source answers, none holds
+  the payment, and the status ladder answers `unknown`. An unavailable source
+  is not silence;
+- from `seen`, and from a payment this wallet ever recorded seen (a `seen`
+  hint or a broadcaster's `mined` claim on its tracker row, or a `seen` or
+  `mined` row in the broadcast memory), refused by name, though every source
+  is silent now. In its place only a replacement that pays the same payee is
+  open, and this wallet does not build one: not yet;
+- from `stale`, and from `unknown`, `mined`, `rejected`, `conflicted` and
+  `abandoned`, refused by name.
+
+A proof's presence refuses the cancel ahead of every word: the request's
+`proven_tx_id` or `unfail` word, or a `proven_txs` row for its txid, read
+through the retire guard's shared reader (a checked proof wins from every
+word, the keeper's rule, #247). It also refuses missing or invalid ancestry,
+inputs that are not the wallet's reserved P2PKH outputs, changed reservations,
+insufficient fee coverage, and an already tracked replacement. A refused post
+of the replacement is still a retryable hint.
+
+Not yet: the cancel's refusal for a payment whose signed bytes this wallet
+returned to its caller, the word `handed`, and the same-seller replacement.
 
 ## Prepared, unsent actions
 

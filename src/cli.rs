@@ -106,12 +106,21 @@ pub enum Commands {
         #[arg(long, value_name = "TXID:VOUT")]
         from: Vec<String>,
     },
-    /// Replace an accepted, silent transaction with a spend back to this wallet.
-    /// Refuses while a status source holds the original; proof decides its fate.
+    /// Cancel a payment: sign a spend of its inputs back to this wallet.
+    ///
+    /// Needs the word `--cancel`; without it nothing is read, built or posted.
+    /// If the cancel is mined the payment never is, and its payee receives
+    /// nothing from it. From a payment no broadcaster took (`built`) the word
+    /// alone; from one a broadcaster took (`announced`) every status source
+    /// must answer and none may hold it. Refused once the network has seen the
+    /// payment (its word `seen`, or this wallet ever recorded it seen), from
+    /// `stale`, and while a proof stands for it. The cancel, the payment's word
+    /// then and the second the word was said are recorded; the payment's
+    /// inputs stay reserved until a proof decides between the two.
     Respend {
-        /// Original transaction id (hex)
+        /// The payment's transaction id (hex)
         txid: String,
-        /// The word that says the cancel; required
+        /// The word that says the cancel (required)
         #[arg(long)]
         cancel: bool,
     },

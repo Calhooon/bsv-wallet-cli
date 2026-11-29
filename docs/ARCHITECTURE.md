@@ -709,7 +709,7 @@ files of this pinned map.
 | `src/broadcast_verify.rs` | 2477 | The presence probe after a post: the broadcaster, then the chain indexes as one question, absence only on two clean answers | broadcaster client, explorers (C1) |
 | `src/broadcast_reconcile.rs` | 1793 | The served pass (SSE drain, the tracker's pass, the sweep, the guard), the by-hand `run_pass`, the poisoned-chain sweep | repair, tracker host |
 | `src/retire_guard.rs` | 225 | Whether a broadcaster ever took a transaction, by the wallet's own records; every retire asks it before it writes | tracker host |
-| `src/respend.rs` | 557 | The deliberate competitor (#67): silence required of every status source, the replacement built on the exact inputs, settled on its proof | wallet host, broadcaster client |
+| `src/respend.rs` | 557 | The deliberate competitor (#67), the recorded cancel (#660: under the operator's word `--cancel`, refused by the payment's word, the word recorded on its link): silence required of every status source from `announced`, the replacement built on the exact inputs, settled on its proof | wallet host, broadcaster client |
 | `src/arc_ingest.rs` | 131 | One ingestion of an Arcade callback payload (webhook or relay) into the toolbox's judgment | broadcaster client |
 | `src/relay.rs` | 587 | The store-and-forward callback receiver's router and queue (one public receiver, many daemons pulling) | broadcaster client |
 | `src/bin/bsv-wallet-relay.rs` | 69 | The relay binary over `relay.rs` | broadcaster client |
