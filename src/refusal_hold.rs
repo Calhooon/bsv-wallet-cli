@@ -161,8 +161,9 @@ async fn proof_stands(storage: &StorageSqlx, txid: &str, proof: ProofReading<'_>
 /// `earlier_end`: a proof that still stands keeps the payment as it is
 /// (never retired, nothing opened); one that no longer stands opens the
 /// hold again on the same row and logs `refusal_held` with `reopened` and
-/// the earlier end. A dry run (`execute` false) writes nothing and answers
-/// held.
+/// the earlier end. A dry run (`execute` false) writes nothing and creates
+/// no table: it reads the store's `completed` alone (the tracker's reading
+/// would create the tracker's tables) and answers held without it.
 async fn ended_on_a_proof(
     storage: &StorageSqlx,
     txid: &str,
@@ -170,11 +171,18 @@ async fn ended_on_a_proof(
     earlier_end: i64,
     proof: ProofReading<'_>,
 ) -> Result<AtAbsence> {
+    if !execute {
+        // The dry run reads the store's word alone: the tracker's reader
+        // ensures its tables, and a dry run creates none.
+        let status = crate::store::refusal_hold::tx_status(storage.pool(), txid).await?;
+        return Ok(if status.as_deref() == Some("completed") {
+            AtAbsence::Open
+        } else {
+            AtAbsence::Held
+        });
+    }
     if proof_stands(storage, txid, proof).await? {
         return Ok(AtAbsence::Open);
-    }
-    if !execute {
-        return Ok(AtAbsence::Held);
     }
     let Some(o) = crate::store::refusal_hold::reopen(storage, txid, now).await? else {
         return Ok(AtAbsence::Retire);
@@ -680,6 +688,123 @@ pub async fn upgrade_pass(
     report.no_input_left = empty;
     report.log();
     Ok(Some(report))
+}
+
+/// What the upgrade pass would hold on a store it has not run on, read
+/// without a write (the dry runs of `cleanup-abandoned` and
+/// `reconcile-broadcasts`), so an operator can read it on a copy of a store
+/// before an upgrade.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct UpgradePreview {
+    /// The rows it would hold, with their held inputs and satoshis.
+    pub would_hold: Vec<(String, Opened)>,
+    /// What it would skip or leave out, as [`UpgradeReport`] names them.
+    pub skipped: UpgradeReport,
+}
+
+impl UpgradePreview {
+    /// The satoshis it would hold.
+    #[must_use]
+    pub fn satoshis(&self) -> i64 {
+        self.would_hold.iter().map(|(_, o)| o.held_satoshis).sum()
+    }
+
+    /// The dry run's lines: the count and sum, then each row.
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = vec![format!(
+            "  Upgrade pass (dry run, nothing written): it would hold {} payment(s) retired \
+             before the hold setting, {} sats",
+            self.would_hold.len(),
+            self.satoshis()
+        )];
+        for (txid, o) in &self.would_hold {
+            out.push(format!(
+                "    would hold: {txid} ({} sats in {} input(s))",
+                o.held_satoshis, o.held_inputs
+            ));
+        }
+        out
+    }
+
+    /// `--json`'s `upgradePass` key.
+    #[must_use]
+    pub fn json(&self) -> serde_json::Value {
+        let rows: Vec<serde_json::Value> = self
+            .would_hold
+            .iter()
+            .map(|(txid, o)| {
+                serde_json::json!({"txid": txid, "heldInputs": o.held_inputs,
+                    "heldSatoshis": o.held_satoshis})
+            })
+            .collect();
+        serde_json::json!({
+            "dryRun": true,
+            "wouldHold": rows,
+            "satoshis": self.satoshis(),
+            "belowAFailedParent": self.skipped.below_a_failed_parent,
+            "noRefusalHint": self.skipped.no_refusal_hint,
+            "noInputLeft": self.skipped.no_input_left,
+        })
+    }
+}
+
+/// The upgrade pass read without a write: what [`upgrade_pass`] would hold
+/// under `coins` now. `None` under `release`, once the pass's marker is on
+/// record, or when it would hold nothing (the dry run's answer is then as
+/// before).
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn upgrade_preview(
+    storage: &StorageSqlx,
+    coins: RefusedPaymentCoins,
+) -> Result<Option<UpgradePreview>> {
+    let pool = storage.pool();
+    if !matches!(coins, RefusedPaymentCoins::Hold)
+        || crate::store::refusal_hold::upgrade_marked(pool).await?
+    {
+        return Ok(None);
+    }
+    let mut preview = UpgradePreview::default();
+    let mut candidates = Vec::new();
+    for row in crate::store::refusal_hold::retired_awaiting_recheck(pool).await? {
+        if crate::retire_guard::proof_present(pool, &row.txid).await? {
+            continue;
+        }
+        if row.failed_parent {
+            preview.skipped.below_a_failed_parent.push(row.txid);
+        } else if !row.refusal_hint {
+            preview.skipped.no_refusal_hint.push(row.txid);
+        } else {
+            candidates.push(row.txid);
+        }
+    }
+    let (held, empty) = crate::store::refusal_hold::would_hold_upgraded(pool, &candidates).await?;
+    preview.would_hold = held;
+    preview.skipped.no_input_left = empty;
+    Ok((!preview.would_hold.is_empty()).then_some(preview))
+}
+
+/// [`upgrade_preview`] for a command's dry run (`run` false), under the
+/// configuration's `REFUSED_PAYMENT_COINS`; a fault is logged at warn and
+/// answers none.
+pub async fn preview_when(
+    run: bool,
+    storage: &StorageSqlx,
+    config: &crate::config::Config,
+) -> Option<UpgradePreview> {
+    if run {
+        return None;
+    }
+    match upgrade_preview(storage, config.host.refused_payment_coins).await {
+        Ok(preview) => preview,
+        Err(e) => {
+            tracing::warn!(error = %e, "refusal holds: the upgrade pass's preview was not read");
+            None
+        }
+    }
 }
 
 /// [`upgrade_at_start`] when `run` (a command's `--execute`), under the

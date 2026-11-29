@@ -839,6 +839,14 @@ async fn select_stale_reqs(
 
 pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
     crate::refusal_hold::upgrade_when(execute, ctx.wallet.storage(), &ctx.config).await;
+    let preview =
+        crate::refusal_hold::preview_when(execute, ctx.wallet.storage(), &ctx.config).await;
+    for line in preview
+        .iter()
+        .flat_map(crate::refusal_hold::UpgradePreview::lines)
+    {
+        println!("{line}");
+    }
     // Operator-initiated: no age guard (inspect every unproven tx).
     let mut report = reconcile(
         ctx.wallet.storage(),
