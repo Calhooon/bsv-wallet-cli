@@ -13,6 +13,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use serde_json::Value;
 
 use super::f3_tests::{fleet_paused, Tenant};
@@ -34,6 +35,37 @@ fn push(shared: &Shared, answer: Answer) {
     shared.lock().unwrap().pages.push_back(answer);
 }
 
+/// Two tenants, `A` at cursor 5 and `B` at 7, and `A` met a 429 with
+/// `Retry-After: 120`: the stub, the process's pauses, the clock, the two,
+/// the header service's base and the pause's end.
+struct Paused {
+    shared: Shared,
+    pauses: Arc<FeedPauses>,
+    steps: Steps,
+    fleet: [Tenant; 2],
+    base: String,
+    until: u64,
+}
+
+async fn paused(at_use: bool) -> Paused {
+    let refused = || paused_by(429, Some("120"));
+    let (shared, pauses, steps, fleet) = fleet_paused(at_use, &refused).await;
+    let base = read_status(&fleet[0].storage)
+        .await
+        .unwrap()
+        .unwrap()
+        .source;
+    let until = steps.now() + 120;
+    Paused {
+        shared,
+        pauses,
+        steps,
+        fleet,
+        base,
+        until,
+    }
+}
+
 /// Both tenants' due pulls at `at`, run at once.
 async fn both(a: &mut Tenant, b: &mut Tenant, at: u64, steps: &Steps) {
     tokio::join!(a.pull(at, steps), b.pull(at, steps));
@@ -51,9 +83,13 @@ async fn at_a_pauses_end_a_503_or_a_408_keeps_one_request_an_interval_until_a_20
     for at_use in [false, true] {
         for code in [503, 408] {
             let case = format!("at use {at_use}, {code} at the end");
-            let refused = || paused_by(429, Some("120"));
-            let (shared, _pauses, steps, [mut a, mut b]) = fleet_paused(at_use, &refused).await;
-            let until = steps.now() + 120;
+            let Paused {
+                shared,
+                steps,
+                fleet: [mut a, mut b],
+                until,
+                ..
+            } = paused(at_use).await;
             push(&shared, slow(answer(code, "not yet")));
             push(&shared, slow(page_of(&[], false)));
 
@@ -90,9 +126,14 @@ async fn at_a_pauses_end_a_503_or_a_408_keeps_one_request_an_interval_until_a_20
 /// request one pass's interval later, and goes on.
 #[tokio::test]
 async fn a_404_at_a_pauses_end_stops_that_tenant_alone_and_the_other_asks_an_interval_later() {
-    let refused = || paused_by(429, Some("120"));
-    let (shared, pauses, steps, [mut a, mut b]) = fleet_paused(false, &refused).await;
-    let until = steps.now() + 120;
+    let Paused {
+        shared,
+        pauses,
+        steps,
+        fleet: [mut a, mut b],
+        until,
+        ..
+    } = paused(false).await;
     push(&shared, answer(404, "not found"));
     push(&shared, page_of(&[], false));
     push(&shared, page_of(&[], false));
@@ -129,19 +170,7 @@ async fn a_404_at_a_pauses_end_stops_that_tenant_alone_and_the_other_asks_an_int
 async fn chain_feed_through_router(tenant: &Tenant, pauses: &Arc<FeedPauses>, base: &str) -> Value {
     use tower::ServiceExt;
 
-    let key = bsv_sdk::primitives::PrivateKey::from_hex(&"07".repeat(32)).unwrap();
-    let services = crate::test_support::mock_services(base);
-    let wallet = bsv_wallet_toolbox::Wallet::new(Some(key), tenant.storage.clone(), services)
-        .await
-        .unwrap();
-    let config = crate::server::ServerConfig {
-        feed: ServedFeed {
-            at_use: None,
-            pauses: Some(pauses.clone()),
-        },
-        ..crate::server::ServerConfig::admitting(["host-route.test"]).expect("an originator")
-    };
-    let app = crate::server::make_router(crate::server::make_wallet_state(wallet), config);
+    let app = router(&tenant.storage, base, None, pauses).await;
     let request = axum::http::Request::get("/chain-feed")
         .header("Origin", "http://host-route.test")
         .body(axum::body::Body::empty())
@@ -160,10 +189,14 @@ async fn chain_feed_through_router(tenant: &Tenant, pauses: &Arc<FeedPauses>, ba
 /// pause (`following`, stored beside the pause) and no `pausedUntil`.
 #[tokio::test]
 async fn a_stored_paused_row_is_served_as_its_earlier_state_once_the_pause_is_over() {
-    let refused = || paused_by(429, Some("120"));
-    let (shared, pauses, steps, [a, mut b]) = fleet_paused(false, &refused).await;
-    let base = read_status(&a.storage).await.unwrap().unwrap().source;
-    let until = steps.now() + 120;
+    let Paused {
+        shared,
+        pauses,
+        steps,
+        fleet: [a, mut b],
+        base,
+        until,
+    } = paused(false).await;
     assert_eq!(
         read_status(&a.storage).await.unwrap().unwrap().state,
         "paused",
@@ -200,10 +233,14 @@ async fn a_stored_paused_row_is_served_as_its_earlier_state_once_the_pause_is_ov
 #[tokio::test]
 async fn a_pauses_end_is_said_once_with_its_service_and_how_long_it_stood() {
     let (markers, _guard) = Markers::capture();
-    let refused = || paused_by(429, Some("120"));
-    let (shared, _pauses, steps, [mut a, mut b]) = fleet_paused(false, &refused).await;
-    let base = read_status(&a.storage).await.unwrap().unwrap().source;
-    let until = steps.now() + 120;
+    let Paused {
+        shared,
+        steps,
+        fleet: [mut a, mut b],
+        base,
+        until,
+        ..
+    } = paused(false).await;
     push(&shared, slow(page_of(&[], false)));
     both(&mut a, &mut b, until, &steps).await;
     a.pull(until + 60, &steps).await;
@@ -253,8 +290,7 @@ async fn tenant(
         .with_interval(60)
         .with_pauses(pauses.clone());
     puller.panic_deliveries.store(panics, Ordering::SeqCst);
-    let handles = (storage.clone(), services.clone() as Arc<_>);
-    let (feed, worker) = FeedAtUse::new(puller, handles, steps.clone());
+    let (feed, worker) = super::h5_tests::at_use_parts(puller, (&storage, &services), &steps);
     let feed = Arc::new(feed.with_deadline(DEADLINE));
     let app = router(&storage, &base, Some(feed.clone()), pauses).await;
     let u = super::h5_tests::AtUse {
@@ -299,9 +335,9 @@ async fn serve(
     app: axum::Router,
     worker: AtUseWorker,
 ) -> (String, u16, tokio::task::JoinHandle<std::io::Result<()>>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let loopback = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+    let listener = tokio::net::TcpListener::bind(loopback).await.unwrap();
     let addr = listener.local_addr().unwrap();
-    assert!(addr.ip().is_loopback(), "{addr}");
     let port = addr.port();
     let serve = async move { axum::serve(listener, app).await };
     let task = tokio::spawn(serve_beside(serve, Some(worker), port));
@@ -475,9 +511,12 @@ async fn an_older_paused_row_still_reads_and_a_past_paused_until_is_never_served
         ("reconnecting", None)
     );
 
-    let refused = || paused_by(429, Some("120"));
-    let (_shared, pauses, steps, [a, _b]) = fleet_paused(false, &refused).await;
-    let until = steps.now() + 120;
+    let Paused {
+        pauses,
+        fleet: [a, _b],
+        until,
+        ..
+    } = paused(false).await;
     let stored = read_status(&a.storage).await.unwrap();
     assert_eq!(
         stored.as_ref().unwrap().before_pause.as_deref(),
@@ -496,19 +535,55 @@ async fn an_older_paused_row_still_reads_and_a_past_paused_until_is_never_served
     assert!(wire.get("beforePause").is_none(), "never served: {wire}");
 }
 
-/// A shared buffer the formatted lines of a test are written to.
-#[derive(Clone, Default)]
-struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
+/// The lines of a test, captured as markers and written at info and above
+/// as the daemon's format writes them (no time, no target, no colour) to
+/// the file returned.
+fn formatted() -> (
+    Markers,
+    tempfile::NamedTempFile,
+    tracing::subscriber::DefaultGuard,
+) {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::Layer as _;
 
-impl std::io::Write for Lines {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
+    crate::test_support::init();
+    let markers = Markers::default();
+    let lines = tempfile::NamedTempFile::new().unwrap();
+    let format = tracing_subscriber::fmt::layer()
+        .with_writer(std::sync::Mutex::new(lines.reopen().unwrap()))
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_filter(tracing_subscriber::filter::LevelFilter::INFO);
+    let subscriber = tracing_subscriber::registry()
+        .with(markers.clone())
+        .with(format);
+    let guard = tracing::subscriber::set_default(subscriber);
+    (markers, lines, guard)
+}
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+/// Three tenants of one process at `base`, ports 3370 to 3372, each opened
+/// for its port and pulled by its served pass, on a clock at `t0`.
+async fn fleet_of_three(
+    base: &str,
+    t0: u64,
+) -> Vec<(
+    bsv_wallet_toolbox::StorageSqlx,
+    MockWalletServices,
+    FeedPuller,
+)> {
+    let pauses = Arc::new(FeedPauses::default());
+    let mut fleet = Vec::new();
+    for port in [3370, 3371, 3372] {
+        let (storage, services, _) = super::tests::mined_at_900().await;
+        let steps = Steps(Arc::new(std::sync::atomic::AtomicU64::new(t0)));
+        let puller = FeedPuller::open_for(Some(port), base, &storage, &steps, true)
+            .await
+            .with_interval(60)
+            .with_pauses(pauses.clone());
+        fleet.push((storage, services, puller));
     }
+    fleet
 }
 
 /// (4) THE LOGS OF A FLEET. Three tenants of one `serve-fleet --daemon`
@@ -522,37 +597,10 @@ impl std::io::Write for Lines {
 /// tenant.
 #[tokio::test]
 async fn a_fleet_of_three_says_one_pause_at_its_start_and_its_end_each_line_naming_its_tenant() {
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::Layer as _;
-
-    crate::test_support::init();
-    let markers = Markers::default();
-    let lines = Lines::default();
-    let writer = lines.clone();
-    let format = tracing_subscriber::fmt::layer()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .without_time()
-        .with_target(false)
-        .with_filter(tracing_subscriber::filter::LevelFilter::INFO);
-    let subscriber = tracing_subscriber::registry()
-        .with(markers.clone())
-        .with(format);
-    let _guard = tracing::subscriber::set_default(subscriber);
-
+    let (markers, lines, _guard) = formatted();
     let (base, shared) = super::tests::stub(vec![paused_by(429, Some("120"))]).await;
-    let pauses = Arc::new(FeedPauses::default());
     let t0 = super::tests::clock().0;
-    let mut fleet = Vec::new();
-    for port in [3370, 3371, 3372] {
-        let (storage, services, _) = super::tests::mined_at_900().await;
-        let steps = Steps(Arc::new(std::sync::atomic::AtomicU64::new(t0)));
-        let puller = FeedPuller::open_for(Some(port), &base, &storage, &steps, true)
-            .await
-            .with_interval(60)
-            .with_pauses(pauses.clone());
-        fleet.push((storage, services, puller));
-    }
+    let mut fleet = fleet_of_three(&base, t0).await;
     for at in [t0, t0 + 60, t0 + 119] {
         for (storage, services, puller) in &mut fleet {
             super::pull_tests::pass_at(storage, services, puller, at).await;
@@ -567,13 +615,13 @@ async fn a_fleet_of_three_says_one_pause_at_its_start_and_its_end_each_line_nami
     super::pull_tests::pass_at(storage, services, puller, t0 + 120).await;
     assert_eq!(reads(&shared), ["0", "0"], "C's one request at its end");
 
-    let said = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    let said = std::fs::read_to_string(lines.path()).unwrap();
     let feed: Vec<&str> = said.lines().filter(|l| l.contains("chain feed")).collect();
     println!("{}", feed.join("\n"));
     let named = |marker| markers.named(marker);
-    let paused = named("chain_feed_paused");
-    assert_eq!(paused.len(), 1, "its start, once");
-    assert_eq!(paused[0].fields["tenant"], "3370");
+    let started = named("chain_feed_paused");
+    assert_eq!(started.len(), 1, "its start, once");
+    assert_eq!(started[0].fields["tenant"], "3370");
     let ended = named("chain_feed_pause_ended");
     assert_eq!(ended.len(), 1, "its end, once");
     assert_eq!(ended[0].fields["tenant"], "3372");

@@ -502,13 +502,22 @@ pub(super) async fn at_use(
 /// `serve_beside` runs it beside the tenant's server.
 pub(super) fn at_use_beside(
     puller: FeedPuller,
-    (storage, services): (&StorageSqlx, &Arc<MockWalletServices>),
+    handles: (&StorageSqlx, &Arc<MockWalletServices>),
     steps: &Steps,
 ) -> FeedAtUse {
-    let handles = (storage.clone(), services.clone() as Arc<_>);
-    let (feed, worker) = FeedAtUse::new(puller, handles, steps.clone());
+    let (feed, worker) = at_use_parts(puller, handles, steps);
     tokio::spawn(worker.run(0));
     feed
+}
+
+/// `puller` pulled at use on `steps`: the acts' handle and its worker.
+pub(super) fn at_use_parts(
+    puller: FeedPuller,
+    (storage, services): (&StorageSqlx, &Arc<MockWalletServices>),
+    steps: &Steps,
+) -> (FeedAtUse, AtUseWorker) {
+    let handles = (storage.clone(), services.clone() as Arc<_>);
+    FeedAtUse::new(puller, handles, steps.clone())
 }
 
 impl AtUse {

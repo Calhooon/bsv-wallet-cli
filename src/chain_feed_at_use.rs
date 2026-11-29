@@ -185,8 +185,8 @@ impl AtUseWorker {
             // The puller is held across the pull and its panic, so no
             // reader sees the status between the two.
             let mut puller = self.puller.lock().await;
-            let pulled = Caught(Some(Box::pin(self.pull(&mut puller, &opts)))).await;
-            let report = match pulled {
+            let outcome = Caught(Some(Box::pin(self.pull(&mut puller, &opts)))).await;
+            let report = match outcome {
                 Ok(report) => report,
                 Err(words) => self.panicked(&mut puller, tenant, &words).await,
             };
