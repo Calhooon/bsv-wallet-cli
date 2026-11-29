@@ -668,6 +668,11 @@ pub struct Refusal {
     /// never a verdict about the wallet.
     #[serde(skip)]
     pub headers_fault: Option<String>,
+    /// The open refusal holds ([`crate::refusal_hold`]): how many, and the
+    /// satoshis they hold. `None` with no hold open; the funds' message then
+    /// names nothing more.
+    #[serde(skip)]
+    pub refusal_holds: Option<(usize, u64)>,
 }
 
 /// Offerable coins left out of an offer by its cap ([`OFFER_CAP`]): how
@@ -718,6 +723,14 @@ impl std::fmt::Display for Refusal {
                     f,
                     "; {} coins ({} sats) beyond the offer's cap of {}, the largest offered",
                     c.coins, c.satoshis, c.cap
+                )?;
+            }
+            // TODO(L3): name `bsv-wallet actions --held` once lane L3 adds it.
+            if let Some((payments, sats)) = self.refusal_holds {
+                write!(
+                    f,
+                    "; {sats} sats are held by {payments} refused payment(s) until a proof or a \
+                     competitor's checked proof ends each hold"
                 )?;
             }
             write!(f, ")")?;
@@ -2007,6 +2020,7 @@ pub async fn create_action<V: WalletServices + Send + Sync + 'static>(
                 held,
                 capped: None,
                 headers_fault,
+                refusal_holds: None,
             }));
         }
     }
@@ -2304,12 +2318,18 @@ async fn refusal(
         bsv_sdk::Error::WalletRefusal { message, .. } => message.clone(),
         other => other.to_string(),
     };
+    let refusal_holds = match crate::store::refusal_hold::open_sum(coins.storage.pool()).await {
+        Ok((0, _)) => None,
+        Ok((payments, sats)) => Some((payments, sats)),
+        Err(fault) => return GateError::Gate(fault),
+    };
     GateError::Refused(Refusal {
         toolbox,
         offered_satoshis: assessment.offered_satoshis(),
         held,
         capped: assessment.capped,
         headers_fault,
+        refusal_holds,
     })
 }
 

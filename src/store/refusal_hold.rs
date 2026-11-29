@@ -643,3 +643,45 @@ pub async fn held_inputs(
     }
     Ok(held)
 }
+
+/// The open holds: how many, and the satoshis they hold. A store without
+/// the tables answers `(0, 0)`.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn open_sum(reader: &SqlitePool) -> Result<(usize, u64)> {
+    if !readable(reader).await? {
+        return Ok((0, 0));
+    }
+    let (count, sats): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(SUM(held_satoshis), 0) FROM refusal_holds WHERE ended_at IS NULL",
+    )
+    .fetch_one(reader)
+    .await?;
+    Ok((
+        usize::try_from(count).unwrap_or(0),
+        u64::try_from(sats).unwrap_or(0),
+    ))
+}
+
+/// The open hold of `txid`: `(opened_at, road, reason)`. A store without
+/// the tables answers none.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn open_hold_of(
+    reader: &SqlitePool,
+    txid: &str,
+) -> Result<Option<(i64, String, String)>> {
+    if !readable(reader).await? {
+        return Ok(None);
+    }
+    Ok(sqlx::query_as(
+        "SELECT opened_at, road, reason FROM refusal_holds WHERE txid = ? AND ended_at IS NULL",
+    )
+    .bind(txid)
+    .fetch_optional(reader)
+    .await?)
+}

@@ -249,6 +249,7 @@ pub async fn build_and_post(
                 held,
                 capped: None,
                 headers_fault: None,
+                refusal_holds: None,
             }
         );
     }

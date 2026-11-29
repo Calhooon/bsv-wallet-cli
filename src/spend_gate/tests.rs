@@ -2155,6 +2155,7 @@ fn the_refusal_as_json_is_the_routes_body() {
         }],
         capped: None,
         headers_fault: None,
+        refusal_holds: None,
     };
     let json = refusal.to_json();
     println!("{json}");

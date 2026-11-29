@@ -116,7 +116,6 @@ async fn the_gate_never_offers_an_input_of_an_open_hold_whose_column_flipped() {
 /// with the hold, the message gains the holds' clause; with no hold on
 /// record, it is the base's.
 #[tokio::test]
-#[ignore = "planted before the 402's clause: the refusal does not read the hold record yet"]
 async fn the_402_names_the_held_sum_only_when_a_hold_is_open() {
     for held in [false, true] {
         let root = PrivateKey::random();

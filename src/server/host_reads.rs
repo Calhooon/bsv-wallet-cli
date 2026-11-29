@@ -35,7 +35,13 @@ pub(super) trait TxReads: Sync {
     fn proof(&self, txid: &str) -> impl Future<Output = Result<Option<StoredProof>>> + Send;
     /// The hint tier of a stale word, if present.
     fn tier(&self, txid: &str) -> impl Future<Output = Result<Option<&'static str>>> + Send;
+    /// The open refusal hold of this transaction, if any.
+    fn held(&self, txid: &str) -> impl Future<Output = Result<Option<HeldRow>>> + Send;
 }
+
+/// An open refusal hold: when it was opened (unix seconds), its road and
+/// its reason.
+type HeldRow = (i64, String, String);
 
 /// Production reads from the wallet's existing storage handle.
 pub(super) struct StoreReads<'a> {
@@ -68,6 +74,10 @@ impl TxReads for StoreReads<'_> {
 
     async fn tier(&self, txid: &str) -> Result<Option<&'static str>> {
         crate::tracker_host::stored_tier(self.storage, txid).await
+    }
+
+    async fn held(&self, txid: &str) -> Result<Option<HeldRow>> {
+        crate::store::refusal_hold::open_hold_of(self.storage.pool(), txid).await
     }
 }
 
@@ -126,6 +136,9 @@ async fn read_word(reads: &impl TxReads, txid: &str) -> Result<Option<Value>> {
     });
     if let Some(tier) = tier {
         body["tier"] = json!(tier);
+    }
+    if let Some((since, road, reason)) = reads.held(txid).await? {
+        body["held"] = json!({ "since": since, "road": road, "reason": reason });
     }
     Ok(Some(body))
 }
@@ -186,8 +199,10 @@ pub(super) async fn chain_feed_status(
 /// `seen`: the status before its proof, read as "confirming"), and its
 /// `reask` carries the re-ask the reorg left (`reorg@<forkHeight>`). Ruling 7b (b) of 2026-10-20 20:1xZ
 /// (bsv-stack-lean `docs/DECISIONS-2026-10-19.md` section 8c). A view for
-/// a person or an agent; nothing is decided from it. 404 when the tracker
-/// holds no word for the txid.
+/// a person or an agent; nothing is decided from it. A held refused payment
+/// (its refusal hold open, `crate::refusal_hold`) adds `held`: `{since, road,
+/// reason}`; absent otherwise. 404 when the tracker holds no word for the
+/// txid.
 pub(super) async fn tx_word(
     axum::extract::State(wallet): axum::extract::State<super::handlers::WalletState>,
     axum::extract::Path(txid): axum::extract::Path<String>,
