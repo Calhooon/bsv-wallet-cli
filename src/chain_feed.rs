@@ -11,8 +11,13 @@
 //!    every `BROADCAST_RECONCILE_INTERVAL_SECS`, default 60) pulls before
 //!    its tick, whose own tip read it rides: one `GET /events?since=<the
 //!    stored cursor>` (`0` at birth), more only while the page says
-//!    `hasMore`, at most [`PAGE_CAP`] pages a pass. Nothing reads the feed
-//!    between passes, and the daemon runs no timer of its own for it.
+//!    `hasMore`, at most [`PAGE_CAP`] pages a pass and within
+//!    [`pull_bound`] (half the interval). Nothing reads the feed between
+//!    passes, and the daemon runs no timer of its own for it. With the
+//!    pass off (`BROADCAST_RECONCILE=0`) the feed is pulled at use
+//!    ([`FeedAtUse`]): the spend gate reads one page before its creators
+//!    when the last pull at use began an interval ago or more, under
+//!    [`AT_USE_DEADLINE`]; none while the host is idle.
 //! 2. Each item's event `kind` is read before anything else. An item of
 //!    kind `unreadable` (a row the header service could not read) stops
 //!    the pull there. Every other goes through `bsv_tracker::decode_envelope`
@@ -30,7 +35,7 @@
 //!    named), a page or envelope the decoder refuses (`decode`), a cursor
 //!    below the service's floor (HTTP 410, `cursorExpired`), a cursor ahead
 //!    of its tail (HTTP 409, `cursorAhead`) or any other refused request
-//!    (another 4xx, `refused`). The status code decides, never a body's
+//!    (another 4xx but 403, 408 and 429, `refused`). The status code decides, never a body's
 //!    words. The fault is reported through the daemon's status
 //!    ([`FeedStatus::fault`]: its kind, the cursor the pull stopped at, the
 //!    offending envelope's cursor, the fault text) and its log, and no later
@@ -42,12 +47,19 @@
 //!    request), a 5xx, a body cut short, a page that says `hasMore` and
 //!    moves no cursor, or a delivery the store did not take. That pass's
 //!    pull fails, never an answer: the pass still runs its tick, and the
-//!    next pass reads again from the stored cursor. No pull sleeps or waits
-//!    on a `Retry-After`: the next pass is the retry.
+//!    next pass reads again from the stored cursor. A 408 is a timeout, on
+//!    this road. No pull sleeps: the next pass is the retry. The opening
+//!    failure of a run warns, then one an hour while it lasts.
+//! 6. A pause (the stack's keeper, H5 as amended): a 429 waits its
+//!    `Retry-After`, never under one pass's interval and never over
+//!    [`LONGEST_PAUSE_SECS`]; a 429 without one, or a 403, waits that
+//!    hour. No request before `pausedUntil`, then one; the same answer
+//!    starts the same pause again, and a 200 ends it.
 //!
 //! `serve` holds no puller and reads no feed; neither does a daemon with
 //! `CHAINTRACKS_URL=off`. A daemon with the served pass turned off
-//! (`BROADCAST_RECONCILE=0`) reads no page and stores the state `passOff`.
+//! (`BROADCAST_RECONCILE=0`) stores the state `passOff` and `pace` `use`
+//! until a spend's gate pulls a page.
 //!
 //! # Load
 //!
@@ -55,9 +67,12 @@
 //! answers `hasMore`: at the default interval 1,440 a day. The header
 //! service is read beyond the feed only when an envelope names a tracked
 //! transaction: its tip and the heights of the named transactions' proofs.
-//! With the feed pulled, the daemon's pass keeps no ring of tips and
-//! rereads no mined row: a proof is fetched only for a word whose root the
-//! event's recheck found gone.
+//! A pass whose own pull read to the journal's end keeps no ring of tips
+//! and rereads no mined row: a proof is fetched only for a word whose root
+//! the event's recheck found gone. A pass whose pull stopped, paused,
+//! failed or stopped short of the end keeps its ring and rereads its mined
+//! rows, as before there was a feed. With the pass off: at most one page
+//! an interval while the host spends.
 
 use std::time::Duration;
 
@@ -276,8 +291,9 @@ fn page_client(timeout: Duration) -> reqwest::Client {
 impl FeedPuller {
     /// The puller for the feed at `base`, its status stored at once:
     /// `replaying` when the served pass runs (`pass_runs`), so the next pass
-    /// pulls; `passOff` when it is turned off (`BROADCAST_RECONCILE=0`), and
-    /// then no page is read. Opening reads no page.
+    /// pulls; `passOff` when it is turned off (`BROADCAST_RECONCILE=0`),
+    /// and then the page is pulled at use ([`FeedAtUse`]). Opening reads no
+    /// page.
     pub async fn open<C: Clock>(
         base: &str,
         storage: &StorageSqlx,

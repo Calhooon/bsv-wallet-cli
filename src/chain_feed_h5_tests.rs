@@ -250,7 +250,7 @@ async fn a_404_stops_until_a_restart() {
 
 /// (C1) A cursor delivered twice, through the pull and through
 /// `deliver_chain_event`, in either order: the second delivery is a no-op
-/// (the cursor, the rows and the counts as the first left them).
+/// (the cursor, the rows and the counts as the earlier one left them).
 #[tokio::test]
 async fn a_cursor_delivered_twice_moves_nothing_the_second_time() {
     let txid = "c3".repeat(32);
@@ -457,14 +457,14 @@ async fn with_the_pass_off_the_feed_is_pulled_at_use_once_an_interval_and_never_
     let feed = pulled_at_use(&base, &storage, &steps, AT_USE_DEADLINE).await;
     assert!(reads(&shared).is_empty(), "opening reads no page");
 
-    let first = act(&storage, user, &services, Some(&feed)).await;
+    let opening = act(&storage, user, &services, Some(&feed)).await;
     assert_eq!(reads(&shared), ["0"], "the act read one page");
     assert_eq!(
-        first.offered_satoshis(),
+        opening.offered_satoshis(),
         0,
         "the fork it read holds the coin"
     );
-    assert_eq!(first.held.len(), 1);
+    assert_eq!(opening.held.len(), 1);
     assert_eq!(word(&storage, &txid).await.2.as_deref(), Some("fork@900"));
     let status = feed.status().await;
     assert_eq!((&*status.state, &*status.pace), ("following", "use"));
