@@ -179,7 +179,11 @@ pub fn screen_beef(beef: &[u8]) -> Result<(), ProvenSixtyFour> {
 /// [`ProvenSixtyFour`], naming the entry.
 pub fn screen_parsed(beef: &Beef) -> Result<(), ProvenSixtyFour> {
     for entry in &beef.txs {
-        if entry.bump_index().is_none() {
+        // Path-carrying: the entry names a BUMP, or a BUMP of the bundle
+        // holds its txid at level 0, as any leaf (`MerklePath::contains`).
+        let carried = entry.bump_index().is_some()
+            || beef.bumps.iter().any(|bump| bump.contains(&entry.txid()));
+        if !carried {
             continue;
         }
         let len = entry
