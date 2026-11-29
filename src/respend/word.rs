@@ -9,18 +9,25 @@
 //! else `built`; a stored `built` the records say a broadcaster took reads
 //! `announced` too (the higher word: the row has not heard the take yet).
 //!
-//! Then, by word: from `built` the cancel needs the operator's word alone;
-//! from `announced` it needs the word and today's phantom check (every
-//! status source answers, none holds it, the status ladder answers
-//! `unknown`); from `seen` and `stale` it is refused by name, and from
-//! every other word too (`unknown`, `mined`, `rejected`, `conflicted`,
-//! `abandoned`). A payment this host ever recorded seen (a `seen` hint or
-//! a broadcaster's `mined` claim on its tracker row, or a broadcast-memory
+//! Then, by word: from `built` the cancel is refused by name at this pin,
+//! before any service is asked and before anything is built or posted:
+//! `built` is derived from "no broadcaster took it", which holds as well
+//! for a payment posted into faults alone (a timeout, a 5xx, a 429 at
+//! every broadcaster), whose bytes may have reached a broadcaster or be
+//! queued for the wallet library's own post. From `announced` it needs the
+//! word and today's phantom check (every status source answers, none holds
+//! it, the status ladder answers `unknown`); from `seen` and `stale` it is
+//! refused by name, and from every other word too (`unknown`, `mined`,
+//! `rejected`, `conflicted`, `abandoned`). A payment this host ever
+//! recorded held by the network (a `seen` hint, a broadcaster's `mined`
+//! claim or a stale-block hint on its tracker row, or a broadcast-memory
 //! row `seen` or `mined`) is refused as `seen` is, whatever its word now
-//! and whatever the sources answer now. Not yet: the cancel's refusal for
-//! a payment whose signed bytes this host returned to its caller (the
-//! stack's 30.20 candidate), the word `handed` (the tracker's next
-//! prerelease), and the same-seller replacement.
+//! and whatever the sources answer now. Not yet: the cancel from `built`
+//! (it takes the word alone only once the hand-over is written ahead of
+//! every post: the plan's H3 and H5), the word `handed` (the tracker's
+//! next prerelease; the plan's R2 and row H6), the cancel's refusal for a
+//! payment whose signed bytes this host returned to its caller (the
+//! stack's 30.20 candidate), and the same-seller replacement.
 
 use anyhow::{anyhow, bail, Result};
 use bsv_tracker::Word;
@@ -29,7 +36,8 @@ use bsv_wallet_toolbox::StorageSqlx;
 use crate::tracker_host::{cancel_record, word_label, CancelRecord};
 
 /// The payment's word the cancel was said at, and whether the phantom
-/// check must pass before it is built and again before it is posted.
+/// check must pass before it is built and again before it is posted (at
+/// this pin it always must: the cancel is open from `announced` alone).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct WordAt {
     /// The word, as the tracker labels it; recorded as `word_at`.
@@ -41,8 +49,10 @@ pub(super) struct WordAt {
 /// What the cancel needs from a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Needs {
-    /// The operator's word alone.
-    TheWord,
+    /// Refused at this pin: no broadcaster has answered, and this host
+    /// cannot yet tell a payment never handed to anyone from one handed and
+    /// not answered.
+    NotYet,
     /// The word and the phantom check.
     ThePhantomCheck,
     /// Refused: the network has seen it.
@@ -62,8 +72,12 @@ const ABANDONED: &str = "this host abandoned it before any broadcaster took it";
 /// The model's door by word, over every word of the pinned tracker.
 fn needs(word: &Word) -> Needs {
     match word {
-        Word::Built => Needs::TheWord,
-        // H1: handed needs the word alone (R8)
+        // Not yet: `built` takes the word alone only once the hand-over is
+        // written ahead of every post (the plan's H3 and H5); `handed` is
+        // admitted only after one re-announce has gone unanswered, and
+        // never while an instance's newest hint is `seen` (the plan's R2
+        // and row H6), with the tracker's next pin and the lanes after it.
+        Word::Built => Needs::NotYet,
         Word::Announced => Needs::ThePhantomCheck,
         Word::Seen => Needs::Seen,
         Word::Stale => Needs::Refused(STALE),
@@ -99,6 +113,17 @@ fn word_of(label: &str) -> std::result::Result<Word, &'static str> {
 
 fn refused(txid: &str, label: &str, why: &str) -> anyhow::Error {
     anyhow!("respend refused: {txid}'s word is {label}: {why}; no cancel from {label}")
+}
+
+/// The refusal from `built`: what is true of the payment, and the way out
+/// of a prepared action that was never sent.
+fn not_yet(txid: &str) -> anyhow::Error {
+    anyhow!(
+        "respend refused: {txid}'s word is built: no broadcaster has answered for this payment. \
+         Its bytes may be queued to post or held by a broadcaster that did not answer, so a \
+         cancel could race its own payment; the cancel from built is not built yet. A prepared \
+         action that was never sent is freed by: bsv-wallet abort-action {txid}"
+    )
 }
 
 fn seen(txid: &str, label: &str, by: &str) -> anyhow::Error {
@@ -149,7 +174,7 @@ pub(super) async fn word_at(storage: &StorageSqlx, txid: &str) -> Result<WordAt>
             ))
         }
         (_, Some(by)) => return Err(seen(txid, label, &by)),
-        (Needs::TheWord, None) => false,
+        (Needs::NotYet, None) => return Err(not_yet(txid)),
         (Needs::ThePhantomCheck, None) => true,
     };
     Ok(WordAt {
@@ -174,7 +199,7 @@ mod tests {
             table,
             [
                 ("unknown", Ok(Needs::Refused(UNKNOWN))),
-                ("built", Ok(Needs::TheWord)),
+                ("built", Ok(Needs::NotYet)),
                 ("announced", Ok(Needs::ThePhantomCheck)),
                 ("seen", Ok(Needs::Seen)),
                 ("mined", Err(MINED)),

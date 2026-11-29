@@ -134,7 +134,8 @@ async fn require_silence(
 }
 
 /// Build a competitor from the wallet's exact reserved inputs and post it:
-/// the cancel, under the operator's `word` alone. With no word it is
+/// the cancel, under the operator's `word` and the payment's word (open from
+/// `announced` alone at this pin, with the phantom check). With no word it is
 /// refused by name ([`NO_WORD`]) before anything is read, asked, built or
 /// posted. No input is released and no transaction word is written on the
 /// phantom. The inputs pass `gate` (the configuration's settings; the
@@ -172,9 +173,10 @@ pub async fn build_and_post(
         "respend refused: phantom already has proof or a terminal word"
     );
     // The payment's word (#660, R8 and R10): refused by name from `seen`,
-    // from a payment this host ever recorded seen, from `stale` and every
-    // word the cancel is not open from; from `announced` (a broadcaster
-    // took it) the phantom check below as well, from `built` the word alone.
+    // from a payment this host ever recorded held by the network, from
+    // `stale`, from `built` (not yet at this pin) and every word the cancel
+    // is not open from; from `announced` (a broadcaster took it) the
+    // phantom check below as well.
     let at = word::word_at(storage, &txid).await?;
     // The place the record is made, and a record an earlier release made
     // widened (#660).
