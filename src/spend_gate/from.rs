@@ -127,6 +127,7 @@ fn reject_held(held: Vec<HeldCoin>) -> std::result::Result<(), GateError> {
             held,
             capped: None,
             headers_fault,
+            refusal_holds: None,
         }));
     }
     Ok(())

@@ -149,7 +149,6 @@ async fn abort_of_a_refused_payment_with_no_hold_is_the_librarys() {
 /// `{"since", "road", "reason"}`; with no hold on record the body is the
 /// base's.
 #[tokio::test]
-#[ignore = "planted before /tx/{txid}'s key: the read does not read the hold record yet"]
 async fn tx_word_carries_held_only_on_an_open_hold() {
     let identity = "02".to_string() + &"ab".repeat(32);
     for (seed, held) in [(0xc5, false), (0xc7, true)] {
