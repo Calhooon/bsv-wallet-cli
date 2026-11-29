@@ -1240,12 +1240,14 @@ pub enum CancelRecord {
     /// A row whose stored hints do not read ([`HeldRow`], #612): the fault.
     Held(String),
     /// The stored word, and the source of the earliest hint heard on the
-    /// row that says the network saw the transaction: a `seen`, or a
-    /// broadcaster's `mined` claim, which no hint of a later word undoes.
+    /// row that says the network held the transaction: a `seen`, a
+    /// broadcaster's `mined` claim, or a stale-block hint (a broadcaster saw
+    /// it mined in a block that left the chain), at any word; no hint of a
+    /// later word undoes it.
     Row {
         /// The word as stored.
         word: String,
-        /// The hint's source, when one says the network saw it.
+        /// The hint's source, when one says the network held it.
         seen_by: Option<String>,
     },
 }
@@ -1266,7 +1268,12 @@ pub async fn cancel_record(storage: &StorageSqlx, txid: &str) -> Result<CancelRe
             seen_by: row
                 .hints
                 .iter()
-                .find(|h| matches!(h.status, HintStatus::Seen | HintStatus::Mined { .. }))
+                .find(|h| {
+                    matches!(
+                        h.status,
+                        HintStatus::Seen | HintStatus::Mined { .. } | HintStatus::StaleBlock
+                    )
+                })
                 .map(|h| h.source.clone()),
         },
     })
