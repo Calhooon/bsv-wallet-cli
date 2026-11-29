@@ -59,11 +59,12 @@ pub(crate) const DENIED: &str = "The user has denied the request for permission.
 
 /// The host routes (not BRC-100): no kind names them, so they answer the
 /// owner or the seed, never a page's grant (the design's door-to-kind map).
-const HOST_ROUTES: [&str; 4] = [
+const HOST_ROUTES: [&str; 5] = [
     "/permission-audit",
     "/permission-audit/reset",
     "/chain-feed",
     "/tx/{txid}",
+    "/health",
 ];
 
 /// The seed's notice, logged once at start beside each entry (question 6).
