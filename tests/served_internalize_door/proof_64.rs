@@ -17,7 +17,7 @@
 //! block's root, and posts through the toolbox's mock, read back by its
 //! call count. Nothing is sent. The data is `src/test_support/proof_64.rs`.
 
-use crate::proof_64_data::{child_of, control_raw, ordinary, sixty_four, Planted};
+use crate::proof_64_data::{child_of, control_raw, one_in_one_out, ordinary, sixty_four, Planted};
 use crate::seal::seal_network;
 use crate::support::*;
 
@@ -47,10 +47,9 @@ async fn serving(planted: &Planted) -> (WalletState, axum::Router, Arc<MockWalle
     (wallet, app, posts)
 }
 
-/// `createAction` naming output 0 of `txid` as the caller's input, `beef`
-/// carried as its `inputBEEF`: an unsigned template.
-async fn create_over(app: &axum::Router, txid: &str, beef: &mut Beef) -> (StatusCode, Value) {
-    let input_beef = beef.to_binary().expect("a BEEF");
+/// `createAction` naming output 0 of `txid` as the caller's input,
+/// `input_beef` carried as its `inputBEEF`: an unsigned template.
+async fn create_over(app: &axum::Router, txid: &str, input_beef: Vec<u8>) -> (StatusCode, Value) {
     post_to(
         app,
         "/createAction",
@@ -89,7 +88,7 @@ async fn refused_at_the_doors(
     root: &Planted,
     txid: &str,
     internalized: Option<Vec<u8>>,
-    created: Option<Beef>,
+    created: Option<Vec<u8>>,
 ) {
     let (wallet, app, posts) = serving(root).await;
     let before = stored(&wallet).await;
@@ -98,8 +97,8 @@ async fn refused_at_the_doors(
         let answer = internalize(&app, &tx, vec![insertion(0, "tokens")]).await;
         answers.push(("internalizeAction", answer));
     }
-    if let Some(mut beef) = created {
-        answers.push(("createAction", create_over(&app, txid, &mut beef).await));
+    if let Some(beef) = created {
+        answers.push(("createAction", create_over(&app, txid, beef).await));
     }
     let after = stored(&wallet).await;
     assert!(
@@ -138,7 +137,62 @@ async fn internalize_refuses_a_proven_ancestor_of_64_bytes() {
 #[tokio::test]
 async fn create_refuses_a_proven_source_of_64_bytes() {
     let planted = sixty_four(PARENT_HEIGHT);
-    refused_at_the_doors(&planted, &planted.txid, None, Some(planted.beef())).await;
+    let beef = planted.beef().to_binary().unwrap();
+    refused_at_the_doors(&planted, &planted.txid, None, Some(beef)).await;
+}
+
+/// The served `createAction` handed a source of exactly 64 bytes that a
+/// merkle path of its `inputBEEF` carries: refused by the rule.
+#[tokio::test]
+async fn create_refuses_a_source_of_64_bytes_a_path_of_the_bundle_carries() {
+    let planted = sixty_four(PARENT_HEIGHT);
+    let beef = planted.carried_beef(&[]);
+    refused_at_the_doors(&planted, &planted.txid, None, Some(beef)).await;
+}
+
+/// The served `internalizeAction` handed a bundle whose subject is a
+/// transaction of exactly 64 bytes that a merkle path of the bundle
+/// carries: refused by the rule.
+#[tokio::test]
+async fn internalize_refuses_a_subject_of_64_bytes_a_path_of_the_bundle_carries() {
+    let planted = sixty_four(PARENT_HEIGHT);
+    let tx = planted.carried_atomic(&planted.txid, &[]);
+    refused_at_the_doors(&planted, &planted.txid, Some(tx), None).await;
+}
+
+/// The same entry as an ancestor of an unproven subject: refused by the
+/// rule, naming the ancestor.
+#[tokio::test]
+async fn internalize_refuses_an_ancestor_of_64_bytes_a_path_of_the_bundle_carries() {
+    let planted = sixty_four(PARENT_HEIGHT);
+    let child = child_of(&planted.txid);
+    let child_txid = bsv_sdk::transaction::Transaction::from_binary(&child)
+        .unwrap()
+        .id();
+    let tx = planted.carried_atomic(&child_txid, &[child]);
+    refused_at_the_doors(&planted, &planted.txid, Some(tx), None).await;
+}
+
+/// The twin of 65 bytes: an ordinary transaction one byte longer than the
+/// rule's, under its real path, in both writings of the bundle: the
+/// served `createAction` builds its template on it.
+#[tokio::test]
+async fn create_takes_a_source_of_65_bytes_a_path_of_the_bundle_carries() {
+    let twin = ordinary(
+        one_in_one_out(&"11".repeat(32), 5_000, &[0x75, 0x51, 0x61, 0x61, 0x61]),
+        PARENT_HEIGHT,
+    );
+    assert_eq!(twin.raw.len(), 65);
+    for input_beef in [twin.carried_beef(&[]), twin.beef().to_binary().unwrap()] {
+        let (_wallet, app, posts) = serving(&twin).await;
+        let (status, body) = create_over(&app, &twin.txid, input_beef).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body["signableTransaction"]["reference"].is_string(),
+            "{body}"
+        );
+        assert_eq!(posts.call_count("post_beef"), 0, "nothing is posted");
+    }
 }
 
 /// A transaction of exactly 64 bytes as the subject of a bundle whose BUMP
@@ -149,7 +203,7 @@ async fn a_subject_of_64_bytes_under_a_bump_that_does_not_carry_it_is_refused() 
     let planted = sixty_four(PARENT_HEIGHT);
     let other = control();
     let tx = planted.atomic_under(&other.path);
-    let beef = planted.beef_under(&other.path);
+    let beef = planted.beef_under(&other.path).to_binary().unwrap();
     refused_at_the_doors(&other, &planted.txid, Some(tx), Some(beef)).await;
 }
 
@@ -190,7 +244,8 @@ async fn an_ordinary_proven_entry_is_admitted_at_both_doors() {
     assert_eq!((transactions, outputs, proven), (1, 1, 1));
 
     let (_wallet, app, _posts) = serving(&planted).await;
-    let (status, body) = create_over(&app, &planted.txid, &mut planted.beef()).await;
+    let (status, body) =
+        create_over(&app, &planted.txid, planted.beef().to_binary().unwrap()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
         body["signableTransaction"]["reference"].is_string(),

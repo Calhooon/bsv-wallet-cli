@@ -117,6 +117,31 @@ impl Planted {
         bytes
     }
 
+    /// A BEEF of the subject and its path, written byte by byte with each
+    /// entry as the screen reads it: the path, the subject, then
+    /// `children` (raw transactions), every entry naming no BUMP.
+    pub fn carried_beef(&self, children: &[Vec<u8>]) -> Vec<u8> {
+        let mut bytes = vec![0x02, 0x00, 0xbe, 0xef, 0x01];
+        bytes.extend(self.path_bytes());
+        let count = u8::try_from(1 + children.len()).expect("a few entries");
+        bytes.push(count);
+        for raw in std::iter::once(&self.raw).chain(children) {
+            bytes.push(0x00);
+            bytes.extend_from_slice(raw);
+        }
+        bytes
+    }
+
+    /// [`Self::carried_beef`] as the Atomic BEEF of `subject`.
+    pub fn carried_atomic(&self, subject: &str, children: &[Vec<u8>]) -> Vec<u8> {
+        let mut txid = hex::decode(subject).expect("a txid");
+        txid.reverse();
+        let mut bytes = vec![0x01, 0x01, 0x01, 0x01];
+        bytes.extend_from_slice(&txid);
+        bytes.extend(self.carried_beef(children));
+        bytes
+    }
+
     /// The path's binary form, as the wallet's store keeps one.
     pub fn path_bytes(&self) -> Vec<u8> {
         self.path.to_binary().expect("a path")

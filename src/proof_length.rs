@@ -240,6 +240,42 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_of_64_bytes_a_path_of_the_bundle_carries_is_refused() {
+        let planted = sixty_four(900);
+        let child = raw_tx(&[(&planted.txid, 0)], &[(900, p2pkh([0xdb; 20]))]);
+        let child_txid = bsv_sdk::transaction::Transaction::from_binary(&child)
+            .unwrap()
+            .id();
+        for bytes in [
+            planted.carried_beef(&[]),
+            planted.carried_atomic(&planted.txid, &[]),
+            planted.carried_atomic(&child_txid, &[child.clone()]),
+        ] {
+            let parsed = Beef::from_binary(&bytes).unwrap();
+            let entry = parsed.find_txid(&planted.txid).unwrap();
+            assert_eq!(entry.bump_index(), None, "the entry names no BUMP");
+            assert!(parsed.bumps[0].contains(&planted.txid));
+            assert_eq!(screen_parsed(&parsed).unwrap_err().txid, planted.txid);
+            assert_eq!(screen_beef(&bytes).unwrap_err().txid, planted.txid);
+        }
+    }
+
+    #[test]
+    fn an_entry_of_64_bytes_no_path_carries_and_naming_no_bump_is_left_to_the_door() {
+        let planted = sixty_four(900);
+        let other = ordinary(control_raw(), 900);
+        let beside = crate::test_support::proof_64::Planted {
+            path: other.path.clone(),
+            ..planted.clone()
+        };
+        let bytes = beside.carried_beef(&[]);
+        let parsed = Beef::from_binary(&bytes).unwrap();
+        assert_eq!(parsed.find_txid(&planted.txid).unwrap().bump_index(), None);
+        assert!(!parsed.bumps[0].contains(&planted.txid));
+        assert_eq!(screen_beef(&bytes), Ok(()));
+    }
+
+    #[test]
     fn the_judgment_of_the_stored_bytes() {
         let planted = sixty_four(900);
         let control = ordinary(control_raw(), 900);
