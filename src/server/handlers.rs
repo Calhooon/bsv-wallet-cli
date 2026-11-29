@@ -9,6 +9,7 @@ use bsv_sdk::wallet::{
     AbortActionResult,
     // Batch 5: Certificate types (have serde — pass through)
     AcquireCertificateArgs,
+    AcquisitionProtocol,
     // Batch 1: Status result types
     AuthenticatedResult,
     // Existing endpoint types
@@ -121,8 +122,9 @@ fn extract_originator(headers: &HeaderMap) -> Result<String, AppError> {
         .ok_or_else(|| AppError::new(Kind::Validation, super::origin_gate::NO_ORIGIN))
 }
 
-/// BRC-100's privileged keyring (#145): this wallet holds none, so a
-/// request with `privileged: true` is refused by its kind, before any key
+/// BRC-100's privileged keyring (#145, #194): this wallet holds none, so a
+/// request with `privileged: true` is refused by its kind (the nine key and
+/// crypto calls, `proveCertificate` and a direct `acquireCertificate`), before any key
 /// is derived or the call audited; never answered with the everyday key.
 /// Absent or `false` is the call as before. `privilegedReason` is read and
 /// only logged: it accompanies a privileged request and changes nothing
@@ -1471,6 +1473,16 @@ pub async fn acquire_certificate(
     Json(args): Json<AcquireCertificateArgs>,
 ) -> Result<Json<WalletCertificate>, AppError> {
     let originator = extract_originator(&headers)?;
+    // A direct acquisition's subject is the privileged identity key when
+    // asked (#194): refused by the nine calls' rule. Issuance reads no
+    // privileged key, as the reference's does not, and is left as it is.
+    if args.acquisition_protocol == AcquisitionProtocol::Direct {
+        refuse_privileged(
+            "acquireCertificate",
+            args.privileged,
+            args.privileged_reason.as_deref(),
+        )?;
+    }
     asker
         .ask(
             "/acquireCertificate",
@@ -1516,6 +1528,13 @@ pub async fn prove_certificate(
     Json(args): Json<ProveCertificateArgs>,
 ) -> Result<Json<ProveCertificateResult>, AppError> {
     let originator = extract_originator(&headers)?;
+    // The verifier's keyring under the privileged key (#194): refused by
+    // the nine calls' rule, whatever `fieldsToReveal` holds.
+    refuse_privileged(
+        "proveCertificate",
+        args.privileged,
+        args.privileged_reason.as_deref(),
+    )?;
     asker
         .ask(
             "/proveCertificate",
