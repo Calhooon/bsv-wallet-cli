@@ -427,7 +427,10 @@ pub enum Commands {
     /// broadcaster's own negative and every voting chain index's clean 404
     /// asked again now, refuses (the hold stays); otherwise the payment is
     /// retired as `REFUSED_PAYMENT_COINS=release` would have retired it and
-    /// its coins come back on the retire's rules. It cannot be undone
+    /// its coins come back on the retire's rules. Two of the retire's own
+    /// answers are reported by the nearest code: a store holding no
+    /// transaction of that txid is `not_absent`, and a status service that
+    /// knows it (in a mempool or on chain) is `seen`. It cannot be undone
     ReleaseHeld {
         /// The held payment's txid
         #[arg(required_unless_present = "all", conflicts_with = "all")]
