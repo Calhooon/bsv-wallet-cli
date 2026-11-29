@@ -580,15 +580,11 @@ impl GateOptions {
 
     /// The feed pulled at use, when this gate holds it: one page when due,
     /// before anything the gate reads (its frozen record, its creators),
-    /// under the pull's deadline; whatever the pull answers, the gate goes
-    /// on with what the host holds.
-    async fn pull_feed_at_use<V: WalletServices + ?Sized>(
-        &self,
-        storage: &StorageSqlx,
-        services: &V,
-    ) {
+    /// waited on for the act's deadline at most; whatever the pull answers
+    /// by then, the gate goes on with what the host holds.
+    async fn pull_feed_at_use(&self) {
         if let Some(feed) = &self.feed_at_use {
-            feed.pull_if_due(storage, services, &self.tick()).await;
+            feed.pull_if_due(&self.tick()).await;
         }
     }
 }
@@ -1459,7 +1455,7 @@ async fn assess_inner<V: WalletServices + ?Sized>(
     retry: bool,
 ) -> Result<Assessment> {
     let storage = coins.storage;
-    opts.pull_feed_at_use(storage, services).await;
+    opts.pull_feed_at_use().await;
     let all = candidates(coins).await?;
     let tick = opts.tick();
     let lineage = lineage_of(
@@ -1665,7 +1661,7 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
     retry: bool,
 ) -> std::result::Result<Vec<HeldCoin>, GateError> {
     let storage = coins.storage;
-    opts.pull_feed_at_use(storage, services).await;
+    opts.pull_feed_at_use().await;
     let frozen = crate::tracker_host::frozen_outpoints(storage, coins.user_id)
         .await
         .map_err(GateError::Gate)?;

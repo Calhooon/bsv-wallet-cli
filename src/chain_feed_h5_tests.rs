@@ -464,7 +464,7 @@ async fn run_served_pass_once(
 pub(super) struct AtUse {
     pub(super) storage: StorageSqlx,
     pub(super) user: i64,
-    pub(super) services: MockWalletServices,
+    pub(super) services: Arc<MockWalletServices>,
     pub(super) txid: String,
     pub(super) shared: Shared,
     pub(super) steps: Steps,
@@ -477,6 +477,7 @@ pub(super) async fn at_use(
     interval: u64,
 ) -> AtUse {
     let (storage, user, services, txid) = coin_at_900().await;
+    let services = Arc::new(services);
     let (base, shared) = stub(vec![page(&txid)]).await;
     let steps = Steps(Arc::new(AtomicU64::new(clock().0)));
     let puller = FeedPuller::open(&base, &storage, &steps, false)
@@ -484,7 +485,10 @@ pub(super) async fn at_use(
         .with_interval(interval);
     assert_eq!(puller.status().state, "passOff");
     assert_eq!(puller.status().pace, "use");
-    let feed = Arc::new(FeedAtUse::with_clock(puller, steps.clone()).with_deadline(deadline));
+    let feed = FeedAtUse::new(puller, storage.clone(), services.clone())
+        .with_clock(steps.clone())
+        .with_deadline(deadline);
+    let feed = Arc::new(feed);
     AtUse {
         storage,
         user,
@@ -595,9 +599,13 @@ async fn with_the_pass_off_the_feed_is_pulled_at_use_once_an_interval_and_never_
 }
 
 /// A feed that times out delays no answer beyond the deadline, and the
-/// answer is the one the held state gives (the gate with no feed); the
-/// status says the pull could not look, and the next act inside the
-/// interval asks nothing.
+/// answer is the one the held state gives (the gate with no feed). The act
+/// writes nothing after its deadline: the stored status is still
+/// `passOff`. The pull goes on outside the act and, cut at the whole
+/// pull's bound (1 s at an interval of 2 s), says it could not look; the
+/// next act inside the interval asks nothing. (Re-pinned for #710: the
+/// status is the pull's own end, never the act's, and the interval is short
+/// so the bound cuts the hung page.)
 #[tokio::test]
 async fn a_feed_that_times_out_delays_no_answer_beyond_the_deadline() {
     let hung = |txid: &str| Answer {
@@ -605,7 +613,7 @@ async fn a_feed_that_times_out_delays_no_answer_beyond_the_deadline() {
         ..page_of(&[(1, fork_at_900(txid))], false)
     };
     let deadline = Duration::from_millis(300);
-    let u = at_use(hung, deadline, 60).await;
+    let u = at_use(hung, deadline, 2).await;
     let held = act(&u.storage, u.user, &u.services, None).await;
 
     let (answered, took) = u.timed_act().await;
@@ -617,6 +625,8 @@ async fn a_feed_that_times_out_delays_no_answer_beyond_the_deadline() {
         3_000,
         "the held state offers it"
     );
+    let stored = read_status(&u.storage).await.unwrap().unwrap();
+    assert_eq!(stored.state, "passOff", "the act wrote nothing");
     u.could_not_look().await;
 
     u.act().await;

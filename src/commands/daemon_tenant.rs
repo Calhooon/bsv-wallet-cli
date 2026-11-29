@@ -135,7 +135,13 @@ pub async fn start(
                 eprintln!(
                     "[{port}] Chain-event feed: {feed_url}/events (pulled at use: a spend's gate, once an interval at most; BROADCAST_RECONCILE=0)"
                 );
-                let at_use = crate::chain_feed::FeedAtUse::new(puller);
+                // The pull at use holds its own handles: it runs to its
+                // end outside the act that began it (#710).
+                let at_use = crate::chain_feed::FeedAtUse::new(
+                    puller,
+                    StorageSqlx::clone(&storage_arc),
+                    services_arc.clone(),
+                );
                 (None, Some(Arc::new(at_use)))
             }
         }

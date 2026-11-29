@@ -24,6 +24,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the task table: the reconcile loop daemon and serve start, and its SSE drain",
     ),
     (
+        "src/chain_feed_at_use.rs",
+        1,
+        "the pull at use, begun by an act and finished outside it within the whole pull's bound, one in flight a tenant (#710, the stack's keeper's ruling (iv))",
+    ),
+    (
         "src/commands/daemon_tenant.rs",
         3,
         "the task table: the abandoned reconcile, the relay poll, the server (the chain feed is pulled by the served pass, #618)",
