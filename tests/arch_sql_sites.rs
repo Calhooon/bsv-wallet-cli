@@ -74,7 +74,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         5,
         "the feed's reorg marks on proven rows",
     ),
-    ("src/commands/balance.rs", 3, "the balance's direct sums"),
+    ("src/commands/balance.rs", 1, "the balance's direct sums"),
     ("src/commands/cleanup_abandoned.rs", 28, "a repair pass"),
     ("src/commands/reconcile_outputs.rs", 14, "a repair pass"),
     (

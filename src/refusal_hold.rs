@@ -24,7 +24,9 @@
 //!
 //! A held payment found `failed` by any other road (a request other than
 //! `doubleSpend`), or gone from the store, is an invariant breach: the row
-//! stays open and the pass logs `refusal_hold_breach` at error, each pass.
+//! stays open and the pass logs `refusal_hold_breach` at error, once a hold
+//! a process and again only when the payment's words change
+//! ([`crate::log_once`]).
 //! A row the upgrade pass held (road `upgrade`) was `failed` before it was
 //! held, so that word alone is no breach for it.
 
@@ -145,17 +147,61 @@ impl EndedBy {
     }
 }
 
-/// What one run of the close step did.
+/// What one run of the close step did. A step that fails part way keeps
+/// what it did before the fault: the ends it made and the holds still open.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CloseReport {
     /// Holds still open after the step.
     pub open: usize,
     /// Their held satoshis.
     pub open_satoshis: i64,
+    /// When each hold still open was opened (unix seconds).
+    pub opened_at: Vec<i64>,
     /// Holds this step ended, with what ended them.
     pub ended: Vec<(String, EndedBy)>,
     /// Open holds whose payment is `failed` by another road, or gone.
     pub breaches: Vec<String>,
+}
+
+impl CloseReport {
+    /// The holds still open that were opened after `since` (unix seconds).
+    #[must_use]
+    pub fn opened_after(&self, since: i64) -> usize {
+        self.opened_at.iter().filter(|at| **at > since).count()
+    }
+
+    /// The served pass's clause, empty when no hold is open, opened or
+    /// ended: `; refusal holds: O open (S sats), a opened, e ended`.
+    #[must_use]
+    pub fn clause(&self, opened: usize) -> String {
+        if self.open == 0 && opened == 0 && self.ended.is_empty() {
+            return String::new();
+        }
+        format!(
+            "; refusal holds: {} open ({} sats), {opened} opened, {} ended",
+            self.open,
+            self.open_satoshis,
+            self.ended.len()
+        )
+    }
+
+    /// Start the step over `holds`, every one open.
+    fn start(&mut self, holds: &[OpenHold]) {
+        self.open = holds.len();
+        self.open_satoshis = holds.iter().map(|h| h.held_satoshis).sum();
+        self.opened_at = holds.iter().map(|h| h.opened_at).collect();
+    }
+
+    /// `hold` ended by `by`: no longer open.
+    fn ended(&mut self, hold: &OpenHold, by: EndedBy) {
+        self.open = self.open.saturating_sub(1);
+        self.open_satoshis -= hold.held_satoshis;
+        if let Some(i) = self.opened_at.iter().position(|at| *at == hold.opened_at) {
+            self.opened_at.remove(i);
+        }
+        self.ended.push((hold.txid.clone(), by));
+        with_breaches(|logged| logged.forget(&hold.txid));
+    }
 }
 
 /// Open a hold on `txid` (the payment's inputs, as the store marks them
@@ -182,8 +228,10 @@ pub async fn open(
             held_inputs = o.held_inputs,
             held_satoshis = o.held_satoshis,
             setting = "hold",
-            "refused payment held: its coins stay locked until its proof, a competitor's \
-             checked proof or the operator (bsv-wallet release-held {txid} --execute)"
+            // TODO(L3): name the operator's command, `bsv-wallet release-held
+            // <txid> --execute`, once lane L3 (hold-operator) adds it.
+            "refused payment held: a broadcaster refused it and no chain index knows it; \
+             its inputs stay locked until its proof or a competitor's checked proof"
         );
     }
     Ok(opened)
@@ -231,7 +279,18 @@ fn word_of(hold: &OpenHold) -> Word {
     }
 }
 
+crate::log_once::memory! {
+    /// Each held payment's words the breach line last logged.
+    fn with_breaches: (Option<String>, Option<String>)
+}
+
+/// Log `hold`'s breach, once a hold a process and again only when the
+/// payment's words change.
 fn log_breach(hold: &OpenHold) {
+    let words = (hold.tx_status.clone(), hold.req_status.clone());
+    if !with_breaches(|logged| logged.newly(&hold.txid, words)) {
+        return;
+    }
     tracing::error!(
         marker = "refusal_hold_breach",
         txid = %hold.txid,
@@ -255,23 +314,39 @@ pub async fn close_ended<V: WalletServices + ?Sized>(
     opts: &TickOptions,
     now: i64,
 ) -> Result<CloseReport> {
-    let holds = open_holds(storage.pool()).await?;
     let mut report = CloseReport::default();
+    close_into(storage, services, opts, now, &mut report).await?;
+    Ok(report)
+}
+
+/// [`close_ended`] into `report`, which keeps what the step did before a
+/// fault (the served pass's report of a step that fails part way).
+///
+/// # Errors
+///
+/// As [`close_ended`].
+pub async fn close_into<V: WalletServices + ?Sized>(
+    storage: &StorageSqlx,
+    services: &V,
+    opts: &TickOptions,
+    now: i64,
+    report: &mut CloseReport,
+) -> Result<()> {
+    let holds = open_holds(storage.pool()).await?;
+    report.start(&holds);
     let mut live = Vec::new();
-    let mut kept = Vec::new();
     for hold in holds {
         match word_of(&hold) {
             Word::Ends(by) => {
                 if end(storage, &hold.txid, by, now).await? {
-                    report.ended.push((hold.txid.clone(), by));
+                    report.ended(&hold, by);
                 }
             }
             Word::Live => live.push(hold),
-            Word::Stays => kept.push(hold),
+            Word::Stays => {}
             Word::Breach => {
                 log_breach(&hold);
                 report.breaches.push(hold.txid.clone());
-                kept.push(hold);
             }
         }
     }
@@ -286,13 +361,53 @@ pub async fn close_ended<V: WalletServices + ?Sized>(
                 .get(&hold.txid.to_ascii_lowercase())
                 .is_some_and(|r| r.word == "mined" && r.fault.is_none() && r.offered());
             if mined && end(storage, &hold.txid, EndedBy::Proof, now).await? {
-                report.ended.push((hold.txid.clone(), EndedBy::Proof));
-            } else {
-                kept.push(hold);
+                report.ended(&hold, EndedBy::Proof);
             }
         }
     }
-    report.open = kept.len();
-    report.open_satoshis = kept.iter().map(|h| h.held_satoshis).sum();
-    Ok(report)
+    Ok(())
+}
+
+/// The share of the default basket at which the served pass logs the open
+/// holds at error: a quarter.
+pub const HELD_SHARE_ALARM: (u64, u64) = (1, 4);
+
+/// Whether `held` satoshis are at least [`HELD_SHARE_ALARM`] of `basket`
+/// (the default basket's spendable sum plus `held`); never with none held.
+#[must_use]
+pub fn past_share(held: u64, basket: u64) -> bool {
+    let (part, whole) = HELD_SHARE_ALARM;
+    held > 0 && u128::from(held) * u128::from(whole) >= u128::from(basket) * u128::from(part)
+}
+
+/// The served pass's error line at the share: when the open holds' sum `S`
+/// is at least a quarter of the default basket as it stands (`B`, its
+/// spendable sum plus `S`, since the held coins are not spendable), log
+/// `refusal_holds_share` at error, once on the pass. Answers whether it
+/// logged; with no hold open the basket is not read.
+///
+/// # Errors
+///
+/// A failed read of the basket.
+pub async fn alarm_at_share(storage: &StorageSqlx, report: &CloseReport) -> Result<bool> {
+    let held = u64::try_from(report.open_satoshis).unwrap_or(0);
+    if report.open == 0 || held == 0 {
+        return Ok(false);
+    }
+    let basket = crate::store::default_basket_sats(storage.pool()).await? + held;
+    if !past_share(held, basket) {
+        return Ok(false);
+    }
+    tracing::error!(
+        marker = "refusal_holds_share",
+        open = report.open,
+        held_satoshis = held,
+        basket_satoshis = basket,
+        share = "1/4",
+        // TODO(L3): name `bsv-wallet actions --held` and `bsv-wallet
+        // release-held` once lane L3 (hold-operator) adds them.
+        "refused payments hold {held} of {basket} sats of the default basket, a quarter or \
+         more; each stays held until its proof or a competitor's checked proof"
+    );
+    Ok(true)
 }
