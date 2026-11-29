@@ -198,13 +198,25 @@ pub async fn first_taken<'a>(
     Ok(None)
 }
 
+/// Why the host refuses an abort, and of which transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AbortRefusal {
+    /// A broadcaster took the transaction.
+    Taken(String),
+    /// The transaction is a held refused payment: its hold is open
+    /// ([`crate::refusal_hold`], place 3).
+    Held(String),
+}
+
 /// The transaction an `abortAction` of `reference` (a createAction
 /// reference, or a txid) would fail, when a broadcaster took it: the abort
 /// is then refused (the tracker's `abandoned` is refused once the word left
 /// `built`; #24, never abort a template already broadcast). Toolbox beta.1
 /// reads those accepting words too. Its additional status-only refusal of
 /// an unproven row without a proof is the named divergence in fixture 124.
-pub async fn abort_refused_for(pool: &SqlitePool, reference: &str) -> Result<Option<String>> {
+/// A transaction whose refusal hold is open is refused too, whatever the
+/// setting: the hold ends only by its proof or a competitor's checked proof.
+pub async fn abort_refused_for(pool: &SqlitePool, reference: &str) -> Result<Option<AbortRefusal>> {
     let by_reference: Option<Option<String>> =
         sqlx::query_scalar("SELECT txid FROM transactions WHERE reference = ? LIMIT 1")
             .bind(reference)
@@ -221,7 +233,9 @@ pub async fn abort_refused_for(pool: &SqlitePool, reference: &str) -> Result<Opt
         return Ok(None);
     };
     if broadcaster_took(pool, &txid).await? {
-        Ok(Some(txid))
+        Ok(Some(AbortRefusal::Taken(txid)))
+    } else if crate::store::refusal_hold::is_held(pool, &txid).await? {
+        Ok(Some(AbortRefusal::Held(txid)))
     } else {
         Ok(None)
     }
