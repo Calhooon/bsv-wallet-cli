@@ -1,5 +1,4 @@
-//! The store's two doors, as this crate uses them (bsv-wallet-cli #44,
-//! toolbox 0.11.0).
+//! The store's two doors, as this crate uses them (#44, toolbox 0.11.0).
 //!
 //! `StorageSqlx` opens two pools over the one file: `pool()` is the READER
 //! (several connections, each `PRAGMA query_only = ON`, so a write sent
