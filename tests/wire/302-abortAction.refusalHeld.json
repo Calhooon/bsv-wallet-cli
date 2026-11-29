@@ -21,7 +21,7 @@
     },
     "json": {
       "code": "CONFLICT",
-      "message": "Invalid operation: transaction 7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a is held: a broadcaster refused it and no chain index knows it, after its bytes were answered; it is not aborted. It stays until its proof or a competitor's checked proof"
+      "message": "Invalid operation: transaction 7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a is held: a broadcaster refused it and no chain index knows it, after its bytes were answered; it is not aborted. It stays until its proof, a competitor's checked proof or the operator's bsv-wallet release-held"
     }
   }
 }
