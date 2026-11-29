@@ -42,6 +42,8 @@ const REMITTANCE = { derivationPrefix: 'SfKxPIJNgdI=', derivationSuffix: 'NaGLC6
 /** The fields every place carries for a grant row. */
 const FIELDS = ['originator', 'rawOriginator', 'kind', 'key', 'state', 'amount', 'spentThisMonth',
   'ceilingReached', 'grantedAt', 'expiry', 'revokedAt'];
+/** The fields a grant row carries only when they hold a value: the month's signed and unsettled sum (#692). */
+const OPTIONAL = ['unsettledThisMonth'];
 
 /** A JSON value with its keys sorted (the MCP re-serializes the route's body). */
 const canonical = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
@@ -82,7 +84,7 @@ module.exports = {
           ]);
           const places = { cli, route, mcp: fromMcp, inspector: fromUi };
           const rowsOf = (listed) => listed.grants.filter(r => r.originator === 'app.example')
-            .map(r => Object.fromEntries(FIELDS.map(f => [f, r[f]])));
+            .map(r => Object.fromEntries([...FIELDS, ...OPTIONAL.filter(f => f in r)].map(f => [f, r[f]])));
           const openOf = (listed) => listed.pending.filter(p => p.originator === 'app.example' && p.answeredAt === null);
           const rows = rowsOf(route);
           for (const [place, listed] of Object.entries(places)) {
@@ -107,7 +109,9 @@ module.exports = {
               const month = new Date().toISOString().slice(0, 7);
               const ceiling = r.amount === null ? 'no ceiling' : `${r.amount}/month`;
               const reached = r.ceilingReached ? ', at the ceiling' : '';
-              assert(line.includes(`  ${ceiling} (${r.spentThisMonth} spent ${month}${reached})  `),
+              // #692: the signed and unsettled part of the month, when the row names one.
+              const unsettled = r.unsettledThisMonth ? `, ${r.unsettledThisMonth} signed and unsettled` : '';
+              assert(line.includes(`  ${ceiling} (${r.spentThisMonth} spent ${month}${unsettled}${reached})  `),
                 `${step}: the text's ceiling, tally and reading are the row's (${line})`);
             }
           }
