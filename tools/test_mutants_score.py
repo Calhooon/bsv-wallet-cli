@@ -29,7 +29,12 @@ and an entry of a file the night carries is not judged. The committed record
 names its base, by itself when complete or whole incremental (#559) or by
 its base when a subset incremental, every figure the night's own or carried
 from that base (a whole record carries nothing); a planted record of each
-shape holds the rule whichever shape the tree's is in.
+shape holds the rule whichever shape the tree's is in. Each committed
+equivalent sits on its line (#175): the column of its name, in the tree's
+file, carries the token its mutation names (the operator, the guard, the
+match arm) inside the function it names, or, for a replaced body, the line
+is inside that function; a name in a form the check does not read is a
+fault, so a new form is taught here before it is recorded.
 Each case writes its inputs under a directory of its own in $TMPDIR. Run by
 the CI job ratchet: python3 tools/test_mutants_score.py
 """
@@ -39,6 +44,7 @@ import os
 import shutil
 import subprocess
 import sys
+import re
 import tempfile
 import unittest
 
@@ -530,6 +536,52 @@ class Case(unittest.TestCase):
         for name, e in entries.items():
             self.assertTrue(e["review"].startswith("VERDICT merge"), name)
 
+    def test_each_committed_equivalent_sits_on_its_line(self):
+        # The tree's own record against the tree's own files (#175): a file that moves under an
+        # entry fails here, in the pull request's lint, not at the night's stale refusal.
+        with open(os.path.join(ROOT, "docs", "scoreboard", "equivalents.json")) as f:
+            entries = {e["name"]: e for e in json.load(f)["equivalents"]}
+        self.assertEqual(equivalent_line_faults(entries, tree_lines), [])
+
+    def test_an_equivalent_off_its_line_is_a_fault(self):
+        src = [
+            "impl Headers for NoHeaders {",
+            "    fn tip_height(&self) -> Result<Height, HeaderError> {",
+            "        Ok(0)",
+            "    }",
+            "}",
+            "async fn moved_since(ring: Vec<u32>) {",
+            "        } else if height > tip_height {",
+            "                    Err(e) if offered => Err(e),",
+            "                Ok(Some(header)) => Some(header.hash),",
+            "}",
+            "fn other() {",
+            "    if a > b {}",
+            "}",
+        ]
+        read = lambda f: src
+        at = lambda line, col, what: {f"src/x.rs:{line}:{col}: {what}": {}}
+        body = "replace <impl Headers for NoHeaders>::tip_height -> Result<Height, HeaderError> with Ok(Default::default())"
+        held = {**at(3, 9, body), **at(7, 26, "replace > with >= in moved_since"),
+                **at(8, 31, "replace match guard offered with false in read_creators".replace("read_creators", "moved_since")),
+                **at(9, 17, "delete match arm Ok(Some(header)) in moved_since")}
+        self.assertEqual(equivalent_line_faults(held, read), [])
+        cases = [
+            (at(7, 25, "replace > with >= in moved_since"), "column 25 reads ` `, not `>`"),
+            (at(8, 26, "replace > with >= in moved_since"), "column 26 reads `)`, not `>`"),
+            (at(12, 10, "replace > with >= in moved_since"), "sits in fn `other`, not `moved_since`"),
+            (at(8, 31, "replace match guard deep with true in moved_since"), "reads `offe`, not `deep`"),
+            (at(12, 1, body), "sits in fn `other`, not `tip_height`"),
+            (at(3, 9, body.replace("NoHeaders", "NewBranch<'_, H>")),
+             "sits in `impl Headers for NoHeaders {`, not an impl for `NewBranch`"),
+            (at(40, 1, body), "has no line 40"),
+            (at(3, 9, "replace tip_height with nothing"), "a mutation form this check does not read"),
+        ]
+        for entries, fault in cases:
+            faults = equivalent_line_faults(entries, read)
+            self.assertEqual(len(faults), 1, entries)
+            self.assertIn(fault, faults[0])
+
     def test_the_committed_record_names_its_base_by_itself_or_by_its_base(self):
         # The tree's own record, in whichever mode the last night wrote it, then one planted
         # record per side: the rule holds on both, so the tree's mode never decides the case.
@@ -560,6 +612,74 @@ class Case(unittest.TestCase):
         unmarked = dict(whole_record(), base={"run": RUN_B, "commit": SHA_B})
         with self.assertRaises(AssertionError):
             last_complete_faults(unmarked)
+
+
+ROOT = os.path.dirname(HERE)
+NAME = re.compile(r"^(?P<file>[^:]+):(?P<line>\d+):(?P<col>\d+): (?P<what>.+)$")
+FORMS = [
+    # (form, its pattern); a token form names the text at the column, a body form a function.
+    ("guard", re.compile(r"^replace match guard (?P<token>.+) with (?:true|false) in (?P<fn>.+)$")),
+    ("arm", re.compile(r"^delete match arm (?P<token>.+) in (?P<fn>.+)$")),
+    ("operator", re.compile(r"^replace (?P<token>[^\w\s]+) with [^\w\s]+ in (?P<fn>.+)$")),
+    ("body", re.compile(r"^replace (?P<fn>\S.*?) -> .+ with .+$")),
+]
+FN_DECL = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)")
+IMPL_DECL = re.compile(r"^\s*(?:unsafe\s+)?impl\b")
+
+
+def equivalent_line_faults(entries, read_lines):
+    """The faults of each declared equivalent whose name no longer sits on its line (#175), else [].
+
+    The name begins `file:line:column:`; `read_lines(file)` is that file's lines. The
+    column (1-based) must carry the token the mutation names (the operator, the guard,
+    the arm), the nearest `fn` above the line must be the function the name ends with,
+    and for `<impl Trait for Type>::f` the nearest `impl` above must name `for Type`.
+    A body replacement (`replace f -> T with v`) names no token: its line must sit in
+    f. A form none of FORMS reads is a fault: the check is taught it before it is recorded."""
+    faults = []
+    for name in sorted(entries):
+        m = NAME.match(name)
+        if not m:
+            faults.append(f"{name}: not `file:line:column: mutation`")
+            continue
+        file, line, col, what = m["file"], int(m["line"]), int(m["col"]), m["what"]
+        form = next(((k, f.match(what)) for k, f in FORMS if f.match(what)), None)
+        if form is None:
+            faults.append(f"{name}: a mutation form this check does not read")
+            continue
+        kind, mm = form
+        try:
+            lines = read_lines(file)
+        except OSError as e:
+            faults.append(f"{name}: {file} does not read ({e})")
+            continue
+        if not 1 <= line <= len(lines):
+            faults.append(f"{name}: {file} has no line {line}")
+            continue
+        text = lines[line - 1]
+        if kind != "body":
+            token = mm["token"]
+            if text[col - 1:col - 1 + len(token)] != token:
+                faults.append(f"{name}: line {line} column {col} reads `{text[col - 1:col - 1 + len(token)]}`,"
+                              f" not `{token}`")
+                continue
+        path = mm["fn"].strip()
+        fn = re.sub(r"<[^<>]*>", "", re.sub(r"<[^<>]*>", "", path.rsplit("::", 1)[-1])).strip()
+        above = next((FN_DECL.match(lines[i])[1] for i in range(line - 1, -1, -1) if FN_DECL.match(lines[i])), None)
+        if above != fn:
+            faults.append(f"{name}: line {line} sits in fn `{above}`, not `{fn}`")
+            continue
+        impl = re.match(r"^<impl .+? for (\w+)", path)
+        if impl:
+            decl = next((lines[i] for i in range(line - 1, -1, -1) if IMPL_DECL.match(lines[i])), "")
+            if not re.search(rf"\bfor\s+{impl[1]}\b", decl):
+                faults.append(f"{name}: line {line} sits in `{decl.strip()}`, not an impl for `{impl[1]}`")
+    return faults
+
+
+def tree_lines(file):
+    with open(os.path.join(ROOT, file)) as f:
+        return f.read().split("\n")
 
 
 def last_complete_faults(record):
