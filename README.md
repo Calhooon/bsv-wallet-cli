@@ -883,9 +883,14 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
    failed before the hold setting, is closed and the locked-input re-check
    returns its coins). Just before the retire writes, the request is
    claimed: a post that started since step 2 is refused `sending` there.
-   A payment already `failed` with its hold open (an earlier run that
-   stopped between its retire and the hold's end) is not retired again:
-   its hold ends `operator`, the note saying the retire was already made.
+   When the retire returns, the payment is read again: the hold ends only
+   when its request still reads `invalid` and its transaction `failed`; a
+   payment a post took up while the release ran is refused `sending`, its
+   hold standing. A retire that fails puts the request back and releases
+   nothing. A payment already `failed` when the run finds it, with its hold
+   open, is not retired again: its hold ends `operator` on the fresh
+   definitive absence, the note saying the payment was already failed
+   (`retireAlreadyMade`).
 
 Two of the retire's own answers are reported by the nearest code: a store
 that holds no transaction of that txid to retire is `not_absent`, and a
@@ -900,6 +905,13 @@ were; `--json` carries `{"txid", "refused", "message"}`. A release records
 undone: the payment is failed by it, and its one way back is its own proof
 (the dry run says so). Anyone who holds the payment's bytes can still post it: release only
 a payment you know was never handed over, or one its recipient has given up.
+While a daemon runs on the same store, a post it had already taken up can
+still go out after a release; this host re-reads the payment after the
+retire and at every pass (the close step opens again, for a day after the
+release, the hold of a payment it finds alive, logging
+`refusal_hold_reopened_after_release` at error) and holds its coins again
+when it finds the payment alive; stop the daemon for a release where that
+is possible.
 
 ## The repair passes' report
 
