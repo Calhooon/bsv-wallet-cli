@@ -55,6 +55,11 @@ mod door_take;
 #[path = "served_internalize_door/create_door.rs"]
 mod create_door;
 
+/// An ancestor carried by txid alone beside a BUMP that proves it: the
+/// stable line's 0.18.8 row, decided on this line (#650).
+#[path = "served_internalize_door/txid_alone.rs"]
+mod txid_alone;
+
 /// The data of the 64-byte witnesses (GHSA-jjhc-7hvh-c3hm, BRC-237).
 #[allow(dead_code)]
 #[path = "../src/test_support/proof_64.rs"]
@@ -413,11 +418,8 @@ async fn a_change_row_holding_an_empty_sender_signs() {
 /// `beef_paying`'s payment of one input with its parent carried by txid
 /// alone and no BUMP in the BEEF: its `AtomicBEEF` and its parent's txid.
 fn unproven_stub_paying(lock: &[u8]) -> (Vec<u8>, String) {
-    let (parent, child) = paying(lock, 1);
-    let mut beef = bsv_sdk::transaction::Beef::new();
-    beef.merge_txid_only(parent.id());
-    beef.merge_raw_tx(child.to_binary(), None).unwrap();
-    (beef.to_binary_atomic(&child.id()).unwrap(), parent.id())
+    let (tx, _, parent) = txid_alone_paying(lock, 1, false);
+    (tx, parent)
 }
 
 /// An entry carried by txid alone that no BUMP of the BEEF proves is
