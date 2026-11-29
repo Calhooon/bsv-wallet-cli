@@ -62,16 +62,19 @@ impl SubjectRefusal {
     }
 }
 
-/// The subject's bytes as the wallet's store holds them, judged: `Ok` for
+/// The subject's bytes wherever this host holds them, judged: `Ok` for
 /// bytes that hash to `txid` and are not 64 long; the refusal otherwise.
-/// Every table that keeps a transaction's bytes is read
-/// (`transactions`, `proven_txs`, `proven_tx_reqs`); bytes that do not
-/// hash to `txid` are no bytes of it.
+/// The places, in order: the store's transaction rows
+/// (`transactions`, `proven_txs`, `proven_tx_reqs`), then the tracker
+/// row's own BEEFs ([`crate::tracker_host::held_raws`]). The hash is the
+/// binding: bytes that do not hash to `txid` are no bytes of it, wherever
+/// they were found.
 pub async fn read_subject(
     storage: &StorageSqlx,
     txid: &str,
 ) -> anyhow::Result<Result<(), SubjectRefusal>> {
-    let found = crate::store::stored_raws(storage.pool(), txid).await?;
+    let mut found = crate::store::stored_raws(storage.pool(), txid).await?;
+    found.extend(crate::tracker_host::held_raws(storage, txid).await?);
     Ok(judge(found.iter().map(Vec::as_slice), txid))
 }
 
