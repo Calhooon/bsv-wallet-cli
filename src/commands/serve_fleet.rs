@@ -240,6 +240,9 @@ pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>
     if daemon {
         // FULL daemon composition per tenant (monitor + reconcile + server).
         let mut monitors = Vec::with_capacity(n);
+        // The process's pauses of the header service's feed, one for every
+        // tenant: one request a pause a process, never one a tenant (#710).
+        let pauses = std::sync::Arc::default();
         let (tx, rx) = tokio::sync::mpsc::channel::<(u16, Result<()>)>(n.max(1));
         for (e, key) in entries.iter().zip(&keys) {
             let db = e.dir.join("wallet.db");
@@ -253,7 +256,7 @@ pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>
                 e.port,
                 &ident[..12.min(ident.len())]
             );
-            let tenant = super::daemon_tenant::start(db_str, key, chain, e.port, config)
+            let tenant = super::daemon_tenant::start(db_str, key, chain, e.port, (config, &pauses))
                 .await
                 .with_context(|| format!("starting tenant {}", e.dir.display()))?;
             let port = tenant.port;

@@ -91,8 +91,8 @@ pub struct ServerConfig {
     /// ([`crate::spend_gate::HEADER_RETRY_PAUSE`], never configured); the
     /// wire harness sets it short (#506).
     pub header_retry_pause: std::time::Duration,
-    /// The daemon's feed pulled at use, its pass off (#618; `None`: none).
-    pub feed_at_use: Option<Arc<crate::chain_feed::FeedAtUse>>,
+    /// The daemon's feed: its pull at use and the process's pauses (#618, #710).
+    pub feed: crate::chain_feed::ServedFeed,
 }
 
 impl Default for ServerConfig {
@@ -109,7 +109,7 @@ impl Default for ServerConfig {
             callback_token: None,
             settings: Arc::new(Config::default()),
             header_retry_pause: crate::spend_gate::HEADER_RETRY_PAUSE,
-            feed_at_use: None,
+            feed: crate::chain_feed::ServedFeed::default(),
         }
     }
 }
@@ -269,7 +269,7 @@ async fn heal_owed(
 fn gate_options(config: &ServerConfig) -> crate::spend_gate::GateOptions {
     crate::spend_gate::GateOptions {
         header_retry_pause: config.header_retry_pause,
-        feed_at_use: config.feed_at_use.clone(),
+        feed_at_use: config.feed.at_use.clone(),
         ..crate::spend_gate::GateOptions::from_config(&config.settings)
     }
 }

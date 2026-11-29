@@ -10,7 +10,7 @@ use axum::Json;
 use bsv_wallet_toolbox::StorageSqlx;
 use serde_json::{json, Value};
 
-use crate::chain_feed::FeedStatus;
+use crate::chain_feed::{FeedPauses, FeedStatus};
 
 /// The stored tracker word, mined height and pending re-ask.
 type StoredWord = (String, Option<bsv_tracker::Height>, Option<String>);
@@ -71,9 +71,14 @@ impl TxReads for StoreReads<'_> {
     }
 }
 
-/// Read the feed fields in their original order, preserving every error type.
-async fn read_feed(reads: &impl ChainFeedReads) -> Result<Value> {
+/// Read the feed fields in their original order, preserving every error
+/// type; the status as the process's pauses serve it (`pauses`).
+async fn read_feed(reads: &impl ChainFeedReads, pauses: Option<&FeedPauses>) -> Result<Value> {
     let status = reads.status().await?;
+    let status = match pauses {
+        Some(pauses) => pauses.served(status),
+        None => status,
+    };
     let cursor = reads.cursor().await?;
     let frozen = reads.frozen().await?;
     Ok(json!({
@@ -84,8 +89,11 @@ async fn read_feed(reads: &impl ChainFeedReads) -> Result<Value> {
 }
 
 /// Answer a chain-feed request through its one store-fault site.
-pub(super) async fn answer_chain_feed(reads: &impl ChainFeedReads) -> Response {
-    match read_feed(reads).await {
+pub(super) async fn answer_chain_feed(
+    reads: &impl ChainFeedReads,
+    pauses: Option<&FeedPauses>,
+) -> Response {
+    match read_feed(reads, pauses).await {
         Ok(body) => Json(body).into_response(),
         Err(e) => super::host_route_fault(&e, "ERR_CHAIN_FEED"),
     }
@@ -155,12 +163,18 @@ pub(super) async fn permission_audit() -> Json<serde_json::Value> {
 
 /// GET /chain-feed — the feed's stored status and cursor (`chain_feed`).
 /// `{"status": null}` where no feed ran (`serve`, or `CHAINTRACKS_URL=off`).
+/// While a pause of the process stands, `paused` with its one
+/// `pausedUntil`, whichever tenant met it (#710).
 pub(super) async fn chain_feed_status(
     axum::extract::State(wallet): axum::extract::State<super::handlers::WalletState>,
+    axum::Extension(config): axum::Extension<super::ServerConfig>,
 ) -> Response {
-    answer_chain_feed(&StoreReads {
-        storage: wallet.storage(),
-    })
+    answer_chain_feed(
+        &StoreReads {
+            storage: wallet.storage(),
+        },
+        config.feed.pauses.as_deref(),
+    )
     .await
 }
 

@@ -167,7 +167,7 @@ async fn a_408_fails_that_passs_pull_alone() {
 }
 
 /// A 429 with `Retry-After: <secs>`, without it, or a 403.
-fn paused_by(code: u16, retry_after: Option<&str>) -> Answer {
+pub(super) fn paused_by(code: u16, retry_after: Option<&str>) -> Answer {
     Answer {
         headers: retry_after
             .map(|secs| vec![("retry-after", secs.to_string())])
@@ -457,20 +457,80 @@ async fn run_served_pass_once(
     .unwrap()
 }
 
-/// The served pass off (`BROADCAST_RECONCILE=0`): the feed pulled at use,
-/// at the default 60-second interval, under `deadline`.
-pub(super) async fn pulled_at_use(
-    base: &str,
-    storage: &StorageSqlx,
-    steps: &Steps,
+/// The served pass off (`BROADCAST_RECONCILE=0`): a wallet holding the
+/// coin at 900, the stub serving `page` (made from the coin's txid), and the
+/// feed pulled at use on a clock the test moves, at the pass's `interval`,
+/// under `deadline`.
+pub(super) struct AtUse {
+    pub(super) storage: StorageSqlx,
+    pub(super) user: i64,
+    pub(super) services: MockWalletServices,
+    pub(super) txid: String,
+    pub(super) shared: Shared,
+    pub(super) steps: Steps,
+    pub(super) feed: Arc<FeedAtUse>,
+}
+
+pub(super) async fn at_use(
+    page: impl FnOnce(&str) -> Answer,
     deadline: Duration,
-) -> Arc<FeedAtUse> {
-    let puller = FeedPuller::open(base, storage, steps, false)
+    interval: u64,
+) -> AtUse {
+    let (storage, user, services, txid) = coin_at_900().await;
+    let (base, shared) = stub(vec![page(&txid)]).await;
+    let steps = Steps(Arc::new(AtomicU64::new(clock().0)));
+    let puller = FeedPuller::open(&base, &storage, &steps, false)
         .await
-        .with_interval(60);
+        .with_interval(interval);
     assert_eq!(puller.status().state, "passOff");
     assert_eq!(puller.status().pace, "use");
-    Arc::new(FeedAtUse::with_clock(puller, steps.clone()).with_deadline(deadline))
+    let feed = Arc::new(FeedAtUse::with_clock(puller, steps.clone()).with_deadline(deadline));
+    AtUse {
+        storage,
+        user,
+        services,
+        txid,
+        shared,
+        steps,
+        feed,
+    }
+}
+
+impl AtUse {
+    /// One act with the feed pulled at use.
+    pub(super) async fn act(&self) -> Assessment {
+        act(&self.storage, self.user, &self.services, Some(&self.feed)).await
+    }
+
+    /// The same, timed on the wall clock.
+    pub(super) async fn timed_act(&self) -> (Assessment, Duration) {
+        let started = Instant::now();
+        let answered = self.act().await;
+        let took = started.elapsed();
+        println!("the act took {took:?}");
+        (answered, took)
+    }
+
+    /// The page reads at the stub.
+    pub(super) fn reads(&self) -> Vec<String> {
+        reads(&self.shared)
+    }
+
+    /// Once no pull is in flight, the pull could not look: the status
+    /// stored as held, the cursor unmoved, the fork not delivered. Its
+    /// failure, as the status says it.
+    pub(super) async fn could_not_look(&self) -> String {
+        let status = self.feed.status().await;
+        assert_eq!(status.state, "reconnecting", "{status:?}");
+        assert_eq!(read_status(&self.storage).await.unwrap().unwrap(), status);
+        assert_eq!(feed_cursor(&self.storage).await.unwrap(), 0, "rolled back");
+        assert_eq!(
+            word(&self.storage, &self.txid).await.2,
+            None,
+            "not delivered"
+        );
+        status.last_error.expect("the failure is said")
+    }
 }
 
 /// One act of the host: the spend gate's read of its coins, with the feed
@@ -497,48 +557,41 @@ pub(super) async fn act(
 /// next act after the interval reads one more.
 #[tokio::test]
 async fn with_the_pass_off_the_feed_is_pulled_at_use_once_an_interval_and_never_idle() {
-    let (storage, user, services, txid) = coin_at_900().await;
-    let (base, shared) = stub(vec![page_of(&[(1, fork_at_900(&txid))], false)]).await;
-    let steps = Steps(Arc::new(AtomicU64::new(clock().0)));
-    let t0 = steps.now();
-    let feed = pulled_at_use(&base, &storage, &steps, AT_USE_DEADLINE).await;
-    assert!(reads(&shared).is_empty(), "opening reads no page");
+    let fork = |txid: &str| page_of(&[(1, fork_at_900(txid))], false);
+    let u = at_use(fork, AT_USE_DEADLINE, 60).await;
+    let t0 = u.steps.now();
+    assert!(u.reads().is_empty(), "opening reads no page");
 
-    let opening = act(&storage, user, &services, Some(&feed)).await;
-    assert_eq!(reads(&shared), ["0"], "the act read one page");
+    let opening = u.act().await;
+    assert_eq!(u.reads(), ["0"], "the act read one page");
     assert_eq!(
         opening.offered_satoshis(),
         0,
         "the fork it read holds the coin"
     );
     assert_eq!(opening.held.len(), 1);
-    assert_eq!(word(&storage, &txid).await.2.as_deref(), Some("fork@900"));
-    let status = feed.status().await;
+    assert_eq!(
+        word(&u.storage, &u.txid).await.2.as_deref(),
+        Some("fork@900")
+    );
+    let status = u.feed.status().await;
     assert_eq!((&*status.state, &*status.pace), ("following", "use"));
-    assert_eq!(read_status(&storage).await.unwrap().unwrap(), status);
+    assert_eq!(read_status(&u.storage).await.unwrap().unwrap(), status);
 
     for at in [t0, t0 + 1, t0 + 30, t0 + 59] {
-        steps.at(at);
-        act(&storage, user, &services, Some(&feed)).await;
+        u.steps.at(at);
+        u.act().await;
     }
-    assert_eq!(
-        reads(&shared).len(),
-        1,
-        "five acts in one interval: one read"
-    );
+    assert_eq!(u.reads().len(), 1, "five acts in one interval: one read");
 
     // An idle hour: no act, no read.
-    steps.at(t0 + 3_600);
+    u.steps.at(t0 + 3_600);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(reads(&shared).len(), 1, "an idle hour reads nothing");
+    assert_eq!(u.reads().len(), 1, "an idle hour reads nothing");
 
-    act(&storage, user, &services, Some(&feed)).await;
-    act(&storage, user, &services, Some(&feed)).await;
-    assert_eq!(
-        reads(&shared),
-        ["0", "1"],
-        "the next act after it: one more"
-    );
+    u.act().await;
+    u.act().await;
+    assert_eq!(u.reads(), ["0", "1"], "the next act after it: one more");
 }
 
 /// A feed that times out delays no answer beyond the deadline, and the
@@ -547,42 +600,27 @@ async fn with_the_pass_off_the_feed_is_pulled_at_use_once_an_interval_and_never_
 /// interval asks nothing.
 #[tokio::test]
 async fn a_feed_that_times_out_delays_no_answer_beyond_the_deadline() {
-    let (storage, user, services, txid) = coin_at_900().await;
-    let hung = Answer {
+    let hung = |txid: &str| Answer {
         delay: Some(Duration::from_secs(5)),
-        ..page_of(&[(1, fork_at_900(&txid))], false)
+        ..page_of(&[(1, fork_at_900(txid))], false)
     };
-    let (base, shared) = stub(vec![hung]).await;
-    let steps = Steps(Arc::new(AtomicU64::new(clock().0)));
     let deadline = Duration::from_millis(300);
-    let feed = pulled_at_use(&base, &storage, &steps, deadline).await;
-    let held = act(&storage, user, &services, None).await;
+    let u = at_use(hung, deadline, 60).await;
+    let held = act(&u.storage, u.user, &u.services, None).await;
 
-    let started = Instant::now();
-    let answered = act(&storage, user, &services, Some(&feed)).await;
-    let took = started.elapsed();
-    println!("the act took {took:?} under a {deadline:?} deadline");
+    let (answered, took) = u.timed_act().await;
     assert!(took < deadline + Duration::from_millis(700), "{took:?}");
-    assert_eq!(reads(&shared).len(), 1);
+    assert_eq!(u.reads().len(), 1);
     assert_eq!(answered.offered_satoshis(), held.offered_satoshis());
     assert_eq!(
         answered.offered_satoshis(),
         3_000,
         "the held state offers it"
     );
-    assert_eq!(
-        word(&storage, &txid).await.2,
-        None,
-        "the fork was not delivered"
-    );
-    let status = feed.status().await;
-    assert_eq!(status.state, "reconnecting");
-    assert!(status.last_error.is_some());
-    assert_eq!(read_status(&storage).await.unwrap().unwrap(), status);
-    assert_eq!(feed_cursor(&storage).await.unwrap(), 0);
+    u.could_not_look().await;
 
-    act(&storage, user, &services, Some(&feed)).await;
-    assert_eq!(reads(&shared).len(), 1, "inside the interval: no read");
+    u.act().await;
+    assert_eq!(u.reads().len(), 1, "inside the interval: no read");
 }
 
 /// With the pass on nothing of the pull at use runs: the daemon hands the

@@ -88,7 +88,7 @@ impl Route {
     /// Call the same response body as the axum adapter.
     async fn answer(self, reads: &FaultReads) -> Response {
         match self {
-            Self::ChainFeed => answer_chain_feed(reads).await,
+            Self::ChainFeed => answer_chain_feed(reads, None).await,
             Self::Transaction => answer_tx_word(reads, TXID).await,
         }
     }
