@@ -2,8 +2,9 @@
 //! logged once a process, and again only when its value changes. One
 //! memory a process, one a test thread under the unit tests (whose tests
 //! share one process and their fixtures' txids). The proof-length check's
-//! refusals ([`crate::proof_length::bind`]) and the hold record's breach
-//! line ([`crate::refusal_hold::close_ended`]) each keep one.
+//! refusals ([`crate::proof_length::bind`]), the hold record's breach
+//! line ([`crate::refusal_hold::close_ended`]) and its share line
+//! ([`crate::refusal_hold::alarm_at_share`]) each keep one.
 
 use std::collections::HashMap;
 
@@ -37,6 +38,11 @@ impl<V: PartialEq> Memory<V> {
         }
         self.logged.insert(subject.to_string(), value);
         true
+    }
+
+    /// The value of `subject` last logged, if any.
+    pub fn last(&self, subject: &str) -> Option<&V> {
+        self.logged.get(subject)
     }
 
     /// Forget `subject`, so its next line is logged.

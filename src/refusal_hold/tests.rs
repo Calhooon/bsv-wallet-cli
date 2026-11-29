@@ -600,7 +600,6 @@ async fn a_held_member_of_a_root_a_competitors_proof_killed_ends_competitor() {
 /// inside the hour log one line, a pass an hour on logs a second, and the
 /// pass that finds the sum back under the share logs one line at info.
 #[tokio::test]
-#[ignore = "planted before the share line's rate: every pass past the share logs it"]
 async fn the_share_line_is_logged_once_an_hour_while_the_sum_stays_past_it() {
     let (storage, _) = wallet_storage().await;
     let txid = payment(&storage, 0xb5, "sending", "unsent", 1_500).await;

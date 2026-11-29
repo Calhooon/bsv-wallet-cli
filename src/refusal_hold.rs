@@ -510,24 +510,56 @@ pub fn past_share(held: u64, basket: u64) -> bool {
     held > 0 && u128::from(held) * u128::from(whole) >= u128::from(basket) * u128::from(part)
 }
 
+/// How often the error line at the share is logged again while the held
+/// sum stays past it: an hour.
+pub const SHARE_LINE_EVERY_SECS: i64 = 3_600;
+
+crate::log_once::memory! {
+    /// When the error line at the share was last logged (unix seconds),
+    /// under the one subject [`SHARE`]: none while the sum is under it.
+    fn with_share: i64
+}
+
+/// The share line's one subject in its memory.
+const SHARE: &str = "share";
+
 /// The served pass's error line at the share: when the open holds' sum `S`
 /// is at least a quarter of the default basket as it stands (`B`, its
 /// spendable sum plus `S`, since the held coins are not spendable), log
-/// `refusal_holds_share` at error, once on the pass. Answers whether it
-/// logged; with no hold open the basket is not read.
+/// `refusal_holds_share` at error when the sum crosses the share, then once
+/// [`SHARE_LINE_EVERY_SECS`] while it stays past it; the pass that finds it
+/// back under the share logs `refusal_holds_under_share` at info, once.
+/// Answers whether it logged the error line; with no hold open the basket
+/// is not read. `GET /health`'s `pastShare` says the state at every read.
 ///
 /// # Errors
 ///
 /// A failed read of the basket.
-pub async fn alarm_at_share(storage: &StorageSqlx, report: &CloseReport) -> Result<bool> {
+pub async fn alarm_at_share(storage: &StorageSqlx, report: &CloseReport, now: i64) -> Result<bool> {
     let held = u64::try_from(report.open_satoshis).unwrap_or(0);
-    if report.open == 0 || held == 0 {
-        return Ok(false);
-    }
-    let basket = crate::store::refusal_hold::default_basket_sats(storage.pool()).await? + held;
+    let basket = if report.open == 0 || held == 0 {
+        0
+    } else {
+        crate::store::refusal_hold::default_basket_sats(storage.pool()).await? + held
+    };
+    let last = with_share(|m| m.last(SHARE).copied());
     if !past_share(held, basket) {
+        if last.is_some() {
+            with_share(|m| m.forget(SHARE));
+            tracing::info!(
+                marker = "refusal_holds_under_share",
+                open = report.open,
+                held_satoshis = held,
+                basket_satoshis = basket,
+                "refused payments hold less than a quarter of the default basket again"
+            );
+        }
         return Ok(false);
     }
+    if last.is_some_and(|at| now - at < SHARE_LINE_EVERY_SECS) {
+        return Ok(false);
+    }
+    with_share(|m| m.newly(SHARE, now));
     tracing::error!(
         marker = "refusal_holds_share",
         open = report.open,
