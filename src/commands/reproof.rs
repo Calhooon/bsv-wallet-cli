@@ -464,23 +464,44 @@ mod tests {
         }
     }
 
+    /// The store's identity key.
+    const IDENTITY: &str = "02abababababababababababababababababababababababababababababababab";
+
     async fn storage() -> StorageSqlx {
         let s = StorageSqlx::in_memory().await.unwrap();
-        s.migrate("reproof-test", &("02".to_string() + &"ab".repeat(32)))
-            .await
-            .unwrap();
+        s.migrate("reproof-test", IDENTITY).await.unwrap();
         s.make_available().await.unwrap();
         s
     }
 
+    /// A proof of the wallet's own transaction: its `proven_txs` row and the
+    /// `transactions` row it proves, `completed` and linked to it, as every
+    /// proof of a transaction the wallet holds has.
     async fn seed_proven(s: &StorageSqlx, txid: &str, height: u32, hash: &str, root: &str) {
-        sqlx::query(
+        let proven_tx_id = sqlx::query(
             "INSERT INTO proven_txs (txid, height, idx, block_hash, merkle_root, merkle_path, raw_tx) VALUES (?, ?, 0, ?, ?, X'00', X'00')",
         )
         .bind(txid)
         .bind(height as i64)
         .bind(hash)
         .bind(root)
+        .execute(s.writer())
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        let (user, _) = s.find_or_insert_user(IDENTITY).await.unwrap();
+        let now = chrono::Utc::now();
+        sqlx::query(
+            "INSERT INTO transactions (user_id, proven_tx_id, txid, status, reference, description, \
+             satoshis, version, lock_time, raw_tx, is_outgoing, created_at, updated_at) \
+             VALUES (?, ?, ?, 'completed', ?, 'reproof test', -500, 1, 0, X'00', 1, ?, ?)",
+        )
+        .bind(user.user_id)
+        .bind(proven_tx_id)
+        .bind(txid)
+        .bind(format!("ref-{txid}"))
+        .bind(now)
+        .bind(now)
         .execute(s.writer())
         .await
         .unwrap();
