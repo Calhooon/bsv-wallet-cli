@@ -121,6 +121,17 @@ pub async fn hold_on_absence(
     }
 }
 
+/// A place's holding with the tracker's reading it asks a hold that ended
+/// on a proof by: a bare [`Holding`] asks none.
+#[derive(Clone, Copy)]
+pub struct HoldingAt<'a>(pub Holding, pub ProofReading<'a>);
+
+impl From<Holding> for HoldingAt<'_> {
+    fn from(holding: Holding) -> Self {
+        Self(holding, None)
+    }
+}
+
 /// What the tracker's reading is asked by: the services and the tick's
 /// options. `None` where a place has none to ask (the command's injected
 /// seam): no reading, so no proof is read as standing.
@@ -670,6 +681,14 @@ pub async fn upgrade_pass(
     report.no_input_left = empty;
     report.log();
     Ok(Some(report))
+}
+
+/// [`upgrade_at_start`] when `run` (a command's `--execute`), under the
+/// configuration's `REFUSED_PAYMENT_COINS`.
+pub async fn upgrade_when(run: bool, storage: &StorageSqlx, config: &crate::config::Config) {
+    if run {
+        upgrade_at_start(storage, config.host.refused_payment_coins).await;
+    }
 }
 
 /// [`upgrade_pass`] at a command's start: a fault is logged at warn and the

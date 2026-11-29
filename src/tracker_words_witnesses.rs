@@ -1709,13 +1709,8 @@ async fn a_hold_ended_on_a_proof_is_opened_again_when_its_payment_is_definitivel
         a_hold_ended_on_a_proof(&storage, &t, ended).await;
         let (markers, _guard) = crate::test_support::Markers::capture();
         if place == 1 {
-            let report = by_hand(
-                &storage,
-                RefusedPaymentCoins::Hold,
-                REJECTED_WORD,
-                Some(NO_RECORD),
-            )
-            .await;
+            let hold = RefusedPaymentCoins::Hold;
+            let report = by_hand(&storage, hold, REJECTED_WORD, Some(NO_RECORD)).await;
             assert_eq!(report.retired_txids(), Vec::<String>::new(), "place 1");
             assert_eq!(report.refusal_held, vec![t.clone()], "place 1");
         } else {
@@ -1750,7 +1745,11 @@ async fn a_hold_ended_on_a_proof_is_not_opened_again_under_release() {
     let (storage, coin, _) = refused_once(&t, "sending").await;
     a_hold_ended_on_a_proof(&storage, &t, ended).await;
     let report = by_hand(&storage, RELEASE_COINS, REJECTED_WORD, Some(NO_RECORD)).await;
-    assert_eq!(report.retired_txids(), vec![t.clone()], "place 1");
+    assert_eq!(
+        report.retired_txids(),
+        std::slice::from_ref(&t),
+        "place 1: retired as before"
+    );
     assert_retired_with_its_bytes(&storage, &t, (coin, 1)).await;
     let t = "a8".repeat(32);
     let (storage, _, _) = spent_coin_fixture(&t, "sending", "unsent").await;

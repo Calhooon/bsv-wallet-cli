@@ -211,9 +211,9 @@ pub async fn reconcile<V: WalletServices>(
     let verifier = BroadcastVerifier::single_pass(chain, config);
     let pool = storage.pool();
     let tick = crate::tracker_host::TickOptions::from_config(config);
-    reconcile_reading(
+    reconcile_with(
         storage,
-        (
+        crate::refusal_hold::HoldingAt(
             crate::refusal_hold::Holding::new(config.host.refused_payment_coins, road),
             Some((services as &dyn WalletServices, &tick)),
         ),
@@ -449,14 +449,14 @@ fn has_conflict(our_txid: &str, inputs: &[InputSpend]) -> bool {
 }
 
 /// [`reconcile`] with both chain probes injected — the seam the cells drive
-/// (the real probes hit four networks; the RULE is what is under test). No
-/// tracker reading is asked: a hold that ended on a proof is opened again
-/// on the definitive absence unless the store's transaction is `completed`
+/// (the real probes hit four networks; the RULE is what is under test). A
+/// bare [`crate::refusal_hold::Holding`] asks no tracker reading: a hold
+/// that ended on a proof is opened again on the definitive absence unless
+/// the store's transaction is `completed`
 /// ([`crate::refusal_hold::hold_on_absence`]).
-#[cfg(test)]
-pub async fn reconcile_with<P, PF, I, IF>(
+pub async fn reconcile_with<'a, P, PF, I, IF>(
     storage: &StorageSqlx,
-    holding: crate::refusal_hold::Holding,
+    holding: impl Into<crate::refusal_hold::HoldingAt<'a>>,
     min_age_secs: i64,
     absence_minutes: i64,
     execute: bool,
@@ -469,38 +469,7 @@ where
     I: Fn(String, u32) -> IF,
     IF: Future<Output = InputSpend>,
 {
-    reconcile_reading(
-        storage,
-        (holding, None),
-        min_age_secs,
-        absence_minutes,
-        execute,
-        probe,
-        input_spend,
-    )
-    .await
-}
-
-/// [`reconcile_with`], with the tracker's reading a hold that ended on a
-/// proof is asked by (the pair's `proof`).
-async fn reconcile_reading<P, PF, I, IF>(
-    storage: &StorageSqlx,
-    (holding, proof): (
-        crate::refusal_hold::Holding,
-        crate::refusal_hold::ProofReading<'_>,
-    ),
-    min_age_secs: i64,
-    absence_minutes: i64,
-    execute: bool,
-    probe: P,
-    input_spend: I,
-) -> Result<ReconcileReport>
-where
-    P: Fn(String) -> PF,
-    PF: Future<Output = PresenceReport>,
-    I: Fn(String, u32) -> IF,
-    IF: Future<Output = InputSpend>,
-{
+    let crate::refusal_hold::HoldingAt(holding, proof) = holding.into();
     let pool = storage.pool();
     let mut report = ReconcileReport {
         absence_minutes,
@@ -850,10 +819,7 @@ async fn select_stale_reqs(
 }
 
 pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
-    if execute {
-        let coins = ctx.config.host.refused_payment_coins;
-        crate::refusal_hold::upgrade_at_start(ctx.wallet.storage(), coins).await;
-    }
+    crate::refusal_hold::upgrade_when(execute, ctx.wallet.storage(), &ctx.config).await;
     // Operator-initiated: no age guard (inspect every unproven tx).
     let mut report = reconcile(
         ctx.wallet.storage(),

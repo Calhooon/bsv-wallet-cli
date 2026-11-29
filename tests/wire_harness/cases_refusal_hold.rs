@@ -15,7 +15,7 @@ use bsv_wallet_toolbox::StorageSqlx;
 use serde_json::json;
 
 use super::recorder::{get, post, Recorder};
-use super::worlds::{funded_lock, parent_tx, Rows, P2PKH};
+use super::worlds::P2PKH;
 
 const WORLD: &str = "refusal-held";
 /// The world's one coin: (seed of the parent's input, height mined,
@@ -37,17 +37,9 @@ pub(crate) async fn world(
     identity: &str,
     key: &PrivateKey,
 ) -> HashMap<u32, String> {
-    let (seed, height, satoshis, suffix) = COIN;
-    let rows = Rows::open(storage, identity).await;
-    let parent = parent_tx(seed, satoshis, &funded_lock(key, suffix));
-    let txid = rows
-        .mined_coin(
-            &parent,
-            height,
-            "a coin a refused payment holds",
-            Some(suffix),
-        )
-        .await;
+    let description = "a coin a refused payment holds";
+    let (rows, txid, height) =
+        super::cases_not_spendable::one_coin(storage, (identity, key), COIN, description).await;
     let payment = sqlx::query(
         "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx, created_at, updated_at) \
          VALUES (?, 'sending', 'ref-7a7a7a7a', 1, 0, 1, 0, 'a refused payment', ?, X'01000000', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",

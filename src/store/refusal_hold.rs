@@ -301,10 +301,7 @@ pub async fn open(
         Some(_) => return Ok(Opening::AlreadyOpen),
         None => {}
     }
-    let inputs: Vec<(String, i64, i64)> = sqlx::query_as(INPUTS)
-        .bind(txid)
-        .fetch_all(&mut *tx)
-        .await?;
+    let inputs = read_inputs(&mut tx, txid).await?;
     let Opening::Opened(opened) = opening_of(&inputs) else {
         return Ok(Opening::NoInput);
     };
@@ -323,6 +320,18 @@ pub async fn open(
     insert_inputs(&mut tx, txid, &inputs).await?;
     tx.commit().await?;
     Ok(Opening::Opened(opened))
+}
+
+/// The inputs of `txid` as the store marks them spent by it ([`INPUTS`]),
+/// read inside the writer's transaction.
+async fn read_inputs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    txid: &str,
+) -> Result<Vec<(String, i64, i64)>> {
+    Ok(sqlx::query_as(INPUTS)
+        .bind(txid)
+        .fetch_all(&mut **tx)
+        .await?)
 }
 
 /// List `inputs` as the hold of `txid` holds them.
@@ -357,10 +366,7 @@ async fn insert_inputs(
 pub async fn reopen(storage: &StorageSqlx, txid: &str, now: i64) -> Result<Option<Opened>> {
     ensure_schema(storage).await?;
     let mut tx = storage.write_tx().await?;
-    let inputs: Vec<(String, i64, i64)> = sqlx::query_as(INPUTS)
-        .bind(txid)
-        .fetch_all(&mut *tx)
-        .await?;
+    let inputs = read_inputs(&mut tx, txid).await?;
     let Opening::Opened(opened) = opening_of(&inputs) else {
         return Ok(None);
     };
