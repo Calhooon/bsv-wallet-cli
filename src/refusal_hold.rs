@@ -39,6 +39,7 @@ pub use crate::store::refusal_hold::{
 };
 use crate::tracker_host::TickOptions;
 
+pub mod release;
 #[cfg(test)]
 mod tests;
 

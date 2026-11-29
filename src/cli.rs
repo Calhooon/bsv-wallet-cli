@@ -404,6 +404,26 @@ pub enum Commands {
         #[arg(long)]
         execute: bool,
     },
+    /// End a refused payment's hold by the operator's act (`actions --held`
+    /// lists them). Without --execute it prints each hold and what releasing
+    /// it means, and writes nothing. With --execute, at its moment: a proof
+    /// present closes the hold and frees nothing; a post in flight, a
+    /// broadcaster's take since the hold, or anything short of the
+    /// broadcaster's own negative and every voting chain index's clean 404
+    /// asked again now, refuses (the hold stays); otherwise the payment is
+    /// retired as `REFUSED_PAYMENT_COINS=release` would have retired it and
+    /// its coins come back on the retire's rules. It cannot be undone
+    ReleaseHeld {
+        /// The held payment's txid
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        txid: Option<String>,
+        /// Every open hold, each judged on its own
+        #[arg(long)]
+        all: bool,
+        /// Release (default is dry-run)
+        #[arg(long)]
+        execute: bool,
+    },
     /// Probe unproven txs for network presence (broadcaster, chain index), credit the
     /// broadcast memory, and retire a REJECTED tx no broadcaster took, together with
     /// every unproven descendant (inputs released only on chain verification); one a

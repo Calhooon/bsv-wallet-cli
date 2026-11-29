@@ -278,6 +278,13 @@ async fn main() -> Result<()> {
             let ctx = open().await?;
             commands::reconcile_broadcasts::run(&ctx, *execute, *max_probes).await?;
         }
+        Commands::ReleaseHeld { txid, all, execute } => {
+            let target = match (txid, all) {
+                (Some(txid), false) => commands::release_held::Target::One(txid.clone()),
+                _ => commands::release_held::Target::All,
+            };
+            commands::release_held::run(&open().await?, &target, *execute).await?;
+        }
         Commands::ReconcileOutputs {
             execute,
             max_chain_checks,
