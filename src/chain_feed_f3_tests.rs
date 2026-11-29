@@ -36,7 +36,6 @@ fn slow_fork(txid: &str, ms: u64) -> Answer {
 /// began goes on outside it and lands (the cursor moved, the fork
 /// delivered), and the next act judges on it (the coin held).
 #[tokio::test]
-#[ignore = "red at the base: the pull at use is cut at the act's deadline and rolled back, so its cursor never moves"]
 async fn a_pull_slower_than_the_acts_deadline_lands_for_the_next_act() {
     let deadline = Duration::from_millis(300);
     let u = at_use(|t| slow_fork(t, 1_500), deadline, 60).await;
@@ -80,7 +79,6 @@ async fn assert_landed(u: &AtUse) {
 /// (B2) An act that finds a pull in flight from an earlier act does not
 /// wait on it, and makes no request: one request at the stub for both.
 #[tokio::test]
-#[ignore = "red at the base: no pull outlives its act, so the later act, due, asks again"]
 async fn an_act_that_finds_a_pull_in_flight_does_not_wait_on_it() {
     let deadline = Duration::from_millis(1_200);
     let u = at_use(|t| slow_fork(t, 2_500), deadline, 60).await;
@@ -104,10 +102,12 @@ async fn an_act_that_finds_a_pull_in_flight_does_not_wait_on_it() {
 /// its deadline alone and wrote nothing after it. The next due pull reads
 /// the rolled-back row again from the stored cursor and delivers it.
 #[tokio::test]
-#[ignore = "red at the base: the pull at use is cut at the act's deadline, not the whole pull's bound, and the act writes the status after it"]
 async fn a_pull_at_use_past_the_whole_pulls_bound_is_cut_and_read_again() {
     let deadline = Duration::from_millis(300);
     let u = at_use(|t| slow_fork(t, 0), deadline, 2).await;
+    // The same `since` answers the same row when it is read again.
+    let again = slow_fork(&u.txid, 0);
+    u.shared.lock().unwrap().pages.push_back(again);
 
     // The store's one writer held past the bound, then let go.
     let held = crate::store::writer(&u.storage).await.unwrap();
@@ -117,7 +117,7 @@ async fn a_pull_at_use_past_the_whole_pulls_bound_is_cut_and_read_again() {
     };
     let pull = async {
         let started = Instant::now();
-        u.feed.pull_if_due(&u.storage, &u.services, &opts()).await;
+        u.feed.pull_if_due(&opts()).await;
         started.elapsed()
     };
     let (took, ()) = tokio::join!(pull, release);
@@ -128,7 +128,7 @@ async fn a_pull_at_use_past_the_whole_pulls_bound_is_cut_and_read_again() {
     assert!(said.contains("bound"), "{said}");
 
     u.steps.at(u.steps.now() + 2);
-    u.feed.pull_if_due(&u.storage, &u.services, &opts()).await;
+    u.feed.pull_if_due(&opts()).await;
     u.feed.status().await;
     assert_eq!(u.reads(), ["0", "0"], "read again from the stored cursor");
     assert_landed(&u).await;
@@ -136,7 +136,7 @@ async fn a_pull_at_use_past_the_whole_pulls_bound_is_cut_and_read_again() {
 
 /// How a tenant pulls: by its served pass, or at use with the pass off.
 enum Pull {
-    Pass(FeedPuller),
+    Pass(Box<FeedPuller>),
     Use(FeedAtUse),
 }
 
@@ -144,21 +144,24 @@ enum Pull {
 /// own cursor, a puller of its own, the process's pauses.
 struct Tenant {
     storage: StorageSqlx,
-    services: MockWalletServices,
+    services: Arc<MockWalletServices>,
     pull: Pull,
 }
 
 impl Tenant {
     async fn new(base: &str, pauses: &Arc<FeedPauses>, at_use: bool, steps: &Steps) -> Self {
         let (storage, services, _) = mined_at_900().await;
+        let services = Arc::new(services);
         let puller = FeedPuller::open(base, &storage, steps, !at_use)
             .await
             .with_interval(60)
             .with_pauses(pauses.clone());
         let pull = if at_use {
-            Pull::Use(FeedAtUse::with_clock(puller, steps.clone()))
+            Pull::Use(
+                FeedAtUse::new(puller, storage.clone(), services.clone()).with_clock(steps.clone()),
+            )
         } else {
-            Pull::Pass(puller)
+            Pull::Pass(Box::new(puller))
         };
         Self {
             storage,
@@ -176,8 +179,7 @@ impl Tenant {
                 pass_at(&self.storage, &self.services, feed, at).await;
             }
             Pull::Use(feed) => {
-                feed.pull_if_due(&self.storage, &self.services, &opts())
-                    .await;
+                feed.pull_if_due(&opts()).await;
                 feed.status().await;
             }
         }
