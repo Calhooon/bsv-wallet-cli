@@ -42,12 +42,13 @@ const ENDPOINTS: [&str; 28] = [
     "/revealSpecificKeyLinkage",
 ];
 
-/// The nine host routes (not BRC-100): five, and the owner's four (#414).
-const HOST_ROUTES: [&str; 9] = [
+/// The ten host routes (not BRC-100): six, and the owner's four (#414).
+const HOST_ROUTES: [&str; 10] = [
     "/permission-audit",
     "/permission-audit/reset",
     "/chain-feed",
     "/tx/{txid}",
+    "/health",
     "/arc-callback",
     "/origins",
     "/origins/answer",

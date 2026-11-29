@@ -1,0 +1,30 @@
+{
+  "world": "refusal-held",
+  "request": {
+    "method": "GET",
+    "path": "/health",
+    "headers": {
+      "origin": "http://wire.test"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-origin": "http://wire.test",
+      "access-control-expose-headers": "retry-after",
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers"
+    },
+    "json": {
+      "healthy": true,
+      "refusalHolds": {
+        "basketSatoshis": 40000,
+        "open": 1,
+        "pastShare": true,
+        "satoshis": 40000
+      },
+      "service": "bsv-wallet"
+    }
+  }
+}
