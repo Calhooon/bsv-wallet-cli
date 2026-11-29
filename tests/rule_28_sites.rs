@@ -76,6 +76,10 @@ const HTTP_CLIENTS: &[(&str, &str)] = &[
         "the feed's own tests: a feed built for one delivery, its client never asked",
     ),
     (
+        "src/chain_feed_f4_tests.rs",
+        "the feed's tests of lane F4 (#710): a caller's GET /chain-feed to the tenant's own server on a loopback listener, not an explorer",
+    ),
+    (
         "src/commands/daemon_tenant.rs",
         "our own relay's /pull, not an explorer",
     ),

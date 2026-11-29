@@ -346,8 +346,10 @@ async fn serve(
 
 /// `GET /chain-feed` from the tenant's server, as a caller asks it.
 async fn get_chain_feed(url: &str) -> Value {
+    // The tenant's own server on loopback (`serve`), never an explorer.
+    let route = format!("{url}/chain-feed");
     let answer = reqwest::Client::new()
-        .get(format!("{url}/chain-feed"))
+        .get(route)
         .header("Origin", "http://host-route.test")
         .send()
         .await
