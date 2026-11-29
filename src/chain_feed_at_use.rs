@@ -33,6 +33,8 @@ pub struct FeedAtUse {
     clock: Arc<dyn Clock + Send + Sync>,
     deadline: Duration,
     jobs: tokio::sync::mpsc::Sender<Job>,
+    /// The puller's tenant, named by the act's lines under `serve-fleet`.
+    tenant: Option<u16>,
 }
 
 /// One pull at use an act began: its options, and where its report goes.
@@ -80,6 +82,7 @@ impl FeedAtUse {
         (storage, services): (StorageSqlx, Arc<dyn WalletServices>),
         clock: impl Clock + Send + Sync + 'static,
     ) -> (Self, AtUseWorker) {
+        let tenant = puller.tenant;
         let puller = Arc::new(tokio::sync::Mutex::new(puller));
         let clock: Arc<dyn Clock + Send + Sync> = Arc::new(clock);
         let (jobs, queue) = tokio::sync::mpsc::channel(1);
@@ -95,6 +98,7 @@ impl FeedAtUse {
             clock,
             deadline: AT_USE_DEADLINE,
             jobs,
+            tenant,
         };
         (at_use, worker)
     }
@@ -152,12 +156,14 @@ impl FeedAtUse {
             Ok(Ok(report)) => Some(report),
             Ok(Err(_)) => {
                 tracing::warn!(
+                    tenant = self.tenant,
                     "chain feed: the pull at use ended without its report (its worker stopped)"
                 );
                 None
             }
             Err(_) => {
                 tracing::info!(
+                    tenant = self.tenant,
                     marker = "chain_feed_pull_goes_on",
                     deadline_ms = self.deadline.as_millis(),
                     "chain feed: the act judges on what the wallet holds; its pull at use goes on outside it"
@@ -204,7 +210,7 @@ impl AtUseWorker {
         puller.status.last_error = Some(format!("the pull at use panicked: {words}"));
         puller.status.updated_at = self.clock.now();
         puller.retrying = true;
-        write_status(&self.storage, &puller.status).await;
+        write_status(&self.storage, &puller.status, puller.tenant).await;
         PullReport::default()
     }
 
@@ -229,7 +235,7 @@ impl AtUseWorker {
         let secs = bound.as_secs();
         puller.could_not_look(now, format!("the pull at use passed its bound of {secs} s"));
         puller.status.updated_at = clock.now();
-        write_status(&self.storage, &puller.status).await;
+        write_status(&self.storage, &puller.status, puller.tenant).await;
         PullReport {
             pages: 1,
             ..PullReport::default()

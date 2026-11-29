@@ -198,7 +198,6 @@ async fn a_stored_paused_row_is_served_as_its_earlier_state_once_the_pause_is_ov
 /// with the header service and how long the pause stood; its start was
 /// said once, by the pull that met it.
 #[tokio::test]
-#[ignore = "red at the base: a pause's end logs no line"]
 async fn a_pauses_end_is_said_once_with_its_service_and_how_long_it_stood() {
     let (markers, _guard) = Markers::capture();
     let refused = || paused_by(429, Some("120"));
@@ -215,6 +214,12 @@ async fn a_pauses_end_is_said_once_with_its_service_and_how_long_it_stood() {
     assert_eq!(ended[0].level, Some(tracing::Level::INFO));
     assert_eq!(ended[0].fields["source"], base);
     assert_eq!(ended[0].fields["stood_secs"], "120");
+    // Under `daemon` (each puller here opened alone) no line names a
+    // tenant: its lines are the base's.
+    assert!(markers
+        .all()
+        .iter()
+        .all(|m| !m.fields.contains_key("tenant")));
 }
 
 /// The wall clock's margin over a deadline, for a loaded runner.
@@ -489,4 +494,104 @@ async fn an_older_paused_row_still_reads_and_a_past_paused_until_is_never_served
     );
     let wire = serde_json::to_value(at(until)).unwrap();
     assert!(wire.get("beforePause").is_none(), "never served: {wire}");
+}
+
+/// A shared buffer the formatted lines of a test are written to.
+#[derive(Clone, Default)]
+struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// (4) THE LOGS OF A FLEET. Three tenants of one `serve-fleet --daemon`
+/// process, each opened for its port (`FeedPuller::open_for`), against one
+/// header service, through their served passes: `A` (3370) meets a 429
+/// with `Retry-After: 120`, and at its end `C` (3372) asks and is answered
+/// 200. The lines an operator sees at info and above, as the daemon's
+/// format writes them (printed: the pull request carries them verbatim):
+/// the pause said once at its start, by `A`, and once at its end, by `C`,
+/// with the service and how long it stood; every feed line names its
+/// tenant.
+#[tokio::test]
+async fn a_fleet_of_three_says_one_pause_at_its_start_and_its_end_each_line_naming_its_tenant() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::Layer as _;
+
+    crate::test_support::init();
+    let markers = Markers::default();
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let format = tracing_subscriber::fmt::layer()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_filter(tracing_subscriber::filter::LevelFilter::INFO);
+    let subscriber = tracing_subscriber::registry()
+        .with(markers.clone())
+        .with(format);
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let (base, shared) = super::tests::stub(vec![paused_by(429, Some("120"))]).await;
+    let pauses = Arc::new(FeedPauses::default());
+    let t0 = super::tests::clock().0;
+    let mut fleet = Vec::new();
+    for port in [3370, 3371, 3372] {
+        let (storage, services, _) = super::tests::mined_at_900().await;
+        let steps = Steps(Arc::new(std::sync::atomic::AtomicU64::new(t0)));
+        let puller = FeedPuller::open_for(Some(port), &base, &storage, &steps, true)
+            .await
+            .with_interval(60)
+            .with_pauses(pauses.clone());
+        fleet.push((storage, services, puller));
+    }
+    for at in [t0, t0 + 60, t0 + 119] {
+        for (storage, services, puller) in &mut fleet {
+            super::pull_tests::pass_at(storage, services, puller, at).await;
+        }
+    }
+    assert_eq!(
+        reads(&shared),
+        ["0"],
+        "one request, A's; none inside the pause"
+    );
+    let (storage, services, puller) = &mut fleet[2];
+    super::pull_tests::pass_at(storage, services, puller, t0 + 120).await;
+    assert_eq!(reads(&shared), ["0", "0"], "C's one request at its end");
+
+    let said = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    let feed: Vec<&str> = said.lines().filter(|l| l.contains("chain feed")).collect();
+    println!("{}", feed.join("\n"));
+    let named = |marker| markers.named(marker);
+    let paused = named("chain_feed_paused");
+    assert_eq!(paused.len(), 1, "its start, once");
+    assert_eq!(paused[0].fields["tenant"], "3370");
+    let ended = named("chain_feed_pause_ended");
+    assert_eq!(ended.len(), 1, "its end, once");
+    assert_eq!(ended[0].fields["tenant"], "3372");
+    assert_eq!(ended[0].fields["stood_secs"], "120");
+    assert_eq!(feed.len(), 2, "two lines at info and above: {feed:?}");
+    assert!(
+        feed[0].starts_with(" WARN") && feed[0].contains("tenant=3370"),
+        "{}",
+        feed[0]
+    );
+    assert!(
+        feed[1].starts_with(" INFO") && feed[1].contains("tenant=3372"),
+        "{}",
+        feed[1]
+    );
+    let marked = markers.all();
+    let lines_of_the_feed = marked.iter().filter(|m| m.marker.starts_with("chain_feed"));
+    for m in lines_of_the_feed {
+        assert!(m.fields.contains_key("tenant"), "{m:?}");
+    }
 }
