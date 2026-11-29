@@ -75,7 +75,6 @@ fn json_row(dir: &TempDir, setting: Option<&str>) -> serde_json::Value {
 /// T1: unset and blank read the default, `hold`; `RELEASE ` (any case,
 /// trimmed) reads `release` from the environment.
 #[test]
-#[ignore = "red until the setting is read (lane L1a's second commit)"]
 fn refused_payment_coins_reads_hold_by_default_and_release_when_set() {
     let dir = TempDir::new().expect("temp dir");
     for unset in [None, Some(""), Some("   ")] {
@@ -109,7 +108,6 @@ fn refused_payment_coins_reads_hold_by_default_and_release_when_set() {
 /// with the refusal before it opens a store. `config` prints its table with
 /// the row marked and exits 1.
 #[test]
-#[ignore = "red until the setting is read (lane L1a's second commit)"]
 fn refused_payment_coins_refuses_any_other_value_by_name() {
     let refusal = "REFUSED_PAYMENT_COINS is \"maybe\", which is not what a refused payment's \
                    coins do: `hold` (the default) or `release`: set it so, or unset it for the \

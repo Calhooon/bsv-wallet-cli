@@ -39,6 +39,7 @@ pub mod originator;
 #[cfg(test)]
 mod origins_tests;
 mod read;
+pub mod refused_coins;
 #[cfg(test)]
 mod seed_tests;
 #[cfg(test)]
@@ -52,6 +53,7 @@ pub use arc_mode::ArcMode;
 pub(crate) use knobs::url_or;
 pub use knobs::{Knob, Value};
 pub(crate) use read::Reader;
+pub use refused_coins::{RefusedPaymentCoins, DEFAULT_REFUSED_PAYMENT_COINS};
 pub use trust::Trust;
 pub(crate) use words::Raw;
 pub use words::{shown_url, ConfigError, Secret};
@@ -410,6 +412,10 @@ pub struct HostSettings {
     pub tracker_age_secs: Timestamp,
     /// `TRACKER_MAX_ASKS`, default 20.
     pub tracker_max_asks: usize,
+    /// `REFUSED_PAYMENT_COINS`: `hold` (the default,
+    /// [`DEFAULT_REFUSED_PAYMENT_COINS`]) or `release`; any other value is
+    /// refused at start by name ([`RefusedPaymentCoins`]).
+    pub refused_payment_coins: RefusedPaymentCoins,
 }
 
 impl HostSettings {
@@ -438,6 +444,7 @@ impl HostSettings {
             tracker_max_asks: raw
                 .number("TRACKER_MAX_ASKS", "a whole number")
                 .unwrap_or(DEFAULT_MAX_ASKS),
+            refused_payment_coins: RefusedPaymentCoins::read(raw),
         }
     }
 }
