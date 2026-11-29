@@ -696,15 +696,20 @@ pub async fn run_served_pass<C: bsv_tracker::Clock>(
         Some(sse) => drain_sse(storage, sse).await.0,
         None => 0,
     };
-    let feed = match feed {
-        Some(feed) => Some(feed.pull(storage, services, clock, tracker).await),
-        None => None,
+    // The tick reads no ring only when this pass's own pull was live.
+    let ticked;
+    let (feed, tracker) = match feed {
+        Some(feed) => {
+            let pulled = feed.pull(storage, services, clock, tracker).await;
+            ticked = TickOptions {
+                feed_held: pulled.live,
+                ..tracker.clone()
+            };
+            (Some(pulled), &ticked)
+        }
+        None => (None, tracker),
     };
-    let ticked = TickOptions {
-        feed_held: feed.as_ref().is_some_and(|f| f.live),
-        ..tracker.clone()
-    };
-    let tracker = crate::tracker_host::tick(storage, services, clock, &ticked).await?;
+    let tracker = crate::tracker_host::tick(storage, services, clock, tracker).await?;
     let sweep = run_sweep(storage, services, true, absence_minutes).await?;
     let guard = crate::spend_guard::run(storage).await?;
     Ok(ServedPassReport {
