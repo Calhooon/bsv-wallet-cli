@@ -316,7 +316,12 @@ its wait (the read writes its own status when it ends); the read goes on outside
 end, within half the interval, and what it delivers lands for the next
 `createAction`. One read is in flight at most, and a `createAction` that
 finds one in flight does not wait on it. That is one read an interval while
-the wallet spends, and none while it is idle. `send`, `split`, `drain`,
+the wallet spends, and none while it is idle. The reads run in a task of
+their own beside the daemon's server, ended with it: a read that panics or
+fails ends alone, logged at error once naming the tenant, its status
+`reconnecting`; the server keeps answering, every other tenant of a
+`serve-fleet --daemon` keeps running, and the next due `createAction` begins
+a new read. `send`, `split`, `drain`,
 `gift-send` and `respend` hold no puller: with the pass off they judge on
 what the daemon last pulled into the store.
 
@@ -370,8 +375,18 @@ at most 24 a day at the hour, ending at a 200. The pause is the process's:
 the tenants of one `serve-fleet --daemon` share it at one header service (two
 services are two pauses), so while it stands no tenant asks, at its end one
 request is made by whichever tenant is due, and its answer is every
-tenant's; each tenant reads again from its own cursor. Every tenant's
-`GET /chain-feed` says `paused` with the one `pausedUntil` while it stands.
+tenant's; each tenant reads again from its own cursor. Only a 200, its page
+read whole, ends the pause. Any other answer at its end (a 5xx, a 408, a
+timeout, a body that cannot be read) keeps it at one request an interval,
+by whichever tenant is due an interval later, until a 200; a 4xx that stops
+a tenant until a restart stops that tenant alone. The pause's start is
+logged at warn by the tenant that met it, its end at info by the tenant
+whose 200 ended it, with the service and how long it stood; under
+`serve-fleet` every line of the feed names its tenant's port (`tenant`).
+Every tenant's `GET /chain-feed` says `paused` with the one `pausedUntil`,
+in the future, while it stands; once it is over, a tenant whose own stored
+status still reads `paused` is answered the state it held before the pause,
+with no `pausedUntil`.
 Two limits: a pause is held in memory, so a daemon restarted inside one asks
 again at once (a daemon that restarts in a loop asks once a restart); and a
 `Retry-After` given as an HTTP date is read as absent, so the pause is an

@@ -498,8 +498,8 @@ pub(super) async fn at_use(
     }
 }
 
-/// `puller` pulled at use, its worker run beside the test as the tenant's
-/// server task runs it.
+/// `puller` pulled at use, its worker run in a task of its own, as
+/// `serve_beside` runs it beside the tenant's server.
 pub(super) fn at_use_beside(
     puller: FeedPuller,
     (storage, services): (&StorageSqlx, &Arc<MockWalletServices>),
