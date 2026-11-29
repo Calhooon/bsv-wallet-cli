@@ -8,7 +8,8 @@
 //! and write `src/store/chain.rs` (#682), and its module
 //! `src/store/subject.rs` (the places a transaction's bytes are kept,
 //! BRC-237), and its module `src/store/refusal_hold.rs` (the hold record of
-//! a refused payment's coins), and the toolbox itself; every other file that holds an `sqlx` query call (by
+//! a refused payment's coins), and its module `src/store/respend.rs` (the
+//! respend's record, #660), and the toolbox itself; every other file that holds an `sqlx` query call (by
 //! path, `sqlx::query(`, or bare after a `use sqlx::query`, and that `use`
 //! itself) or an SQL statement in a string literal is listed with its
 //! count, and #89 moves them behind the boundary.
@@ -28,6 +29,7 @@ const BOUNDARY: &[&str] = &[
     "src/store/chain.rs",
     "src/store/subject.rs",
     "src/store/refusal_hold.rs",
+    "src/store/respend.rs",
 ];
 
 /// The words that open an SQL statement, as they appear in a literal.
@@ -89,7 +91,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "src/respend.rs",
-        42,
+        38,
         "the deliberate competitor's reads and writes",
     ),
     ("src/retire_guard.rs", 12, "the retire guard's reads"),
