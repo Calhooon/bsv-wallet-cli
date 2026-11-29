@@ -130,11 +130,7 @@ pub type ProofReading<'a> = Option<(&'a dyn WalletServices, &'a TickOptions)>;
 /// `completed`, or the tracker's checked `mined` word with no fault (the
 /// close step's own reading).
 async fn proof_stands(storage: &StorageSqlx, txid: &str, proof: ProofReading<'_>) -> Result<bool> {
-    let status: Option<String> =
-        sqlx::query_scalar("SELECT status FROM transactions WHERE txid = ? LIMIT 1")
-            .bind(txid)
-            .fetch_optional(storage.pool())
-            .await?;
+    let status = crate::store::refusal_hold::tx_status(storage.pool(), txid).await?;
     if status.as_deref() == Some("completed") {
         return Ok(true);
     }
@@ -544,4 +540,111 @@ pub async fn alarm_at_share(storage: &StorageSqlx, report: &CloseReport) -> Resu
          more; each stays held until its proof or a competitor's checked proof"
     );
     Ok(true)
+}
+
+/// The upgrade pass's reason for a row it holds.
+pub const UPGRADE_REASON: &str =
+    "retired before the hold setting; its inputs were waiting for the re-check";
+
+/// What one run of the upgrade pass did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct UpgradeReport {
+    /// The rows it held.
+    pub held: Vec<String>,
+    /// Skipped: a parent of ours they spend is `failed`.
+    pub below_a_failed_parent: Vec<String>,
+    /// Skipped: their request's history carries no refusal note.
+    pub no_refusal_hint: Vec<String>,
+    /// Not held: no input left once the terminal spent ones are out.
+    pub no_input_left: Vec<String>,
+}
+
+impl UpgradeReport {
+    /// The pass's line, `refusal_hold_upgrade`: at warn when it held a row,
+    /// else at info.
+    fn log(&self) {
+        let (held, parent, hint, empty) = (
+            self.held.len(),
+            self.below_a_failed_parent.len(),
+            self.no_refusal_hint.len(),
+            self.no_input_left.len(),
+        );
+        let words = "refusal holds: the upgrade pass over the payments retired before the hold \
+                     setting whose inputs were waiting for the re-check";
+        if held > 0 {
+            tracing::warn!(
+                marker = "refusal_hold_upgrade",
+                held,
+                below_a_failed_parent = parent,
+                no_refusal_hint = hint,
+                no_input_left = empty,
+                "{words}"
+            );
+        } else {
+            tracing::info!(
+                marker = "refusal_hold_upgrade",
+                held,
+                below_a_failed_parent = parent,
+                no_refusal_hint = hint,
+                no_input_left = empty,
+                "{words}"
+            );
+        }
+    }
+}
+
+/// The upgrade pass, once a store and under `hold` alone: every payment of
+/// ours retired before the hold setting (`failed`, its request `invalid`,
+/// no proof on record, an input spent by it and not spendable) is held by
+/// the road `upgrade` with [`UPGRADE_REASON`], skipping a row below a failed
+/// parent of ours and a row whose request carries no refusal note, and
+/// leaving out each input the locked-input re-check found spent for good.
+/// The marker `refusal_hold_meta('upgrade_pass')` is then written, which
+/// creates the record's tables on a store with nothing to hold. `None`
+/// (nothing read, nothing written) under `release` or once marked.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn upgrade_pass(
+    storage: &StorageSqlx,
+    coins: RefusedPaymentCoins,
+    now: i64,
+) -> Result<Option<UpgradeReport>> {
+    let pool = storage.pool();
+    if !matches!(coins, RefusedPaymentCoins::Hold)
+        || crate::store::refusal_hold::upgrade_marked(pool).await?
+    {
+        return Ok(None);
+    }
+    let mut report = UpgradeReport::default();
+    let mut candidates = Vec::new();
+    for row in crate::store::refusal_hold::retired_awaiting_recheck(pool).await? {
+        if crate::retire_guard::proof_present(pool, &row.txid).await? {
+            continue;
+        }
+        if row.failed_parent {
+            report.below_a_failed_parent.push(row.txid);
+        } else if !row.refusal_hint {
+            report.no_refusal_hint.push(row.txid);
+        } else {
+            candidates.push(row.txid);
+        }
+    }
+    let (held, empty) =
+        crate::store::refusal_hold::hold_upgraded(storage, &candidates, UPGRADE_REASON, now)
+            .await?;
+    report.held = held.into_iter().map(|(txid, _)| txid).collect();
+    report.no_input_left = empty;
+    report.log();
+    Ok(Some(report))
+}
+
+/// [`upgrade_pass`] at a command's start: a fault is logged at warn and the
+/// command goes on (the next start runs the pass again, as nothing marked it).
+pub async fn upgrade_at_start(storage: &StorageSqlx, coins: RefusedPaymentCoins) {
+    let now = chrono::Utc::now().timestamp();
+    if let Err(e) = upgrade_pass(storage, coins, now).await {
+        tracing::warn!(error = %e, "refusal holds: the upgrade pass failed; it runs again at the next start");
+    }
 }
