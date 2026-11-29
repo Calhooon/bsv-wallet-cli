@@ -1304,15 +1304,12 @@ mod tests {
     async fn wallet_storage() -> (StorageSqlx, i64, i64) {
         let storage = StorageSqlx::in_memory().await.unwrap();
         storage
-            .migrate(
-                "reconcile-tests",
-                &("02".to_string() + &crate::test_support::fixture_txid(0xab)),
-            )
+            .migrate("reconcile-tests", &("02".to_string() + &"ab".repeat(32)))
             .await
             .unwrap();
         storage.make_available().await.unwrap();
         let (user, _) = storage
-            .find_or_insert_user(&("02".to_string() + &crate::test_support::fixture_txid(0xcd)))
+            .find_or_insert_user(&("02".to_string() + &"cd".repeat(32)))
             .await
             .unwrap();
         let basket = storage

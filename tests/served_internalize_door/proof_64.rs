@@ -17,7 +17,7 @@
 //! block's root, and posts through the toolbox's mock, read back by its
 //! call count. Nothing is sent. The data is `src/test_support/proof_64.rs`.
 
-use crate::proof_64_data::{ordinary, sixty_four, Planted};
+use crate::proof_64_data::{child_of, control_raw, ordinary, sixty_four, Planted};
 use crate::seal::seal_network;
 use crate::support::*;
 
@@ -33,19 +33,9 @@ use serde_json::{json, Value};
 const RULE: &str = "a transaction of exactly 64 bytes is not taken as proven by a merkle path \
                     (BRC-237)";
 
-/// An ordinary transaction: one input, one output of 5,000 satoshis locked
-/// by a one-byte script.
+/// An ordinary transaction under its real path at [`PARENT_HEIGHT`].
 fn control() -> Planted {
-    let mut raw = vec![1, 0, 0, 0, 1];
-    raw.extend_from_slice(&[0x11; 32]);
-    raw.extend_from_slice(&0u32.to_le_bytes());
-    raw.push(0);
-    raw.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
-    raw.push(1);
-    raw.extend_from_slice(&5_000u64.to_le_bytes());
-    raw.extend_from_slice(&[1, 0x51]);
-    raw.extend_from_slice(&[0, 0, 0, 0]);
-    ordinary(raw, PARENT_HEIGHT)
+    ordinary(control_raw(), PARENT_HEIGHT)
 }
 
 /// The served wallet whose tracker carries `planted`'s root at its height.
@@ -91,24 +81,44 @@ fn is_the_rules_refusal(status: StatusCode, body: &Value, txid: &str) -> bool {
             .is_some_and(|m| m.contains(RULE) && m.contains(txid))
 }
 
-/// (ii) The served `internalizeAction` handed a BEEF whose subject is a
-/// transaction of exactly 64 bytes under a path whose root the header
-/// source carries: refused by name, nothing stored, nothing posted.
-#[tokio::test]
-async fn internalize_refuses_a_proven_subject_of_64_bytes() {
-    let planted = sixty_four(PARENT_HEIGHT);
-    let (wallet, app, posts) = serving(&planted).await;
+/// The doors handed `internalized` (the served `internalizeAction`'s `tx`)
+/// and `created` (the served `createAction`'s `inputBEEF`, spending output 0
+/// of `txid`), on a wallet whose tracker carries `root`'s block root: each
+/// refuses by the rule naming `txid`, nothing stored, nothing posted.
+async fn refused_at_the_doors(
+    root: &Planted,
+    txid: &str,
+    internalized: Option<Vec<u8>>,
+    created: Option<Beef>,
+) {
+    let (wallet, app, posts) = serving(root).await;
     let before = stored(&wallet).await;
-
-    let (status, body) =
-        internalize(&app, &planted.atomic_beef(), vec![insertion(0, "tokens")]).await;
+    let mut answers = Vec::new();
+    if let Some(tx) = internalized {
+        let answer = internalize(&app, &tx, vec![insertion(0, "tokens")]).await;
+        answers.push(("internalizeAction", answer));
+    }
+    if let Some(mut beef) = created {
+        answers.push(("createAction", create_over(&app, txid, &mut beef).await));
+    }
     let after = stored(&wallet).await;
     assert!(
-        is_the_rules_refusal(status, &body, &planted.txid),
-        "at the base: {status} {body}; rows before {before:?}, after {after:?}"
+        answers
+            .iter()
+            .all(|(_, (status, body))| is_the_rules_refusal(*status, body, txid)),
+        "at the base: {answers:?}; rows before {before:?}, after {after:?}"
     );
     assert_eq!(after, before, "nothing is stored");
     assert_eq!(posts.call_count("post_beef"), 0, "nothing is posted");
+}
+
+/// (ii) The served `internalizeAction` handed a BEEF whose subject is a
+/// transaction of exactly 64 bytes under a path whose root the header
+/// source carries.
+#[tokio::test]
+async fn internalize_refuses_a_proven_subject_of_64_bytes() {
+    let planted = sixty_four(PARENT_HEIGHT);
+    refused_at_the_doors(&planted, &planted.txid, Some(planted.atomic_beef()), None).await;
 }
 
 /// The same entry as a proven ancestor of an unproven subject: the screen
@@ -116,74 +126,31 @@ async fn internalize_refuses_a_proven_subject_of_64_bytes() {
 #[tokio::test]
 async fn internalize_refuses_a_proven_ancestor_of_64_bytes() {
     let planted = sixty_four(PARENT_HEIGHT);
-    let (wallet, app, posts) = serving(&planted).await;
-    let before = stored(&wallet).await;
-    let mut child = bsv_sdk::transaction::Transaction::new();
-    child.set_version(1);
-    child.inputs_mut().push(input(&planted.txid, 0));
-    child
-        .outputs_mut()
-        .push(bsv_sdk::transaction::TransactionOutput {
-            satoshis: Some(900),
-            locking_script: bsv_sdk::script::LockingScript::from_binary(&other_lock()).unwrap(),
-            change: false,
-        });
+    let child = bsv_sdk::transaction::Transaction::from_binary(&child_of(&planted.txid)).unwrap();
     let mut beef = planted.beef();
     beef.merge_raw_tx(child.to_binary(), None).unwrap();
     let tx = beef.to_binary_atomic(&child.id()).unwrap();
-
-    let (status, body) = internalize(&app, &tx, vec![insertion(0, "tokens")]).await;
-    let after = stored(&wallet).await;
-    assert!(
-        is_the_rules_refusal(status, &body, &planted.txid),
-        "at the base: {status} {body}; rows before {before:?}, after {after:?}"
-    );
-    assert_eq!(after, before, "nothing is stored");
-    assert_eq!(posts.call_count("post_beef"), 0, "nothing is posted");
+    refused_at_the_doors(&planted, &planted.txid, Some(tx), None).await;
 }
 
 /// (iii) The served `createAction` handed that entry as a proven source in
-/// `inputBEEF`: refused by name, nothing stored.
+/// `inputBEEF`.
 #[tokio::test]
 async fn create_refuses_a_proven_source_of_64_bytes() {
     let planted = sixty_four(PARENT_HEIGHT);
-    let (wallet, app, posts) = serving(&planted).await;
-    let before = stored(&wallet).await;
-
-    let (status, body) = create_over(&app, &planted.txid, &mut planted.beef()).await;
-    let after = stored(&wallet).await;
-    assert!(
-        is_the_rules_refusal(status, &body, &planted.txid),
-        "at the base: {status} {body}; rows before {before:?}, after {after:?}"
-    );
-    assert_eq!(after, before, "nothing is stored");
-    assert_eq!(posts.call_count("post_beef"), 0, "nothing is posted");
+    refused_at_the_doors(&planted, &planted.txid, None, Some(planted.beef())).await;
 }
 
 /// A transaction of exactly 64 bytes as the subject of a bundle whose BUMP
 /// index names a BUMP that does not carry it (the control's path, under a
-/// root the tracker carries): refused by name at both doors, nothing
-/// stored, nothing posted.
+/// root the tracker carries): refused at both doors.
 #[tokio::test]
 async fn a_subject_of_64_bytes_under_a_bump_that_does_not_carry_it_is_refused() {
     let planted = sixty_four(PARENT_HEIGHT);
     let other = control();
-    let (wallet, app, posts) = serving(&other).await;
-    let before = stored(&wallet).await;
-    let mut beef = planted.beef_under(&other.path);
-
     let tx = planted.atomic_under(&other.path);
-    let (status, body) = internalize(&app, &tx, vec![insertion(0, "tokens")]).await;
-    let (created, made) = create_over(&app, &planted.txid, &mut beef).await;
-    let after = stored(&wallet).await;
-    assert!(
-        is_the_rules_refusal(status, &body, &planted.txid)
-            && is_the_rules_refusal(created, &made, &planted.txid),
-        "at the base: internalizeAction {status} {body}; createAction {created} {made}; rows \
-         before {before:?}, after {after:?}"
-    );
-    assert_eq!(after, before, "nothing is stored");
-    assert_eq!(posts.call_count("post_beef"), 0, "nothing is posted");
+    let beef = planted.beef_under(&other.path);
+    refused_at_the_doors(&other, &planted.txid, Some(tx), Some(beef)).await;
 }
 
 /// An entry of exactly 64 bytes carried whole WITHOUT a path is not this

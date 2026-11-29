@@ -10,7 +10,9 @@
 //! height, a tip, one merkle path answer): nothing is asked of a network.
 //! The data is `test_support::proof_64`.
 
-use super::tests::{header, header_with_hash, opts, proof_answer, wallet_storage, FixedClock};
+use super::tests::{
+    header, header_with_hash, opts, proof_answer, reading_of as reading, wallet_storage, FixedClock,
+};
 use super::*;
 use crate::test_support::proof_64::{ordinary, sixty_four, Planted};
 use crate::test_support::{p2pkh, raw_tx, Markers};
@@ -67,55 +69,12 @@ async fn unproven(storage: &StorageSqlx, user: i64, txid: &str, raw: Option<&[u8
 /// `planted`'s path, the transaction's bytes `planted`'s: `completed`,
 /// `proven_tx_id` set, one unspent output.
 async fn proven(storage: &StorageSqlx, user: i64, planted: &Planted) {
-    let basket = storage
-        .find_or_create_default_basket(user)
-        .await
-        .unwrap()
-        .basket_id;
-    let proven = sqlx::query(
-        "INSERT INTO proven_txs (txid, height, idx, block_hash, merkle_root, merkle_path, raw_tx, created_at, updated_at) \
-         VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&planted.txid)
-    .bind(i64::from(HEIGHT))
-    .bind("bb".repeat(32))
-    .bind(&planted.root)
-    .bind(planted.path_bytes())
-    .bind(&planted.raw)
-    .bind(Utc::now())
-    .bind(Utc::now())
-    .execute(storage.writer())
-    .await
-    .unwrap()
-    .last_insert_rowid();
-    let tx = sqlx::query(
-        "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx, proven_tx_id, created_at, updated_at) \
-         VALUES (?, 'completed', ?, 0, 1000, 1, 0, 'Internalize external funding', ?, ?, ?, ?, ?)",
-    )
-    .bind(user)
-    .bind(&planted.txid[..8])
-    .bind(&planted.txid)
-    .bind(&planted.raw)
-    .bind(proven)
-    .bind(Utc::now())
-    .bind(Utc::now())
-    .execute(storage.writer())
-    .await
-    .unwrap()
-    .last_insert_rowid();
-    sqlx::query(
-        "INSERT INTO outputs (user_id, transaction_id, basket_id, vout, satoshis, locking_script, txid, type, spendable, change, provided_by, purpose, output_description, created_at, updated_at) \
-         VALUES (?, ?, ?, 0, 1000, X'76a914dbc0a7c84983c5bf199b7b2d41b3acf0408ee5aa88ac', ?, 'P2PKH', 1, 1, 'storage', 'change', 'c', ?, ?)",
-    )
-    .bind(user)
-    .bind(tx)
-    .bind(basket)
-    .bind(&planted.txid)
-    .bind(Utc::now())
-    .bind(Utc::now())
-    .execute(storage.writer())
-    .await
-    .unwrap();
+    let proof = (
+        planted.root.as_str(),
+        planted.path_bytes(),
+        planted.raw.clone(),
+    );
+    super::tests::proven_coin_under(storage, user, &planted.txid, HEIGHT, 1_000, proof).await;
 }
 
 /// One pass at `at`.
@@ -134,21 +93,6 @@ async fn asked(storage: &StorageSqlx, services: &MockWalletServices) -> TickRepo
     let report = pass(storage, services, now + 601).await;
     assert_eq!(report.asked, 1, "the proof was asked for: {report:?}");
     report
-}
-
-/// The spend gate's reading of `txid` as a coin's creator, the toolbox's
-/// stored path handed over as the gate hands it.
-async fn reading(
-    storage: &StorageSqlx,
-    services: &MockWalletServices,
-    txid: &str,
-    path: Option<Vec<u8>>,
-) -> CreatorReading {
-    read_creators(storage, services, &opts(), &[(txid.to_string(), path)])
-        .await
-        .unwrap()
-        .remove(txid)
-        .unwrap()
 }
 
 /// The stored word of `txid`, `(no row)` without one.

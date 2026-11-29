@@ -230,9 +230,10 @@ async fn serve(
 mod tx;
 pub use tx::{p2pkh, raw_tx, txid_of};
 
+pub mod fixture_store;
+
 /// The fixture transactions made so far, by txid.
-static FIXTURES: std::sync::Mutex<Option<std::collections::HashMap<String, Vec<u8>>>> =
-    std::sync::Mutex::new(None);
+static FIXTURES: fixture_store::Fixtures = fixture_store::Fixtures::new();
 
 /// The txid of the fixture transaction named `label`: one input from the
 /// double SHA-256 of `label`, output 0, one output of 1,000 satoshis. The
@@ -243,11 +244,7 @@ pub fn fixture_named(label: &str) -> String {
     let source = hex::encode(bsv_sdk::primitives::hash::sha256d(label.as_bytes()));
     let raw = raw_tx(&[(&source, 0)], &[(1_000, p2pkh([0x5a; 20]))]);
     let txid = txid_of(&raw);
-    FIXTURES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get_or_insert_with(Default::default)
-        .insert(txid.clone(), raw);
+    FIXTURES.keep(&txid, raw);
     txid
 }
 
@@ -260,12 +257,7 @@ pub fn fixture_txid(seed: u8) -> String {
 /// `txid` is one ([`fixture_named`]), else the four bytes the fixtures
 /// stored before, which hash to no txid.
 pub fn fixture_raw(txid: &str) -> Vec<u8> {
-    FIXTURES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .and_then(|fixtures| fixtures.get(&txid.to_ascii_lowercase()).cloned())
-        .unwrap_or_else(|| vec![1, 0, 0, 0])
+    FIXTURES.raw_of(txid)
 }
 
 /// The data of the 64-byte witnesses (GHSA-jjhc-7hvh-c3hm, BRC-237).

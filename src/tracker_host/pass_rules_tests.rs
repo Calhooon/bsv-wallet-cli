@@ -13,6 +13,7 @@ use super::tests::{
     FixedClock,
 };
 use super::*;
+use crate::test_support::fixture_txid;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::BROADCAST_STATUS_MINED;
 
@@ -22,7 +23,7 @@ use bsv_wallet_toolbox::BROADCAST_STATUS_MINED;
 /// call returns the stored word, not a replay against no headers.
 #[tokio::test]
 async fn a_hint_heard_after_a_stored_path_never_rewrites_the_mined_word() {
-    let txid = crate::test_support::fixture_txid(0xe1);
+    let txid = fixture_txid(0xe1);
     let (storage, _services, clock) = mined_at_900(&txid).await;
     let before = stored_word(&storage, &txid).await.unwrap().unwrap();
     assert_eq!(before, ("mined".to_string(), Some(900), None));
@@ -46,8 +47,7 @@ async fn a_hint_heard_after_a_stored_path_never_rewrites_the_mined_word() {
     .unwrap();
     assert_eq!(word, ("mined".to_string(), None));
     assert_eq!(stored_word(&storage, &txid).await.unwrap().unwrap(), before);
-    let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
-    row.read_subject(&storage).await.unwrap();
+    let row = load_row(&storage, &txid).await.unwrap().unwrap();
     assert!(
         !row.hints.iter().any(|h| h.source == "arcade|rejected"),
         "the hint is not fed to a proven row"
@@ -61,7 +61,7 @@ async fn a_hint_heard_after_a_stored_path_never_rewrites_the_mined_word() {
 #[tokio::test]
 async fn heard_feeds_each_new_broadcaster_word_once_to_a_row_without_a_path() {
     let (storage, _user) = wallet_storage().await;
-    let txid = crate::test_support::fixture_txid(0xe2);
+    let txid = fixture_txid(0xe2);
     let clock = FixedClock(1_800_000_000);
     let hear = |source: &'static str, status: HintStatus, at: Timestamp| {
         let (storage, txid, clock) = (&storage, &txid, &clock);
@@ -91,9 +91,7 @@ async fn heard_feeds_each_new_broadcaster_word_once_to_a_row_without_a_path() {
         "seen"
     );
 
-    let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
-
-    row.read_subject(&storage).await.unwrap();
+    let row = load_row(&storage, &txid).await.unwrap().unwrap();
     let sources: Vec<&str> = row.hints.iter().map(|h| h.source.as_str()).collect();
     assert_eq!(sources, vec!["arcade|accepted", "taal|seen"]);
 }
@@ -134,7 +132,7 @@ fn a_pass_is_quiet_only_when_it_did_nothing_but_read() {
     /// One count of the pass, and how a report comes to hold it.
     type Loud = (&'static str, fn(&mut TickReport));
     fn one() -> Vec<String> {
-        vec![crate::test_support::fixture_txid(0xab)]
+        vec![fixture_txid(0xab)]
     }
 
     assert!(TickReport::default().is_quiet());
@@ -170,7 +168,7 @@ fn a_pass_is_quiet_only_when_it_did_nothing_but_read() {
 /// pass, in its place.
 #[test]
 fn the_pass_line_names_every_count() {
-    let n = |count: usize| vec![crate::test_support::fixture_txid(0xab); count];
+    let n = |count: usize| vec![fixture_txid(0xab); count];
     let report = TickReport {
         tracked: 5,
         adopted: 1,
@@ -287,7 +285,7 @@ async fn a_transaction_asked_sixteen_times_without_a_proof_is_not_asked_again() 
         .get_merkle_path_response(proof_answer(None))
         .build();
     let (storage, user) = wallet_storage().await;
-    let txid = crate::test_support::fixture_txid(0xe9);
+    let txid = fixture_txid(0xe9);
     insert_tx(&storage, user, &txid, "unproven").await;
     let mut now = 1_800_000_000;
     storage
@@ -324,7 +322,7 @@ fn every_broadcaster_word_reads_back_from_the_stored_row_as_heard() {
             reason: "a refusal".to_string(),
         },
         HintStatus::DoubleSpend {
-            competitors: vec![crate::test_support::fixture_txid(0xee)],
+            competitors: vec![fixture_txid(0xee)],
         },
         HintStatus::OrphanMempool,
         HintStatus::MempoolPresent {
@@ -348,7 +346,7 @@ fn every_broadcaster_word_reads_back_from_the_stored_row_as_heard() {
 /// another class is.
 #[test]
 fn a_check_record_stored_by_the_release_before_is_not_reported_again() {
-    let txid = crate::test_support::fixture_txid(0xe3);
+    let txid = fixture_txid(0xe3);
     let marked = |bump: Option<String>| TrackedRow {
         bump,
         stored_word: Some("rejected".to_string()),
@@ -384,18 +382,14 @@ fn a_check_record_stored_by_the_release_before_is_not_reported_again() {
 /// read the depth or the word, but the guard does not lean on them.
 #[tokio::test]
 async fn the_spend_guard_never_offers_a_word_short_of_mined() {
-    let mut row = TrackedRow::new(&crate::test_support::fixture_txid(0xe4));
+    let mut row = TrackedRow::new(&fixture_txid(0xe4));
     row.hints.push(StoredHint::of(&Hint::new(
         "taal|seen",
         HintStatus::Seen,
         1_800_000_000,
     )));
     let services = MockWalletServices::builder().build();
-    services.set_tip_header(header_with_hash(
-        905,
-        &crate::test_support::fixture_txid(0x0a),
-        0,
-    ));
+    services.set_tip_header(header_with_hash(905, &"0a".repeat(32), 0));
     let snapshot = HeaderSnapshot::take(&services, []).await;
     let params = opts().params();
     let (mut state, fault) = row.replay(&params, &snapshot);
