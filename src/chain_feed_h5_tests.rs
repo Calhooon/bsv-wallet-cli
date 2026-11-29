@@ -485,9 +485,7 @@ pub(super) async fn at_use(
         .with_interval(interval);
     assert_eq!(puller.status().state, "passOff");
     assert_eq!(puller.status().pace, "use");
-    let feed = FeedAtUse::new(puller, storage.clone(), services.clone())
-        .with_clock(steps.clone())
-        .with_deadline(deadline);
+    let feed = at_use_beside(puller, (&storage, &services), &steps).with_deadline(deadline);
     let feed = Arc::new(feed);
     AtUse {
         storage,
@@ -498,6 +496,19 @@ pub(super) async fn at_use(
         steps,
         feed,
     }
+}
+
+/// `puller` pulled at use, its worker run beside the test as the tenant's
+/// server task runs it.
+pub(super) fn at_use_beside(
+    puller: FeedPuller,
+    (storage, services): (&StorageSqlx, &Arc<MockWalletServices>),
+    steps: &Steps,
+) -> FeedAtUse {
+    let handles = (storage.clone(), services.clone() as Arc<_>);
+    let (feed, worker) = FeedAtUse::new(puller, handles, steps.clone());
+    tokio::spawn(worker.run());
+    feed
 }
 
 impl AtUse {
