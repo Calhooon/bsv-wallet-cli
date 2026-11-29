@@ -95,6 +95,33 @@ async fn asked(storage: &StorageSqlx, services: &MockWalletServices) -> TickRepo
     report
 }
 
+/// [`asked`]'s report and the stored word of `txid` after it.
+async fn asked_word(
+    storage: &StorageSqlx,
+    services: &MockWalletServices,
+    txid: &str,
+) -> (TickReport, String) {
+    let report = asked(storage, services).await;
+    (report, word(storage, txid).await)
+}
+
+/// A store holding the 64-byte witness as a proven coin of ours, a header
+/// service carrying its block, and a capture of the log's markers.
+async fn stored_64() -> (
+    Planted,
+    StorageSqlx,
+    MockWalletServices,
+    Markers,
+    tracing::subscriber::DefaultGuard,
+) {
+    let planted = sixty_four(HEIGHT);
+    let (storage, user) = wallet_storage().await;
+    proven(&storage, user, &planted).await;
+    let services = services(&planted);
+    let (markers, guard) = Markers::capture();
+    (planted, storage, services, markers, guard)
+}
+
 /// The stored word of `txid`, `(no row)` without one.
 async fn word(storage: &StorageSqlx, txid: &str) -> String {
     stored_word(storage, txid)
@@ -115,11 +142,7 @@ fn names(faults: &[String], txid: &str, what: &str) -> bool {
 /// and the spend gate's reading of it as a creator offers nothing.
 #[tokio::test]
 async fn a_stored_path_for_a_subject_of_64_bytes_is_never_mined() {
-    let planted = sixty_four(HEIGHT);
-    let (storage, user) = wallet_storage().await;
-    proven(&storage, user, &planted).await;
-    let services = services(&planted);
-    let (markers, _guard) = Markers::capture();
+    let (planted, storage, services, markers, _guard) = stored_64().await;
 
     let gate = reading(
         &storage,
@@ -200,8 +223,7 @@ async fn a_path_for_a_subject_the_store_holds_no_bytes_of_is_could_not_look() {
         unproven(&storage, user, &planted.txid, stored_bytes.as_deref()).await;
         let services = services(&planted);
 
-        let report = asked(&storage, &services).await;
-        let stored = word(&storage, &planted.txid).await;
+        let (report, stored) = asked_word(&storage, &services, &planted.txid).await;
         // A second store: the gate's reading of a creator with no row.
         let (other, user) = wallet_storage().await;
         if let Some(bytes) = &stored_bytes {
@@ -270,11 +292,7 @@ async fn an_ordinary_subject_with_its_real_path_is_mined() {
 /// changes logs the new fault once.
 #[tokio::test]
 async fn a_rows_refusal_is_logged_once() {
-    let planted = sixty_four(HEIGHT);
-    let (storage, user) = wallet_storage().await;
-    proven(&storage, user, &planted).await;
-    let services = services(&planted);
-    let (markers, _guard) = Markers::capture();
+    let (planted, storage, services, markers, _guard) = stored_64().await;
     for at in [100, 200, 300] {
         pass(&storage, &services, at).await;
         reading(

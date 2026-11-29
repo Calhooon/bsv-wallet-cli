@@ -106,17 +106,15 @@ impl Planted {
     /// its BUMP index kept (the library's own atomic writer drops an index
     /// whose BUMP does not carry its entry).
     pub fn atomic_under(&self, path: &MerklePath) -> Vec<u8> {
-        let mut txid = hex::decode(&self.txid).expect("a txid");
-        txid.reverse();
-        let mut bytes = vec![0x01, 0x01, 0x01, 0x01];
-        bytes.extend_from_slice(&txid);
-        bytes.extend(self.beef_under(path).to_binary().expect("a BEEF"));
-        bytes
+        atomic_of(
+            &self.txid,
+            self.beef_under(path).to_binary().expect("a BEEF"),
+        )
     }
 
     /// A BEEF of the subject and its path, written byte by byte with each
     /// entry as the screen reads it: the path, the subject, then
-    /// `children` (raw transactions), every entry naming no BUMP.
+    /// `children` (raw transactions).
     pub fn carried_beef(&self, children: &[Vec<u8>]) -> Vec<u8> {
         let mut bytes = vec![0x02, 0x00, 0xbe, 0xef, 0x01];
         bytes.extend(self.path_bytes());
@@ -131,18 +129,24 @@ impl Planted {
 
     /// [`Self::carried_beef`] as the Atomic BEEF of `subject`.
     pub fn carried_atomic(&self, subject: &str, children: &[Vec<u8>]) -> Vec<u8> {
-        let mut txid = hex::decode(subject).expect("a txid");
-        txid.reverse();
-        let mut bytes = vec![0x01, 0x01, 0x01, 0x01];
-        bytes.extend_from_slice(&txid);
-        bytes.extend(self.carried_beef(children));
-        bytes
+        atomic_of(subject, self.carried_beef(children))
     }
 
     /// The path's binary form, as the wallet's store keeps one.
     pub fn path_bytes(&self) -> Vec<u8> {
         self.path.to_binary().expect("a path")
     }
+}
+
+/// `beef` as the Atomic BEEF of `subject`: the Atomic header and the
+/// subject's txid before the BEEF's bytes as they are.
+fn atomic_of(subject: &str, beef: Vec<u8>) -> Vec<u8> {
+    let mut txid = hex::decode(subject).expect("a txid");
+    txid.reverse();
+    let mut bytes = vec![0x01, 0x01, 0x01, 0x01];
+    bytes.extend_from_slice(&txid);
+    bytes.extend(beef);
+    bytes
 }
 
 /// The two right leaves of every block here.
