@@ -33,6 +33,10 @@ pub const RULE: &str =
 /// The fault of a subject whose bytes the store does not hold.
 pub const NOT_READ: &str = "could not look: the store holds no bytes that hash to this txid";
 
+/// The cause [`NOT_READ`] names: the store's, never the header service's.
+/// A coin whose creator it holds is held under these words alone.
+pub const NO_BYTES: &str = "the store holds no bytes that hash to this txid";
+
 /// Why the tracker host binds no path to a txid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubjectRefusal {
@@ -179,6 +183,11 @@ mod tests {
 
     fn control_raw() -> Vec<u8> {
         raw_tx(&[(&"11".repeat(32), 0)], &[(1_000, p2pkh([0xdb; 20]))])
+    }
+
+    #[test]
+    fn the_fault_names_the_stores_cause() {
+        assert!(NOT_READ.ends_with(NO_BYTES), "{NOT_READ}");
     }
 
     #[test]

@@ -3208,7 +3208,11 @@ pub async fn read_creators<V: WalletServices + ?Sized>(
             Ok(door) => (door, fault),
             Err(e) => (false, fault.or(Some(e))),
         };
-        let headers_fault = matches!(fault, Some(CheckError::Headers(_)));
+        // A creator whose bytes this host does not hold is the store's
+        // fault, not the header service's: no re-read cures it, and the
+        // gate holds its coin under the store's words (`hold_reason`).
+        let unread = matches!(row.subject, Some(Err(SubjectRefusal::NotRead)));
+        let headers_fault = !unread && matches!(fault, Some(CheckError::Headers(_)));
         let split = under_split(state.word(), split_floor);
         // A failed check cannot replace the last stored word with the
         // replay's starting tier. Unknown stored strings use that tier.

@@ -1157,6 +1157,11 @@ pub fn hold_reason(
     opts: &GateOptions,
 ) -> Option<String> {
     if let Some(fault) = &reading.fault {
+        // A creator whose bytes the store cannot produce: a hold of its own
+        // kind, the store's cause, which no wait cures.
+        if !reading.headers_fault && fault == crate::proof_length::NOT_READ {
+            return Some(crate::proof_length::NO_BYTES.to_string());
+        }
         return Some(format!("{HEADERS_UNAVAILABLE_PREFIX}{fault}"));
     }
     if reading.suspect {
