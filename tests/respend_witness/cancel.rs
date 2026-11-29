@@ -141,7 +141,6 @@ async fn a_respend_with_no_word_is_refused_by_name_and_nothing_moves() {
 /// (b) a `seen` row in the broadcast memory, by the network's marker and
 /// by a broadcaster.
 #[tokio::test]
-#[ignore = "red at the base: the respend asks the sources alone, which are silent, so it posts"]
 async fn a_payment_once_recorded_seen_is_refused_though_the_sources_are_silent() {
     let hinted = format!("[{ACCEPTED},{SEEN}]");
     for (word, hints, memory) in [
@@ -185,7 +184,6 @@ async fn a_payment_once_recorded_seen_is_refused_though_the_sources_are_silent()
 
 /// T3: from `stale` the cancel is refused by name.
 #[tokio::test]
-#[ignore = "red at the base: the respend reads no tracker word, so it posts from stale"]
 async fn a_stale_payment_is_refused() {
     let f = fixture().await;
     tracker_row(&f, "stale", &format!("[{ACCEPTED}]")).await;
@@ -230,7 +228,6 @@ async fn with_the_word_from_announced_the_cancel_posts_and_is_recorded() {
 /// T5: with the word from `built` (no broadcaster took it), the cancel
 /// posts on the word alone and the link records `built`.
 #[tokio::test]
-#[ignore = "red at the base: a payment no broadcaster took is refused"]
 async fn with_the_word_from_built_the_cancel_posts_and_is_recorded() {
     let f = fixture().await;
     let s = f.wallet.storage();

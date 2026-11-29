@@ -18,7 +18,8 @@ use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::{MonitorStorage, WalletServices, WalletStorageProvider};
 
 use crate::world::{
-    coin_state, fixture, headers_with, proof, proof_services, seen_once_absent_now, words, Fixture,
+    accepted_once_absent_now, coin_state, fixture, headers_with, proof, proof_services, words,
+    Fixture,
 };
 
 /// A tracker that cannot look: every root question is a fault, its text.
@@ -56,7 +57,7 @@ struct Settling {
 async fn settling() -> Settling {
     let f = fixture().await;
     let s = f.wallet.storage();
-    let absent = seen_once_absent_now(&f).await;
+    let absent = accepted_once_absent_now(&f).await;
     let replacement = crate::build_and_post(s, &absent, &f.root, &f.phantom, &["mock"])
         .await
         .expect("the respend builds and posts");
