@@ -76,3 +76,48 @@ async fn a_broadcast_spend_keeps_its_row_with_its_txid() {
     let txid = answer["txid"].as_str().unwrap().to_string();
     assert_eq!(spends(&w).await, vec![(Some(txid), None, 3000)]);
 }
+
+/// The month's tally of the page's originator, as the spend door reads it.
+async fn tally(w: &World) -> i64 {
+    let now = crate::server::owner_door::now().unwrap();
+    grants::month_tally(w.wallet.storage(), "handler.test", now)
+        .await
+        .unwrap()
+}
+
+/// #692 item 1: a spend whose broadcast is refused and whose inline probe
+/// cannot look keeps its row (the handler retires nothing); a later road
+/// retires it (here the served follow-up's retire, the toolbox's release
+/// path that `release-held` and the follow-up both take): the month no
+/// longer counts it. Its own proof brings it back, and it counts again.
+#[tokio::test]
+async fn a_payment_retired_by_a_later_road_leaves_the_month_and_its_proof_brings_it_back() {
+    let w = page(Presence::Unknown, 3000).await;
+    let (status, code, answer) = spend(&w).await;
+    assert_eq!((status, code), (StatusCode::OK, None), "{answer}");
+    let txid = answer["txid"].as_str().unwrap().to_string();
+    assert_eq!(spends(&w).await, vec![(Some(txid.clone()), None, 3000)]);
+    assert_eq!(tally(&w).await, 3000, "kept by the handler, counted");
+
+    crate::server::broadcast_follow_up::retire_rejected_broadcast(
+        w.wallet.storage(),
+        w.wallet.services(),
+        &txid,
+    )
+    .await;
+    assert_eq!(
+        crate::server::broadcast_follow_up::tx_status(w.wallet.storage(), &txid)
+            .await
+            .as_deref(),
+        Some("failed"),
+        "the later road retired the payment"
+    );
+    assert_eq!(tally(&w).await, 0, "a retired payment is not a spend");
+
+    sqlx::query("UPDATE transactions SET status = 'completed' WHERE txid = ?")
+        .bind(&txid)
+        .execute(w.wallet.storage().writer())
+        .await
+        .unwrap();
+    assert_eq!(tally(&w).await, 3000, "its own proof: it counts again");
+}
