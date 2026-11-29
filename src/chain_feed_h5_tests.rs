@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 
 use super::pull_tests::{fork_at_900, pass_at, puller, tip_age};
 use super::tests::{
-    answer, clock, coin_at_900, eh, fault_kind, mined_at_900, page_of, reads, stub, word, Answer,
-    Shared,
+    answer, clock, coin_at_900, eh, fault_kind, mined_at_900, page_of, reads, reorg_of_a1, stub,
+    word, Answer, Shared,
 };
 use super::*;
 use crate::broadcast_reconcile::ServedPassReport;
@@ -274,11 +274,7 @@ async fn a_cursor_delivered_twice_moves_nothing_the_second_time() {
 
     // The pull's cursor again, through `deliver_chain_event`: a reorg
     // that would stale T, had it not been delivered already.
-    let reorg = json!({
-        "v": 1, "kind": "reorg", "forkHeight": 900, "depth": 1,
-        "deactivatedHeaders": [eh(900, &"a1".repeat(32), &"b0".repeat(32), &txid)],
-        "newTip": eh(901, &"b3".repeat(32), &"b2".repeat(32), &"ee".repeat(32)),
-    });
+    let reorg = reorg_of_a1(&"a1".repeat(32), &txid);
     let event = |value: &Value| decode_envelope(&serde_json::to_vec(value).unwrap()).unwrap();
     let deliver = |cursor: u64, value: Value| {
         let (storage, services) = (&r.storage, &r.services);
