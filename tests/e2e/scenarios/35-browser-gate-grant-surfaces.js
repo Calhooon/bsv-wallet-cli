@@ -21,7 +21,9 @@
  *   4. the page's 500 to A: admitted, 1,500 spent, the ceiling reached
  *      (`at the ceiling` in the text);
  *   5. the page's 1 satoshi: held on a pending row with renewal true, its
- *      prompt naming the ceiling and the tally; the four read the row at the
+ *      prompt naming the ceiling, the tally and, of it, the signed and
+ *      unsettled sum (the two spends are broadcast and not yet mined, #692);
+ *      the four read the row at the
  *      ceiling and the open row alike; the owner denies it (400
  *      ERR_PERMISSION_DENIED);
  *   6. the rest of D goes back to A under the harness's own spending grant.
@@ -190,7 +192,8 @@ module.exports = {
         });
         const [renewal] = await g.untilPending(wallet, 'app.example', 1);
         assert(renewal.kind === 'spending' && renewal.renewal === true && renewal.amount === 1
-          && renewal.asked === 'spend 1 satoshis past this month\'s ceiling of 1500 (1500 spent)',
+          && renewal.asked === 'spend 1 satoshis past this month\'s ceiling of 1500 '
+            + '(1500 spent, 1500 of it signed and unsettled)',
           `5: held as a renewal at the ceiling (got ${JSON.stringify(renewal)})`);
         const held = await readAll('5');
         assert(held.open.length === 1 && held.open[0].pendingId === renewal.pendingId, `5: the one open row in every place`);
