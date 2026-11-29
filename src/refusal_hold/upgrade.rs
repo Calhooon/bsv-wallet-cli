@@ -60,6 +60,12 @@ impl UpgradeReport {
     }
 }
 
+/// Whether the pass is due: under `hold`, and its marker not on record.
+async fn due(pool: &sqlx::SqlitePool, coins: RefusedPaymentCoins) -> Result<bool> {
+    Ok(matches!(coins, RefusedPaymentCoins::Hold)
+        && !crate::store::refusal_hold::upgrade_marked(pool).await?)
+}
+
 /// The upgrade pass's candidates: every row retired before the hold
 /// setting with no proof on record, less the rows below a failed parent of
 /// ours and those whose request carries no refusal note (named in
@@ -100,9 +106,7 @@ pub async fn upgrade_pass(
     now: i64,
 ) -> Result<Option<UpgradeReport>> {
     let pool = storage.pool();
-    if !matches!(coins, RefusedPaymentCoins::Hold)
-        || crate::store::refusal_hold::upgrade_marked(pool).await?
-    {
+    if !due(pool, coins).await? {
         return Ok(None);
     }
     let mut report = UpgradeReport::default();
@@ -188,9 +192,7 @@ pub async fn upgrade_preview(
     coins: RefusedPaymentCoins,
 ) -> Result<Option<UpgradePreview>> {
     let pool = storage.pool();
-    if !matches!(coins, RefusedPaymentCoins::Hold)
-        || crate::store::refusal_hold::upgrade_marked(pool).await?
-    {
+    if !due(pool, coins).await? {
         return Ok(None);
     }
     let mut preview = UpgradePreview::default();
