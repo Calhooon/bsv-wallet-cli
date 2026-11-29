@@ -1,6 +1,8 @@
 //! L2-67: real SQLite, throwaway keys and the #66 mock chain/status sources.
 //! No live wallet, external HTTP, or real coin.
 
+mod cancel;
+mod cli_word;
 mod lost_bound;
 mod proof_presence;
 mod world;
@@ -35,6 +37,22 @@ const ABSENCE: i64 = bsv_wallet_cli::broadcast_reconcile::DEFAULT_ABSENCE_MINUTE
 
 /// The respend under the gate's default settings.
 async fn build_and_post(
+    storage: &StorageSqlx,
+    services: &dyn WalletServices,
+    root: &PrivateKey,
+    phantom: &str,
+    sources: &[&str],
+) -> anyhow::Result<String> {
+    let gate = GateOptions::default();
+    bsv_wallet_cli::respend::build_and_post(storage, services, root, phantom, sources, &gate).await
+}
+
+/// The second the operator said the word, as the tests' clock reads it.
+pub(crate) const SAID_AT: i64 = 1_764_000_000;
+
+/// The respend with no word said: at the base, the respend itself, which
+/// asks none.
+async fn respend_without_the_word(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
     root: &PrivateKey,
