@@ -12,7 +12,6 @@ use std::process::Command;
 const CLOSED: &str = "http://127.0.0.1:9";
 
 #[test]
-#[ignore = "red at the base: the command asks no word, opens the store and runs the respend"]
 fn respend_with_no_word_is_refused_before_the_store_is_opened() {
     let dir = tempfile::TempDir::new().unwrap();
     let db = dir.path().join("wallet.db");
