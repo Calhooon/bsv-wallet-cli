@@ -898,7 +898,9 @@ impl WalletMcp {
 
     // ── Certificates ───────────────────────────────────────────
 
-    #[tool(description = "Acquire and store a certificate in the wallet.")]
+    #[tool(
+        description = "Acquire and store a certificate in the wallet. Sends no privileged flag: the wallet holds no privileged keyring, and a direct acquisition that asks for one is refused 501 PRIVILEGED_NOT_SUPPORTED (CLI #194)."
+    )]
     async fn acquire_certificate(
         &self,
         p: Parameters<AcquireCertificateParams>,
@@ -916,7 +918,9 @@ impl WalletMcp {
         self.post("listCertificates", args(&p.0)).await
     }
 
-    #[tool(description = "Prove certificate ownership by selectively revealing fields.")]
+    #[tool(
+        description = "Prove certificate ownership by selectively revealing fields. Sends no privileged flag: the wallet holds no privileged keyring, and a proof that asks for one is refused 501 PRIVILEGED_NOT_SUPPORTED (CLI #194)."
+    )]
     async fn prove_certificate(
         &self,
         p: Parameters<ProveCertificateParams>,

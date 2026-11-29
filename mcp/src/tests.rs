@@ -184,6 +184,13 @@ fn the_tools_are_the_29_the_five_and_the_owners_three() {
         let description = described(name);
         assert!(description.contains(route), "{name}: {description}");
     }
+    // The certificate tools send no privileged flag and say why (#194).
+    for name in ["acquire_certificate", "prove_certificate"] {
+        let description = described(name);
+        for said in ["Sends no privileged flag", "PRIVILEGED_NOT_SUPPORTED"] {
+            assert!(description.contains(said), "{name}: {description}");
+        }
+    }
     // What an abort is and is not, and the command line's two commands (#673).
     let abort = described("abort_action");
     for said in [
