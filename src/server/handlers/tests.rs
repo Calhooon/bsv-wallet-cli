@@ -795,3 +795,11 @@ fn a_lenient_key_form_is_refused_at_the_doors() {
     }
     assert!(matches!(parse_counterparty(G).unwrap(), Counterparty::Other(k) if k == canonical));
 }
+
+/// `GET /health`'s store faults, as the other host reads': a busy read is
+/// 503 `STORE_BUSY`, any other fault 500 `ERR_HEALTH`. (Under another
+/// connection's write lock alone it answers 200: T27.)
+#[tokio::test]
+async fn health_under_a_busy_store_is_503_store_busy() {
+    host_route_store_faults("/health", "ERR_HEALTH").await;
+}
