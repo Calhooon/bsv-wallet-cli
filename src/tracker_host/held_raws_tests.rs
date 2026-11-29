@@ -41,8 +41,8 @@ async fn the_rows_own_beefs_are_read_and_the_rule_applies_to_them() {
     let ordinary = ordinary(control_raw(), 900);
     let planted = sixty_four(900);
     let cases = [
-        (&ordinary, true, Ok(())),
-        (&ordinary, false, Ok(())),
+        (&ordinary, true, Ok(ordinary.raw.clone())),
+        (&ordinary, false, Ok(ordinary.raw.clone())),
         (&planted, true, Err(SubjectRefusal::SixtyFour)),
         (&planted, false, Err(SubjectRefusal::SixtyFour)),
     ];
