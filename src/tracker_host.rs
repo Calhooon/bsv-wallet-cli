@@ -2879,6 +2879,42 @@ pub async fn record_accepted<W: WalletInterface>(
 
 mod stored_follow_up;
 
+#[cfg(test)]
+mod held_raws_tests;
+
+/// Every copy of `txid`'s bytes the tracker's own row keeps, in the order
+/// [`proof_length::read_subject`] reads them after the store's transaction
+/// rows: the entry for `txid` in the BEEF of the record the wallet owes
+/// itself (`on_accept`: a `gift-claim` whose deposit was not mined keeps
+/// its bytes there alone, #638), then in the BEEF it re-announces. A place
+/// that does not read gives nothing; the caller takes only bytes that hash
+/// to `txid`.
+///
+/// # Errors
+///
+/// Propagates a failed read of the store.
+pub(crate) async fn held_raws(storage: &StorageSqlx, txid: &str) -> Result<Vec<Vec<u8>>> {
+    let Some((record, reannounce)) = crate::store::tracker_held(storage.pool(), txid).await? else {
+        return Ok(Vec::new());
+    };
+    let record_beef = record
+        .as_deref()
+        .and_then(|text| stored_follow_up::read(text).ok())
+        .map(|args| args.tx);
+    Ok([record_beef, reannounce]
+        .into_iter()
+        .flatten()
+        .filter_map(|bytes| {
+            let beef = Beef::from_binary(&bytes).ok()?;
+            let entry = beef.find_txid(txid)?;
+            entry
+                .raw_tx()
+                .map(<[u8]>::to_vec)
+                .or_else(|| entry.tx().map(bsv_sdk::transaction::Transaction::to_binary))
+        })
+        .collect())
+}
+
 // ---------------------------------------------------------------------------
 // The spend guard
 // ---------------------------------------------------------------------------
