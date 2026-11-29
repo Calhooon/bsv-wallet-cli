@@ -20,7 +20,7 @@ use super::*;
 use crate::test_support::genesis_coins::payment_over;
 use crate::test_support::{response_answer, seal_network, temp_db, TestChainTracker};
 use bsv_wallet_cli::config::Flags;
-use bsv_wallet_cli::store::chain::LEGACY_TESTNET_ADVICE;
+use bsv_wallet_cli::store::chain::legacy_testnet_advice;
 use bsv_wallet_toolbox::services::mock::{
     success_post_beef_result, MockResponse, MockWalletServices,
 };
@@ -221,25 +221,36 @@ async fn a_mainnet_context_is_mainnet_served_held_and_judged() {
     );
 }
 
+/// The refusal's text after `created for chain ` for a store `init`
+/// wrote on testnet (`written`) or mainnet, at `db`, opened on the other.
+fn refusal_tail(written: bool, db: &str) -> String {
+    if written {
+        "test (its settings' chain) and this command runs on chain main: run it with --testnet"
+            .to_string()
+    } else {
+        format!(
+            "main (its settings' chain) and this command runs on chain test: {}",
+            legacy_testnet_advice(db)
+        )
+    }
+}
+
+/// A store `init` wrote on testnet (`written`) or mainnet, with the
+/// refusal's tail when it is opened on the other chain, and its root key.
+async fn written_on(written: bool) -> (tempfile::TempDir, String, String, PrivateKey) {
+    let (dir, db) = temp_db();
+    let tail = refusal_tail(written, &db);
+    let root = PrivateKey::random();
+    initialised(&db, &root, &configured(&db, written)).await;
+    (dir, db, tail, root)
+}
+
 /// A store `init` wrote on one chain, opened by a context of the other:
 /// refused at open, naming both words, both ways.
 #[tokio::test]
 async fn a_store_of_another_chain_is_refused_by_name_at_open() {
-    let legacy = format!(
-        "main (its settings' chain) and this command runs on chain test: {LEGACY_TESTNET_ADVICE}"
-    );
-    for (written, opened, tail) in [
-        (false, true, legacy),
-        (
-            true,
-            false,
-            "test (its settings' chain) and this command runs on chain main: run it with --testnet"
-                .to_string(),
-        ),
-    ] {
-        let (_dir, db) = temp_db();
-        let root = PrivateKey::random();
-        initialised(&db, &root, &configured(&db, written)).await;
+    for (written, opened) in [(false, true), (true, false)] {
+        let (_dir, db, tail, root) = written_on(written).await;
         let refused =
             WalletContext::load_with(&db, &root.to_hex(), opened, false, &configured(&db, opened))
                 .await
@@ -302,8 +313,8 @@ async fn a_legacy_testnet_store_opened_with_testnet_is_refused_naming_the_repair
             "the wallet database {db} was created for chain main (its settings' chain) \
              and this command runs on chain test: a testnet wallet made before the chain word \
              was recorded reads so; if this wallet's coins are testnet's, do not run it without \
-             --testnet: run `bsv-wallet --testnet repair-chain` to see the evidence and repair \
-             the word"
+             --testnet: run `bsv-wallet --testnet --db {db} repair-chain` to see the evidence and \
+             repair the word"
         ),
     );
 }
@@ -350,15 +361,8 @@ async fn settings_row(db: &str) -> (String, String, String, String) {
 /// its own chain, or a fresh file, behaves as before.
 #[tokio::test]
 async fn init_over_a_store_of_the_other_chain_is_refused_before_any_write() {
-    let legacy = format!(
-        "main (its settings' chain) and this command runs on chain test: {LEGACY_TESTNET_ADVICE}"
-    );
-    let plain =
-        "test (its settings' chain) and this command runs on chain main: run it with --testnet";
-    for (written, again, tail) in [(false, true, legacy.as_str()), (true, false, plain)] {
-        let (_dir, db) = temp_db();
-        let root = PrivateKey::random();
-        initialised(&db, &root, &configured(&db, written)).await;
+    for (written, again) in [(false, true), (true, false)] {
+        let (_dir, db, tail, _root) = written_on(written).await;
         let before = settings_row(&db).await;
         let other = PrivateKey::random().public_key().to_hex();
         let refused = crate::commands::init::store_for(&db, &other, &configured(&db, again))
@@ -384,7 +388,7 @@ async fn init_over_a_store_of_the_other_chain_is_refused_before_any_write() {
             .await
             .expect_err("the legacy store refused");
     assert!(
-        refused.to_string().ends_with(LEGACY_TESTNET_ADVICE),
+        refused.to_string().ends_with(&legacy_testnet_advice(&db)),
         "{refused}"
     );
     assert_eq!(settings_row(&db).await.2, "mainnet", "nothing written");
@@ -397,16 +401,17 @@ async fn init_over_a_store_of_the_other_chain_is_refused_before_any_write() {
 }
 
 /// #682: after `repair-chain --execute` on testnet (the header service the
-/// toolbox's mock, serving testnet's genesis at block 0 and carrying the legacy proof's root at its height), the
-/// legacy store opens with `--testnet` and `getNetwork` answers `testnet`.
+/// toolbox's mock, serving testnet's genesis at block 0 and carrying the
+/// legacy proof's root at its height), the legacy store opens with
+/// `--testnet` and `getNetwork` answers `testnet`.
 #[tokio::test]
 async fn a_repaired_legacy_store_opens_on_testnet_and_answers_testnet() {
+    use crate::commands::repair_chain::tests::{serving, Block0};
     use crate::commands::repair_chain::{open_unasked, repair, Outcome};
     let (_dir, db) = temp_db();
     let root = PrivateKey::random();
     legacy_testnet_store(&db, &root).await;
     let config = configured(&db, true);
-    use crate::commands::repair_chain::tests::{serving, Block0};
     // Testnet's header service: block 0 testnet's genesis.
     let headers = serving(Block0::Test, &[(LEGACY_PROOF_HEIGHT, "cc".repeat(32))]);
     let storage = open_unasked(&config, &db).await.unwrap();

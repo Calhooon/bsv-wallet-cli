@@ -180,6 +180,11 @@ pub(super) fn three() -> Vec<(u32, String)> {
     vec![(H1, root(0x11)), (H2, root(0x22)), (H3, root(0x33))]
 }
 
+/// `n` proofs at consecutive heights from [`H1`], each its own root.
+pub(super) fn ladder(n: u8) -> Vec<(u32, String)> {
+    (0..n).map(|i| (H1 + u32::from(i), root(i + 1))).collect()
+}
+
 /// A mock testnet header service answering `roots` at their heights.
 pub(super) fn mock(roots: &[(u32, String)]) -> MockWalletServices {
     serving(Block0::Test, roots)
@@ -190,7 +195,6 @@ pub(super) fn mock(roots: &[(u32, String)]) -> MockWalletServices {
 pub(super) struct Run {
     _dir: tempfile::TempDir,
     pub(super) db: String,
-    pub(super) storage: StorageSqlx,
     pub(super) report: Report,
 }
 
@@ -207,7 +211,6 @@ impl Run {
         Self {
             _dir: dir,
             db,
-            storage,
             report,
         }
     }
@@ -218,6 +221,16 @@ impl Run {
 
     pub(super) async fn word(&self) -> String {
         raw_word(&self.db).await
+    }
+
+    /// Each proof's answer, as read.
+    pub(super) fn answers(&self) -> Vec<&str> {
+        self.evidence().proofs.iter().map(|p| p.answer).collect()
+    }
+
+    /// Each proof's height, as read.
+    pub(super) fn heights(&self) -> Vec<u32> {
+        self.evidence().proofs.iter().map(|p| p.height).collect()
     }
 
     /// The report as `--json` prints it.
@@ -381,11 +394,12 @@ impl HeaderSource for Half {
 async fn a_fault_beside_proofs_on_the_target_is_not_read_and_not_an_answer() {
     let half = Half(mock(&three()));
     let run = Run::of("mainnet", &three(), Some(&half), (true, false)).await;
-    let answers: Vec<&str> = run.evidence().proofs.iter().map(|p| p.answer).collect();
-    assert_eq!(answers, ["matches", "could not look", "matches"]);
-    assert_eq!(run.evidence().verdict, Verdict::Agrees);
-    assert_eq!(run.report.outcome, Outcome::Written);
+    assert_eq!(run.answers(), ["matches", "could not look", "matches"]);
     assert_eq!(run.word().await, "test");
+    assert_eq!(
+        (run.evidence().verdict, run.report.outcome),
+        (Verdict::Agrees, Outcome::Written)
+    );
 }
 
 /// `--json`'s fields: the same facts, the service's chain and the sample
@@ -425,10 +439,9 @@ async fn the_json_report_carries_the_same_facts() {
 /// Only the newest three proofs are read.
 #[tokio::test]
 async fn the_newest_three_proofs_are_read() {
-    let proofs: Vec<(u32, String)> = (0..5u8).map(|i| (H1 + u32::from(i), root(i + 1))).collect();
+    let proofs = ladder(5);
     let run = Run::of("mainnet", &proofs, Some(&mock(&proofs)), (false, false)).await;
-    let heights: Vec<u32> = run.evidence().proofs.iter().map(|p| p.height).collect();
-    assert_eq!(heights, vec![H1 + 4, H1 + 3, H1 + 2]);
+    assert_eq!(run.heights(), vec![H1 + 4, H1 + 3, H1 + 2]);
 }
 
 /// A missing file is refused by name, never created.
