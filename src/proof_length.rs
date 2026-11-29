@@ -306,7 +306,7 @@ mod tests {
         for bytes in [
             planted.carried_beef(&[]),
             planted.carried_atomic(&planted.txid, &[]),
-            planted.carried_atomic(&child_txid, &[child.clone()]),
+            planted.carried_atomic(&child_txid, std::slice::from_ref(&child)),
         ] {
             let parsed = Beef::from_binary(&bytes).unwrap();
             let entry = parsed.find_txid(&planted.txid).unwrap();
