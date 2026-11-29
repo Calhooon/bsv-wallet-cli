@@ -205,7 +205,6 @@ async fn a_stale_payment_is_refused() {
 /// T4: with the word from `announced`, the phantom check passing, the
 /// cancel posts through today's road and the link records the word.
 #[tokio::test]
-#[ignore = "red at the base: the link has no kind, word_at or said_at column"]
 async fn with_the_word_from_announced_the_cancel_posts_and_is_recorded() {
     let f = fixture().await;
     tracker_row(&f, "announced", &format!("[{ACCEPTED}]")).await;
@@ -294,7 +293,6 @@ async fn as_the_base_made_it(f: &Fixture) {
 /// `cancel` with no word; the module's later reads of it (the inputs it
 /// reserves, the settle on proof) answer as at the base.
 #[tokio::test]
-#[ignore = "red at the base: the link has no kind, word_at or said_at column"]
 async fn a_table_the_base_made_gains_the_columns_and_its_row_reads_as_before() {
     let f = fixture().await;
     let s = f.wallet.storage();
