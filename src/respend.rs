@@ -136,7 +136,7 @@ async fn require_silence(
 /// The phantom check's refusal, named by the payment's word: from that
 /// word the cancel needs every status source silent, and nothing else is
 /// open from it yet.
-fn at_word(refusal: anyhow::Error, label: &str) -> anyhow::Error {
+fn at_word(refusal: &anyhow::Error, label: &str) -> anyhow::Error {
     anyhow!(
         "{refusal}; the payment's word is {label}: the cancel from {label} needs every status \
          source to answer and none to hold it, and nothing else is open from {label} yet"
@@ -202,7 +202,7 @@ pub async fn build_and_post(
     if at.phantom_check {
         require_silence(storage, services, &txid, expected_sources)
             .await
-            .map_err(|e| at_word(e, at.label))?;
+            .map_err(|e| at_word(&e, at.label))?;
     }
 
     let raw: Vec<u8> = row
@@ -398,7 +398,7 @@ pub async fn build_and_post(
     if at.phantom_check {
         require_silence(storage, services, &txid, expected_sources)
             .await
-            .map_err(|e| at_word(e, at.label))?;
+            .map_err(|e| at_word(&e, at.label))?;
     }
     let input_beef = beef.to_binary()?;
     let reference = format!("respend-{replacement_id}");
