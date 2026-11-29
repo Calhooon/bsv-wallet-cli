@@ -110,11 +110,13 @@ pub enum Commands {
     ///
     /// Needs the word `--cancel`; without it nothing is read, built or posted.
     /// If the cancel is mined the payment never is, and its payee receives
-    /// nothing from it. From a payment no broadcaster took (`built`) the word
-    /// alone; from one a broadcaster took (`announced`) every status source
-    /// must answer and none may hold it. Refused once the network has seen the
-    /// payment (its word `seen`, or this wallet ever recorded it seen), from
-    /// `stale`, and while a proof stands for it. The cancel, the payment's word
+    /// nothing from it. From a payment a broadcaster took (`announced`) every
+    /// status source must answer and none may hold it. Refused from a payment
+    /// no broadcaster has answered for (`built`: its bytes may be queued or
+    /// held by a broadcaster that did not answer; a prepared action never
+    /// sent is freed by `abort-action`), once the network has seen the payment
+    /// (its word `seen`, or this wallet ever recorded it held), from `stale`,
+    /// and while a proof stands for it. The cancel, the payment's word
     /// then and the second the word was said are recorded; the payment's
     /// inputs stay reserved until a proof decides between the two.
     Respend {

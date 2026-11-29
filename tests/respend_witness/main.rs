@@ -302,7 +302,14 @@ async fn respend_refuses_while_a_status_source_holds_the_phantom() {
     let err = build_and_post(f.wallet.storage(), &held, &f.root, &f.phantom, &["mock"])
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("holds"), "{err}");
+    let text = err.to_string();
+    assert!(text.contains("holds"), "{text}");
+    // The phantom check's refusal names the payment's word (#660).
+    assert!(text.contains("the payment's word is announced"), "{text}");
+    assert!(
+        text.contains("nothing else is open from announced yet"),
+        "{text}"
+    );
     assert_eq!(held.call_count("post_beef"), 0);
     assert_eq!(words(&f).await, before);
     assert_eq!(coin_state(&f, f.coin).await, (false, Some(f.phantom_row)));

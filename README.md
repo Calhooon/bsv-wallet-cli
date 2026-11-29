@@ -767,15 +767,22 @@ posted. Each cancel is recorded on its link (`respend_links`): `kind`
 What the cancel needs depends on the payment's word
 ([src/respend/word.rs](src/respend/word.rs)):
 
-- from `built` (no broadcaster took it), the word alone;
+- from `built` (no broadcaster has answered for it), refused by name before
+  any service is asked and before anything is built or posted. Its bytes may
+  be queued to post or held by a broadcaster that did not answer (a payment
+  posted into timeouts, 5xx answers or 429s alone reads `built` too), and
+  this wallet cannot yet tell that payment from one never handed to anyone,
+  so the cancel from `built` is not built yet. A prepared action that was
+  never sent is freed by `bsv-wallet abort-action <txid>`;
 - from `announced` (a broadcaster took it), the word and the phantom check:
   every configured and previously accepting status source answers, none holds
   the payment, and the status ladder answers `unknown`. An unavailable source
-  is not silence;
-- from `seen`, and from a payment this wallet ever recorded seen (a `seen`
-  hint or a broadcaster's `mined` claim on its tracker row, or a `seen` or
-  `mined` row in the broadcast memory), refused by name, though every source
-  is silent now. In its place only a replacement that pays the same payee is
+  is not silence; a refusal of the check names the payment's word, and nothing
+  else is open from `announced` yet;
+- from `seen`, and from a payment this wallet ever recorded held by the
+  network (a `seen` hint, a broadcaster's `mined` claim or a stale-block hint
+  on its tracker row, or a `seen` or `mined` row in the broadcast memory),
+  refused by name, though every source is silent now. In its place only a replacement that pays the same payee is
   open, and this wallet does not build one: not yet;
 - from `stale`, and from `unknown`, `mined`, `rejected`, `conflicted` and
   `abandoned`, refused by name.
@@ -788,8 +795,11 @@ inputs that are not the wallet's reserved P2PKH outputs, changed reservations,
 insufficient fee coverage, and an already tracked replacement. A refused post
 of the replacement is still a retryable hint.
 
-Not yet: the cancel's refusal for a payment whose signed bytes this wallet
-returned to its caller, the word `handed`, and the same-seller replacement.
+Not yet: the cancel from `built` (it takes the word alone only once the
+hand-over is written ahead of every post), the word `handed` (admitted only
+after one re-announce has gone unanswered, and never while an instance's
+newest hint is `seen`), the cancel's refusal for a payment whose signed bytes
+this wallet returned to its caller, and the same-seller replacement.
 
 ## Prepared, unsent actions
 
