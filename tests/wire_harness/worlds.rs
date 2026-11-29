@@ -670,16 +670,7 @@ impl World {
                     .await
                     .unwrap();
             }
-            "broken-holds" => {
-                // The hold record's two tables, spoiled: there to read, and
-                // keeping none of the columns `GET /health` reads.
-                for sql in [
-                    "CREATE TABLE refusal_holds (txid TEXT PRIMARY KEY)",
-                    "CREATE TABLE refusal_hold_inputs (txid TEXT NOT NULL)",
-                ] {
-                    sqlx::query(sql).execute(storage.writer()).await.unwrap();
-                }
-            }
+            "broken-holds" => super::cases_refusal_hold::broken_holds(storage).await,
             "broken-host" => {
                 // The tracker's tables, made by a read, then spoiled: a feed
                 // status that is not JSON, and a states table that keeps the

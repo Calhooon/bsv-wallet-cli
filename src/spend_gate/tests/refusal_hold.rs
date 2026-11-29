@@ -41,6 +41,21 @@ async fn a_flipped_input(identity: &str, held: bool) -> (StorageSqlx, String, St
     (storage, coin, refused)
 }
 
+/// A `createAction` of `sats` refused by the gate (spend depth 1): the
+/// refusal; a panic when it is built or refused otherwise.
+async fn refused_at_the_gate(
+    wallet: &Wallet<StorageSqlx, MockWalletServices>,
+    sats: u64,
+) -> super::Refusal {
+    let mut gate = opts(1, true);
+    gate.spend_depth = 1;
+    match create_action(wallet, pay(sats), "gate.local", &gate).await {
+        Err(GateError::Refused(refusal)) => refusal,
+        Ok(_) => panic!("built over a held input"),
+        Err(other) => panic!("not the gate's refusal: {other}"),
+    }
+}
+
 /// Place 4's reason for an input of the open hold of `refused`.
 fn place_4_reason(refused: &str) -> String {
     format!(
@@ -92,13 +107,7 @@ async fn the_402_names_the_held_sum_only_when_a_hold_is_open() {
         let (storage, coin, _) = a_flipped_input(&root.public_key().to_hex(), held).await;
         let services = headers_with(&coin, MINED_AT, MINED_AT);
         let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
-        let mut gate = opts(1, true);
-        gate.spend_depth = 1;
-        let refusal = match create_action(&wallet, pay(9_000), "gate.local", &gate).await {
-            Err(GateError::Refused(refusal)) => refusal,
-            Ok(_) => panic!("held {held}: built"),
-            Err(other) => panic!("held {held}: not the gate's refusal: {other}"),
-        };
+        let refusal = refused_at_the_gate(&wallet, 9_000).await;
         let message = refusal.to_string();
         println!("held {held}: {} {message}", refusal.code());
         assert_eq!(refusal.code(), "INSUFFICIENT_FUNDS");
@@ -109,15 +118,11 @@ async fn the_402_names_the_held_sum_only_when_a_hold_is_open() {
     }
 }
 
-/// R10: the wallet library's own chain retire, not a hand-written flip. A
-/// failed root of ours (its request `invalid`) has a held payment below it,
-/// which spends one of the root's outputs and a mined coin from outside the
-/// chain. The sweep's retire from the root asks the coin of the services,
-/// which answer it unspent, so the library restores it (its column reads
-/// spendable, no spender). A spend that needs the coin is then the 402 with
-/// the coin in `held` (place 4's reason), nothing built, the hold open.
-#[tokio::test]
-async fn the_librarys_chain_retire_restores_a_held_input_and_the_gate_still_holds_it() {
+/// A failed root of ours (its request `invalid`) and our held payment
+/// below it, spending one of the root's outputs and a mined coin of 6,000
+/// from outside the chain: (the storage, the root key, the coin's txid, its
+/// output id, the held payment).
+async fn a_held_payment_below_a_failed_root() -> (StorageSqlx, PrivateKey, String, i64, String) {
     let root_key = PrivateKey::random();
     let (storage, user, basket) = storage_for(&root_key.public_key().to_hex()).await;
     let (coin, coin_id) = mined_coin(&storage, (user, basket), 0xe5, 6_000, MINED_AT).await;
@@ -172,6 +177,21 @@ async fn the_librarys_chain_retire_restores_a_held_input_and_the_gate_still_hold
             .unwrap();
     }
     crate::test_support::holds::hold_open(&storage, &held_payment).await;
+    (storage, root_key, coin, coin_id, held_payment)
+}
+
+/// R10: the wallet library's own chain retire, not a hand-written flip. A
+/// failed root of ours (its request `invalid`) has a held payment below it,
+/// which spends one of the root's outputs and a mined coin from outside the
+/// chain. The sweep's retire from the root asks the coin of the services,
+/// which answer it unspent, so the library restores it (its column reads
+/// spendable, no spender). A spend that needs the coin is then the 402 with
+/// the coin in `held` (place 4's reason), nothing built, the hold open.
+#[tokio::test]
+async fn the_librarys_chain_retire_restores_a_held_input_and_the_gate_still_holds_it() {
+    let (storage, root_key, coin, coin_id, held_payment) =
+        a_held_payment_below_a_failed_root().await;
+
     let services = MockWalletServices::builder()
         .is_utxo_response(MockResponse::Success(true))
         .build();
@@ -205,13 +225,7 @@ async fn the_librarys_chain_retire_restores_a_held_input_and_the_gate_still_hold
     let wallet = Wallet::new(Some(root_key), storage, services)
         .await
         .unwrap();
-    let mut gate = opts(1, true);
-    gate.spend_depth = 1;
-    let refusal = match create_action(&wallet, pay(4_000), "gate.local", &gate).await {
-        Err(GateError::Refused(refusal)) => refusal,
-        Ok(_) => panic!("built over a held input"),
-        Err(other) => panic!("not the gate's refusal: {other}"),
-    };
+    let refusal = refused_at_the_gate(&wallet, 4_000).await;
     assert_eq!(refusal.code(), "INSUFFICIENT_FUNDS");
     let listed = refusal
         .held

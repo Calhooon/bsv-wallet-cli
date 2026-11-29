@@ -204,11 +204,7 @@ async fn release_held_execute_releases_on_a_fresh_definitive_absence() {
     let (markers, _guard) = crate::test_support::Markers::capture();
     assert_released(&storage, &t).await;
     assert_eq!(output_state(&storage, coin).await.0, 1, "G's coin is back");
-    let history: String = sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")
-        .bind(&t)
-        .fetch_one(storage.pool())
-        .await
-        .unwrap();
+    let history = history_of(&storage, &t).await;
     assert!(history.contains(r#""what":"operatorRelease""#), "{history}");
     let ended = markers.named("refusal_hold_ended");
     assert_eq!(ended.len(), 1, "{ended:?}");
@@ -264,10 +260,7 @@ async fn release_held_execute_is_refused_on_a_fresh_sighting() {
 /// broadcaster or a chain index is one); each is closed at once.
 async fn counting() -> (String, Arc<AtomicUsize>) {
     let hits = Arc::new(AtomicUsize::new(0));
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (listener, base) = listen().await;
     let counted = Arc::clone(&hits);
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
@@ -284,11 +277,7 @@ async fn counting() -> (String, Arc<AtomicUsize>) {
 async fn release_held_execute_is_refused_while_the_request_reads_sending() {
     let t = "c4".repeat(32);
     let (storage, _, _) = held(&t, "sending", "sending", Road::ReconcileBroadcasts).await;
-    let before = snapshot(&storage, false).await;
-    let (base, hits) = counting().await;
-    let v = BroadcastVerifier::explicit(true, &base, Some(&base));
-    let got = run(&storage, &v, &Target::One(t.clone()), true).await;
-    assert_eq!(got[0].json["refused"], "sending");
+    let got = refused_unasked(&storage, &t, "sending").await;
     assert_eq!(
         got[0].text,
         format!(
@@ -296,8 +285,6 @@ async fn release_held_execute_is_refused_while_the_request_reads_sending() {
              Its hold stays; run release-held again after the post's word"
         )
     );
-    assert_eq!(hits.load(Ordering::SeqCst), 0, "no network ask");
-    assert_eq!(snapshot(&storage, false).await, before);
 }
 
 /// T33: a proof present at the command's moment (the store's `completed`)
@@ -342,54 +329,10 @@ async fn release_held_execute_on_an_upgrade_row_closes_it() {
 /// the command exits non-zero.
 #[tokio::test]
 async fn release_held_all_releases_each_and_lists_the_refused() {
-    let a = "c7".repeat(32);
-    let (storage, _, _) = held(&a, "sending", "unsent", Road::ReconcileBroadcasts).await;
-    let user: i64 = sqlx::query_scalar("SELECT user_id FROM transactions WHERE txid = ?")
-        .bind(&a)
-        .fetch_one(storage.pool())
-        .await
-        .unwrap();
-    let b = "c8".repeat(32);
-    super::insert_tx(&storage, user, &b, "sending").await;
-    super::insert_req(&storage, &b, "sending", "{}").await;
-    let b_row: i64 = sqlx::query_scalar("SELECT transaction_id FROM transactions WHERE txid = ?")
-        .bind(&b)
-        .fetch_one(storage.pool())
-        .await
-        .unwrap();
-    let g2 = super::insert_tx(&storage, user, &"22".repeat(32), "completed").await;
-    let basket: i64 = sqlx::query_scalar("SELECT basket_id FROM output_baskets LIMIT 1")
-        .fetch_one(storage.pool())
-        .await
-        .unwrap();
-    super::insert_output(
-        &storage,
-        user,
-        basket,
-        g2,
-        &"22".repeat(32),
-        false,
-        Some(b_row),
-    )
-    .await;
-    crate::refusal_hold::open(&storage, &b, Road::Daemon, ABSENT, NOW - 300)
-        .await
-        .unwrap()
-        .unwrap();
-    let v = verifier(REJECTED_WORD, NO_RECORD).await;
-    let got = run(&storage, &v, &Target::All, true).await;
-    assert_eq!(got.len(), 2);
-    assert_eq!(
-        got[0].text,
-        format!("released: {a} (5000 sats in 1 input(s))")
-    );
+    let (storage, a, b, _, _) = two_holds("c7", "c8", "sending").await;
+    let got = all_released_then(&storage, &a).await;
     assert_eq!(got[1].json["refused"], "sending");
-    assert_eq!(ended_by(&storage, &a).await.as_deref(), Some("operator"));
-    assert_eq!(
-        ended_by(&storage, &b).await,
-        None,
-        "the refused hold stays open"
-    );
+    assert_open(&storage, &b).await;
     assert!(print(&got, true, true).is_err());
 }
 
@@ -398,47 +341,13 @@ async fn release_held_all_releases_each_and_lists_the_refused() {
 /// `no_hold`, and the command exits 0 when nothing was refused.
 #[tokio::test]
 async fn release_held_all_answers_closed_for_a_hold_its_close_step_ended() {
-    let a = "d1".repeat(32);
-    let (storage, _, _) = held(&a, "sending", "unsent", Road::ReconcileBroadcasts).await;
-    let user: i64 = sqlx::query_scalar("SELECT user_id FROM transactions WHERE txid = ?")
-        .bind(&a)
-        .fetch_one(storage.pool())
-        .await
-        .unwrap();
-    let b = "d2".repeat(32);
-    let b_row = super::insert_tx(&storage, user, &b, "sending").await;
-    super::insert_req(&storage, &b, "unsent", "{}").await;
-    let g2 = super::insert_tx(&storage, user, &"23".repeat(32), "completed").await;
-    let basket: i64 = sqlx::query_scalar("SELECT basket_id FROM output_baskets LIMIT 1")
-        .fetch_one(storage.pool())
-        .await
-        .unwrap();
-    let b_coin = super::insert_output(
-        &storage,
-        user,
-        basket,
-        g2,
-        &"23".repeat(32),
-        false,
-        Some(b_row),
-    )
-    .await;
-    crate::refusal_hold::open(&storage, &b, Road::Daemon, ABSENT, NOW - 300)
-        .await
-        .unwrap()
-        .unwrap();
+    let (storage, a, b, b_coin, b_row) = two_holds("d1", "d2", "unsent").await;
     sqlx::query("UPDATE transactions SET status = 'completed' WHERE txid = ?")
         .bind(&b)
         .execute(storage.writer())
         .await
         .unwrap();
-    let v = verifier(REJECTED_WORD, NO_RECORD).await;
-    let got = run(&storage, &v, &Target::All, true).await;
-    assert_eq!(got.len(), 2);
-    assert_eq!(
-        got[0].text,
-        format!("released: {a} (5000 sats in 1 input(s))")
-    );
+    let got = all_released_then(&storage, &a).await;
     assert_eq!(got[1].json["closed"], "proof", "{}", got[1].json);
     assert!(!got[1].refused, "{}", got[1].text);
     assert_eq!(ended_by(&storage, &b).await.as_deref(), Some("proof"));
@@ -470,11 +379,7 @@ async fn release_held_ends_a_hold_whose_retire_was_already_made() {
         "{verdict:?}"
     );
     assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("operator"));
-    let history: String = sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")
-        .bind(&t)
-        .fetch_one(storage.pool())
-        .await
-        .unwrap();
+    let history = history_of(&storage, &t).await;
     assert!(history.contains(r#""what":"operatorRelease""#), "{history}");
     assert!(history.contains(r#""retireAlreadyMade":true"#), "{history}");
 }
@@ -504,8 +409,7 @@ async fn rejecting_while_a_post_starts(storage: &StorageSqlx, t: &str) -> String
     let app = axum::Router::new()
         .route("/tx/{txid}", axum::routing::get(handler.clone()))
         .route("/v1/tx/{txid}", axum::routing::get(handler));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (listener, base) = listen().await;
     tokio::spawn(async move {
         axum::serve(listener, app).await.ok();
     });
@@ -521,8 +425,13 @@ async fn release_held_refuses_a_request_that_turned_sending_before_the_retire() 
     let (storage, coin, t_row) = held(&t, "sending", "unsent", Road::ReconcileBroadcasts).await;
     let b = rejecting_while_a_post_starts(&storage, &t).await;
     let c = answering(NO_RECORD.0, NO_RECORD.1).await;
-    let v = BroadcastVerifier::explicit(true, &b, Some(&c));
-    let got = run(&storage, &v, &Target::One(t.clone()), true).await;
+    let got = run(
+        &storage,
+        &BroadcastVerifier::explicit(true, &b, Some(&c)),
+        &Target::One(t.clone()),
+        true,
+    )
+    .await;
     assert_eq!(got[0].json["refused"], "sending", "{}", got[0].text);
     assert_eq!(tx_status(&storage, &t).await, "sending");
     assert_eq!(output_state(&storage, coin).await, (0, Some(t_row)));
@@ -540,9 +449,7 @@ async fn release_held_refuses_a_request_that_turned_sending_before_the_retire() 
 /// command fails.
 #[tokio::test]
 async fn release_held_all_prints_each_answer_before_a_later_fault() {
-    let a = "d5".repeat(32);
-    let (storage, _, _) = held(&a, "sending", "unsent", Road::ReconcileBroadcasts).await;
-    let b = second_hold(&storage, &a, "d6", "unsent").await;
+    let (storage, a, b, _, _) = two_holds("d5", "d6", "unsent").await;
     // The later hold's request history is not text: the guard's read of it
     // fails, a fault on that hold alone.
     sqlx::query("UPDATE proven_tx_reqs SET history = x'ff' WHERE txid = ?")
@@ -555,18 +462,13 @@ async fn release_held_all_prints_each_answer_before_a_later_fault() {
     let releaser = releaser(&storage, &services, &v, &tick);
     let mut printer = Printer::new(Vec::new(), true, false);
     let outcome = answers_each(&releaser, &Target::All, true, NOW, &mut |x| {
-        printer.answer(&x)
+        printer.answer(&x);
     })
     .await;
     assert!(outcome.is_err(), "the later hold faults");
     let text = String::from_utf8(printer.into_inner()).unwrap();
     assert_eq!(text, format!("released: {a} (5000 sats in 1 input(s))\n"));
-    assert_eq!(ended_by(&storage, &a).await.as_deref(), Some("operator"));
-    assert_eq!(
-        ended_by(&storage, &b).await,
-        None,
-        "the faulted hold stays open"
-    );
+    assert_open(&storage, &b).await;
     let mut printer = Printer::new(Vec::new(), true, true);
     printer.answer(&crate::commands::release_held::refused(
         &b,
@@ -576,8 +478,9 @@ async fn release_held_all_prints_each_answer_before_a_later_fault() {
 }
 
 /// A second held payment of `t`'s wallet, `"<seed>"` repeated, its
-/// request `req`, spending a coin of its own: its txid.
-async fn second_hold(storage: &StorageSqlx, t: &str, seed: &str, req: &str) -> String {
+/// request `req`, spending a coin of its own, held by the daemon's road:
+/// (its txid, the coin, its transaction row).
+async fn second_hold(storage: &StorageSqlx, t: &str, seed: &str, req: &str) -> (String, i64, i64) {
     let user: i64 = sqlx::query_scalar("SELECT user_id FROM transactions WHERE txid = ?")
         .bind(t)
         .fetch_one(storage.pool())
@@ -592,7 +495,7 @@ async fn second_hold(storage: &StorageSqlx, t: &str, seed: &str, req: &str) -> S
         .fetch_one(storage.pool())
         .await
         .unwrap();
-    super::insert_output(
+    let coin = super::insert_output(
         storage,
         user,
         basket,
@@ -606,7 +509,73 @@ async fn second_hold(storage: &StorageSqlx, t: &str, seed: &str, req: &str) -> S
         .await
         .unwrap()
         .unwrap();
-    b
+    (b, coin, b_row)
+}
+
+/// `--all --execute` over two holds whose earlier one, `a`, is released.
+async fn all_released_then(
+    storage: &StorageSqlx,
+    a: &str,
+) -> Vec<crate::commands::release_held::Answer> {
+    let v = verifier(REJECTED_WORD, NO_RECORD).await;
+    let got = run(storage, &v, &Target::All, true).await;
+    assert_eq!(got.len(), 2);
+    assert_eq!(
+        got[0].text,
+        format!("released: {a} (5000 sats in 1 input(s))")
+    );
+    assert_eq!(ended_by(storage, a).await.as_deref(), Some("operator"));
+    got
+}
+
+/// `t`'s hold is still open.
+async fn assert_open(storage: &StorageSqlx, t: &str) {
+    assert_eq!(ended_by(storage, t).await, None, "{t}'s hold stays open");
+}
+
+/// The history of `t`'s request.
+async fn history_of(storage: &StorageSqlx, t: &str) -> String {
+    sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")
+        .bind(t)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap()
+}
+
+/// A listener on a free local port, and its base URL.
+async fn listen() -> (tokio::net::TcpListener, String) {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    (listener, base)
+}
+
+/// `--execute <t>` refused `code` before any network ask (a verifier whose
+/// every ask is counted), the store as it was: the answers.
+async fn refused_unasked(
+    storage: &StorageSqlx,
+    t: &str,
+    code: &str,
+) -> Vec<crate::commands::release_held::Answer> {
+    let before = snapshot(storage, false).await;
+    let (base, hits) = counting().await;
+    let v = BroadcastVerifier::explicit(true, &base, Some(&base));
+    let got = run(storage, &v, &Target::One(t.to_string()), true).await;
+    assert_eq!(got[0].json["refused"], code, "{}", got[0].text);
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "no network ask");
+    assert_eq!(snapshot(storage, false).await, before, "nothing written");
+    got
+}
+
+/// Two holds: `a` (`"<a>"` repeated, the shared fixture's T) and the later
+/// [`second_hold`] `b` with its request `b_req`: (storage, a, b, b's coin,
+/// b's row).
+async fn two_holds(a: &str, b: &str, b_req: &str) -> (StorageSqlx, String, String, i64, i64) {
+    let a = a.repeat(32);
+    let (storage, _, _) = held(&a, "sending", "unsent", Road::ReconcileBroadcasts).await;
+    let (b, coin, row) = second_hold(&storage, &a, b, b_req).await;
+    (storage, a, b, coin, row)
 }
 
 /// R14 (and R5): a held payment a broadcaster took since it was held (an
@@ -621,11 +590,7 @@ async fn release_held_execute_is_refused_when_a_broadcaster_took_it() {
         .record_broadcast_status(&t, "arc", "accepted")
         .await
         .unwrap();
-    let before = snapshot(&storage, false).await;
-    let (base, hits) = counting().await;
-    let v = BroadcastVerifier::explicit(true, &base, Some(&base));
-    let got = run(&storage, &v, &Target::One(t.clone()), true).await;
-    assert_eq!(got[0].json["refused"], "taken", "{}", got[0].text);
+    let got = refused_unasked(&storage, &t, "taken").await;
     assert_eq!(
         got[0].text,
         format!(
@@ -634,8 +599,6 @@ async fn release_held_execute_is_refused_when_a_broadcaster_took_it() {
              competitor's checked proof"
         )
     );
-    assert_eq!(hits.load(Ordering::SeqCst), 0, "no network ask");
-    assert_eq!(snapshot(&storage, false).await, before, "nothing written");
     assert_eq!(output_state(&storage, coin).await, (0, Some(t_row)));
     assert!(print(&got, true, false).is_err(), "exits non-zero");
 }
