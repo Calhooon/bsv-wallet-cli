@@ -80,6 +80,20 @@ pub(crate) async fn served(
     (wallet, router, posts)
 }
 
+/// [`served_rooted`] over a wallet of `root` whose tracker carries each of
+/// `roots`, its storage posting to [`accepting`]: the process's network
+/// sealed before the wallet is built (`seal_network`, #477), so a request
+/// through the wallet's own `Services` is a fault at once.
+pub(crate) async fn sealed(
+    root: &PrivateKey,
+    roots: &[(u32, &str)],
+) -> (WalletState, axum::Router, Arc<MockWalletServices>) {
+    crate::seal::seal_network();
+    let posts = Arc::new(accepting());
+    let (wallet, app) = served_rooted(root, Some(roots), posts.clone()).await;
+    (wallet, app, posts)
+}
+
 /// The served router over a fresh wallet of `root` built as
 /// `CHAINTRACKS_URL=off` builds it: no tracker on the storage, and
 /// services with none (`Services` with no `chaintracks_url` for the
@@ -202,6 +216,45 @@ pub(crate) async fn internalize(
     .await
 }
 
+/// `createAction` naming output 0 of `txid` as the caller's input,
+/// `input_beef` carried as its `inputBEEF`, and one output of 500 to
+/// another key: an unsigned template, or, when `signed`, the spend signed
+/// with `00` as the input's unlocking script and not sent (`noSend`).
+pub(crate) async fn create_over(
+    app: &axum::Router,
+    txid: &str,
+    input_beef: Vec<u8>,
+    signed: bool,
+) -> (StatusCode, Value) {
+    let mut input = json!({
+        "outpoint": format!("{txid}.0"),
+        "inputDescription": "the carried source",
+    });
+    let options = if signed {
+        input["unlockingScript"] = json!("00");
+        json!({ "noSend": true, "randomizeOutputs": false })
+    } else {
+        input["unlockingScriptLength"] = json!(1);
+        json!({ "signAndProcess": false, "randomizeOutputs": false })
+    };
+    post_to(
+        app,
+        "/createAction",
+        json!({
+            "description": "a spend of a carried source",
+            "inputBEEF": input_beef,
+            "inputs": [input],
+            "outputs": [{
+                "lockingScript": hex::encode(other_lock()),
+                "satoshis": 500,
+                "outputDescription": "an output",
+            }],
+            "options": options,
+        }),
+    )
+    .await
+}
+
 /// A wallet payment of output `vout` naming `prefix`, `suffix` and `sender`
 /// as given (any string, the empty one included).
 pub(crate) fn payment_of(vout: u32, prefix: &str, suffix: &str, sender: &str) -> Value {
@@ -284,33 +337,18 @@ pub(crate) fn input(txid: &str, vout: u32) -> TransactionInput {
 /// its txid and the parent's.
 pub(crate) fn beef_paying(lock: &[u8]) -> (Vec<u8>, String, String) {
     let (parent, child) = paying(lock, 5);
-    let parent_txid = parent.id();
     let txid = child.id();
-    let mut beef = Beef::new();
-    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&parent_txid, PARENT_HEIGHT));
-    beef.merge_raw_tx(parent.to_binary(), Some(bump)).unwrap();
-    beef.merge_raw_tx(child.to_binary(), None).unwrap();
-    (beef.to_binary_atomic(&txid).unwrap(), txid, parent_txid)
+    let mut beef = with_parent_whole(Beef::new(), &parent, &child);
+    (beef.to_binary_atomic(&txid).unwrap(), txid, parent.id())
 }
 
-/// [`paying`]'s payment of `inputs` inputs with its parent carried by txid
-/// alone, beside the BUMP that proves the parent's txid at
-/// [`PARENT_HEIGHT`] when `bumped` (the stable line's `txid_only_beef`):
-/// its `AtomicBEEF`, its txid and the parent's.
-pub(crate) fn txid_alone_paying(
-    lock: &[u8],
-    inputs: u32,
-    bumped: bool,
-) -> (Vec<u8>, String, String) {
-    let (parent, child) = paying(lock, inputs);
-    let mut beef = Beef::new();
-    if bumped {
-        beef.merge_bump(MerklePath::from_coinbase_txid(&parent.id(), PARENT_HEIGHT));
-    }
-    beef.merge_txid_only(parent.id());
+/// `beef` with `parent` merged whole beside the BUMP proving it at
+/// [`PARENT_HEIGHT`], then `child`.
+pub(crate) fn with_parent_whole(mut beef: Beef, parent: &Transaction, child: &Transaction) -> Beef {
+    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&parent.id(), PARENT_HEIGHT));
+    beef.merge_raw_tx(parent.to_binary(), Some(bump)).unwrap();
     beef.merge_raw_tx(child.to_binary(), None).unwrap();
-    let txid = child.id();
-    (beef.to_binary_atomic(&txid).unwrap(), txid, parent.id())
+    beef
 }
 
 /// `beef_paying`'s parent of `inputs` outputs of 1,000 satoshis, each
