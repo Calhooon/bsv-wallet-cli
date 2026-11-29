@@ -696,7 +696,7 @@ async fn the_upgrade_pass_holds_a_retired_row_awaiting_the_recheck() {
     let (storage, _) = wallet_storage().await;
     let txid = retired(&storage, 0xc1, 1_800, true).await;
     let report = upgrade(&storage, NOW).await.expect("the pass ran");
-    assert_eq!(report.held, [txid.clone()]);
+    assert_eq!(report.held, std::slice::from_ref(&txid));
     let holds = open_holds(storage.pool()).await.unwrap();
     assert_eq!(holds.len(), 1);
     assert_eq!(holds[0].road, "upgrade");
@@ -744,7 +744,7 @@ async fn the_upgrade_pass_skips_descendants_unhinted_rows_and_spent_inputs() {
     let report = upgrade(&storage, NOW).await.expect("the pass ran");
     assert_eq!(report.below_a_failed_parent, [below]);
     assert_eq!(report.no_refusal_hint, [unhinted]);
-    assert_eq!(report.held, [two.clone()]);
+    assert_eq!(report.held, std::slice::from_ref(&two));
     let holds = open_holds(storage.pool()).await.unwrap();
     assert_eq!((holds[0].held_inputs, holds[0].held_satoshis), (1, 700));
     let listed = held_outpoints(storage.pool()).await.unwrap();

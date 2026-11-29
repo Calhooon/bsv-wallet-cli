@@ -195,7 +195,7 @@ async fn health_of(storage: &StorageSqlx) -> (axum::http::StatusCode, serde_json
 /// true; 200 while another connection holds the write lock.
 #[tokio::test]
 async fn health_names_the_open_holds_and_the_share() {
-    use bsv_wallet_toolbox::{WalletStorageProvider, WalletStorageWriter};
+    use bsv_wallet_toolbox::WalletStorageWriter;
     use sqlx::{ConnectOptions, Connection};
     let (_dir, db) = crate::test_support::temp_db();
     let storage = StorageSqlx::open(&db).await.unwrap();
