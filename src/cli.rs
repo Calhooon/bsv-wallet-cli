@@ -414,17 +414,20 @@ pub enum Commands {
         max_chain_checks: usize,
     },
     /// Set the store's chain word to this command's chain (--testnet: test), with the
-    /// store's evidence: the newest stored proofs (three at most) against the header
-    /// service's header at each proof's height (agrees, disagrees, or none). Dry-run by
-    /// default. --execute writes the word only when the evidence agrees; when there is
-    /// none, only with --unchecked too; never when it disagrees. Asks no service but the
-    /// header service and builds no wallet (#682)
+    /// store's evidence: the chain the header service serves (its block 0 against the
+    /// two genesis hashes), then the newest stored proofs (three at most; the oldest
+    /// three too when none of those is on it) against the header at each proof's
+    /// height. agrees: a proof is on this chain's service; disagrees: a proof is on the
+    /// other chain's service; none: nothing positive, with its reason. Dry-run by
+    /// default. --execute writes the word on agrees; on none only with --unchecked
+    /// too; never on disagrees. Asks no service but the header service and builds no
+    /// wallet (#682)
     RepairChain {
         /// Write the chain word (default is dry-run)
         #[arg(long)]
         execute: bool,
         /// With --execute, write the word when the evidence is none (never when it
-        /// disagrees)
+        /// disagrees): the owner's own word, with no evidence
         #[arg(long)]
         unchecked: bool,
     },

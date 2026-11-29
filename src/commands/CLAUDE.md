@@ -21,7 +21,7 @@
 | `services.rs` | `run(&Cli)` | Check chain services health (block height) |
 | `compact.rs` | `run(&WalletContext)` | Debug BEEF compaction on largest stored BEEF blob |
 | `ui.rs` | `run(db_path, chain, port, allowed)` | Web-based wallet inspector (standalone Axum server); refuses a store of the other chain (#682) |
-| `repair_chain.rs` | `run(&Config, execute, unchecked, json)` | Set the store's chain word to the command's chain on the evidence of its newest stored proofs against the header service; dry run by default (#682) |
+| `repair_chain.rs` | `run(&Config, execute, unchecked, json)` | Set the store's chain word to the command's chain on its evidence: the chain the header service serves (its block 0), then the newest stored proofs (the oldest too when none is on it) against it; dry run by default (#682) |
 
 ## Decisions
 
