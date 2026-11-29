@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "commit": "a0de06672c681abfeb36d957b54ba00ba5e71900",
+  "commit": "0c6c19bac66c5b09b901e5e6103168ee66181f49",
   "toolchain": {
     "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
     "clippy": "clippy 0.1.98 (48a229ceae 2026-09-01)"
@@ -14,7 +14,7 @@
     "unwrap_expect_outside_tests": 4,
     "files_over_800_lines": 10,
     "tests_files_over_800_lines": 3,
-    "functions_over_60_lines": 82,
+    "functions_over_60_lines": 81,
     "cognitive_complexity_over_25": 18,
     "duplicated_tokens": 31340,
     "missing_docs": 126
@@ -34,19 +34,19 @@
         "lines": 2099
       },
       "src": {
-        "files": 195,
-        "lines": 78106
+        "files": 197,
+        "lines": 79110
       },
       "tests": {
-        "files": 103,
-        "lines": 24660
+        "files": 104,
+        "lines": 24941
       }
     },
-    "test_files": 208,
+    "test_files": 210,
     "files_over_800_lines": [
       {
         "path": "src/tracker_host.rs",
-        "lines": 6221
+        "lines": 6223
       },
       {
         "path": "src/broadcast_verify.rs",
@@ -58,11 +58,11 @@
       },
       {
         "path": "src/spend_gate.rs",
-        "lines": 2258
+        "lines": 2282
       },
       {
         "path": "src/broadcast_reconcile.rs",
-        "lines": 2016
+        "lines": 2027
       },
       {
         "path": "src/server/handlers.rs",
@@ -88,7 +88,7 @@
     "tests_files_over_800_lines": [
       {
         "path": "src/spend_gate/tests.rs",
-        "lines": 3922
+        "lines": 3923
       },
       {
         "path": "src/tracker_words_witnesses.rs",
@@ -96,7 +96,7 @@
       },
       {
         "path": "src/chain_feed_tests.rs",
-        "lines": 968
+        "lines": 974
       }
     ],
     "unwrap_expect_by_file": {
