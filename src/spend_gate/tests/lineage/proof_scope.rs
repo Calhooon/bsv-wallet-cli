@@ -1,6 +1,7 @@
 //! Proof reads scoped to the creators judged by the gate (#217).
 
 use super::*;
+use crate::test_support::fixture_txid;
 
 /// A proven, conflicted P whose heir exists in the store, but neither
 /// P's nor its heir's outputs belong to the allocation's candidate set.
@@ -29,15 +30,12 @@ fn call_history(services: &MockWalletServices) -> String {
 #[tokio::test]
 async fn selected_candidates_keep_the_original_proof_order() {
     let store = wallet_store().await;
-    let (p, q) = (
-        crate::test_support::fixture_txid(0xd1),
-        crate::test_support::fixture_txid(0xd2),
-    );
+    let (p, q) = (fixture_txid(0xd1), fixture_txid(0xd2));
     let p0 = coin(&store.0, store.1, &p, true, Some(800), 6_000, 3).await;
     let p1 = second_output(&store, &p, 1).await;
     let q0 = coin(&store.0, store.1, &q, true, Some(801), 6_000, 3).await;
     for (name, input) in [(0xd3, p0), (0xd4, q0), (0xd5, p1)] {
-        let heir = crate::test_support::fixture_txid(name);
+        let heir = fixture_txid(name);
         change(&store, &heir).await;
         spends(&store.0, &heir, input).await;
     }
@@ -45,10 +43,7 @@ async fn selected_candidates_keep_the_original_proof_order() {
         node_verdict(&store.0, ancestor, "conflicted").await;
     }
     let lineage = lineage_candidates(&store.0, store.1 .0).await.unwrap();
-    let creators = [
-        (crate::test_support::fixture_txid(0xd4), None),
-        (crate::test_support::fixture_txid(0xd5), None),
-    ];
+    let creators = [(fixture_txid(0xd4), None), (fixture_txid(0xd5), None)];
     let selected: Vec<_> = lineage
         .proofs(&creators)
         .into_iter()
@@ -65,7 +60,7 @@ async fn selected_candidates_keep_the_original_proof_order() {
 async fn a_received_heir_selects_no_candidate() {
     let store = wallet_store().await;
     let (p, d) = dead_parent_with_proof(&store, Death::Word("conflicted")).await;
-    let received = crate::test_support::fixture_txid(0xd7);
+    let received = fixture_txid(0xd7);
     coin(&store.0, store.1, &received, false, None, 6_000, 3).await;
     let p1: i64 = sqlx::query_scalar("SELECT output_id FROM outputs WHERE txid = ? AND vout = 1")
         .bind(&p)
@@ -86,7 +81,7 @@ async fn a_received_heir_selects_no_candidate() {
 /// The live coin and optional unrelated lineage used by both door probes.
 async fn probe_wallet(unrelated: bool) -> (Store, String, i64) {
     let store = wallet_store().await;
-    let txid = crate::test_support::fixture_txid(0xb2);
+    let txid = fixture_txid(0xb2);
     let output = change(&store, &txid).await;
     if unrelated {
         unrelated_proven_lineage(&store).await;
@@ -257,18 +252,10 @@ async fn a_lazy_offer_keeps_later_ancestors_in_the_initial_read() {
 async fn a_wallet_without_dead_candidates_keeps_its_call_history() {
     let store = wallet_store().await;
     let (p, d, _) = parent_and_child(&store, None).await;
-    let m = crate::test_support::fixture_txid(0xa1);
+    let m = fixture_txid(0xa1);
     coin(&store.0, store.1, &m, true, Some(800), 5_000, 3).await;
-    coin(
-        &store.0,
-        store.1,
-        &crate::test_support::fixture_txid(0xb1),
-        false,
-        None,
-        7_000,
-        3,
-    )
-    .await;
+    let received = fixture_txid(0xb1);
+    coin(&store.0, store.1, &received, false, None, 7_000, 3).await;
     for silent in [false, true] {
         let services = headers_with(&m, 800, 900);
         if silent {

@@ -54,27 +54,20 @@ pub(crate) fn hash_of(name: &str) -> String {
     ))
     .unwrap();
     let txid = tx.id();
-    FIXTURES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get_or_insert_with(Default::default)
-        .insert(txid.clone(), tx.to_binary());
+    FIXTURES.keep(&txid, tx.to_binary());
     txid
 }
 
+#[path = "../../src/test_support/fixture_store.rs"]
+mod fixture_store;
+
 /// The fixture transactions made so far, by txid.
-static FIXTURES: std::sync::Mutex<Option<std::collections::HashMap<String, Vec<u8>>>> =
-    std::sync::Mutex::new(None);
+static FIXTURES: fixture_store::Fixtures = fixture_store::Fixtures::new();
 
 /// The bytes the rows store for `txid`: its fixture transaction's
 /// ([`hash_of`]), else four bytes that hash to no txid.
 pub(crate) fn raw_of(txid: &str) -> Vec<u8> {
-    FIXTURES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .and_then(|fixtures| fixtures.get(txid).cloned())
-        .unwrap_or_else(|| vec![1, 0, 0, 0])
+    FIXTURES.raw_of(txid)
 }
 
 pub(crate) fn display(raw: &[u8]) -> String {

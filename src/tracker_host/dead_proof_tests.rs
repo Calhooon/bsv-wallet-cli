@@ -2,6 +2,7 @@
 
 use super::tests::{header, opts, path_of, proven_coin, wallet_storage, FixedClock};
 use super::*;
+use crate::test_support::fixture_txid;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 
 mod could_not_look;
@@ -29,7 +30,7 @@ async fn dead_row(storage: &StorageSqlx, txid: &str, word: &str) -> TrackedRow {
     );
     row.verdict = match word {
         "conflicted" => Some(StoredVerdict::Conflicted {
-            competitors: vec![crate::test_support::fixture_txid(0xee)],
+            competitors: vec![fixture_txid(0xee)],
         }),
         "rejected" => Some(StoredVerdict::Rejected {
             reason: "node refused the transaction".to_string(),
@@ -70,7 +71,7 @@ pub(super) async fn stored_bytes(storage: &StorageSqlx, txid: &str) -> String {
 
 fn services() -> MockWalletServices {
     let services = MockWalletServices::builder().build();
-    services.set_tip_header(header(1_000, &crate::test_support::fixture_txid(0xaa), 0));
+    services.set_tip_header(header(1_000, &fixture_txid(0xaa), 0));
     services
 }
 
@@ -94,8 +95,7 @@ async fn assert_word(storage: &StorageSqlx, txid: &str, want: (&str, Option<u32>
 
 /// A row's path and mark: `bump`, `asks`, `next_ask_at`.
 async fn mark_of(storage: &StorageSqlx, txid: &str) -> (Option<String>, u32, Option<Timestamp>) {
-    let mut row = load_row(storage, txid).await.unwrap().unwrap();
-    row.read_subject(storage).await.unwrap();
+    let row = load_row(storage, txid).await.unwrap().unwrap();
     (row.bump, row.asks, row.next_ask_at)
 }
 
@@ -107,11 +107,7 @@ async fn moved_at_900(
     root: &str,
 ) -> TickReport {
     services.set_header_for_height(header(900, root, 0));
-    services.set_tip_header(super::tests::header_with_hash(
-        901,
-        &crate::test_support::fixture_txid(0xaa),
-        0,
-    ));
+    services.set_tip_header(super::tests::header_with_hash(901, &"aa".repeat(32), 0));
     let moved = pass(storage, services, 102).await;
     assert_eq!(moved.moved_from, Some(900));
     moved
@@ -234,13 +230,13 @@ async fn header_service(
     let frame = |height, root: &str| {
         serde_json::json!({
             "status": "success", "value": {
-                "version": 1, "previousHash": crate::test_support::fixture_txid(0x00), "merkleRoot": root,
+                "version": 1, "previousHash": fixture_txid(0x00), "merkleRoot": root,
                 "time": 1_700_000_000, "bits": 0x1d00_ffff, "nonce": 0,
-                "height": height, "hash": crate::test_support::fixture_txid(0xbb)
+                "height": height, "hash": fixture_txid(0xbb)
             }
         })
     };
-    let tip = frame(1_000, &crate::test_support::fixture_txid(0xaa));
+    let tip = frame(1_000, &fixture_txid(0xaa));
     let block = frame(900, txid);
     let app = Router::new()
         .route(
@@ -276,11 +272,7 @@ async fn creator(
             .fetch_optional(storage.pool())
             .await
             .unwrap();
-    read_creators(storage, services, &opts(), &[(txid.to_string(), path)])
-        .await
-        .unwrap()
-        .remove(txid)
-        .unwrap()
+    super::tests::reading_of(storage, services, txid, path).await
 }
 
 async fn served_word(storage: &StorageSqlx, txid: &str) -> serde_json::Value {
@@ -291,7 +283,7 @@ async fn served_word(storage: &StorageSqlx, txid: &str) -> serde_json::Value {
     let wallet = crate::test_support::test_wallet(
         storage.clone(),
         "dead-proof-test",
-        PrivateKey::from_hex(&crate::test_support::fixture_txid(0x11)).unwrap(),
+        PrivateKey::from_hex(&"11".repeat(32)).unwrap(),
     )
     .await;
     let config =
@@ -312,7 +304,7 @@ async fn served_word(storage: &StorageSqlx, txid: &str) -> serde_json::Value {
 
 #[tokio::test]
 async fn a_conflicted_row_with_a_toolbox_proof_is_mined_after_one_tick() {
-    let txid = crate::test_support::fixture_txid(0xc1);
+    let txid = fixture_txid(0xc1);
     let (storage, services) = proven_dead(&txid, "conflicted", 900).await;
     let before = load_row(&storage, &txid).await.unwrap().unwrap();
     services.set_header_for_height(header(900, &txid, 0));
@@ -348,7 +340,7 @@ async fn a_conflicted_row_with_a_toolbox_proof_is_mined_after_one_tick() {
 
 #[tokio::test]
 async fn a_moved_header_clears_the_revived_rows_reask_after_one_fetch() {
-    let txid = crate::test_support::fixture_txid(0xcf);
+    let txid = fixture_txid(0xcf);
     let (storage, _) = proven_dead(&txid, "conflicted", 900).await;
     let services = MockWalletServices::builder()
         .get_merkle_path_response(super::tests::proof_answer(Some(path_of(&txid, 900))))
@@ -372,11 +364,7 @@ async fn a_moved_header_clears_the_revived_rows_reask_after_one_fetch() {
 
     services.reset_history();
     services.set_header_for_height(header(900, &txid, 1));
-    services.set_tip_header(super::tests::header_with_hash(
-        901,
-        &crate::test_support::fixture_txid(0xaa),
-        0,
-    ));
+    services.set_tip_header(super::tests::header_with_hash(901, &"aa".repeat(32), 0));
     let moved = pass(&storage, &services, 101).await;
     assert_eq!(
         (moved.moved_from, moved.tracked, moved.asked),
@@ -406,9 +394,9 @@ async fn a_moved_header_clears_the_revived_rows_reask_after_one_fetch() {
 
 #[tokio::test]
 async fn a_rejected_rows_mismatched_proof_is_marked_once_and_its_word_stands() {
-    let txid = crate::test_support::fixture_txid(0xc2);
+    let txid = fixture_txid(0xc2);
     let (storage, services) = proven_dead(&txid, "rejected", 900).await;
-    services.set_header_for_height(header(900, &crate::test_support::fixture_txid(0xdd), 0));
+    services.set_header_for_height(header(900, &fixture_txid(0xdd), 0));
     assert_marked(&storage, &services, &txid, Some("proof_failed@900")).await;
 }
 
@@ -444,7 +432,7 @@ async fn dead_rows_without_toolbox_proofs_are_never_loaded() {
 
 #[tokio::test]
 async fn an_unparseable_toolbox_proof_marks_the_dead_row_once() {
-    let txid = crate::test_support::fixture_txid(0xc7);
+    let txid = fixture_txid(0xc7);
     let (storage, services) = proven_dead(&txid, "rejected", 900).await;
     unparseable(&storage, &txid).await;
     // No proof parsed, so the crate gives no re-ask and the stored mark is
@@ -466,12 +454,7 @@ async fn a_header_move_at_the_toolbox_height_checks_an_unparseable_dead_row_agai
     assert_idle(&pass(&storage, &services, 101).await);
 
     // The header at 900, the toolbox's `proven_txs.height`, moves.
-    let moved = moved_at_900(
-        &storage,
-        &services,
-        &crate::test_support::fixture_txid(0xef),
-    )
-    .await;
+    let moved = moved_at_900(&storage, &services, &fixture_txid(0xef)).await;
     // Checked again, the same fault: not reported again (#328 (2)).
     assert!(moved.faults.is_empty());
     assert!(moved.adopted_mined.is_empty());
@@ -500,7 +483,7 @@ async fn toolbox_path(storage: &StorageSqlx, txid: &str, path: &[u8]) {
 
 #[tokio::test]
 async fn a_toolbox_proof_above_the_tip_keeps_the_dead_row_untouched() {
-    let txid = crate::test_support::fixture_txid(0xc8);
+    let txid = fixture_txid(0xc8);
     let (storage, services) = proven_dead(&txid, "rejected", 1_001).await;
     services.set_header_for_height(header(1_001, &txid, 0));
     assert_rejected_stands(&storage, &services, &txid).await;
@@ -508,7 +491,7 @@ async fn a_toolbox_proof_above_the_tip_keeps_the_dead_row_untouched() {
 
 #[tokio::test]
 async fn a_dead_row_already_holding_a_bump_is_not_readopted() {
-    let txid = crate::test_support::fixture_txid(0xc9);
+    let txid = fixture_txid(0xc9);
     let (storage, services) = proven_dead(&txid, "rejected", 900).await;
     sqlx::query("UPDATE tracker_states SET bump = ? WHERE txid = ?")
         .bind(path_of(&txid, 900))
@@ -578,12 +561,12 @@ async fn one_adoption_limit_covers_new_and_all_three_dead_words() {
 async fn dead_rows_whose_proofs_keep_failing_never_hold_back_a_new_creator() {
     let (storage, user) = wallet_storage().await;
     let services = services();
-    let mismatched = crate::test_support::fixture_txid(0xdd);
+    let mismatched = fixture_txid(0xdd);
     for i in 0..MAX_ADOPT_PER_PASS {
         let root = Some(mismatched.as_str());
         numbered(&storage, user, &services, i, "cd", root, Some("rejected")).await;
     }
-    let fresh = crate::test_support::fixture_txid(0xce);
+    let fresh = fixture_txid(0xce);
     proven_coin(&storage, user, &fresh, 900, 1_000).await;
     services.set_header_for_height(header(900, &fresh, 0));
     let report = pass(&storage, &services, 100).await;
@@ -613,9 +596,9 @@ async fn unparseable_proofs_never_hold_back_a_new_creator_or_a_revival() {
         broken.push(txid);
     }
     let reading = creator(&storage, &services, &broken[0]).await;
-    let fresh = crate::test_support::fixture_txid(0xdb);
+    let fresh = fixture_txid(0xdb);
     proven_coin(&storage, user, &fresh, 900, 1_000).await;
-    let revived = crate::test_support::fixture_txid(0xdc);
+    let revived = fixture_txid(0xdc);
     proven_coin(&storage, user, &revived, 901, 1_000).await;
     dead_row(&storage, &revived, "conflicted").await;
     services.set_header_for_height(header(900, &fresh, 0));
@@ -629,8 +612,7 @@ async fn unparseable_proofs_never_hold_back_a_new_creator_or_a_revival() {
     assert_eq!(report.faults, said);
     assert!(report.adopted_mined.is_empty() && report.adopted_proof_failed.is_empty());
     for txid in &broken {
-        let mut row = load_row(&storage, txid).await.unwrap().unwrap();
-        row.read_subject(&storage).await.unwrap();
+        let row = load_row(&storage, txid).await.unwrap().unwrap();
         assert_eq!(
             (row.built, row.bump, row.asks, row.next_ask_at),
             (false, None, 1, Some(700))
@@ -658,7 +640,7 @@ async fn unparseable_proofs_never_hold_back_a_new_creator_or_a_revival() {
 async fn a_new_creator_tracked_without_its_path_is_adopted_after_the_toolbox_repairs_it() {
     let (storage, user) = wallet_storage().await;
     let services = services();
-    let txid = crate::test_support::fixture_txid(0xe1);
+    let txid = fixture_txid(0xe1);
     proven_coin(&storage, user, &txid, 900, 1_000).await;
     services.set_header_for_height(header(900, &txid, 0));
     // The toolbox holds the path as TSC JSON, which does not parse as BUMP.
@@ -698,7 +680,7 @@ async fn a_made_creator_tracked_without_its_path_reads_built_with_its_door_and_r
 
     let (storage, user) = wallet_storage().await;
     let services = services();
-    let txid = crate::test_support::fixture_txid(0xe2);
+    let txid = fixture_txid(0xe2);
     proven_coin(&storage, user, &txid, 900, 1_000).await;
     sqlx::query("UPDATE transactions SET is_outgoing = 1 WHERE txid = ?")
         .bind(&txid)
@@ -719,8 +701,7 @@ async fn a_made_creator_tracked_without_its_path_reads_built_with_its_door_and_r
     assert_eq!(before.word, word_label(&Word::Unknown));
 
     pass(&storage, &services, 100).await;
-    let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
-    row.read_subject(&storage).await.unwrap();
+    let row = load_row(&storage, &txid).await.unwrap().unwrap();
     assert_eq!((row.built, row.bump, row.asks), (true, None, 1));
     let after = creator(&storage, &services, &txid).await;
     // The word is the made row's: `built` where no row read `unknown`;
@@ -739,7 +720,7 @@ async fn a_made_creator_tracked_without_its_path_reads_built_with_its_door_and_r
 async fn mismatched_at_900(txid: &str) -> (StorageSqlx, MockWalletServices) {
     let (storage, _) = proven_dead(txid, "conflicted", 900).await;
     let services = MockWalletServices::builder().build();
-    let root = crate::test_support::fixture_txid(0xdd);
+    let root = fixture_txid(0xdd);
     services.set_tip_header(super::tests::header_with_hash(900, &root, 0));
     services.set_header_for_height(header(900, &root, 0));
     (storage, services)
@@ -778,8 +759,7 @@ async fn a_marked_row_is_checked_again_after_its_pause_and_reads_a_new_toolbox_p
     // the same fault not reported again (#328 (2)).
     let again = pass(&storage, &services, 700).await;
     assert!(again.faults.is_empty());
-    let mut row = load_row(&storage, &txid).await.unwrap().unwrap();
-    row.read_subject(&storage).await.unwrap();
+    let row = load_row(&storage, &txid).await.unwrap().unwrap();
     assert_eq!((row.asks, row.next_ask_at), (2, Some(700 + 1_200)));
     assert_eq!(
         stored_word(&storage, &txid).await.unwrap().unwrap().0,
@@ -798,11 +778,7 @@ async fn a_marked_row_is_checked_again_after_its_pause_and_reads_a_new_toolbox_p
         .execute(storage.writer())
         .await
         .unwrap();
-    services.set_tip_header(super::tests::header_with_hash(
-        901,
-        &crate::test_support::fixture_txid(0xaa),
-        0,
-    ));
+    services.set_tip_header(super::tests::header_with_hash(901, &"aa".repeat(32), 0));
     services.set_header_for_height(header(901, &txid, 0));
     let revived = pass(&storage, &services, 1_900).await;
     assert_eq!(revived.adopted_mined, vec![txid.clone()]);
