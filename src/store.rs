@@ -105,6 +105,29 @@ pub async fn stored_raws(reader: &SqlitePool, txid: &str) -> Result<Vec<Vec<u8>>
     .map_err(anyhow::Error::from)
 }
 
+/// What the tracker's row of `txid` keeps of the transaction beside the
+/// store's transaction rows, `(on_accept, reannounce_beef)`: the record
+/// the wallet owes itself (its `internalizeAction` arguments, JSON, whose
+/// `tx` is a BEEF) and the BEEF it hands the broadcasters again. `None`
+/// when there is no row, or no tracker table yet. Reads only.
+///
+/// # Errors
+///
+/// Propagates a failed read.
+pub async fn tracker_held(
+    reader: &SqlitePool,
+    txid: &str,
+) -> Result<Option<(Option<String>, Option<Vec<u8>>)>> {
+    if !has_column(reader, "tracker_states", "on_accept").await? {
+        return Ok(None);
+    }
+    sqlx::query_as("SELECT on_accept, reannounce_beef FROM tracker_states WHERE txid = ?")
+        .bind(txid.to_ascii_lowercase())
+        .fetch_optional(reader)
+        .await
+        .map_err(anyhow::Error::from)
+}
+
 /// A transaction's stored `(raw_tx, input_beef)` ([`stored_tx`]).
 pub type StoredTx = (Option<Vec<u8>>, Option<Vec<u8>>);
 
