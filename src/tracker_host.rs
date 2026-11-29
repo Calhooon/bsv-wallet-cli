@@ -1891,9 +1891,6 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     };
     report.moved_from = moved_from;
 
-    // The live words, `handed` beside `built`: the tracker's word for bytes
-    // handed to a broadcaster that has not answered, which no row of this
-    // host reads until it feeds a hand-over.
     let (mut rows, held_as_stored) = readable(
         sqlx::query(&format!(
             "SELECT {ROW_COLUMNS} FROM tracker_states \
@@ -2497,8 +2494,6 @@ async fn adopt_proven<V: WalletServices + ?Sized>(
 ) -> Result<()> {
     // The dead-word list matches `spend_gate::hold_reason`; a row with a
     // path already held is left to the usual replay and chain-event paths.
-    // `handed` stands beside `built`: a proven row is adopted, whichever of
-    // the two it reads.
     let found = sqlx::query(
         "SELECT lower(t.txid) AS txid, MAX(t.is_outgoing) AS made, p.merkle_path, s.word, \
                 c.reported, c.asks AS check_asks \
