@@ -700,3 +700,26 @@ pub async fn upgrade_at_start(storage: &StorageSqlx, coins: RefusedPaymentCoins)
         tracing::warn!(error = %e, "refusal holds: the upgrade pass failed; it runs again at the next start");
     }
 }
+
+/// The start line of `serve` and `daemon`: with any open hold, warn
+/// `refusal_holds_open`, `M refused payment(s) held, S sats: bsv-wallet
+/// actions --held`. Answers the count and sum it logged; with no hold, or
+/// a failed read (logged at warn), none and no line.
+pub async fn log_open_at_start(storage: &StorageSqlx) -> Option<(usize, u64)> {
+    match crate::store::refusal_hold::open_sum(storage.pool()).await {
+        Ok((0, _)) => None,
+        Ok((open, sats)) => {
+            tracing::warn!(
+                marker = "refusal_holds_open",
+                open,
+                held_satoshis = sats,
+                "{open} refused payment(s) held, {sats} sats: bsv-wallet actions --held"
+            );
+            Some((open, sats))
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "refusal holds: the open holds were not read at start");
+            None
+        }
+    }
+}

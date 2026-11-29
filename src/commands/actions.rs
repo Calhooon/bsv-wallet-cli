@@ -3,6 +3,17 @@ use bsv_wallet_toolbox::{ListActionsArgs, WalletInterface};
 
 use crate::context::WalletContext;
 
+/// What `actions` lists alone, if anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Only {
+    /// Every action (the page), marked.
+    All,
+    /// `--prepared`: the prepared, unsent actions.
+    Prepared,
+    /// `--held`: the open refusal holds.
+    Held,
+}
+
 /// The word a person reads for an action's status. `unproven` (sent, its
 /// proof not stored yet, and again after a reorg took its proof away) reads
 /// "confirming": ruling 7b (b) of 2026-10-20 20:1xZ (bsv-stack-lean
@@ -24,13 +35,24 @@ pub fn status_word(wire: &str) -> &str {
 /// action's object, and `preparedTotal` beside `actions`; no key of the
 /// door's moves ([`super::prepared::add_to_listing`]). `prepared_only`
 /// (`--prepared`) lists the prepared actions alone, every one
-/// ([`super::prepared::list`]).
-pub async fn run(ctx: &WalletContext, label: Option<&str>, prepared_only: bool) -> Result<()> {
+/// ([`super::prepared::list`]). A held refused payment is marked with the
+/// sats its hold keeps and the command that ends it, and a line totals the
+/// holds; `--json` adds `held` and `heldTotal`, only when a hold is open
+/// ([`super::held`]). `Only::Held` (`--held`) lists the open holds alone.
+pub async fn run(ctx: &WalletContext, label: Option<&str>, only: Only) -> Result<()> {
     let prepared = super::prepared::read(ctx).await?;
+    let holds = crate::refusal_hold::open_holds(ctx.wallet.storage().pool()).await?;
     let now = super::prepared::now();
-    if prepared_only {
-        println!("{}", super::prepared::list(&prepared, now, ctx.json_output));
-        return Ok(());
+    match only {
+        Only::Prepared => {
+            println!("{}", super::prepared::list(&prepared, now, ctx.json_output));
+            return Ok(());
+        }
+        Only::Held => {
+            println!("{}", super::held::list(&holds, now, ctx.json_output));
+            return Ok(());
+        }
+        Only::All => {}
     }
     let args = ListActionsArgs {
         labels: label.map(|l| vec![l.to_string()]).unwrap_or_default(),
@@ -57,6 +79,7 @@ pub async fn run(ctx: &WalletContext, label: Option<&str>, prepared_only: bool) 
     if ctx.json_output {
         let mut shown = crate::server::handlers::with_rules(serde_json::to_value(&result)?, &rules);
         super::prepared::add_to_listing(&mut shown, &prepared, now);
+        super::held::add_to_listing(&mut shown, &holds, now);
         println!("{}", serde_json::to_string_pretty(&shown)?);
     } else {
         println!(
@@ -70,8 +93,14 @@ pub async fn run(ctx: &WalletContext, label: Option<&str>, prepared_only: bool) 
             if let Some(p) = prepared.iter().find(|p| p.txid == txid) {
                 println!("{}", super::prepared::mark(p, now));
             }
+            if let Some(h) = holds.iter().find(|h| h.txid == txid) {
+                println!("{}", super::held::mark(h, now));
+            }
         }
         if let Some(total) = super::prepared::total(&prepared) {
+            println!("{total}");
+        }
+        if let Some(total) = super::held::total(&holds) {
             println!("{total}");
         }
     }

@@ -61,6 +61,7 @@ pub async fn start(
     )
     .await?;
     crate::refusal_hold::upgrade_at_start(&storage, config.host.refused_payment_coins).await;
+    crate::refusal_hold::log_open_at_start(&storage).await;
 
     let db_path = db.to_string();
     let make_services = |chain: Chain| -> anyhow::Result<Services> {

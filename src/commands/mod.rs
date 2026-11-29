@@ -20,6 +20,7 @@ pub mod gift_chain;
 pub mod gift_claim;
 pub mod gift_inspect;
 pub mod gift_send;
+pub mod held;
 pub mod identity;
 pub mod init;
 pub mod origins;
