@@ -68,13 +68,20 @@ async fn a_broadcast_refused_and_retired_leaves_no_row_and_the_next_spend_is_adm
     assert!(spends(&w).await.is_empty());
 }
 
-#[tokio::test]
-async fn a_broadcast_spend_keeps_its_row_with_its_txid() {
-    let w = page(Presence::Seen, 3000).await;
+/// The page's spend answered 200 under `presence`: its row holds its txid
+/// and its 3,000. Answers the world and the txid.
+async fn kept(presence: Presence) -> (World, String) {
+    let w = page(presence, 3000).await;
     let (status, code, answer) = spend(&w).await;
     assert_eq!((status, code), (StatusCode::OK, None), "{answer}");
     let txid = answer["txid"].as_str().unwrap().to_string();
-    assert_eq!(spends(&w).await, vec![(Some(txid), None, 3000)]);
+    assert_eq!(spends(&w).await, vec![(Some(txid.clone()), None, 3000)]);
+    (w, txid)
+}
+
+#[tokio::test]
+async fn a_broadcast_spend_keeps_its_row_with_its_txid() {
+    kept(Presence::Seen).await;
 }
 
 /// The month's tally of the page's originator, as the spend door reads it.
@@ -92,11 +99,7 @@ async fn tally(w: &World) -> i64 {
 /// longer counts it. Its own proof brings it back, and it counts again.
 #[tokio::test]
 async fn a_payment_retired_by_a_later_road_leaves_the_month_and_its_proof_brings_it_back() {
-    let w = page(Presence::Unknown, 3000).await;
-    let (status, code, answer) = spend(&w).await;
-    assert_eq!((status, code), (StatusCode::OK, None), "{answer}");
-    let txid = answer["txid"].as_str().unwrap().to_string();
-    assert_eq!(spends(&w).await, vec![(Some(txid.clone()), None, 3000)]);
+    let (w, txid) = kept(Presence::Unknown).await;
     assert_eq!(tally(&w).await, 3000, "kept by the handler, counted");
 
     crate::server::broadcast_follow_up::retire_rejected_broadcast(
