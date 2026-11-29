@@ -190,9 +190,8 @@ impl Tenant {
 
     /// Its status as `GET /chain-feed` serves it.
     pub(super) async fn served(&self, pauses: &FeedPauses) -> FeedStatus {
-        pauses
-            .served(read_status(&self.storage).await.unwrap())
-            .unwrap()
+        let now = crate::tracker_host::SystemClock.now();
+        served(read_status(&self.storage).await.unwrap(), Some(pauses), now).unwrap()
     }
 }
 

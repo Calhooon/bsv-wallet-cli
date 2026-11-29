@@ -194,6 +194,12 @@ pub struct FeedStatus {
     /// request is made. `null` otherwise.
     #[serde(default)]
     pub paused_until: Option<u64>,
+    /// Stored beside a `paused` row alone: the state the pull held before
+    /// the pause (#710, lane F4), served in its stead once the process
+    /// holds no standing pause ([`served`]). Never served; a row stored
+    /// without it reads as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_pause: Option<String>,
 }
 
 fn pace_pass() -> String {
@@ -350,6 +356,7 @@ impl FeedPuller {
                 updated_at: clock.now(),
                 pace: if pass_runs { "pass" } else { "use" }.into(),
                 paused_until: None,
+                before_pause: None,
             },
             base,
             client: page_client(PAGE_TIMEOUT),
@@ -430,6 +437,7 @@ impl FeedPuller {
         if self.status.state == "stopped" || self.pauses.stands(&self.base, now) {
             return report;
         }
+        let before = self.status.state.clone();
         if self.retrying {
             self.status.reconnects += 1;
         }
@@ -446,20 +454,22 @@ impl FeedPuller {
             }
             Err(e) => Err(self.fault("decode", None, format!("the stored cursor: {e}"))),
         };
-        self.settle(now, ended, &mut report);
+        self.settle((now, before), ended, &mut report);
         self.status.updated_at = clock.now();
         write_status(storage, &self.status).await;
         report
     }
 
-    /// The status after a pull that reached the service at `now`.
+    /// The status after a pull that reached the service at `now`, its state
+    /// `before` the pull.
     fn settle(
         &mut self,
-        now: u64,
+        (now, before): (u64, String),
         ended: std::result::Result<Ended, Leg>,
         report: &mut PullReport,
     ) {
         self.status.paused_until = None;
+        let before_pause = self.status.before_pause.take();
         match ended {
             Ok(Ended::Done) => {
                 self.status.state = "following".into();
@@ -497,6 +507,12 @@ impl FeedPuller {
                 self.status.last_error = Some(detail);
                 self.status.state = "paused".into();
                 self.status.paused_until = Some(until);
+                // A pull inside the same pause keeps the state before it.
+                self.status.before_pause = if before == "paused" {
+                    before_pause
+                } else {
+                    Some(before)
+                };
             }
             Err(Leg::Stop(fault)) => {
                 tracing::error!(
@@ -782,7 +798,7 @@ pub use at_use::{serve_beside, AtUseTask, AtUseWorker, FeedAtUse};
 
 #[path = "chain_feed_pause.rs"]
 mod pause;
-pub use pause::{FeedPauses, ServedFeed};
+pub use pause::{served, FeedPauses, ServedFeed};
 
 /// `GET /events` (the page carrier, version 1).
 #[derive(Debug, Deserialize)]
