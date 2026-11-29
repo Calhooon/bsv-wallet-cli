@@ -568,7 +568,7 @@ async fn the_seed_admits_every_door_and_host_route_and_a_page_reads_no_host_rout
         "the seed is not refused an admin-reserved basket"
     );
     let tx = format!("/tx/{}", "ab".repeat(32));
-    for path in ["/permission-audit", "/chain-feed", tx.as_str()] {
+    for path in ["/permission-audit", "/chain-feed", "/health", tx.as_str()] {
         let by_seed = get_from(addr, Some("http://seeded.example:8080"), path).await;
         assert_ne!(by_seed.0, 400, "{path}: the seed reads a host route");
         assert_ne!(
