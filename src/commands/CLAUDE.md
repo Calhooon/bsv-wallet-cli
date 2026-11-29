@@ -15,7 +15,9 @@
 | `balance.rs` | `run(&WalletContext)` | Sum all spendable sats (paginates through all outputs) |
 | `address.rs` | `run(&WalletContext)` | Derive and display BRC-29 receiving address |
 | `identity.rs` | `run(&WalletContext)` | Show identity key, address, chain |
-| `actions.rs` | `run(&WalletContext, label?, prepared_only)` | List transaction actions, optional label filter; each prepared, unsent (`nosend`) action marked with its hold, age, txid and reference, and a total; `--prepared` lists them alone (#673) |
+| `actions.rs` | `run(&WalletContext, label?, only)` | List transaction actions, optional label filter; each prepared, unsent (`nosend`) action marked with its hold, age, txid and reference, and a total; `--prepared` lists them alone (#673) |
+| `release_held.rs` | `run(&WalletContext, target, execute)` | `release-held <txid> \| --all [--execute]`: the operator's end of a refused payment's hold; the dry run writes nothing; `--execute` runs the five steps of `refusal_hold::release` (the close step, the `sending` refusal, the guard, the definitive absence asked again, the retire `release` would have run) and records `ended_by = operator` with the request's `operatorRelease` note; every refusal exits non-zero and leaves the hold as it was |
+| `held.rs` | `mark`, `list`, `add_to_listing` | `actions`' mark under a held payment, `actions --held` and their `--json` keys (`held`, `heldTotal`), each only when a hold is open |
 | `prepared.rs` | `abort(&WalletContext, name)` | `abort-action`: abort the one action a txid or reference names through `server::handlers::abort_guarded` (the served door's guard, then the wallet's `abortAction`); the prepared actions' words for `actions` (#673) |
 | `outputs.rs` | `run(&WalletContext, basket?, tag?)` | List UTXOs, optional basket/tag filters |
 | `services.rs` | `run(&Cli)` | Check chain services health (block height) |

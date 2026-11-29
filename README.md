@@ -827,6 +827,46 @@ it freed, and a refusal prints the door's `{code, message}` and exits 1.
 while one is held the balance reads lower by the payment and its fee; after
 the abort it reads the freed coin again.
 
+## A refused payment's hold (`release-held`)
+
+Under `REFUSED_PAYMENT_COINS=hold` (the default) a payment of ours no
+broadcaster took, refused by the broadcaster and absent from every chain index
+(the definitive absence), is not retired by `reconcile-broadcasts --execute`,
+`cleanup-abandoned --execute` or the daemon's ticker: they open a hold, and
+its inputs stay spent by it until its proof, a competitor's checked proof or
+the operator's act ends the hold. Under `release` they retire as before. An
+open hold is never retired by either command or the ticker under either
+value: `release` governs new absences alone. Both commands' dry runs say what
+`--execute` would hold, and write nothing.
+
+The served pass's close step ends a hold on its proof or a competitor's
+checked proof. The operator reads the holds with `bsv-wallet actions` (a
+mark under each held payment and a total), `bsv-wallet actions --held` (every
+open hold, the oldest first) and `bsv-wallet balance` (`held by M refused
+payment(s): S satoshis (bsv-wallet actions --held)` after the balance; the
+held sats are not in it); `serve` and `daemon` warn `refusal_holds_open` at
+start, and `GET /health` names the open holds and their share of the default
+basket.
+
+`bsv-wallet release-held <txid>` (or `--all`) prints the hold and what
+releasing it means, and writes nothing. `--execute` releases at that moment:
+
+1. a proof present closes the hold and frees nothing;
+2. a request that reads `sending` (a post in flight) is refused;
+3. a payment a broadcaster took since the hold is refused;
+4. the definitive absence is asked again, and anything short of it is
+   refused (`seen`, `not_absent`);
+5. the payment is retired as `release` would have retired it, its coins
+   back on the retire's rules (a hold of road `upgrade`, a payment already
+   failed before the hold setting, is closed and the locked-input re-check
+   returns its coins).
+
+Every refusal exits non-zero and leaves the hold and every coin as they
+were; `--json` carries `{"txid", "refused", "message"}`. A release records
+`ended_by = operator` and a note on the payment's request, and cannot be
+undone. Anyone who holds the payment's bytes can still post it: release only
+a payment you know was never handed over, or one its recipient has given up.
+
 ## The repair passes' report
 
 `reconcile-outputs` and `cleanup-abandoned` print a measured balance line, the
