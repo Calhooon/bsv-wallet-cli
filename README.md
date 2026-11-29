@@ -304,8 +304,14 @@ marker `post_beef_ladder`, `mode`, `broadcaster`, `providers`.
 It reads the page endpoint alone, at the pace of the served pass (below): each
 pass, before its tracker tick, asks `GET /events?since=<cursor>` from its
 stored cursor (0 at birth), and asks again only while the page says `hasMore`,
-at most 20 pages a pass. Nothing reads the feed between passes, and the daemon
-holds no stream and runs no timer of its own for it. Each item's `kind` is read
+at most 20 pages a pass and within half the pass's interval (30 seconds at the
+default). Nothing reads the feed between passes, and the daemon holds no stream
+and runs no timer of its own for it. With the pass off
+(`BROADCAST_RECONCILE=0`) the feed is pulled at use: when a spend's gate is
+about to read its coins' creators and the last pull at use began an interval
+ago or more, it reads one page then, under a 3-second deadline, and on a fault
+or the deadline goes on with what the wallet holds. That is one read an
+interval while the wallet spends, and none while it is idle. Each item's `kind` is read
 before anything else (an `unreadable` item stops the pull, below);
 every other envelope goes
 through the tracker's decoder and `Tracker::on_chain` with the new branch's
@@ -330,24 +336,38 @@ status object `GET /chain-feed` serves (`status`: its `state`, `cursor`,
 `cursor` once the delivery's write lands. `state` is `following` once a pull
 read to the journal's end, `replaying` until then, `reconnecting` after a pull
 that could not look (`reconnects` counts the pulls that read again after one),
-`stopped` after a stop, and `passOff` when `BROADCAST_RECONCILE=0` turns the
-pass off and no page is read.
+`paused` while the header service's refusal waits (below; `pausedUntil` is
+when it ends), `stopped` after a stop, and `passOff` when
+`BROADCAST_RECONCILE=0` turns the pass off and no spend has pulled a page
+since the start. `pace` says what pulls the feed: `pass`, or `use` with the
+pass off. A pass whose own pull read to the journal's end keeps no ring of
+tips; a pass whose pull stopped, paused, failed or stopped short of the end
+keeps its ring and rereads its mined rows, as before there was a feed.
 
 An item the header service could not read (kind `unreadable`), a page or
 envelope the decoder refuses, a cursor below the service's floor (410
 `cursorExpired`), a cursor ahead of the journal (409 `cursorAhead`) or any
-other refused request (another 4xx) stops the pull at its cursor, with no
-skip; the status code decides, never the body's words. The rows before the
+other refused request (another 4xx but 403, 408 and 429) stops the pull at its
+cursor, with no skip; the status code decides, never the body's words. A 429
+waits its `Retry-After` (whole seconds), never under one pass's interval and
+never over an hour; a 429 without one, or a 403, waits an hour; then one
+request, and the same answer starts the same pause again: one request a pause,
+at most 24 a day at the hour, ending at a 200. The rows before the
 stop on its page are delivered. The fault is in the daemon's log and status,
 `GET /chain-feed` (`status.fault`: its kind, the cursor it stopped at, the
 offending cursor, the text), with `frozenCount`, the outpoints in the frozen
 record; later passes make no request until a restart, which resumes from the
-stored cursor. A timeout (30 seconds for the whole request), a 5xx or a store
-that did not take a delivery fails that pass's pull alone: the pass still
-runs its tick, and the next pass reads again from the stored cursor.
+stored cursor. A timeout (30 seconds for the whole request), a 408, a 5xx or a
+store that did not take a delivery fails that pass's pull alone: the pass still
+runs its tick, and the next pass reads again from the stored cursor. The
+opening failure of a run warns, then one warning an hour while it lasts (24 a
+day with the header service down; the other failing passes log at debug), and
+the pull that reads again says how many failed. A pull that stops with more
+to read (the page cap, or its time bound) says so in one line.
 
 Load: one page request per pass (1,440 a day at the default interval), plus
-one per further page while the journal says `hasMore`. Headers are read beyond
+one per further page while the journal says `hasMore`; with the pass off, at
+most one an interval while the wallet spends, none while it is idle. Headers are read beyond
 the feed only when an envelope names a tracked transaction. Nothing a caller
 reads from the wallet changes with how the feed is read.
 

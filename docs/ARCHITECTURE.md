@@ -438,7 +438,7 @@ served pass pulls the journal by its page endpoint before each tick, one
 `Feed::stream` and the reconnect loop are gone. Each delivery still goes to
 `deliver_chain_event` with the cursor stored in the rows' transaction. A stop
 (an `unreadable` item, a decode fault, 410, 409, another 4xx) ends every
-later pull; a timeout or a 5xx fails that pass's pull and the tick still runs.
+later pull; a timeout, a 408 or a 5xx fails that pass's pull and the tick still runs; a 429 or a 403 pauses the pull (its `Retry-After` within an interval and an hour, else an hour), then one request. A pass whose pull did not read to the journal's end keeps its ring of tips. With `BROADCAST_RECONCILE=0` hop 5 pulls one page at use, before it reads the creators, once an interval at most (`chain_feed::FeedAtUse`).
 
 ## 2. One received payment
 

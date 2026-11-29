@@ -213,7 +213,8 @@ funding block is proven by the BUMP inside its BEEF instead.
   signature and decrypts the selected field with the #203 symmetric key.
 
 - **The chain-event feed** (`GET /events`, pulled by `daemon`'s served pass,
-  #618): not read by `serve`, not served.
+  or at use by its spend gate with the pass off, #618): not read by `serve`,
+  not served.
 - **Arcade V2**, the wallet's default broadcaster (#300): the stub plays
   classic ARC only, so the harness sets `ARC_MODE=classic` explicitly until
   #299 gives the stub an Arcade face. Arcade's `/tx/{txid}` status route and
