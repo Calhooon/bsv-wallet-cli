@@ -8,6 +8,7 @@
 
 mod auth;
 mod body_reader;
+mod certificate_privileged;
 mod certificates;
 mod crypto;
 mod discovery;
