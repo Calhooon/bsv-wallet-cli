@@ -345,6 +345,12 @@ pub struct GateOptions {
     /// reason and [`HeldCoin::before_genesis`]. Empty for every other
     /// command, whose offer it never changes.
     pub genesis_hold: Vec<PreGenesisCoin>,
+    /// The daemon's feed pulled at use (#618): set when its served pass is
+    /// off (`BROADCAST_RECONCILE=0`), so a gate about to read its creators
+    /// reads one page of the header service's feed first, once a pass's
+    /// interval at most ([`crate::chain_feed::FeedAtUse`]). `None` for
+    /// `serve`, every command, and a daemon whose pass pulls the feed.
+    pub feed_at_use: Option<std::sync::Arc<crate::chain_feed::FeedAtUse>>,
 }
 
 impl Default for GateOptions {
@@ -356,6 +362,7 @@ impl Default for GateOptions {
             tracker: TickOptions::default(),
             header_retry_pause: HEADER_RETRY_PAUSE,
             genesis_hold: Vec::new(),
+            feed_at_use: None,
         }
     }
 }
@@ -529,6 +536,7 @@ impl GateOptions {
             tracker,
             header_retry_pause: HEADER_RETRY_PAUSE,
             genesis_hold: Vec::new(),
+            feed_at_use: None,
         }
     }
 
@@ -568,6 +576,20 @@ impl GateOptions {
             ..self.tracker.clone()
         }
         .floored()
+    }
+
+    /// The feed pulled at use, when this gate holds it: one page when due,
+    /// before anything the gate reads (its frozen record, its creators),
+    /// under the pull's deadline; whatever the pull answers, the gate goes
+    /// on with what the host holds.
+    async fn pull_feed_at_use<V: WalletServices + ?Sized>(
+        &self,
+        storage: &StorageSqlx,
+        services: &V,
+    ) {
+        if let Some(feed) = &self.feed_at_use {
+            feed.pull_if_due(storage, services, &self.tick()).await;
+        }
     }
 }
 
@@ -1437,6 +1459,7 @@ async fn assess_inner<V: WalletServices + ?Sized>(
     retry: bool,
 ) -> Result<Assessment> {
     let storage = coins.storage;
+    opts.pull_feed_at_use(storage, services).await;
     let all = candidates(coins).await?;
     let tick = opts.tick();
     let lineage = lineage_of(
@@ -1642,6 +1665,7 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
     retry: bool,
 ) -> std::result::Result<Vec<HeldCoin>, GateError> {
     let storage = coins.storage;
+    opts.pull_feed_at_use(storage, services).await;
     let frozen = crate::tracker_host::frozen_outpoints(storage, coins.user_id)
         .await
         .map_err(GateError::Gate)?;

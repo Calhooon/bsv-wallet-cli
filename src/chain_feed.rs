@@ -77,6 +77,30 @@ pub const PAGE_CAP: usize = 20;
 /// read never holds the pass longer.
 pub const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The whole of a pull at use ([`FeedAtUse`]): one page and its
+/// deliveries. A healthy page read is one statement and answers in well
+/// under a second; past this the spend goes on with what the host holds,
+/// so a feed that is down delays an answer by this at most.
+pub const AT_USE_DEADLINE: Duration = Duration::from_secs(3);
+
+/// The longest pause a refusal starts: a 429 without `Retry-After`, a
+/// 403, or a `Retry-After` longer than this.
+pub const LONGEST_PAUSE_SECS: u64 = 3600;
+
+/// While the pulls cannot look, one warning in this many seconds; the
+/// other failing pulls log at debug.
+pub const WARN_EVERY_SECS: u64 = 3600;
+
+/// The bound on one served pass's whole pull, every page and delivery:
+/// half the pass's interval (at the default 60 s, 30 s), so at least the
+/// other half is left for the tick and the sweep before the next pass. A
+/// pull that reaches it with more to read leaves the state `replaying`,
+/// and the next pass goes on from the stored cursor.
+#[must_use]
+pub fn pull_bound(interval_secs: u64) -> Duration {
+    Duration::from_secs((interval_secs / 2).max(1))
+}
+
 /// Why the pull stopped. No later pull moves past it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,13 +134,16 @@ pub struct FeedStatus {
     pub source: String,
     /// `replaying`: not yet read to the journal's end since the daemon
     /// started (before any pull, while a pull reads pages, or after a
-    /// pull that reached the page cap with `hasMore`). `following`: the
-    /// last pull read to `hasMore: false`, so the host is caught up as of
-    /// `updatedAt`. `reconnecting`: the last pull could not look (its
-    /// failure is `lastError`) and the next pass reads again. `stopped`: a
-    /// stop fault (`fault`); no pull until the daemon restarts. `passOff`:
-    /// the served pass the pull rides is turned off
-    /// (`BROADCAST_RECONCILE=0`), so no page is read.
+    /// pull that reached the page cap or its time bound with `hasMore`).
+    /// `following`: the last pull read to `hasMore: false`, so the host is
+    /// caught up as of `updatedAt`. `reconnecting`: the last pull could
+    /// not look (its failure is `lastError`) and the next pull reads
+    /// again. `paused`: the header service refused with a 429 or a 403
+    /// (`lastError`), and no request is made before `pausedUntil`; then one,
+    /// and the same answer pauses again. `stopped`: a stop fault (`fault`);
+    /// no pull until the daemon restarts. `passOff`: the served pass is
+    /// turned off (`BROADCAST_RECONCILE=0`) and no page has been read since
+    /// the start: the page is pulled at use (`pace` `use`).
     pub state: String,
     /// The stored cursor.
     pub cursor: String,
@@ -133,6 +160,20 @@ pub struct FeedStatus {
     /// Seconds since the epoch, at the last pull's end or delivery: the
     /// feed's lag is `now - updatedAt` plus the header service's own.
     pub updated_at: u64,
+    /// What pulls the feed: `pass`, the served pass before its tick; `use`,
+    /// with the pass off, a spend's gate about to read its creators, once
+    /// a pass's interval at most while the host acts and never while it is
+    /// idle. A status stored before this field reads as `pass`.
+    #[serde(default = "pace_pass")]
+    pub pace: String,
+    /// While `state` is `paused`: seconds since the epoch until which no
+    /// request is made. `null` otherwise.
+    #[serde(default)]
+    pub paused_until: Option<u64>,
+}
+
+fn pace_pass() -> String {
+    "pass".into()
 }
 
 /// The status the feed stored last, if it ever ran here.
@@ -173,15 +214,30 @@ enum Leg {
     /// Could not look: this pull fails, the next pass reads again from the
     /// stored cursor.
     Transient(String),
+    /// The header service refused for now (a 429, a 403): no request for
+    /// `secs`, then one.
+    Pause { secs: u64, detail: String },
+}
+
+/// How a pull that read without a fault ended.
+enum Ended {
+    /// A page said `hasMore: false`: caught up.
+    Done,
+    /// More to read: the page cap or the time bound, named.
+    More(&'static str),
 }
 
 /// What one pull did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PullReport {
-    /// Page requests made (0 once the feed has stopped).
+    /// Page requests made (0 once the feed has stopped, or while it waits).
     pub pages: usize,
     /// Envelopes delivered.
     pub delivered: u64,
+    /// The pull read to the journal's end without a fault: the feed is
+    /// live at this pass, so the pass reads no ring of tips and no mined
+    /// row again ([`TickOptions::feed_held`]).
+    pub live: bool,
 }
 
 /// The daemon's reader of the header service's feed: its base, its client
@@ -191,10 +247,22 @@ pub struct PullReport {
 pub struct FeedPuller {
     base: String,
     client: reqwest::Client,
+    /// The whole of one page request.
+    page_timeout: Duration,
     status: FeedStatus,
     /// The last pull failed transiently: the next pull counts as a
     /// reconnect.
     retrying: bool,
+    /// The served pass's interval (`BROADCAST_RECONCILE_INTERVAL_SECS`):
+    /// the least pause, a pass's whole pull bound, and the pace of a pull
+    /// at use.
+    interval_secs: u64,
+    /// Pulls in a row that could not look.
+    failing: u64,
+    /// When the last of those warned.
+    warned_at: Option<u64>,
+    /// When the last pull at use began ([`FeedAtUse`]).
+    used_at: Option<u64>,
 }
 
 fn page_client(timeout: Duration) -> reqwest::Client {
@@ -234,10 +302,17 @@ impl FeedPuller {
                 fault: None,
                 last_error: None,
                 updated_at: clock.now(),
+                pace: if pass_runs { "pass" } else { "use" }.into(),
+                paused_until: None,
             },
             base,
             client: page_client(PAGE_TIMEOUT),
+            page_timeout: PAGE_TIMEOUT,
             retrying: false,
+            interval_secs: crate::broadcast_reconcile::DEFAULT_INTERVAL_SECS,
+            failing: 0,
+            warned_at: None,
+            used_at: None,
         };
         write_status(storage, &puller.status).await;
         puller
@@ -247,6 +322,15 @@ impl FeedPuller {
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.client = page_client(timeout);
+        self.page_timeout = timeout;
+        self
+    }
+
+    /// The same puller at the served pass's interval
+    /// (`BROADCAST_RECONCILE_INTERVAL_SECS`; the default 60 otherwise).
+    #[must_use]
+    pub fn with_interval(mut self, interval_secs: u64) -> Self {
+        self.interval_secs = interval_secs.max(1);
         self
     }
 
@@ -256,11 +340,13 @@ impl FeedPuller {
         &self.status
     }
 
-    /// One pull: a page from the stored cursor, more only while the page
-    /// says `hasMore`, up to [`PAGE_CAP`]. A stop fault ends every later
-    /// pull with no request; a transient failure ends this one, and the
-    /// next pull reads again from the stored cursor. The status is stored
-    /// after every delivery and once at the end.
+    /// One served pass's pull: a page from the stored cursor, more only
+    /// while the page says `hasMore`, up to [`PAGE_CAP`] and within
+    /// [`pull_bound`] of the interval. A stop fault ends every later pull
+    /// with no request; a pause ends every pull before `pausedUntil`; a
+    /// transient failure ends this one, and the next pull reads again
+    /// from the stored cursor. The status is stored after every delivery
+    /// and once at the end.
     pub async fn pull<V: WalletServices + ?Sized, C: Clock>(
         &mut self,
         storage: &StorageSqlx,
@@ -268,18 +354,33 @@ impl FeedPuller {
         clock: &C,
         opts: &TickOptions,
     ) -> PullReport {
+        let bound = pull_bound(self.interval_secs);
+        self.pull_within((PAGE_CAP, bound), (storage, services), clock, opts)
+            .await
+    }
+
+    /// A pull of at most `cap` pages within `bound`.
+    async fn pull_within<V: WalletServices + ?Sized, C: Clock>(
+        &mut self,
+        (cap, bound): (usize, Duration),
+        (storage, services): (&StorageSqlx, &V),
+        clock: &C,
+        opts: &TickOptions,
+    ) -> PullReport {
         let mut report = PullReport::default();
-        if self.status.state == "stopped" {
+        let now = clock.now();
+        if self.status.state == "stopped" || self.status.paused_until.is_some_and(|t| now < t) {
             return report;
         }
         if self.retrying {
             self.status.reconnects += 1;
         }
+        let deadline = tokio::time::Instant::now() + bound;
         let ended = match tracker_host::feed_cursor(storage).await {
             Ok(cursor) => {
                 self.status.cursor = cursor.to_string();
                 self.status.state = "replaying".into();
-                self.read_pages(storage, services, clock, opts, &mut report)
+                self.read_pages(storage, services, clock, opts, (cap, deadline), &mut report)
                     .await
             }
             Err(e) if crate::store::is_store_busy(&e) => {
@@ -287,23 +388,51 @@ impl FeedPuller {
             }
             Err(e) => Err(self.fault("decode", None, format!("the stored cursor: {e}"))),
         };
+        self.settle(now, ended, &mut report);
+        self.status.updated_at = clock.now();
+        write_status(storage, &self.status).await;
+        report
+    }
+
+    /// The status after a pull that reached the service at `now`.
+    fn settle(
+        &mut self,
+        now: u64,
+        ended: std::result::Result<Ended, Leg>,
+        report: &mut PullReport,
+    ) {
+        self.status.paused_until = None;
         match ended {
-            Ok(true) => {
+            Ok(Ended::Done) => {
                 self.status.state = "following".into();
-                self.retrying = false;
+                report.live = true;
+                self.looked();
             }
-            Ok(false) => {
+            Ok(Ended::More(why)) => {
                 self.status.state = "replaying".into();
-                self.retrying = false;
-            }
-            Err(Leg::Transient(e)) => {
-                tracing::warn!(
+                self.looked();
+                tracing::info!(
+                    marker = "chain_feed_more_to_read",
+                    pages = report.pages,
                     cursor = %self.status.cursor,
-                    error = %e,
-                    "chain feed: this pass's pull could not look; the next pass reads again from the stored cursor"
+                    why,
+                    "chain feed: this pull stopped with more to read; the next pull goes on from the stored cursor"
                 );
-                self.status.last_error = Some(e);
-                self.status.state = "reconnecting".into();
+            }
+            Err(Leg::Transient(e)) => self.could_not_look(now, e),
+            Err(Leg::Pause { secs, detail }) => {
+                let until = now + secs;
+                tracing::warn!(
+                    marker = "chain_feed_paused",
+                    cursor = %self.status.cursor,
+                    secs,
+                    paused_until = until,
+                    detail = %detail,
+                    "chain feed: the header service refused for now; no request until the pause ends, then one"
+                );
+                self.status.last_error = Some(detail);
+                self.status.state = "paused".into();
+                self.status.paused_until = Some(until);
                 self.retrying = true;
             }
             Err(Leg::Stop(fault)) => {
@@ -318,9 +447,48 @@ impl FeedPuller {
                 self.status.state = "stopped".into();
             }
         }
-        self.status.updated_at = clock.now();
-        write_status(storage, &self.status).await;
-        report
+    }
+
+    /// A pull read without a fault: a run of pulls that could not look,
+    /// if one was open, ends in one line naming its length.
+    fn looked(&mut self) {
+        if self.failing > 0 {
+            tracing::info!(
+                marker = "chain_feed_back",
+                failed_passes = self.failing,
+                cursor = %self.status.cursor,
+                "chain feed: read again after pulls that could not look"
+            );
+        }
+        self.failing = 0;
+        self.warned_at = None;
+        self.retrying = false;
+    }
+
+    /// This pull could not look. The opening failure of a run warns, and
+    /// then one an hour while the run lasts ([`WARN_EVERY_SECS`]: 24 a day
+    /// with the header service down, against a pass's 1,440); the others
+    /// log at debug.
+    fn could_not_look(&mut self, now: u64, e: String) {
+        self.failing += 1;
+        let warn = self
+            .warned_at
+            .is_none_or(|at| now.saturating_sub(at) >= WARN_EVERY_SECS);
+        if warn {
+            self.warned_at = Some(now);
+            tracing::warn!(
+                marker = "chain_feed_could_not_look",
+                cursor = %self.status.cursor,
+                failed_passes = self.failing,
+                error = %e,
+                "chain feed: this pull could not look; the next pull reads again from the stored cursor (one warning an hour while this lasts)"
+            );
+        } else {
+            tracing::debug!(marker = "chain_feed_could_not_look", failed_passes = self.failing, error = %e, "chain feed: still could not look");
+        }
+        self.status.last_error = Some(e);
+        self.status.state = "reconnecting".into();
+        self.retrying = true;
     }
 
     fn fault(&self, kind: &str, event_cursor: Option<&str>, detail: impl Into<String>) -> Leg {
@@ -333,17 +501,36 @@ impl FeedPuller {
     }
 
     /// Read an HTTP answer that is not a success by its status alone, never
-    /// its body's words: 410 is a cursor below the service's floor, 409 one
-    /// ahead of its tail, any other 4xx a refused request (a 429 among
-    /// them: nothing on this route answers one); each stops. A 5xx or
-    /// anything else could not look.
+    /// its body's words (the stack's keeper, H5 as amended). A 408 is a
+    /// timeout and a 5xx could not look: this pull fails. A 429 waits its
+    /// `Retry-After` (whole seconds), never under one pass's interval and
+    /// never over [`LONGEST_PAUSE_SECS`]; a 429 without one, or a 403,
+    /// waits that hour. 410 is a cursor below the service's floor, 409 one
+    /// ahead of its tail, any other 4xx a refused request: each stops,
+    /// since a retry of the same request cannot mend it.
     async fn refusal(&self, resp: reqwest::Response) -> Leg {
         let code = resp.status();
+        let retry_after = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
         let body = resp.text().await.unwrap_or_default();
         let detail = format!("HTTP {}: {}", code.as_u16(), body.trim());
         match code.as_u16() {
             410 => self.fault("cursorExpired", None, detail),
             409 => self.fault("cursorAhead", None, detail),
+            408 => Leg::Transient(detail),
+            429 => Leg::Pause {
+                secs: retry_after.map_or(LONGEST_PAUSE_SECS, |secs| {
+                    secs.max(self.interval_secs).min(LONGEST_PAUSE_SECS)
+                }),
+                detail,
+            },
+            403 => Leg::Pause {
+                secs: LONGEST_PAUSE_SECS,
+                detail,
+            },
             400..=499 => self.fault("refused", None, detail),
             _ => Leg::Transient(detail),
         }
@@ -405,33 +592,54 @@ impl FeedPuller {
         Ok(())
     }
 
-    /// The pages from the stored cursor while `hasMore`, at most
-    /// [`PAGE_CAP`]: `true` once a page said `hasMore: false`.
+    /// The pages from the stored cursor while `hasMore`, at most `cap` and
+    /// none begun past `deadline`; each request's timeout is the page's,
+    /// or what is left before `deadline` when that is less.
     async fn read_pages<V: WalletServices + ?Sized, C: Clock>(
         &mut self,
         storage: &StorageSqlx,
         services: &V,
         clock: &C,
         opts: &TickOptions,
+        (cap, deadline): (usize, tokio::time::Instant),
         report: &mut PullReport,
-    ) -> std::result::Result<bool, Leg> {
-        while report.pages < PAGE_CAP {
+    ) -> std::result::Result<Ended, Leg> {
+        while report.pages < cap {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                return Ok(Ended::More("the pull's time bound"));
+            }
             let since = self.status.cursor.clone();
             let url = format!("{}/events?since={since}", self.base);
             report.pages += 1;
-            let resp = self
+            // A later page cut short by the bound is more to read: this
+            // pull's opening page was answered. The opening page cut short
+            // could not look.
+            let bounded = left < self.page_timeout && report.pages > 1;
+            let failed = |what: &str, e: reqwest::Error| {
+                if bounded && e.is_timeout() {
+                    Ok(Ended::More("the pull's time bound"))
+                } else {
+                    Err(Leg::Transient(format!("GET /events{what}: {e}")))
+                }
+            };
+            let resp = match self
                 .client
                 .get(&url)
+                .timeout(self.page_timeout.min(left))
                 .send()
                 .await
-                .map_err(|e| Leg::Transient(format!("GET /events: {e}")))?;
+            {
+                Ok(resp) => resp,
+                Err(e) => return failed("", e),
+            };
             if !resp.status().is_success() {
                 return Err(self.refusal(resp).await);
             }
-            let body = resp
-                .bytes()
-                .await
-                .map_err(|e| Leg::Transient(format!("GET /events: the body: {e}")))?;
+            let body = match resp.bytes().await {
+                Ok(body) => body,
+                Err(e) => return failed(": the body", e),
+            };
             let page: Page = match serde_json::from_slice(&body) {
                 Ok(page) => page,
                 Err(e) => return Err(self.fault("decode", None, format!("a page: {e}"))),
@@ -442,7 +650,7 @@ impl FeedPuller {
                 report.delivered += self.status.delivered - before;
             }
             if !page.has_more {
-                return Ok(true);
+                return Ok(Ended::Done);
             }
             if page.events.is_empty() || self.status.cursor == since {
                 return Err(Leg::Transient(format!(
@@ -450,7 +658,108 @@ impl FeedPuller {
                 )));
             }
         }
-        Ok(false)
+        Ok(Ended::More("the page cap"))
+    }
+}
+
+/// The feed pulled at use (#618, the stack's keeper's K1): with the served
+/// pass off (`BROADCAST_RECONCILE=0`), the spend gate calls
+/// [`FeedAtUse::pull_if_due`] before it reads its creators, and the host
+/// reads ONE page then when the last pull at use began a pass's interval
+/// ago or more, under [`AT_USE_DEADLINE`]. One read an interval while the
+/// host acts, none while it is idle: no timer runs. A fault or the
+/// deadline is logged as the pass's pull is, and the spend goes on with
+/// what the host holds; a pull already in flight is not waited on.
+pub struct FeedAtUse {
+    puller: tokio::sync::Mutex<FeedPuller>,
+    clock: Box<dyn Clock + Send + Sync>,
+    deadline: Duration,
+}
+
+impl std::fmt::Debug for FeedAtUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FeedAtUse")
+            .field("deadline", &self.deadline)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A boxed clock, as the pull's.
+struct Boxed<'a>(&'a (dyn Clock + Send + Sync));
+
+impl Clock for Boxed<'_> {
+    fn now(&self) -> bsv_tracker::Timestamp {
+        self.0.now()
+    }
+}
+
+impl FeedAtUse {
+    /// `puller`, pulled at use on the system's clock.
+    #[must_use]
+    pub fn new(puller: FeedPuller) -> Self {
+        Self::with_clock(puller, tracker_host::SystemClock)
+    }
+
+    /// `puller`, pulled at use on `clock`.
+    #[must_use]
+    pub fn with_clock(puller: FeedPuller, clock: impl Clock + Send + Sync + 'static) -> Self {
+        Self {
+            puller: tokio::sync::Mutex::new(puller),
+            clock: Box::new(clock),
+            deadline: AT_USE_DEADLINE,
+        }
+    }
+
+    /// The same, under another deadline.
+    #[must_use]
+    pub fn with_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
+    /// The status as last stored, once no pull is in flight.
+    pub async fn status(&self) -> FeedStatus {
+        self.puller.lock().await.status.clone()
+    }
+
+    /// One page, when due: `None` when no pull is due (the last began
+    /// under a pass's interval ago) or one is in flight. Never longer than
+    /// the deadline: past it the pull is dropped (a delivery's transaction
+    /// with it, its cursor unstored), logged as could not look, and the
+    /// next due pull reads again from the stored cursor.
+    pub async fn pull_if_due<V: WalletServices + ?Sized>(
+        &self,
+        storage: &StorageSqlx,
+        services: &V,
+        opts: &TickOptions,
+    ) -> Option<PullReport> {
+        let Ok(mut puller) = self.puller.try_lock() else {
+            return None;
+        };
+        let clock = Boxed(&*self.clock);
+        let now = clock.now();
+        if puller
+            .used_at
+            .is_some_and(|at| now < at.saturating_add(puller.interval_secs))
+        {
+            return None;
+        }
+        puller.used_at = Some(now);
+        let pull = puller.pull_within((1, self.deadline), (storage, services), &clock, opts);
+        if let Ok(report) = tokio::time::timeout(self.deadline, pull).await {
+            return Some(report);
+        }
+        let ms = self.deadline.as_millis();
+        puller.could_not_look(
+            now,
+            format!("the pull at use passed its deadline of {ms} ms"),
+        );
+        puller.status.updated_at = clock.now();
+        write_status(storage, &puller.status).await;
+        Some(PullReport {
+            pages: 1,
+            ..PullReport::default()
+        })
     }
 }
 
@@ -475,3 +784,7 @@ mod tests;
 #[cfg(test)]
 #[path = "chain_feed_pull_tests.rs"]
 mod pull_tests;
+
+#[cfg(test)]
+#[path = "chain_feed_h5_tests.rs"]
+mod h5_tests;
