@@ -48,14 +48,14 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 <!-- scoreboard:begin -->
 | row | value | measured | record |
 |---|---:|---|---|
-| ratchet `clippy_pedantic` | 815 |  | `docs/ratchets.json` at 6cef3fb |
-| ratchet `unwrap_expect_outside_tests` | 4 |  | `docs/ratchets.json` at 6cef3fb |
-| ratchet `files_over_800_lines` | 10 |  | `docs/ratchets.json` at 6cef3fb |
-| ratchet `tests_files_over_800_lines` | 3 |  | `docs/ratchets.json` at 6cef3fb |
-| ratchet `functions_over_60_lines` | 81 |  | `docs/ratchets.json` at 6cef3fb |
-| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at 6cef3fb |
-| ratchet `duplicated_tokens` | 31176 |  | `docs/ratchets.json` at 6cef3fb |
-| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at 6cef3fb |
+| ratchet `clippy_pedantic` | 814 |  | `docs/ratchets.json` at 65121f9 |
+| ratchet `unwrap_expect_outside_tests` | 4 |  | `docs/ratchets.json` at 65121f9 |
+| ratchet `files_over_800_lines` | 10 |  | `docs/ratchets.json` at 65121f9 |
+| ratchet `tests_files_over_800_lines` | 3 |  | `docs/ratchets.json` at 65121f9 |
+| ratchet `functions_over_60_lines` | 81 |  | `docs/ratchets.json` at 65121f9 |
+| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at 65121f9 |
+| ratchet `duplicated_tokens` | 31171 |  | `docs/ratchets.json` at 65121f9 |
+| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at 65121f9 |
 | wire fixtures | 305 |  | `tests/wire/MANIFEST.json` |
 | consumers' fixtures | 48 over 7 consumers |  | `tests/wire_consumers/` |
 | architecture rules | 8 |  | `tests/arch_*.rs` |
