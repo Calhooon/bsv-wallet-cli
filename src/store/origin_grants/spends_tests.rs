@@ -128,7 +128,7 @@ async fn the_deferred_path_holds_its_reference_then_its_txid() {
         .await
         .unwrap();
     let txid = "ab".repeat(32);
-    assert_eq!(signed(&storage, "cmVm", &txid).await.unwrap(), 1);
+    assert_eq!(signed(&storage, "cmVm", &txid, NOW).await.unwrap(), 1);
     assert_eq!(
         rows(&storage).await,
         vec![(
@@ -140,8 +140,13 @@ async fn the_deferred_path_holds_its_reference_then_its_txid() {
         )]
     );
     // A second signing fills nothing; an unknown reference fills nothing.
-    assert_eq!(signed(&storage, "cmVm", &"cd".repeat(32)).await.unwrap(), 0);
-    assert_eq!(signed(&storage, "b3RoZXI=", &txid).await.unwrap(), 0);
+    assert_eq!(
+        signed(&storage, "cmVm", &"cd".repeat(32), NOW)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(signed(&storage, "b3RoZXI=", &txid, NOW).await.unwrap(), 0);
     assert_eq!(rows(&storage).await[0].2, Some(txid));
 }
 
@@ -199,10 +204,12 @@ async fn an_abort_deletes_the_row_its_reference_or_txid_names_for_its_originator
 #[tokio::test]
 async fn an_open_spend_counts_at_once_and_is_settled_or_dropped_by_its_id() {
     let (_dir, storage) = wallet_db().await;
-    let first = open_spend(&storage, "app.example", 2500, NOW)
+    let first = open_spend(&storage, "app.example", 1, 2500, NOW)
         .await
         .unwrap();
-    let second = open_spend(&storage, "app.example", 500, NOW).await.unwrap();
+    let second = open_spend(&storage, "app.example", 1, 500, NOW)
+        .await
+        .unwrap();
     assert_ne!(first, second);
     assert_eq!(
         month_tally(&storage, "app.example", NOW).await.unwrap(),
@@ -210,7 +217,7 @@ async fn an_open_spend_counts_at_once_and_is_settled_or_dropped_by_its_id() {
         "an open row is counted before the toolbox answers"
     );
     let txid = "ab".repeat(32);
-    settle_spend(&storage, first, Flow::Signed(&txid))
+    settle_spend(&storage, first, Flow::Signed(&txid), NOW)
         .await
         .unwrap();
     assert_eq!(drop_spend(&storage, second).await.unwrap(), 1);
@@ -225,9 +232,11 @@ async fn an_open_spend_counts_at_once_and_is_settled_or_dropped_by_its_id() {
             2500
         )]
     );
-    let deferred = open_spend(&storage, "app.example", 100, NOW).await.unwrap();
+    let deferred = open_spend(&storage, "app.example", 1, 100, NOW)
+        .await
+        .unwrap();
     assert_eq!(rows(&storage).await[1].3.as_deref(), Some(OPEN));
-    settle_spend(&storage, deferred, Flow::Deferred("cmVm"))
+    settle_spend(&storage, deferred, Flow::Deferred("cmVm"), NOW)
         .await
         .unwrap();
     let settled = rows(&storage).await.remove(1);

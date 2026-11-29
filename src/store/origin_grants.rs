@@ -54,9 +54,9 @@ pub use rows::{
 };
 use rows::{GrantTuple, PendingTuple};
 pub use shown::{GrantShown, GrantState, Shown, ShownJson};
-pub use spends::{
-    drop_spend, month_tally, open_spend, settle_spend, signed, spent, unspent, Flow, OPEN,
-};
+#[cfg(test)]
+pub use spends::spent;
+pub use spends::{drop_spend, month_tally, open_spend, settle_spend, signed, unspent, Flow, OPEN};
 pub use window::{abandon, abandoned, expire, withdraw};
 
 /// The four tables and their four indexes, `(type, name)`, as
@@ -126,6 +126,8 @@ const DDL: [&str; 8] = [
         reference TEXT, \
         satoshis INTEGER NOT NULL, \
         at INTEGER NOT NULL, \
+        left_at INTEGER, \
+        user_id INTEGER, \
         CHECK (txid IS NOT NULL OR reference IS NOT NULL))",
     "CREATE INDEX IF NOT EXISTS origin_spends_month ON origin_spends (originator, month)",
     "CREATE TABLE IF NOT EXISTS origin_probes (\
@@ -180,7 +182,9 @@ pub async fn ensure(storage: &StorageSqlx) -> Result<bool> {
             create(&mut tx).await?;
             None
         }
+        Case::Unmarked => None,
     };
+    mark_spends(&mut tx).await?;
     tx.commit().await?;
     if let Some(moved) = moved {
         moved.log();
@@ -214,7 +218,67 @@ async fn shape(conn: &mut SqliteConnection) -> Result<Case> {
     )
     .fetch_one(&mut *conn)
     .await?;
-    Ok(Case::of(&present, kinded > 0, sequenced > 0, windowed > 0))
+    let marked = spend_marks(conn).await? == SPEND_MARKS.len();
+    let shape = (kinded > 0, sequenced > 0, windowed > 0, marked);
+    Ok(Case::of(&present, shape))
+}
+
+/// The columns a spend row gained for its month (#692): when its signed
+/// bytes left (`left_at`, unix seconds; NULL while they never left) and
+/// the user whose transaction it is (`user_id`).
+const SPEND_MARKS: [&str; 2] = ["left_at", "user_id"];
+
+/// How many of [`SPEND_MARKS`] `origin_spends` holds.
+async fn spend_marks(conn: &mut SqliteConnection) -> Result<usize> {
+    let held: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('origin_spends') \
+         WHERE name IN ('left_at', 'user_id')",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(usize::try_from(held).unwrap_or(0))
+}
+
+/// A store an earlier build made gains [`SPEND_MARKS`] inside the
+/// caller's transaction, once: each column added only when it is missing,
+/// so a second run writes nothing. The rows it finds are marked as the
+/// doors would have marked them: a row holding a txid had its signed bytes
+/// answered (the signed path's answer, or `signAction`'s), so it left at
+/// its own time; its user is its transaction's, else the store's one user.
+async fn mark_spends(conn: &mut SqliteConnection) -> Result<()> {
+    if spend_marks(conn).await? == SPEND_MARKS.len() {
+        return Ok(());
+    }
+    for (column, add, fill) in [
+        (
+            "left_at",
+            "ALTER TABLE origin_spends ADD COLUMN left_at INTEGER",
+            "UPDATE origin_spends SET left_at = at WHERE txid IS NOT NULL",
+        ),
+        (
+            "user_id",
+            "ALTER TABLE origin_spends ADD COLUMN user_id INTEGER",
+            "UPDATE origin_spends SET user_id = COALESCE(\
+                (SELECT MIN(t.user_id) FROM transactions t WHERE t.txid = origin_spends.txid), \
+                (SELECT MIN(u.user_id) FROM users u HAVING COUNT(*) = 1))",
+        ),
+    ] {
+        let held: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('origin_spends') WHERE name = ?",
+        )
+        .bind(column)
+        .fetch_one(&mut *conn)
+        .await?;
+        if held == 0 {
+            sqlx::query(add).execute(&mut *conn).await?;
+            sqlx::query(fill).execute(&mut *conn).await?;
+        }
+    }
+    tracing::info!(
+        marker = "origin_spends_marked",
+        "origin grants: a spend row records when its signed bytes left and its user from now on"
+    );
+    Ok(())
 }
 
 /// Move L1's shape inside the caller's transaction ([`migrate`]): rename

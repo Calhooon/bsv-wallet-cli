@@ -172,3 +172,38 @@ async fn the_owners_view_names_the_unsettled_sum_only_above_zero() {
     let settled = grant_json(storage).await;
     assert!(settled.get("unsettledThisMonth").is_none(), "{settled}");
 }
+
+/// A store an earlier beta build made holds `origin_spends` without the
+/// month's marks: the next open adds `left_at` and `user_id` once, marks a
+/// row holding a txid as left at its own time and gives every row the
+/// store's one user; a second open writes nothing.
+#[tokio::test]
+async fn an_earlier_builds_spends_gain_their_marks_once() {
+    let (_dir, storage) = wallet_db().await;
+    ensure(&storage).await.unwrap();
+    for sql in [
+        "DROP TABLE origin_spends",
+        "CREATE TABLE origin_spends (spend_id INTEGER PRIMARY KEY, originator TEXT NOT NULL, \
+         month TEXT NOT NULL, txid TEXT, reference TEXT, satoshis INTEGER NOT NULL, \
+         at INTEGER NOT NULL, CHECK (txid IS NOT NULL OR reference IS NOT NULL))",
+        "CREATE INDEX origin_spends_month ON origin_spends (originator, month)",
+        "INSERT INTO origin_spends (originator, month, txid, reference, satoshis, at) VALUES \
+         ('app.example', '2026-11', 'aa', NULL, 1000, 11), \
+         ('app.example', '2026-11', NULL, 'cmVm', 20, 12)",
+    ] {
+        sqlx::query(sql).execute(storage.writer()).await.unwrap();
+    }
+    assert!(ensure(&storage).await.unwrap(), "the marks were added");
+    let me = user(&storage).await;
+    let marks: Vec<(Option<i64>, Option<i64>)> =
+        sqlx::query_as("SELECT left_at, user_id FROM origin_spends ORDER BY spend_id")
+            .fetch_all(storage.pool())
+            .await
+            .unwrap();
+    assert_eq!(marks, vec![(Some(11), Some(me)), (None, Some(me))]);
+    assert!(
+        !ensure(&storage).await.unwrap(),
+        "a second open writes nothing"
+    );
+    assert_eq!(tally(&storage).await, 1020, "both rows still count");
+}

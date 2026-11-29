@@ -1209,8 +1209,10 @@ pub async fn sign_action(
     }
     // The deferred spend's tally row gains its txid (#414 L6).
     if let Some(txid) = result.txid.as_ref() {
+        let now = super::owner_door::now().unwrap_or_default();
+        let txid = to_hex(txid);
         if let Err(e) =
-            crate::store::origin_grants::signed(wallet.storage(), &reference, &to_hex(txid)).await
+            crate::store::origin_grants::signed(wallet.storage(), &reference, &txid, now).await
         {
             tracing::warn!(reference = %reference, error = %e, "browser gate: the signed spend's txid was not tallied");
         }

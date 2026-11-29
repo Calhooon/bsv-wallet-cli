@@ -127,7 +127,17 @@ impl Tally {
     /// nothing built.
     pub(crate) async fn open(self, wallet: &WalletState) -> Result<OpenSpend, AppError> {
         let now = clock()?;
-        let spend_id = grants::open_spend(wallet.storage(), &self.originator, self.amount, now)
+        let storage = wallet.storage();
+        let user_id = match storage.find_user(wallet.identity_key()).await {
+            Ok(Some(user)) => user.user_id,
+            Ok(None) => {
+                let e = anyhow::anyhow!("browser gate: the wallet's user is absent from the store");
+                return Err(refused(&e));
+            }
+            Err(e) => return Err(refused(&e.into())),
+        };
+        let (originator, amount) = (&self.originator, self.amount);
+        let spend_id = grants::open_spend(storage, originator, user_id, amount, now)
             .await
             .map_err(|e| refused(&e))?;
         Ok(OpenSpend {
@@ -163,7 +173,8 @@ impl OpenSpend {
                 return;
             }
         };
-        if let Err(e) = grants::settle_spend(wallet.storage(), self.spend_id, flow).await {
+        let now = clock().unwrap_or_default();
+        if let Err(e) = grants::settle_spend(wallet.storage(), self.spend_id, flow, now).await {
             tracing::warn!(originator = %originator, amount, flow = ?flow, error = %e, "browser gate: the spend's row stays open");
         }
     }
