@@ -420,7 +420,7 @@ impl Courier {
                     Some(hex) => match MerklePath::from_hex(&hex) {
                         Ok(path) => {
                             let subject = proof_length::read_subject(storage, txid).await?;
-                            match proof_length::bind(txid, Some(subject), path) {
+                            match proof_length::bind(txid, Some(&subject), path) {
                                 Ok(proof) => Ok(Some(proof)),
                                 Err(fault) if subject.is_err() => {
                                     refused.insert(txid.clone(), fault);
@@ -549,7 +549,7 @@ struct TrackedRow {
     /// The subject's bytes as the store holds them, judged
     /// ([`proof_length::read_subject`]) before the stored path is bound
     /// ([`proof_length::bind`]); `None` until read, which binds nothing.
-    subject: Option<std::result::Result<(), SubjectRefusal>>,
+    subject: Option<proof_length::Subject>,
 }
 
 /// A node's verdict as the row keeps it (read and replayed; this release
@@ -740,7 +740,7 @@ impl TrackedRow {
         Some(
             MerklePath::from_hex(hex)
                 .map_err(|e| CheckError::InvalidProof(e.to_string()))
-                .and_then(|path| proof_length::bind(&self.txid, self.subject, path)),
+                .and_then(|path| proof_length::bind(&self.txid, self.subject.as_ref(), path)),
         )
     }
 

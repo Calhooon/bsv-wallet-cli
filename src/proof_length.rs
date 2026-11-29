@@ -68,8 +68,14 @@ impl SubjectRefusal {
     }
 }
 
-/// The subject's bytes wherever this host holds them, judged: `Ok` for
-/// bytes that hash to `txid` and are not 64 long; the refusal otherwise.
+/// The subject's bytes as this host found them for a proof's bind: the
+/// bytes themselves, which hash to its txid and are not 64 long, or why no
+/// path is bound to it.
+pub type Subject = Result<Vec<u8>, SubjectRefusal>;
+
+/// The subject's bytes wherever this host holds them, judged: `Ok` with
+/// the bytes that hash to `txid` and are not 64 long; the refusal
+/// otherwise.
 /// The places, in order: the store's transaction rows
 /// (`transactions`, `proven_txs`, `proven_tx_reqs`), then the tracker
 /// row's own BEEFs ([`crate::tracker_host::held_raws`]). The hash is the
@@ -79,23 +85,20 @@ impl SubjectRefusal {
 /// # Errors
 ///
 /// The store's fault when a place could not be read.
-pub async fn read_subject(
-    storage: &StorageSqlx,
-    txid: &str,
-) -> anyhow::Result<Result<(), SubjectRefusal>> {
+pub async fn read_subject(storage: &StorageSqlx, txid: &str) -> anyhow::Result<Subject> {
     let mut found = crate::store::subject::stored_raws(storage.pool(), txid).await?;
     found.extend(crate::tracker_host::held_raws(storage, txid).await?);
     Ok(judge(found.iter().map(Vec::as_slice), txid))
 }
 
 /// The judgment of [`read_subject`] on the candidate bytes it read.
-fn judge<'a>(found: impl IntoIterator<Item = &'a [u8]>, txid: &str) -> Result<(), SubjectRefusal> {
+fn judge<'a>(found: impl IntoIterator<Item = &'a [u8]>, txid: &str) -> Subject {
     match found
         .into_iter()
         .find(|raw| is_the_transaction_of(raw, txid))
     {
         Some(raw) if raw.len() == SIXTY_FOUR => Err(SubjectRefusal::SixtyFour),
-        Some(_) => Ok(()),
+        Some(raw) => Ok(raw.to_vec()),
         None => Err(SubjectRefusal::NotRead),
     }
 }
@@ -111,19 +114,18 @@ fn is_the_transaction_of(raw: &[u8], txid: &str) -> bool {
 
 /// The tracker crate's [`Proof`] of `txid` under `path`, built only on
 /// [`read_subject`]'s `Ok`: `subject` is its answer, `None` when it was
-/// not read (could not look). A refusal is logged under its marker, once
+/// not read (could not look). The bytes are carried to the bind; the bind
+/// names the proof by its txid. A refusal is logged under its marker, once
 /// a row a process and again only when the row's fault changes.
 ///
 /// # Errors
 ///
 /// The refusal's check fault, or the tracker crate's for the path.
-pub fn bind(
-    txid: &str,
-    subject: Option<Result<(), SubjectRefusal>>,
-    path: MerklePath,
-) -> Result<Proof, CheckError> {
-    match subject.unwrap_or(Err(SubjectRefusal::NotRead)) {
-        Ok(()) => {
+pub fn bind(txid: &str, subject: Option<&Subject>, path: MerklePath) -> Result<Proof, CheckError> {
+    match subject.map_or(Err(SubjectRefusal::NotRead), |found| {
+        found.as_deref().map_err(|refusal| *refusal)
+    }) {
+        Ok(_raw) => {
             with_logged(|logged| logged.forget(txid));
             Proof::new(txid.to_string(), path)
         }
@@ -303,10 +305,13 @@ mod tests {
             judge([planted.raw.as_slice()], &planted.txid),
             Err(SubjectRefusal::SixtyFour)
         );
-        assert_eq!(judge([control.raw.as_slice()], &control.txid), Ok(()));
+        assert_eq!(
+            judge([control.raw.as_slice()], &control.txid),
+            Ok(control.raw.clone())
+        );
         assert_eq!(
             judge([other.as_slice(), control.raw.as_slice()], &control.txid),
-            Ok(())
+            Ok(control.raw.clone())
         );
         assert_eq!(
             judge([other.as_slice()], &control.txid),
@@ -318,14 +323,15 @@ mod tests {
     #[test]
     fn bind_builds_a_proof_only_on_the_subjects_ok() {
         let control = ordinary(control_raw(), 900);
-        let bound = bind(&control.txid, Some(Ok(())), control.path.clone()).unwrap();
+        let found = Ok(control.raw.clone());
+        let bound = bind(&control.txid, Some(&found), control.path.clone()).unwrap();
         assert_eq!(bound.txid(), control.txid);
         for (subject, text) in [
             (Some(Err(SubjectRefusal::SixtyFour)), RULE),
             (Some(Err(SubjectRefusal::NotRead)), NOT_READ),
             (None, NOT_READ),
         ] {
-            let fault = bind(&control.txid, subject, control.path.clone()).unwrap_err();
+            let fault = bind(&control.txid, subject.as_ref(), control.path.clone()).unwrap_err();
             assert!(fault.to_string().contains(text), "{fault}");
         }
     }
