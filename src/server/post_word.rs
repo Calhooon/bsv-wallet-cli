@@ -60,13 +60,7 @@ pub fn last_note(history: &str, what: &str) -> Option<serde_json::Value> {
 /// no broadcaster took it since; `None` otherwise (no request, a request
 /// past the post, a word a broadcaster gave, a read that failed).
 pub async fn post_word(storage: &StorageSqlx, txid: &str) -> Option<PostWord> {
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT status, history FROM proven_tx_reqs WHERE txid = ? LIMIT 1")
-            .bind(txid)
-            .fetch_optional(storage.pool())
-            .await
-            .ok()?;
-    let (request, history) = row?;
+    let (request, history) = request(storage, txid).await?;
     if !matches!(request.as_str(), "unsent" | "sending" | "unprocessed") {
         return None;
     }
@@ -84,6 +78,16 @@ pub async fn post_word(storage: &StorageSqlx, txid: &str) -> Option<PostWord> {
     })
 }
 
+/// `txid`'s proof request: its status and its history; `None` with no
+/// request or a read that failed.
+async fn request(storage: &StorageSqlx, txid: &str) -> Option<(String, String)> {
+    sqlx::query_as("SELECT status, history FROM proven_tx_reqs WHERE txid = ? LIMIT 1")
+        .bind(txid)
+        .fetch_optional(storage.pool())
+        .await
+        .ok()?
+}
+
 /// The immediate post's outcomes that are a broadcaster's clean refusal of
 /// the transaction, as the toolbox writes them on the hint (`invalidTx`, a
 /// definitive rejection; `doubleSpend`, a refusal naming a competitor).
@@ -95,15 +99,9 @@ pub const REFUSED_OUTCOMES: [&str; 2] = ["invalidTx", "doubleSpend"];
 /// refusal ([`REFUSED_OUTCOMES`]); `false` for a fault, no hint, no
 /// request or a read that failed.
 pub async fn refused_cleanly(storage: &StorageSqlx, txid: &str) -> bool {
-    let history: Option<String> =
-        sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ? LIMIT 1")
-            .bind(txid)
-            .fetch_optional(storage.pool())
-            .await
-            .ok()
-            .flatten();
-    history
-        .and_then(|h| last_note(&h, IMMEDIATE_HINT))
+    request(storage, txid)
+        .await
+        .and_then(|(_, h)| last_note(&h, IMMEDIATE_HINT))
         .and_then(|n| n.get("outcome").and_then(|o| o.as_str()).map(String::from))
         .is_some_and(|o| REFUSED_OUTCOMES.contains(&o.as_str()))
 }
