@@ -37,13 +37,15 @@ pub struct TenantHandle {
 /// Start one wallet's FULL daemon composition (monitor + reconcile task +
 /// relay poller when configured + HTTP server) on `port`. Mirrors
 /// `daemon::run` exactly, parameterized by (db, root key, port), under the
-/// process's one configuration.
+/// process's one configuration. `pauses`: the process's pauses of the
+/// header service's feed, made once at its start and the same for every
+/// tenant (a 429 or a 403 one tenant meets holds them all, #710).
 pub async fn start(
     db: &str,
     root_key_hex: &str,
     chain: Chain,
     port: u16,
-    config: &Arc<Config>,
+    (config, pauses): (&Arc<Config>, &Arc<crate::chain_feed::FeedPauses>),
 ) -> Result<TenantHandle> {
     let root_key = PrivateKey::from_hex(root_key_hex)?;
 
@@ -124,7 +126,8 @@ pub async fn start(
                 pass_runs,
             )
             .await
-            .with_interval(config.reconcile.interval_secs);
+            .with_interval(config.reconcile.interval_secs)
+            .with_pauses(pauses.clone());
             if pass_runs {
                 eprintln!("[{port}] Chain-event feed: {feed_url}/events (pulled each served pass)");
                 (Some(puller), None)
@@ -158,7 +161,10 @@ pub async fn start(
 
     let arcade_token = arcade_rt.as_ref().map(|rt| rt.callback_token.clone());
     let server_config = ServerConfig {
-        feed_at_use,
+        feed: crate::chain_feed::ServedFeed {
+            at_use: feed_at_use,
+            pauses: Some(pauses.clone()),
+        },
         ..ServerConfig::from_config(config, chain, arcade_token)?
     };
 

@@ -28,7 +28,7 @@ pub async fn run(config: &Arc<Config>) -> Result<()> {
         root_key_hex,
         config.chain(),
         config.wallet.port,
-        config,
+        (config, &Arc::default()),
     )
     .await?;
 

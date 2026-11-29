@@ -53,8 +53,10 @@
 //! 6. A pause (the stack's keeper, H5 as amended): a 429 waits its
 //!    `Retry-After`, never under one pass's interval and never over
 //!    [`LONGEST_PAUSE_SECS`]; a 429 without one, or a 403, waits that
-//!    hour. No request before `pausedUntil`, then one; the same answer
-//!    starts the same pause again, and a 200 ends it.
+//!    hour. The pause is the process's ([`FeedPauses`], #710): no tenant
+//!    asks that header service before `pausedUntil`, then one request,
+//!    whichever tenant is due; the same answer starts the same pause again
+//!    for all, and a 200 ends it for all.
 //!
 //! `serve` holds no puller and reads no feed; neither does a daemon with
 //! `CHAINTRACKS_URL=off`. A daemon with the served pass turned off
@@ -229,9 +231,23 @@ enum Leg {
     /// Could not look: this pull fails, the next pass reads again from the
     /// stored cursor.
     Transient(String),
-    /// The header service refused for now (a 429, a 403): no request for
-    /// `secs`, then one.
-    Pause { secs: u64, detail: String },
+    /// A pause of the process ([`FeedPauses`]): the header service refused
+    /// for now (a 429, a 403) and no request is made before `until`, then
+    /// one. `ours`: this pull met the refusal; else another pull of the
+    /// process did and this one made no request.
+    Pause {
+        until: u64,
+        detail: String,
+        ours: bool,
+    },
+}
+
+/// A page request that brought no page.
+enum Asked {
+    /// No answer: the transport's fault.
+    Failed(reqwest::Error),
+    /// An answer that is not a success, read by its status.
+    Refused(Leg),
 }
 
 /// How a pull that read without a fault ended.
@@ -278,6 +294,9 @@ pub struct FeedPuller {
     warned_at: Option<u64>,
     /// When the last pull at use began ([`FeedAtUse`]).
     used_at: Option<u64>,
+    /// The process's pauses ([`FeedPauses`]): every tenant's puller holds
+    /// the same, so a pause one meets holds them all.
+    pauses: std::sync::Arc<FeedPauses>,
 }
 
 fn page_client(timeout: Duration) -> reqwest::Client {
@@ -329,6 +348,7 @@ impl FeedPuller {
             failing: 0,
             warned_at: None,
             used_at: None,
+            pauses: std::sync::Arc::default(),
         };
         write_status(storage, &puller.status).await;
         puller
@@ -347,6 +367,15 @@ impl FeedPuller {
     #[must_use]
     pub fn with_interval(mut self, interval_secs: u64) -> Self {
         self.interval_secs = interval_secs.max(1);
+        self
+    }
+
+    /// The same puller under the process's pauses (`daemon` and
+    /// `serve-fleet --daemon` make one at start and hand it to every
+    /// tenant); a puller opened alone holds a pause of its own.
+    #[must_use]
+    pub fn with_pauses(mut self, pauses: std::sync::Arc<FeedPauses>) -> Self {
+        self.pauses = pauses;
         self
     }
 
@@ -385,7 +414,7 @@ impl FeedPuller {
     ) -> PullReport {
         let mut report = PullReport::default();
         let now = clock.now();
-        if self.status.state == "stopped" || self.status.paused_until.is_some_and(|t| now < t) {
+        if self.status.state == "stopped" || self.pauses.stands(&self.base, now) {
             return report;
         }
         if self.retrying {
@@ -436,20 +465,25 @@ impl FeedPuller {
                 );
             }
             Err(Leg::Transient(e)) => self.could_not_look(now, e),
-            Err(Leg::Pause { secs, detail }) => {
-                let until = now + secs;
-                tracing::warn!(
-                    marker = "chain_feed_paused",
-                    cursor = %self.status.cursor,
-                    secs,
-                    paused_until = until,
-                    detail = %detail,
-                    "chain feed: the header service refused for now; no request until the pause ends, then one"
-                );
+            Err(Leg::Pause {
+                until,
+                detail,
+                ours,
+            }) => {
+                if ours {
+                    tracing::warn!(
+                        marker = "chain_feed_paused",
+                        cursor = %self.status.cursor,
+                        secs = until.saturating_sub(now),
+                        paused_until = until,
+                        detail = %detail,
+                        "chain feed: the header service refused for now; no request of this process until the pause ends, then one"
+                    );
+                    self.retrying = true;
+                }
                 self.status.last_error = Some(detail);
                 self.status.state = "paused".into();
                 self.status.paused_until = Some(until);
-                self.retrying = true;
             }
             Err(Leg::Stop(fault)) => {
                 tracing::error!(
@@ -523,8 +557,9 @@ impl FeedPuller {
     /// never over [`LONGEST_PAUSE_SECS`]; a 429 without one, or a 403,
     /// waits that hour. 410 is a cursor below the service's floor, 409 one
     /// ahead of its tail, any other 4xx a refused request: each stops,
-    /// since a retry of the same request cannot mend it.
-    async fn refusal(&self, resp: reqwest::Response) -> Leg {
+    /// since a retry of the same request cannot mend it. A pause ends
+    /// `now` plus its wait.
+    async fn refusal(&self, resp: reqwest::Response, now: u64) -> Leg {
         let code = resp.status();
         let retry_after = resp
             .headers()
@@ -538,14 +573,17 @@ impl FeedPuller {
             409 => self.fault("cursorAhead", None, detail),
             408 => Leg::Transient(detail),
             429 => Leg::Pause {
-                secs: retry_after.map_or(LONGEST_PAUSE_SECS, |secs| {
-                    secs.max(self.interval_secs).min(LONGEST_PAUSE_SECS)
-                }),
+                until: now
+                    + retry_after.map_or(LONGEST_PAUSE_SECS, |secs| {
+                        secs.max(self.interval_secs).min(LONGEST_PAUSE_SECS)
+                    }),
                 detail,
+                ours: true,
             },
             403 => Leg::Pause {
-                secs: LONGEST_PAUSE_SECS,
+                until: now + LONGEST_PAUSE_SECS,
                 detail,
+                ours: true,
             },
             400..=499 => self.fault("refused", None, detail),
             _ => Leg::Transient(detail),
@@ -608,6 +646,36 @@ impl FeedPuller {
         Ok(())
     }
 
+    /// One request to `url` on `ticket`, the process's leave
+    /// ([`FeedPauses`]): a 429 or a 403 is recorded as the pause of every
+    /// pull of the process; any other answer ends a pause this request was
+    /// the end of. No answer (a timeout) records nothing.
+    async fn request<C: Clock>(
+        &self,
+        ticket: pause::Ticket,
+        url: &str,
+        timeout: Duration,
+        clock: &C,
+    ) -> std::result::Result<reqwest::Response, Asked> {
+        let resp = self
+            .client
+            .get(url)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(Asked::Failed)?;
+        if resp.status().is_success() {
+            ticket.answer(None);
+            return Ok(resp);
+        }
+        let leg = self.refusal(resp, clock.now()).await;
+        ticket.answer(match &leg {
+            Leg::Pause { until, detail, .. } => Some((*until, detail.clone())),
+            _ => None,
+        });
+        Err(Asked::Refused(leg))
+    }
+
     /// The pages from the stored cursor while `hasMore`, at most `cap` and
     /// none begun past `deadline`; each request's timeout is the page's,
     /// or what is left before `deadline` when that is less.
@@ -627,6 +695,14 @@ impl FeedPuller {
             }
             let since = self.status.cursor.clone();
             let url = format!("{}/events?since={since}", self.base);
+            let ticket = self
+                .pauses
+                .ask(&self.base, clock.now())
+                .map_err(|(until, detail)| Leg::Pause {
+                    until,
+                    detail,
+                    ours: false,
+                })?;
             report.pages += 1;
             // A later page cut short by the bound is more to read: this
             // pull's opening page was answered. The opening page cut short
@@ -640,18 +716,13 @@ impl FeedPuller {
                 }
             };
             let resp = match self
-                .client
-                .get(&url)
-                .timeout(self.page_timeout.min(left))
-                .send()
+                .request(ticket, &url, self.page_timeout.min(left), clock)
                 .await
             {
                 Ok(resp) => resp,
-                Err(e) => return failed("", e),
+                Err(Asked::Failed(e)) => return failed("", e),
+                Err(Asked::Refused(leg)) => return Err(leg),
             };
-            if !resp.status().is_success() {
-                return Err(self.refusal(resp).await);
-            }
             let body = match resp.bytes().await {
                 Ok(body) => body,
                 Err(e) => return failed(": the body", e),
@@ -681,6 +752,10 @@ impl FeedPuller {
 #[path = "chain_feed_at_use.rs"]
 mod at_use;
 pub use at_use::FeedAtUse;
+
+#[path = "chain_feed_pause.rs"]
+mod pause;
+pub use pause::{FeedPauses, ServedFeed};
 
 /// `GET /events` (the page carrier, version 1).
 #[derive(Debug, Deserialize)]
