@@ -445,10 +445,67 @@ fn log_breach(hold: &OpenHold) {
     );
 }
 
+/// How far back the close step reads holds the operator ended, for a
+/// payment posted after its release: a day. A post the daemon's send loop
+/// had taken up before the release goes out within that loop's own pass,
+/// seconds to minutes later; a day also spans a daemon stopped mid-post and
+/// started again the same day, and keeps the read to the recent releases.
+pub const RELEASED_LOOKBACK_SECS: i64 = 86_400;
+
+/// Whether a released hold's payment is alive again: its transaction reads
+/// a word other than `failed`, or its request one other than `invalid` (a
+/// competitor's `doubleSpend` is a death, not a post).
+fn alive_again(hold: &OpenHold) -> bool {
+    hold.tx_status.as_deref().is_some_and(|t| t != "failed")
+        || hold
+            .req_status
+            .as_deref()
+            .is_some_and(|r| r != "invalid" && r != "doubleSpend")
+}
+
+/// Open again every hold of `released` (ended `operator`, with the time of
+/// that end) whose payment is alive again: a post that went out after its
+/// release. The same row, the inputs it listed, `opened_at` now; one line
+/// at error each. A hold whose payment stays failed is left as it is.
+/// Answers the holds opened again, as open holds.
+async fn reopen_posted_after_release(
+    storage: &StorageSqlx,
+    released: Vec<(OpenHold, i64)>,
+    now: i64,
+) -> Result<Vec<OpenHold>> {
+    let mut reopened = Vec::new();
+    for (hold, earlier_end) in released {
+        if !alive_again(&hold) {
+            continue;
+        }
+        if !crate::store::refusal_hold::reopen_released(storage, &hold.txid, now).await? {
+            continue;
+        }
+        with_breaches(|logged| logged.forget(&hold.txid));
+        tracing::error!(
+            marker = "refusal_hold_reopened_after_release",
+            txid = %hold.txid,
+            tx_status = hold.tx_status.as_deref().unwrap_or("none"),
+            req_status = hold.req_status.as_deref().unwrap_or("none"),
+            reopened = true,
+            earlier_end,
+            "refused payment held again: it was posted after the operator released it; its \
+             inputs stay locked until its proof, a competitor's checked proof or the operator"
+        );
+        reopened.push(OpenHold {
+            opened_at: now,
+            ..hold
+        });
+    }
+    Ok(reopened)
+}
+
 /// The close step: read every open hold and end it on evidence alone
-/// (the module's list). A store without the record's tables answers an
-/// empty report and creates none; a store with no live hold asks the
-/// tracker nothing.
+/// (the module's list). The same read names every hold the operator ended
+/// in the last [`RELEASED_LOOKBACK_SECS`]: one whose payment is alive again
+/// is opened again ahead of them ([`reopen_posted_after_release`]). A
+/// store without the record's tables answers an empty report and creates
+/// none; a store with no live hold asks the tracker nothing.
 ///
 /// # Errors
 ///
@@ -477,7 +534,10 @@ pub async fn close_into<V: WalletServices + ?Sized>(
     now: i64,
     report: &mut CloseReport,
 ) -> Result<()> {
-    let holds = open_holds(storage.pool()).await?;
+    let since = now - RELEASED_LOOKBACK_SECS;
+    let read = crate::store::refusal_hold::holds_to_close(storage.pool(), since);
+    let (mut holds, released) = read.await?;
+    holds.extend(reopen_posted_after_release(storage, released, now).await?);
     report.start(&holds);
     let mut live = Vec::new();
     for hold in holds {
