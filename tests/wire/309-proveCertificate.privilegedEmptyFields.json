@@ -1,0 +1,37 @@
+{
+  "world": "certificate-privacy",
+  "request": {
+    "method": "POST",
+    "path": "/proveCertificate",
+    "headers": {
+      "origin": "http://wire.test"
+    },
+    "json": {
+      "certificate": "<bound>",
+      "fieldsToReveal": [],
+      "privileged": true,
+      "privilegedReason": "wire privileged",
+      "verifier": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+    },
+    "bind": {
+      "/certificate": {
+        "file": "307-acquireCertificate.forPrivileged.json",
+        "pointer": ""
+      }
+    }
+  },
+  "response": {
+    "status": 501,
+    "headers": {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-origin": "http://wire.test",
+      "access-control-expose-headers": "retry-after",
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers"
+    },
+    "json": {
+      "code": "PRIVILEGED_NOT_SUPPORTED",
+      "message": "proveCertificate: privileged is not supported: this wallet holds no privileged keyring, and a privileged request is never answered with the everyday key"
+    }
+  }
+}
