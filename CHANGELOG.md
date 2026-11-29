@@ -5,6 +5,25 @@ Releases before 0.7.0 carry their notes in the release commit's message
 
 ## [Unreleased]
 
+## [0.18.12] - 2026-11-29
+
+The stable line's roll-up of two security patches of the crates it pins: `bsv-wallet-toolbox-rs` `=0.13.9` to `=0.13.10`, and `bsv-rs` `=0.8.15` to `=0.8.16`. `bsv-tracker` `=0.8.0` is unchanged (its requirement of `bsv-rs` and the toolbox's admit 0.8.16; the lock holds one `bsv-rs`). No source line and no test of this crate moves. `Cargo.toml` moves the two requirements and this crate's version; `Cargo.lock` moves three rows: `bsv-wallet-toolbox-rs` (0.13.9 to 0.13.10), `bsv-rs` (0.8.15 to 0.8.16), each its version and checksum, and this crate's own (0.18.11 to 0.18.12).
+
+### Security
+
+- **bsv-wallet-toolbox-rs 0.13.10**, in its own notes' words, cut short: "A transaction that serializes to exactly 64 bytes is never taken as proven by a merkle path (BRC-237's condition, which the published bsv-rs 0.8.15 applies inside its own verifier), at every place this crate judges a path itself"; "A 64-byte subject is refused by name before anything is written, reserved or posted, and the wallet refuses to store or post a signed transaction of its own of that length." Its notes also say: "`createAction` with txids in `sendWith`, no inputs and no outputs, from a caller that does not accept a delayed post, is refused by name before anything is built or written; `signAction` refuses the same build at its door". This line's served `POST /createAction` already refuses a named `sendWith` itself (0.18.11, #147), before the library is asked.
+- **bsv-rs 0.8.16**, a patch release of the key library; its notes are its own to publish.
+
+  Every test of this line answers the same on each hop: 658 of 658, the same names and answers before and after each move.
+
+### Changed
+
+- **A transaction of exactly 64 bytes at the receive and create doors.** From runs of this host's served doors on this release's tree, over in-memory stores whose broadcaster is the toolbox's mock:
+  - `POST /internalizeAction` of a payment that is itself exactly 64 bytes answers 400 `VALIDATION_ERROR`, `wallet error: Validation error: a transaction of exactly 64 bytes cannot be received: a merkle path can never complete it`, whether or not the merkle path it names carries it, and with no path at all; nothing is stored and nothing is posted. `fund`, `receive` and `sync` hand their payments to the same wallet door.
+  - A payment one of whose ancestors is exactly 64 bytes, on a merkle path that carries it, is taken as a payment not yet proven: it is stored unproven and posted, and no proof is recorded for the 64-byte ancestor. A payment whose 64-byte ancestor names a merkle path that does not carry it answers 400 `VALIDATION_ERROR`, `wallet error: Validation error: BEEF structure is invalid`, with nothing stored and nothing posted.
+  - `createAction` with an `inputBEEF` that names a 64-byte source carries that source with no path: the toolbox's notes say "a caller's `inputBEEF` must carry that source". An `inputBEEF` that carries the 64-byte source and its own source is answered with the action (the run's is `noSend`), and no proof is recorded for the 64-byte source. One that carries the 64-byte source on its path without its source answers 400 `VALIDATION_ERROR`, `wallet error: Validation error: inputBEEF: BEEF structure is invalid: ancestor(s) not stored, and createAction fetches none: ...`, with nothing written, even where the store already holds that source as a received proven output.
+  - In no case of the run is a transaction of exactly 64 bytes recorded proven. An ordinary proven payment is stored proven and is not posted; the toolbox's notes: "A host that neither makes nor receives a transaction of exactly 64 bytes sees no change from the rule." On rows a store already holds, its notes: "This release rewrites no row a store holds".
+
 ## [0.18.11] - 2026-11-28
 
 The stable line's roll-up: `bsv-rs` `=0.8.14` to `=0.8.15` (six advisories), and three fixes picked from beta: the served `createAction` refuses a non-empty `sendWith` or `noSendChange` by name (#147), a broadcaster's refusal is a hint and retires nothing by itself, and the command line lists and frees the coins a prepared, unsent payment holds (#673). `bsv-wallet-toolbox-rs` `=0.13.9` and `bsv-tracker` `=0.8.0` are unchanged (the toolbox's requirement of `bsv-rs` admits 0.8.15; the lock holds one `bsv-rs`). `Cargo.toml` moves the one requirement and this crate's version; `Cargo.lock` moves two rows, `bsv-rs` (0.8.14 to 0.8.15, its version and checksum) and this crate's own (0.18.10 to 0.18.11).
