@@ -15,11 +15,17 @@
 //!    `release` would have run ([`crate::broadcast_reconcile`]'s guarded
 //!    poisoned-chain retire), and nothing wider, its request claimed just
 //!    before the library's write so a post started since step 2 is refused
-//!    `sending` there; a `failed` row (road `upgrade`, or an earlier run
-//!    that stopped between its retire and the hold's end) is closed and the
-//!    locked-input re-check returns its coins on its rule. Then the hold
-//!    ends `operator` with the note `{"what":"operatorRelease"}` on the
-//!    request (`"retireAlreadyMade":true` for the earlier run's row).
+//!    `sending` there. When the retire returns, the payment is read again:
+//!    the hold ends only when its request still reads `invalid` and its
+//!    transaction `failed`; a payment a post took up while the release ran
+//!    is refused `sending` and its hold stands. A retire that faults puts
+//!    the claimed request back and releases nothing. A `failed` row (road
+//!    `upgrade`, or any payment already failed when the run finds it) is
+//!    closed without a retire and the locked-input re-check returns its
+//!    coins on its rule. Then the hold ends `operator` with the note
+//!    `{"what":"operatorRelease"}` on the request
+//!    (`"retireAlreadyMade":true` for a payment already failed of a road
+//!    other than `upgrade`).
 //!
 //! `--all` runs step 1 once, before its holds ([`Releaser::close`]): a hold
 //! that step ended answers `closed` with what ended it.
@@ -59,6 +65,9 @@ pub enum Refusal {
     NoHold,
     /// The request reads `sending`: a post of it is in flight.
     Sending,
+    /// The payment read again after the retire is not retired: a post took
+    /// it up while the release ran. `(transaction, request)` as they read.
+    PostedWhileReleasing(String, String),
     /// A broadcaster took it since it was held: what took it.
     Taken(String),
     /// It is known now: the verifier's words.
@@ -73,7 +82,7 @@ impl Refusal {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::NoHold => "no_hold",
-            Self::Sending => "sending",
+            Self::Sending | Self::PostedWhileReleasing(..) => "sending",
             Self::Taken(_) => "taken",
             Self::Seen(_) => "seen",
             Self::NotAbsent(_) => "not_absent",
@@ -90,6 +99,11 @@ impl Refusal {
             Self::Sending => format!(
                 "release-held refused: {txid}'s request reads sending: a post of it is in flight. \
                  Its hold stays; run release-held again after the post's word"
+            ),
+            Self::PostedWhileReleasing(tx, req) => format!(
+                "release-held refused: {txid}'s request reads {req}, its transaction {tx}: a \
+                 post of it is in flight. It was taken up by a post while the release ran, and \
+                 its hold stands; run release-held again after the post's word"
             ),
             Self::Taken(what) => format!(
                 "release-held refused: a broadcaster took {txid} since it was held ({what}). \
@@ -190,9 +204,9 @@ impl Releaser<'_> {
         if let Some(refusal) = self.before_the_retire(&hold).await? {
             return Ok(Verdict::Refused(refusal));
         }
-        // A `failed` payment was retired already: an `upgrade` row before
-        // the hold setting, or an earlier run that stopped between its
-        // retire and the hold's end. The retire is not asked again.
+        // A payment already `failed` when this run finds it (an `upgrade`
+        // row, failed before the hold setting, or any other road's) is not
+        // retired again: its hold ends on the fresh definitive absence.
         let already = hold.tx_status.as_deref() == Some("failed");
         if !already {
             if let Some(refusal) = self.retire(&txid).await? {
@@ -204,6 +218,12 @@ impl Releaser<'_> {
         if !store.await? {
             return Ok(Verdict::Refused(Refusal::NoHold));
         }
+        let found = if already {
+            "the payment was already failed when this run found it, and its hold is ended on \
+             the fresh definitive absence"
+        } else {
+            "the payment is retired"
+        };
         tracing::warn!(
             marker = "refusal_hold_ended",
             txid = %txid,
@@ -211,8 +231,8 @@ impl Releaser<'_> {
             held_inputs = hold.held_inputs,
             held_satoshis = hold.held_satoshis,
             retire_already_made = made,
-            "refused payment's hold ended by the operator (bsv-wallet release-held): its coins \
-             are returned on the retire's rules"
+            "refused payment's hold ended by the operator (bsv-wallet release-held): {found}; \
+             its coins are returned on the retire's rules"
         );
         Ok(Verdict::Released(hold))
     }
@@ -280,16 +300,64 @@ impl Releaser<'_> {
             Claim::Claimed(prior) => Some(prior),
             Claim::Unclaimed => None,
         };
-        let poison = storage
+        self.retire_claimed(txid, prior).await
+    }
+
+    /// The library's retire over the claimed request (`prior` the word the
+    /// claim took, `None` when it took none), then the payment read again
+    /// in one read: retired only when its request reads `invalid` (or it has
+    /// none) and its transaction `failed`. A post that took it up while the
+    /// release ran is refused `sending`, its hold standing. A retire that
+    /// faults, or retires nothing, gives the request its word back.
+    async fn retire_claimed(&self, txid: &str, prior: Option<String>) -> Result<Option<Refusal>> {
+        let storage = self.storage;
+        let poison = match self.library_retire(txid).await {
+            Ok(poison) => poison,
+            Err(e) => {
+                let back = prior.as_deref().unwrap_or("as it was");
+                if let Some(prior) = &prior {
+                    crate::store::refusal_hold::unclaim_request(storage, txid, prior).await?;
+                }
+                return Err(e.context(format!(
+                    "release-held: the retire of {txid} failed and nothing was released: its \
+                     request is back to {back} and its hold stays open"
+                )));
+            }
+        };
+        if poison.outcome != PoisonOutcome::Retired {
+            if let Some(prior) = prior {
+                crate::store::refusal_hold::unclaim_request(storage, txid, &prior).await?;
+            }
+            return Ok(Some(not_retired(&poison.outcome)));
+        }
+        #[cfg(test)]
+        crate::store::refusal_hold::seam::after_the_retire(storage, txid).await?;
+        let words = crate::store::refusal_hold::payment_words(storage.pool(), txid).await?;
+        Ok(match words {
+            (Some(tx), None) if tx == "failed" => None,
+            (Some(tx), Some(req)) if tx == "failed" && req == "invalid" => None,
+            (tx, req) => Some(Refusal::PostedWhileReleasing(
+                tx.unwrap_or_else(|| "none".to_string()),
+                req.unwrap_or_else(|| "none".to_string()),
+            )),
+        })
+    }
+
+    /// The library's guarded poisoned-chain retire of `txid` (in test
+    /// builds, the seam's fault in its place when one is set).
+    async fn library_retire(&self, txid: &str) -> Result<bsv_wallet_toolbox::PoisonReport> {
+        #[cfg(test)]
+        if crate::store::refusal_hold::seam::take(txid, |at| {
+            at == crate::store::refusal_hold::seam::At::RetireFaults
+        })
+        .is_some()
+        {
+            anyhow::bail!("the test's retire fault");
+        }
+        let (storage, services) = (self.storage, self.services);
+        Ok(storage
             .retire_poisoned_chain_from(services, txid, "invalid", true, self.absence_minutes)
-            .await?;
-        if poison.outcome == PoisonOutcome::Retired {
-            return Ok(None);
-        }
-        if let Some(prior) = prior {
-            crate::store::refusal_hold::unclaim_request(storage, txid, &prior).await?;
-        }
-        Ok(Some(not_retired(&poison.outcome)))
+            .await?)
     }
 }
 
