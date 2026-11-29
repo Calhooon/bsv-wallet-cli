@@ -10,10 +10,7 @@ use crate::broadcast_verify::BroadcastVerifier;
 use crate::context::WalletContext;
 
 pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Result<()> {
-    if execute {
-        let coins = ctx.config.host.refused_payment_coins;
-        crate::refusal_hold::upgrade_at_start(ctx.wallet.storage(), coins).await;
-    }
+    crate::refusal_hold::upgrade_when(execute, ctx.wallet.storage(), &ctx.config).await;
     let verifier = BroadcastVerifier::single_pass(ctx.chain, &ctx.config);
     let opts = ReconcileOptions::for_command(
         execute,

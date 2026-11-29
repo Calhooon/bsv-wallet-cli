@@ -34,12 +34,7 @@ pub(crate) async fn world(
     identity: &str,
     key: &PrivateKey,
 ) -> HashMap<u32, String> {
-    let (seed, height, satoshis, suffix) = COIN;
-    let rows = Rows::open(storage, identity).await;
-    let parent = parent_tx(seed, satoshis, &funded_lock(key, suffix));
-    let txid = rows
-        .mined_coin(&parent, height, "a coin marked lost", Some(suffix))
-        .await;
+    let (rows, txid, height) = one_coin(storage, (identity, key), COIN, "a coin marked lost").await;
     let marked =
         sqlx::query("UPDATE outputs SET spendable = 0 WHERE txid = ? AND spent_by IS NULL")
             .bind(&txid)
@@ -49,6 +44,24 @@ pub(crate) async fn world(
             .rows_affected();
     assert_eq!(marked, 1, "the world's one coin");
     HashMap::from([(height, txid)])
+}
+
+/// A world's one mined coin of `coin` (seed of the parent's input, height
+/// mined, satoshis, derivation suffix under the funded coins' prefix),
+/// written as `funded`'s are (a one-leaf block of its own, which the header
+/// stub answers): the world's rows, the coin's txid and its height.
+pub(crate) async fn one_coin(
+    storage: &StorageSqlx,
+    (identity, key): (&str, &PrivateKey),
+    (seed, height, satoshis, suffix): (u8, u32, u64, &str),
+    description: &str,
+) -> (Rows, String, u32) {
+    let rows = Rows::open(storage, identity).await;
+    let parent = parent_tx(seed, satoshis, &funded_lock(key, suffix));
+    let txid = rows
+        .mined_coin(&parent, height, description, Some(suffix))
+        .await;
+    (rows, txid, height)
 }
 
 pub(crate) async fn record(r: &mut Recorder) {

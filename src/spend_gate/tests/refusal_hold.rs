@@ -6,40 +6,13 @@
 //! nothing reaches the network.
 
 use super::{assess, create_action, headers_with, opts, pay, GateError, UserCoins};
-use crate::refusal_hold::Road;
 use crate::test_support::coins::{mined_coin, storage_for};
 use crate::test_support::fixture_txid;
 use bsv_sdk::primitives::PrivateKey;
 use bsv_wallet_toolbox::{StorageSqlx, Wallet};
-use chrono::Utc;
 
 /// The block of the held coin, and the header service's tip.
 const MINED_AT: u32 = 900;
-
-/// Our refused payment `txid`, `sending` with its request `unsent`, as the
-/// library leaves a post that drew no accepting word.
-async fn payment(storage: &StorageSqlx, user: i64, txid: &str) -> i64 {
-    let row = sqlx::query(
-        "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx, created_at, updated_at) \
-         VALUES (?, 'sending', ?, 1, 0, 1, 0, 'refused', ?, X'01000000', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-    )
-    .bind(user)
-    .bind(format!("ref-{}", &txid[..8]))
-    .bind(txid)
-    .execute(storage.writer())
-    .await
-    .unwrap()
-    .last_insert_rowid();
-    sqlx::query(
-        "INSERT INTO proven_tx_reqs (txid, status, attempts, history, notified, notify, raw_tx, created_at, updated_at) \
-         VALUES (?, 'unsent', 1, '{}', 0, '{}', X'01000000', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-    )
-    .bind(txid)
-    .execute(storage.writer())
-    .await
-    .unwrap();
-    row
-}
 
 /// A store with one mined coin of 6,000 satoshis, spent by our refused
 /// payment, whose hold is open when `held`; then the coin's column is
@@ -49,7 +22,7 @@ async fn a_flipped_input(identity: &str, held: bool) -> (StorageSqlx, String, St
     let (storage, user, basket) = storage_for(identity).await;
     let (coin, id) = mined_coin(&storage, (user, basket), 0xe1, 6_000, MINED_AT).await;
     let refused = fixture_txid(0xe2);
-    let row = payment(&storage, user, &refused).await;
+    let row = crate::test_support::holds::refused_payment(&storage, user, &refused, "ref-e2").await;
     sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
         .bind(row)
         .bind(id)
@@ -57,10 +30,7 @@ async fn a_flipped_input(identity: &str, held: bool) -> (StorageSqlx, String, St
         .await
         .unwrap();
     if held {
-        let now = Utc::now().timestamp();
-        let reason = crate::refusal_hold::ABSENCE_REASON;
-        let opened = crate::refusal_hold::open(&storage, &refused, Road::Daemon, reason, now);
-        assert!(opened.await.unwrap().is_some(), "the hold opened");
+        crate::test_support::holds::hold_open(&storage, &refused).await;
     }
     sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE output_id = ?")
         .bind(id)
@@ -90,15 +60,13 @@ async fn the_gate_never_offers_an_input_of_an_open_hold_whose_column_flipped() {
             .fetch_one(storage.pool())
             .await
             .unwrap();
-        let a = assess(
-            UserCoins::new(&storage, user),
-            &services,
-            &opts(1, true),
-            None,
-        )
-        .await
-        .unwrap();
-        println!("held {held}: offered {:?}, held {:?}", a.offered, a.held);
+        let gate = opts(1, true);
+        let coins = UserCoins::new(&storage, user);
+        let a = assess(coins, &services, &gate, None).await.unwrap();
+        println!(
+            "flipped, held {held}: {:?} offered; {:?}",
+            a.offered, a.held
+        );
         if !held {
             assert_eq!(a.offered_satoshis(), 6_000, "no hold: offered");
             continue;
