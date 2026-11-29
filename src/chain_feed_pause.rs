@@ -15,10 +15,14 @@ use super::FeedStatus;
 /// `GET /chain-feed`; never a static, so two tests of one binary never meet
 /// each other's pause. While a pause stands no pull of the process makes a
 /// request to that service; at its end ONE request is made, by whichever
-/// pull is due, and its answer is every pull's: a refusal starts the same
-/// pause again for all, any other answer ends it for all. The cursor stays
-/// each tenant's. Held in memory: a restart inside a pause asks again at
-/// once.
+/// pull is due, and its answer is every pull's: a page read whole (a 200)
+/// ends it for all; a refusal starts the same pause again for all; any
+/// other answer, or none (a 5xx, a 408, a timeout, a body it cannot read,
+/// another 4xx), keeps it: the next ONE request is one pass's interval
+/// after this one, by whichever pull is due then (#710, lane F4). A 4xx
+/// that stops a tenant until a restart stops that tenant alone. The cursor
+/// stays each tenant's. Held in memory: a restart inside a pause asks
+/// again at once.
 #[derive(Debug, Default)]
 pub struct FeedPauses(Mutex<HashMap<String, Pause>>);
 
@@ -45,15 +49,29 @@ struct Pause {
 }
 
 /// Leave to make one request: a request no pause holds, or the one request
-/// at a pause's end. A ticket dropped unanswered (no answer came: a
-/// timeout, a pull cut, the process stopping) lets the next due pull make
-/// the one request.
+/// at a pause's end. A ticket at a pause's end dropped unanswered (no page
+/// was read: a timeout, a body cut short or unreadable, a pull cut, the
+/// process stopping) keeps the pause, its next request one interval after
+/// this one.
 pub(super) struct Ticket {
     pauses: Arc<FeedPauses>,
     base: String,
     /// The one request at a pause's end.
     ending: bool,
     answered: bool,
+    /// When the request was asked, and the interval to the next one if the
+    /// pause stands.
+    asked: (u64, u64),
+}
+
+/// What the header service's answer was, to the process's pauses.
+pub(super) enum Heard {
+    /// A page read whole: a 200.
+    Page,
+    /// A 429 or a 403: a pause until the first, its refusal the second.
+    Refused(u64, String),
+    /// Any other answer: a 5xx, a 408, another 4xx.
+    Other,
 }
 
 impl FeedPauses {
@@ -70,8 +88,13 @@ impl FeedPauses {
     }
 
     /// Leave to make one request to `base` at `now`, or the pause that
-    /// holds it (its end and its refusal).
-    pub(super) fn ask(self: &Arc<Self>, base: &str, now: u64) -> Result<Ticket, (u64, String)> {
+    /// holds it (its end and its refusal). `interval`: the pass's, the
+    /// least wait to the next request when a pause's end is not a 200.
+    pub(super) fn ask(
+        self: &Arc<Self>,
+        base: &str,
+        (now, interval): (u64, u64),
+    ) -> Result<Ticket, (u64, String)> {
         let mut map = self.map();
         let ending = match map.get_mut(base) {
             None => false,
@@ -86,6 +109,7 @@ impl FeedPauses {
             base: base.to_string(),
             ending,
             answered: false,
+            asked: (now, interval),
         })
     }
 
@@ -107,14 +131,15 @@ impl FeedPauses {
 }
 
 impl Ticket {
-    /// The header service answered: `refused` is a pause's end and its
-    /// refusal (a 429, a 403), every pull's; `None`, any other answer,
-    /// ends the pause this ticket asked at.
-    pub(super) fn answer(mut self, refused: Option<(u64, String)>) {
+    /// The header service answered: a page read whole ends the pause this
+    /// ticket asked at; a refusal (a 429, a 403) is a pause's end and its
+    /// refusal, every pull's; any other answer keeps a pause this ticket
+    /// asked at, its next request an interval later.
+    pub(super) fn answer(mut self, heard: Heard) {
         self.answered = true;
         let mut map = self.pauses.map();
-        match refused {
-            Some((until, detail)) => {
+        match heard {
+            Heard::Refused(until, detail) => {
                 let p = map.entry(self.base.clone()).or_insert(Pause {
                     until,
                     detail: detail.clone(),
@@ -130,11 +155,24 @@ impl Ticket {
                     p.asking = false;
                 }
             }
-            None if self.ending => {
+            Heard::Page if self.ending => {
                 map.remove(&self.base);
             }
-            None => {}
+            Heard::Other if self.ending => {
+                if let Some(p) = map.get_mut(&self.base) {
+                    self.keep(p);
+                }
+            }
+            Heard::Page | Heard::Other => {}
         }
+    }
+
+    /// The pause this ticket asked at stands: one request an interval
+    /// after this one.
+    fn keep(&self, p: &mut Pause) {
+        let (asked_at, interval) = self.asked;
+        p.until = asked_at.saturating_add(interval);
+        p.asking = false;
     }
 }
 
@@ -142,7 +180,7 @@ impl Drop for Ticket {
     fn drop(&mut self) {
         if self.ending && !self.answered {
             if let Some(p) = self.pauses.map().get_mut(&self.base) {
-                p.asking = false;
+                self.keep(p);
             }
         }
     }

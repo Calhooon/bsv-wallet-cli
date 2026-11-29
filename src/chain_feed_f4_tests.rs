@@ -47,7 +47,6 @@ async fn both(a: &mut Tenant, b: &mut Tenant, at: u64, steps: &Steps) {
 /// answered 200 and the pause is over: both go on from their own cursors.
 /// Through the served pass and pulled at use.
 #[tokio::test]
-#[ignore = "red at the base: any answer at a pause's end ends it, and both tenants ask at once"]
 async fn at_a_pauses_end_a_503_or_a_408_keeps_one_request_an_interval_until_a_200() {
     for at_use in [false, true] {
         for code in [503, 408] {
@@ -90,7 +89,6 @@ async fn at_a_pauses_end_a_503_or_a_408_keeps_one_request_an_interval_until_a_20
 /// neither ended for `B` nor copied to it: `B` makes the next single
 /// request one pass's interval later, and goes on.
 #[tokio::test]
-#[ignore = "red at the base: a 404 at a pause's end ends the pause, and the other tenant asks at once"]
 async fn a_404_at_a_pauses_end_stops_that_tenant_alone_and_the_other_asks_an_interval_later() {
     let refused = || paused_by(429, Some("120"));
     let (shared, pauses, steps, [mut a, mut b]) = fleet_paused(false, &refused).await;
