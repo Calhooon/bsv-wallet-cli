@@ -384,3 +384,148 @@ async fn release_held_all_releases_each_and_lists_the_refused() {
     );
     assert!(print(&got, true, true).is_err());
 }
+
+/// R1: `--all` runs the close step once, before the holds: a later hold
+/// whose own proof that step ended answers `closed` (nothing freed), never
+/// `no_hold`, and the command exits 0 when nothing was refused.
+#[tokio::test]
+#[ignore = "planted red: at the base the opening hold's close step ends the later one, which then reads no_hold"]
+async fn release_held_all_answers_closed_for_a_hold_its_close_step_ended() {
+    let a = "d1".repeat(32);
+    let (storage, _, _) = held(&a, "sending", "unsent", Road::ReconcileBroadcasts).await;
+    let user: i64 = sqlx::query_scalar("SELECT user_id FROM transactions WHERE txid = ?")
+        .bind(&a)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    let b = "d2".repeat(32);
+    let b_row = super::insert_tx(&storage, user, &b, "sending").await;
+    super::insert_req(&storage, &b, "unsent", "{}").await;
+    let g2 = super::insert_tx(&storage, user, &"23".repeat(32), "completed").await;
+    let basket: i64 = sqlx::query_scalar("SELECT basket_id FROM output_baskets LIMIT 1")
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    let b_coin = super::insert_output(
+        &storage,
+        user,
+        basket,
+        g2,
+        &"23".repeat(32),
+        false,
+        Some(b_row),
+    )
+    .await;
+    crate::refusal_hold::open(&storage, &b, Road::Daemon, ABSENT, NOW - 300)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query("UPDATE transactions SET status = 'completed' WHERE txid = ?")
+        .bind(&b)
+        .execute(storage.writer())
+        .await
+        .unwrap();
+    let v = verifier(REJECTED_WORD, NO_RECORD).await;
+    let got = run(&storage, &v, &Target::All, true).await;
+    assert_eq!(got.len(), 2);
+    assert_eq!(
+        got[0].text,
+        format!("released: {a} (5000 sats in 1 input(s))")
+    );
+    assert_eq!(got[1].json["closed"], "proof", "{}", got[1].json);
+    assert!(!got[1].refused, "{}", got[1].text);
+    assert_eq!(ended_by(&storage, &b).await.as_deref(), Some("proof"));
+    assert_eq!(output_state(&storage, b_coin).await, (0, Some(b_row)));
+    assert!(print(&got, true, false).is_ok(), "nothing refused: exit 0");
+}
+
+/// R6: a crash between the retire and the hold's end leaves the payment
+/// `failed` (its request `invalid`) with its hold open; a second run ends
+/// the hold `operator` with a note that the retire was already made, and
+/// retires nothing again.
+#[tokio::test]
+#[ignore = "planted red: at the base a second run asks the retire again of a failed payment"]
+async fn release_held_ends_a_hold_whose_retire_was_already_made() {
+    let t = "d3".repeat(32);
+    let (storage, _, _) = held(&t, "sending", "unsent", Road::ReconcileBroadcasts).await;
+    for sql in [
+        "UPDATE transactions SET status = 'failed' WHERE txid = ?",
+        "UPDATE proven_tx_reqs SET status = 'invalid' WHERE txid = ?",
+    ] {
+        sqlx::query(sql)
+            .bind(&t)
+            .execute(storage.writer())
+            .await
+            .unwrap();
+    }
+    let verdict = release(&storage, &t).await;
+    assert!(
+        matches!(verdict, Verdict::Released(ref h) if h.held_satoshis == 5000),
+        "{verdict:?}"
+    );
+    assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("operator"));
+    let history: String = sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")
+        .bind(&t)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    assert!(history.contains(r#""what":"operatorRelease""#), "{history}");
+    assert!(history.contains(r#""retireAlreadyMade":true"#), "{history}");
+}
+
+/// A broadcaster answering REJECTED that turns `t`'s request `sending` as
+/// it answers: a post the daemon starts after the command's `sending` read.
+async fn rejecting_while_a_post_starts(storage: &StorageSqlx, t: &str) -> String {
+    let writer = storage.writer().clone();
+    let t = t.to_string();
+    let handler = move || {
+        let (writer, t) = (writer.clone(), t.clone());
+        async move {
+            sqlx::query("UPDATE proven_tx_reqs SET status = 'sending' WHERE txid = ?")
+                .bind(&t)
+                .execute(&writer)
+                .await
+                .map_err(|e| eprintln!("the fixture's write: {e}"))
+                .ok();
+            let mut resp = axum::response::Response::new(axum::body::Body::from(REJECTED_WORD.1));
+            resp.headers_mut().insert(
+                reqwest::header::CONTENT_TYPE.as_str(),
+                "application/json".parse().unwrap(),
+            );
+            resp
+        }
+    };
+    let app = axum::Router::new()
+        .route("/tx/{txid}", axum::routing::get(handler.clone()))
+        .route("/v1/tx/{txid}", axum::routing::get(handler));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.ok();
+    });
+    base
+}
+
+/// R15: a request that turns `sending` after the command's `sending` read
+/// (here, while the broadcaster answers step 4) is refused `sending` at the
+/// retire: the payment stays `sending`, its coin spent by it, its hold open.
+#[tokio::test]
+#[ignore = "planted red: at the base the retire writes a request that turned sending"]
+async fn release_held_refuses_a_request_that_turned_sending_before_the_retire() {
+    let t = "d4".repeat(32);
+    let (storage, coin, t_row) = held(&t, "sending", "unsent", Road::ReconcileBroadcasts).await;
+    let b = rejecting_while_a_post_starts(&storage, &t).await;
+    let c = answering(NO_RECORD.0, NO_RECORD.1).await;
+    let v = BroadcastVerifier::explicit(true, &b, Some(&c));
+    let got = run(&storage, &v, &Target::One(t.clone()), true).await;
+    assert_eq!(got[0].json["refused"], "sending", "{}", got[0].text);
+    assert_eq!(tx_status(&storage, &t).await, "sending");
+    assert_eq!(output_state(&storage, coin).await, (0, Some(t_row)));
+    assert_eq!(ended_by(&storage, &t).await, None, "the hold stays open");
+    let req: String = sqlx::query_scalar("SELECT status FROM proven_tx_reqs WHERE txid = ?")
+        .bind(&t)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    assert_eq!(req, "sending", "the post's word stands");
+}
