@@ -101,6 +101,7 @@ pub async fn hold_on_absence(
     holding: Holding,
     execute: bool,
     now: i64,
+    proof: ProofReading<'_>,
 ) -> Result<AtAbsence> {
     if !holding.holds() {
         return Ok(AtAbsence::Retire);
@@ -110,11 +111,79 @@ pub async fn hold_on_absence(
     } else {
         crate::store::refusal_hold::would_open(storage.pool(), txid).await?
     };
-    Ok(match opening {
-        Opening::Opened(_) => AtAbsence::Held,
-        Opening::AlreadyOpen => AtAbsence::Open,
-        Opening::Ended(..) | Opening::NoInput => AtAbsence::Retire,
-    })
+    match opening {
+        Opening::Opened(_) => Ok(AtAbsence::Held),
+        Opening::AlreadyOpen => Ok(AtAbsence::Open),
+        Opening::Ended(by, at) if by == EndedBy::Proof.as_str() => {
+            ended_on_a_proof(storage, txid, (execute, now), at, proof).await
+        }
+        Opening::Ended(..) | Opening::NoInput => Ok(AtAbsence::Retire),
+    }
+}
+
+/// What the tracker's reading is asked by: the services and the tick's
+/// options. `None` where a place has none to ask (the command's injected
+/// seam): no reading, so no proof is read as standing.
+pub type ProofReading<'a> = Option<(&'a dyn WalletServices, &'a TickOptions)>;
+
+/// Whether the proof a hold ended on still stands: the store's transaction
+/// `completed`, or the tracker's checked `mined` word with no fault (the
+/// close step's own reading).
+async fn proof_stands(storage: &StorageSqlx, txid: &str, proof: ProofReading<'_>) -> Result<bool> {
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM transactions WHERE txid = ? LIMIT 1")
+            .bind(txid)
+            .fetch_optional(storage.pool())
+            .await?;
+    if status.as_deref() == Some("completed") {
+        return Ok(true);
+    }
+    let Some((services, opts)) = proof else {
+        return Ok(false);
+    };
+    let key = txid.to_ascii_lowercase();
+    let pairs = [(key.clone(), None)];
+    let readings = crate::tracker_host::read_creators(storage, services, opts, &pairs).await?;
+    Ok(readings
+        .get(&key)
+        .is_some_and(|r| r.word == "mined" && r.fault.is_none() && r.offered()))
+}
+
+/// The definitive absence of a payment whose hold ended on a proof at
+/// `earlier_end`: a proof that still stands keeps the payment as it is
+/// (never retired, nothing opened); one that no longer stands opens the
+/// hold again on the same row and logs `refusal_held` with `reopened` and
+/// the earlier end. A dry run (`execute` false) writes nothing and answers
+/// held.
+async fn ended_on_a_proof(
+    storage: &StorageSqlx,
+    txid: &str,
+    (execute, now): (bool, i64),
+    earlier_end: i64,
+    proof: ProofReading<'_>,
+) -> Result<AtAbsence> {
+    if proof_stands(storage, txid, proof).await? {
+        return Ok(AtAbsence::Open);
+    }
+    if !execute {
+        return Ok(AtAbsence::Held);
+    }
+    let Some(o) = crate::store::refusal_hold::reopen(storage, txid, now).await? else {
+        return Ok(AtAbsence::Retire);
+    };
+    with_breaches(|logged| logged.forget(txid));
+    tracing::warn!(
+        marker = "refusal_held",
+        txid,
+        held_inputs = o.held_inputs,
+        held_satoshis = o.held_satoshis,
+        setting = "hold",
+        reopened = true,
+        earlier_end,
+        "refused payment held again: the proof its hold ended on no longer stands, and it is \
+         absent everywhere; its inputs stay locked until its proof or a competitor's checked proof"
+    );
+    Ok(AtAbsence::Held)
 }
 
 /// The road that opened a hold, as the record stores it.

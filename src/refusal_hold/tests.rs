@@ -512,7 +512,7 @@ async fn a_hold_another_caller_opened_after_the_read_is_held_and_never_retired()
         .await
         .unwrap()
         .expect("another caller's open");
-    let held = super::hold_on_absence(&storage, &txid, HOLDING, true, NOW + 1)
+    let held = super::hold_on_absence(&storage, &txid, HOLDING, true, NOW + 1, None)
         .await
         .unwrap();
     assert_eq!(
@@ -535,7 +535,7 @@ async fn the_dry_run_says_what_execute_would_do_and_writes_nothing() {
     let dry = |txid: String| {
         let storage = &storage;
         async move {
-            super::hold_on_absence(storage, &txid, HOLDING, false, NOW)
+            super::hold_on_absence(storage, &txid, HOLDING, false, NOW, None)
                 .await
                 .unwrap()
         }

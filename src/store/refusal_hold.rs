@@ -346,6 +346,47 @@ async fn insert_inputs(
     Ok(())
 }
 
+/// Open again the hold of `txid` that ended on a proof: its end cleared,
+/// `opened_at` now, its inputs read again (as the store marks them spent by
+/// it, listed in place of the ended hold's). `None` when the row is not
+/// one ended `proof`, or the payment holds no input of ours now.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn reopen(storage: &StorageSqlx, txid: &str, now: i64) -> Result<Option<Opened>> {
+    ensure_schema(storage).await?;
+    let mut tx = storage.write_tx().await?;
+    let inputs: Vec<(String, i64, i64)> = sqlx::query_as(INPUTS)
+        .bind(txid)
+        .fetch_all(&mut *tx)
+        .await?;
+    let Opening::Opened(opened) = opening_of(&inputs) else {
+        return Ok(None);
+    };
+    let reopened = sqlx::query(
+        "UPDATE refusal_holds SET ended_at = NULL, ended_by = NULL, opened_at = ?, \
+         held_inputs = ?, held_satoshis = ? WHERE txid = ? AND ended_by = 'proof'",
+    )
+    .bind(now)
+    .bind(opened.held_inputs)
+    .bind(opened.held_satoshis)
+    .bind(txid)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if reopened == 0 {
+        return Ok(None);
+    }
+    sqlx::query("DELETE FROM refusal_hold_inputs WHERE txid = ?")
+        .bind(txid)
+        .execute(&mut *tx)
+        .await?;
+    insert_inputs(&mut tx, txid, &inputs).await?;
+    tx.commit().await?;
+    Ok(Some(opened))
+}
+
 /// The root of ours whose death by a competitor's checked proof retired the
 /// held payment `txid` as a member: the parents its hold lists, followed up
 /// through failed parents of ours, to one `failed` with its request

@@ -1701,7 +1701,6 @@ async fn a_hold_ended_on_a_proof(storage: &StorageSqlx, t: &str, ended: i64) {
 /// place 2: the same row, its end cleared, `refusal_held` carrying
 /// `reopened = true` and the earlier end's hour; the payment is not retired.
 #[tokio::test]
-#[ignore = "planted before the hold's reopening: an ended row reads as retire"]
 async fn a_hold_ended_on_a_proof_is_opened_again_when_its_payment_is_definitively_absent() {
     let ended = Utc::now().timestamp() - 600;
     for place in [1, 2] {
