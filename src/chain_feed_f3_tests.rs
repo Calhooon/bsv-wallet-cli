@@ -135,21 +135,26 @@ async fn a_pull_at_use_past_the_whole_pulls_bound_is_cut_and_read_again() {
 }
 
 /// How a tenant pulls: by its served pass, or at use with the pass off.
-enum Pull {
+pub(super) enum Pull {
     Pass(Box<FeedPuller>),
     Use(FeedAtUse),
 }
 
 /// One tenant of a `serve-fleet --daemon` process: its own wallet and its
 /// own cursor, a puller of its own, the process's pauses.
-struct Tenant {
-    storage: StorageSqlx,
-    services: Arc<MockWalletServices>,
-    pull: Pull,
+pub(super) struct Tenant {
+    pub(super) storage: StorageSqlx,
+    pub(super) services: Arc<MockWalletServices>,
+    pub(super) pull: Pull,
 }
 
 impl Tenant {
-    async fn new(base: &str, pauses: &Arc<FeedPauses>, at_use: bool, steps: &Steps) -> Self {
+    pub(super) async fn new(
+        base: &str,
+        pauses: &Arc<FeedPauses>,
+        at_use: bool,
+        steps: &Steps,
+    ) -> Self {
         let (storage, services, _) = mined_at_900().await;
         let services = Arc::new(services);
         let puller = FeedPuller::open(base, &storage, steps, !at_use)
@@ -170,7 +175,7 @@ impl Tenant {
 
     /// The tenant's due pull at `at`: its pass, or an act's pull at use
     /// (and its end awaited).
-    async fn pull(&mut self, at: u64, steps: &Steps) {
+    pub(super) async fn pull(&mut self, at: u64, steps: &Steps) {
         steps.at(at);
         match &mut self.pull {
             Pull::Pass(feed) => {
@@ -184,7 +189,7 @@ impl Tenant {
     }
 
     /// Its status as `GET /chain-feed` serves it.
-    async fn served(&self, pauses: &FeedPauses) -> FeedStatus {
+    pub(super) async fn served(&self, pauses: &FeedPauses) -> FeedStatus {
         pauses
             .served(read_status(&self.storage).await.unwrap())
             .unwrap()
@@ -193,7 +198,7 @@ impl Tenant {
 
 /// Two tenants against one header service, `A` at cursor 5 and `B` at 7;
 /// then `A` meets `refused` at `t0 + 60`.
-async fn fleet_paused(
+pub(super) async fn fleet_paused(
     at_use: bool,
     refused: &dyn Fn() -> Answer,
 ) -> (Shared, Arc<FeedPauses>, Steps, [Tenant; 2]) {
