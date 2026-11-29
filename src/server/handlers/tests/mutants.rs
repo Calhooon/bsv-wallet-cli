@@ -261,6 +261,36 @@ async fn retired_broadcast() {
     assert!(w.calls.probes.load(Ordering::SeqCst) >= 2);
 }
 
+/// T16 (c) of the hold default: the served follow-up's inline retire is
+/// the one road where no answer carried the bytes, so the hold does not
+/// govern it. Under the default (`hold`) the door answers 502
+/// `BROADCAST_REJECTED`, the payment is retired, and no hold is opened.
+#[tokio::test]
+async fn the_served_follow_up_retires_inline_under_hold_and_opens_no_hold() {
+    assert_eq!(
+        crate::config::DEFAULT_REFUSED_PAYMENT_COINS,
+        crate::config::RefusedPaymentCoins::Hold
+    );
+    let w = World::new(Presence::Absent, false).await;
+    let (status, answer) = w.create(json!({})).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+    assert_eq!(answer["code"], "BROADCAST_REJECTED");
+    let pool = w.wallet.storage().pool();
+    let failed: Vec<String> =
+        sqlx::query_scalar("SELECT txid FROM transactions WHERE status = 'failed'")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(!crate::refusal_hold::is_held(pool, &failed[0])
+        .await
+        .unwrap());
+    assert!(crate::refusal_hold::open_holds(pool)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
 #[tokio::test]
 async fn rejection_outcome_eq_to_ne_mutant() {
     retired_broadcast().await;
