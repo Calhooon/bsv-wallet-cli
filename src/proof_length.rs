@@ -1,7 +1,6 @@
 //! A transaction of exactly 64 bytes is never taken as proven by a merkle
-//! path (BRC-237; bsv-rs's advisory GHSA-jjhc-7hvh-c3hm): its txid is
-//! computed as an inner node of a block's tree is, so a path alone cannot
-//! tell the two apart. This host applies the rule at its own two places:
+//! path (BRC-237; bsv-rs's advisory GHSA-jjhc-7hvh-c3hm). This host
+//! applies the rule at its own two places:
 //!
 //! - [`read_subject`] and [`bind`], the tracker host's one road from a
 //!   txid and a merkle path to the tracker crate's [`Proof`]: the subject's
@@ -9,9 +8,10 @@
 //!   a subject of exactly 64 bytes, or one the store holds no bytes of,
 //!   is bound to no path, so its word stays below `mined`.
 //! - [`screen_beef`], the check this host makes ahead of the wallet
-//!   library's doors and its verifier: a BEEF one of whose entries carries
-//!   a merkle path and is a transaction of exactly 64 bytes is refused by
-//!   name before the door is called.
+//!   library's doors and its verifier: a BEEF one of whose entries is a
+//!   transaction of exactly 64 bytes that names a BUMP or that any merkle
+//!   path of the bundle carries is refused by name before the door is
+//!   called.
 //!
 //! The rule does not reach a transaction of any other length. A genuine
 //! transaction of exactly 64 bytes (one input with an empty unlocking
@@ -23,7 +23,7 @@ use bsv_sdk::transaction::{Beef, MerklePath};
 use bsv_tracker::{CheckError, HeaderError, Proof};
 use bsv_wallet_toolbox::StorageSqlx;
 
-/// The one length the rule names: a merkle inner node's two child hashes.
+/// The one length the rule names.
 pub const SIXTY_FOUR: usize = 64;
 
 /// The rule, as every refusal of it names it.
@@ -138,8 +138,9 @@ pub fn bind(
     }
 }
 
-/// An entry of a BEEF that carries a merkle path and is a transaction of
-/// exactly 64 bytes: [`screen_beef`]'s refusal.
+/// An entry of a BEEF that is a transaction of exactly 64 bytes and that
+/// names a BUMP or that a merkle path of the bundle carries:
+/// [`screen_beef`]'s refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvenSixtyFour {
     /// The entry's txid.
@@ -155,10 +156,11 @@ impl std::fmt::Display for ProvenSixtyFour {
 impl std::error::Error for ProvenSixtyFour {}
 
 /// The check ahead of the wallet library's doors: refuse `beef` (a BEEF or
-/// an Atomic BEEF) when one of its entries carries a BUMP index and is a
-/// transaction of exactly 64 bytes, whether or not the BUMP carries it.
-/// Bytes that do not read as a BEEF, and an entry of 64 bytes carried
-/// without a path, are left to the door. Kept at the pin of a fixed key
+/// an Atomic BEEF) when one of its entries is a transaction of exactly 64
+/// bytes that names a BUMP (whichever BUMP it names) or whose txid any
+/// merkle path of the bundle carries at level 0. Bytes that do not read as
+/// a BEEF, and an entry of 64 bytes that names no BUMP and that no path of
+/// the bundle carries (an unproven transaction), are left to the door. Kept at the pin of a fixed key
 /// library as a second check: a door below this host is not the only one
 /// that reads a path.
 ///

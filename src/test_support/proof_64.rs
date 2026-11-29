@@ -1,9 +1,7 @@
 //! The data of the 64-byte witnesses (GHSA-jjhc-7hvh-c3hm, BRC-237): a
-//! block of four leaves, the shape the public advisory describes as data
-//! (two adjacent leaves' hashes read as a transaction of exactly 64 bytes,
-//! under a path one level shorter than the tree), and the control, an
-//! ordinary transaction as a leaf of the same kind of block under its
-//! real path. Only `bsv_sdk` and `hex`, so a test target outside the crate
+//! block of the test's own whose merkle path carries a 64-byte entry, and
+//! the control, an ordinary transaction as a leaf of the same kind of
+//! block under its real path. Only `bsv_sdk` and `hex`, so a test target outside the crate
 //! mounts this file by `#[path]`. Nothing here is a transaction of the
 //! chain, and no block here is one: its leaves are chosen bytes.
 
@@ -16,15 +14,14 @@ use bsv_sdk::transaction::{
 /// A transaction of exactly 64 bytes: version 1, one input (its outpoint
 /// `aa..aa:0`, an empty unlocking script), one output of 1,000 satoshis
 /// with a four-byte script (`OP_DROP OP_1 OP_NOP OP_NOP`, which a spend
-/// pushing one item satisfies), lock time 0. Its two halves are the block's
-/// two left leaves: a test block's nodes are any 32 bytes.
+/// pushing one item satisfies), lock time 0.
 fn sixty_four_bytes() -> Vec<u8> {
     one_in_one_out(&"aa".repeat(32), 1_000, &[0x75, 0x51, 0x61, 0x61])
 }
 
 /// A transaction: version 1, one input (output 0 of
 /// `source`, an empty unlocking script, final), one output of `satoshis`
-/// locked by `script` (shorter than 76 bytes), lock time 0.
+/// locked by `script` (at most 75 bytes), lock time 0.
 pub fn one_in_one_out(source: &str, satoshis: u64, script: &[u8]) -> Vec<u8> {
     let mut tx = Transaction::new();
     tx.set_version(1);
@@ -153,9 +150,8 @@ fn right_pair() -> ([u8; 32], [u8; 32]) {
     (sha256d(b"proof-64 leaf 2"), sha256d(b"proof-64 leaf 3"))
 }
 
-/// The advisory's shape at `height`: the 64 bytes are the block's two left
-/// leaves' hashes, their "txid" is the left inner node, and the path is the
-/// one level from that node to the root of a block two levels deep.
+/// The 64-byte entry at `height`: its bytes, its txid, a merkle path of a
+/// block of the test's own that carries it, and that block's root.
 pub fn sixty_four(height: u32) -> Planted {
     let raw = sixty_four_bytes();
     assert_eq!(raw.len(), 64);

@@ -500,8 +500,8 @@ identity for a bare-address payment is the BRC-29 "anyone" key
 `KeyDeriver::anyone_key`, `src/brc29.rs:19`).
 
 Ahead of hop 2, this host checks every BEEF it hands the toolbox's door:
-an entry that carries a BUMP index and is a transaction of exactly 64
-bytes is refused by name, nothing stored (BRC-237; bsv-rs's advisory
+an entry of exactly 64 bytes that names a BUMP, or that any merkle path
+of the bundle carries, is refused by name, nothing stored (BRC-237; bsv-rs's advisory
 GHSA-jjhc-7hvh-c3hm; `docs/WIRE.md`).
 
 **Hop 2, the toolbox's check.** `Wallet::internalize_action` refuses an

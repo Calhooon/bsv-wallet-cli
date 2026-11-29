@@ -1,12 +1,13 @@
 //! The tests that decide the screen ahead of the wallet library's doors
 //! (GHSA-jjhc-7hvh-c3hm; BRC-237): a BEEF this host hands to a door, one of
-//! whose entries carries a merkle path and is a transaction of exactly 64
-//! bytes, is refused by name before the door is called: 400
-//! `VALIDATION_ERROR`, nothing stored, nothing posted. The served
-//! `internalizeAction`'s `tx` and the served `createAction`'s `inputBEEF`;
-//! an entry of exactly 64 bytes carried whole without a path is not this
-//! screen's and is left to the door; and the control, an ordinary
-//! transaction under its real path, is admitted at both doors.
+//! entries is a transaction of exactly 64 bytes that names a BUMP or that
+//! any merkle path of the bundle carries, is refused by name before the
+//! door is called: 400 `VALIDATION_ERROR`, nothing stored, nothing posted.
+//! The served `internalizeAction`'s `tx` and the served `createAction`'s
+//! `inputBEEF`; an entry of exactly 64 bytes that names no BUMP and that no
+//! path of the bundle carries is not this screen's and is left to the
+//! door; and the controls, an ordinary transaction under its real path and
+//! the twin of 65 bytes, are admitted.
 //!
 //! What the served wallet's concrete `Services` can reach (#637): it is
 //! built from the mainnet options with no header service
@@ -105,7 +106,7 @@ async fn refused_at_the_doors(
         answers
             .iter()
             .all(|(_, (status, body))| is_the_rules_refusal(*status, body, txid)),
-        "at the base: {answers:?}; rows before {before:?}, after {after:?}"
+        "the doors' answers: {answers:?}; rows before {before:?}, after {after:?}"
     );
     assert_eq!(after, before, "nothing is stored");
     assert_eq!(posts.call_count("post_beef"), 0, "nothing is posted");
@@ -207,9 +208,10 @@ async fn a_subject_of_64_bytes_under_a_bump_that_does_not_carry_it_is_refused() 
     refused_at_the_doors(&other, &planted.txid, Some(tx), Some(beef)).await;
 }
 
-/// An entry of exactly 64 bytes carried whole WITHOUT a path is not this
-/// screen's: the door is called and answers in its own words (the entry's
-/// source is in no BEEF, so the door has no proof to stand it on).
+/// An entry of exactly 64 bytes in a bundle that carries no merkle path,
+/// the entry naming no BUMP, is not this screen's: the door is called and
+/// answers in its own words (the entry's source is in no BEEF, so the door
+/// has no proof to stand it on).
 #[tokio::test]
 async fn an_unproven_entry_of_64_bytes_is_left_to_the_door() {
     let planted = sixty_four(PARENT_HEIGHT);

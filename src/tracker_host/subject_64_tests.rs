@@ -136,8 +136,7 @@ async fn a_stored_path_for_a_subject_of_64_bytes_is_never_mined() {
             && !gate.offered()
             && report.adopted_mined.is_empty()
             && stored != "mined",
-        "at the base: the gate's reading {gate:?}; the pass adopted as mined {:?}, the stored \
-         word {stored}",
+        "the gate's reading {gate:?}; the pass's adopted_mined {:?}, the stored word {stored}",
         report.adopted_mined
     );
     assert!(
@@ -169,7 +168,7 @@ async fn a_carried_path_for_a_subject_of_64_bytes_is_never_mined() {
     let stored = word(&storage, &planted.txid).await;
     assert!(
         report.mined.is_empty() && stored != "mined",
-        "the pass at the base: mined {:?}, the stored word {stored}, stored {:?}",
+        "the pass: mined {:?}, the stored word {stored}, stored {:?}",
         report.mined,
         report.stored
     );
@@ -210,8 +209,8 @@ async fn a_path_for_a_subject_the_store_holds_no_bytes_of_is_could_not_look() {
         let gate = reading(&other, &services, &planted.txid, Some(planted.path_bytes())).await;
         assert!(
             report.mined.is_empty() && stored != "mined" && gate.word != "mined" && !gate.offered(),
-            "at the base ({} stored bytes): the pass mined {:?}, the stored word {stored}; the \
-             gate's reading {gate:?}",
+            "({} stored bytes) the pass mined {:?}, the stored word {stored}; the gate's \
+             reading {gate:?}",
             stored_bytes.as_ref().map_or(0, Vec::len),
             report.mined
         );
@@ -232,8 +231,8 @@ async fn a_path_for_a_subject_the_store_holds_no_bytes_of_is_could_not_look() {
 }
 
 /// (vi) The control: an ordinary transaction whose bytes the store holds,
-/// under its real path, is `mined` on the courier's road, adopted as
-/// `mined` from the store's own proof, and offered by the spend gate.
+/// under its real path, is `mined` on the courier's road, `mined` again
+/// from the store's own proof, and offered by the spend gate.
 #[tokio::test]
 async fn an_ordinary_subject_with_its_real_path_is_mined() {
     let planted = control();
