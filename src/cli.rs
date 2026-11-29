@@ -202,14 +202,20 @@ pub enum Commands {
     /// List transaction history. A prepared, unsent action (`noSend`:
     /// signed, never sent) is marked with its age, its txid, its reference
     /// and the sats its inputs hold, and a line totals them: it keeps those
-    /// coins until it is sent or aborted (`abort-action`)
+    /// coins until it is sent or aborted (`abort-action`). A held refused
+    /// payment is marked with the sats its hold keeps and the command that
+    /// ends it (`release-held`), and a line totals the holds
     Actions {
         /// Filter by label
         #[arg(long, conflicts_with = "prepared")]
         label: Option<String>,
         /// List only the prepared, unsent actions, every one, from the oldest
-        #[arg(long)]
+        #[arg(long, conflicts_with = "held")]
         prepared: bool,
+        /// List only the refused payments' open holds, every one, from the
+        /// oldest, with their total (`release-held` ends one)
+        #[arg(long, conflicts_with = "label")]
+        held: bool,
     },
     /// Abort one action this wallet built and never sent, by its txid or
     /// its reference (`actions --prepared` lists them), freeing the coins

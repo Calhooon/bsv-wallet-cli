@@ -171,9 +171,18 @@ async fn main() -> Result<()> {
             let ctx = open().await?;
             commands::outputs::run(&ctx, basket.as_deref(), tag.as_deref()).await?;
         }
-        Commands::Actions { label, prepared } => {
+        Commands::Actions {
+            label,
+            prepared,
+            held,
+        } => {
+            let only = match (prepared, held) {
+                (true, _) => commands::actions::Only::Prepared,
+                (_, true) => commands::actions::Only::Held,
+                _ => commands::actions::Only::All,
+            };
             let ctx = open().await?;
-            commands::actions::run(&ctx, label.as_deref(), *prepared).await?;
+            commands::actions::run(&ctx, label.as_deref(), only).await?;
         }
         Commands::AbortAction { action } => {
             commands::prepared::abort(&open().await?, action).await?;

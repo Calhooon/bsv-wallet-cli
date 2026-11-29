@@ -18,6 +18,7 @@ pub async fn run(ctx: WalletContext, port: u16) -> Result<()> {
         ctx.config.host.refused_payment_coins,
     )
     .await;
+    crate::refusal_hold::log_open_at_start(ctx.wallet.storage()).await;
     let settings = ctx.config.clone();
     let db_path = ctx.db_path.clone();
     let wallet_state = server::make_wallet_state(ctx.wallet);
