@@ -461,4 +461,6 @@ fn closing_lines(report: &Report) -> Vec<String> {
 }
 
 #[cfg(test)]
+mod service_tests;
+#[cfg(test)]
 pub(crate) mod tests;
