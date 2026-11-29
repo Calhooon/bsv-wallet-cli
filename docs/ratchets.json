@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "commit": "65121f9055bb5ae1b1f7b8afe78486849842905a",
+  "commit": "078b45a36c347b494b2335b3021c9e2f82a4ef36",
   "toolchain": {
     "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
     "clippy": "clippy 0.1.98 (48a229ceae 2026-09-01)"
@@ -16,7 +16,7 @@
     "tests_files_over_800_lines": 3,
     "functions_over_60_lines": 81,
     "cognitive_complexity_over_25": 18,
-    "duplicated_tokens": 31171,
+    "duplicated_tokens": 31165,
     "missing_docs": 126
   },
   "detail": {
@@ -34,19 +34,19 @@
         "lines": 2099
       },
       "src": {
-        "files": 208,
-        "lines": 83705
+        "files": 213,
+        "lines": 85330
       },
       "tests": {
-        "files": 105,
-        "lines": 25125
+        "files": 107,
+        "lines": 25655
       }
     },
-    "test_files": 217,
+    "test_files": 220,
     "files_over_800_lines": [
       {
         "path": "src/tracker_host.rs",
-        "lines": 6223
+        "lines": 6271
       },
       {
         "path": "src/broadcast_verify.rs",
@@ -54,7 +54,7 @@
       },
       {
         "path": "src/commands/cleanup_abandoned.rs",
-        "lines": 2567
+        "lines": 2574
       },
       {
         "path": "src/spend_gate.rs",

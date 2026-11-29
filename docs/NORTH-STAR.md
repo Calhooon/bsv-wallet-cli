@@ -48,15 +48,15 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 <!-- scoreboard:begin -->
 | row | value | measured | record |
 |---|---:|---|---|
-| ratchet `clippy_pedantic` | 814 |  | `docs/ratchets.json` at 65121f9 |
-| ratchet `unwrap_expect_outside_tests` | 4 |  | `docs/ratchets.json` at 65121f9 |
-| ratchet `files_over_800_lines` | 10 |  | `docs/ratchets.json` at 65121f9 |
-| ratchet `tests_files_over_800_lines` | 3 |  | `docs/ratchets.json` at 65121f9 |
-| ratchet `functions_over_60_lines` | 81 |  | `docs/ratchets.json` at 65121f9 |
-| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at 65121f9 |
-| ratchet `duplicated_tokens` | 31171 |  | `docs/ratchets.json` at 65121f9 |
-| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at 65121f9 |
-| wire fixtures | 305 |  | `tests/wire/MANIFEST.json` |
+| ratchet `clippy_pedantic` | 814 |  | `docs/ratchets.json` at 078b45a |
+| ratchet `unwrap_expect_outside_tests` | 4 |  | `docs/ratchets.json` at 078b45a |
+| ratchet `files_over_800_lines` | 10 |  | `docs/ratchets.json` at 078b45a |
+| ratchet `tests_files_over_800_lines` | 3 |  | `docs/ratchets.json` at 078b45a |
+| ratchet `functions_over_60_lines` | 81 |  | `docs/ratchets.json` at 078b45a |
+| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at 078b45a |
+| ratchet `duplicated_tokens` | 31165 |  | `docs/ratchets.json` at 078b45a |
+| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at 078b45a |
+| wire fixtures | 306 |  | `tests/wire/MANIFEST.json` |
 | consumers' fixtures | 48 over 7 consumers |  | `tests/wire_consumers/` |
 | architecture rules | 8 |  | `tests/arch_*.rs` |
 | arch rule A1 allowlist | 0 files, 0 sites |  | `tests/arch_env_reads.rs` ALLOWED |
@@ -79,7 +79,7 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 | fuzz hours `allow_pending` | 0.2 | 21315611 executions, 2755 corpus, 0 crashes at be4906a | https://github.com/Calhooon/bsv-wallet-cli/actions/runs/41684822793 |
 | bench baseline `ubuntu-latest-amd-epyc-9v74-80-core-processor-4-cores` | 10 benches, 1 runs |  | `benches/baseline.json` |
 | bench baseline `ubuntu-latest-intel-r-xeon-r-6975p-c-4-cores` | 10 benches, 1 runs |  | `benches/baseline.json` |
-| e2e scenarios | 35 |  | `tests/e2e/scenarios/` |
+| e2e scenarios | 36 |  | `tests/e2e/scenarios/` |
 | hermetic flag `E2E_HERMETIC` | present |  | `tests/e2e/lib/browsers.js` |
 | differential `45fecea` against `e5bf424` | 0 | 375 calls, 37 commands; the same-build floor 0; complete | https://github.com/Calhooon/bsv-wallet-cli/actions/runs/41253245406 |
 <!-- scoreboard:end -->
