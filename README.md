@@ -415,8 +415,9 @@ reads from the wallet changes with how the feed is read.
 `--daemon`) run the same served pass
 ([src/broadcast_reconcile.rs](src/broadcast_reconcile.rs),
 `run_served_pass`) every `BROADCAST_RECONCILE_INTERVAL_SECS` (default 60, at least 5;
-`BROADCAST_RECONCILE=0` turns it off): the tracker's pass, the poisoned-chain
-sweep and the spend guard. The sweep retires a failed transaction's unproven
+`BROADCAST_RECONCILE=0` turns it off, and then the same loop runs the refusal
+holds' close step alone at that interval, nothing else of the pass): the
+tracker's pass, the poisoned-chain sweep and the spend guard. The sweep retires a failed transaction's unproven
 descendants; it reads no chain index, so a broadcaster's `rejected` row in the
 broadcast memory is a hint, kept on record, and retires nothing. A transaction
 is retired only on the definitive absence (the broadcaster's own negative and
@@ -888,9 +889,11 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
    payment a post took up while the release ran is refused `sending`, its
    hold standing. A retire that fails puts the request back and releases
    nothing. A payment already `failed` when the run finds it, with its hold
-   open, is not retired again: its hold ends `operator` on the fresh
-   definitive absence, the note saying the payment was already failed
-   (`retireAlreadyMade`).
+   open, is not retired again: its request is claimed the same way (a
+   request reading `sending` is refused `sending`) and the payment read
+   again the same way, so what is released reads `failed` and `invalid`;
+   its hold ends `operator` on the fresh definitive absence, the note
+   saying the payment was already failed (`retireAlreadyMade`).
 
 Two of the retire's own answers are reported by the nearest code: a store
 that holds no transaction of that txid to retire is `not_absent`, and a
@@ -907,11 +910,15 @@ undone: the payment is failed by it, and its one way back is its own proof
 a payment you know was never handed over, or one its recipient has given up.
 While a daemon runs on the same store, a post it had already taken up can
 still go out after a release; this host re-reads the payment after the
-retire and at every pass (the close step opens again, for a day after the
-release, the hold of a payment it finds alive, logging
-`refusal_hold_reopened_after_release` at error) and holds its coins again
-when it finds the payment alive; stop the daemon for a release where that
-is possible.
+retire and at every pass (with `BROADCAST_RECONCILE=0`, at the pass's
+interval all the same) and holds its coins again when it finds the payment
+alive: the close step opens again, however long after the release, the
+hold of a payment whose transaction reads a word other than `failed` or
+whose request reads a word other than `invalid` and `doubleSpend`, logging
+`refusal_hold_reopened_after_release` at error. Stop the daemon for a
+release where that is possible. A payment left `failed` with its request
+`sending` after a `sending` refusal is a release that met a post: its hold
+stands, and the close step's `refusal_hold_breach` line says that state.
 
 ## The repair passes' report
 
