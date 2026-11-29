@@ -12,14 +12,13 @@
 //! What the served wallet's concrete `Services` can reach (#637): it is
 //! built from the mainnet options with no header service
 //! (`support::served_rooted`), and every non-loopback request of this
-//! process goes to a closed local port (`seal_network`, called by each test
-//! here before a wallet is built), so a request through it is a fault at
-//! once. The storage checks roots against a `TestChainTracker` carrying the
+//! process goes to a closed local port (`seal_network`, called through
+//! `support::sealed` by each test here before a wallet is built), so a
+//! request through it is a fault at once. The storage checks roots against a `TestChainTracker` carrying the
 //! block's root, and posts through the toolbox's mock, read back by its
 //! call count. Nothing is sent. The data is `src/test_support/proof_64.rs`.
 
 use crate::proof_64_data::{child_of, control_raw, one_in_one_out, ordinary, sixty_four, Planted};
-use crate::seal::seal_network;
 use crate::support::*;
 
 use std::sync::Arc;
@@ -28,7 +27,7 @@ use axum::http::StatusCode;
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::transaction::Beef;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// The rule, as the refusal names it.
 const RULE: &str = "a transaction of exactly 64 bytes is not taken as proven by a merkle path \
@@ -39,38 +38,11 @@ fn control() -> Planted {
     ordinary(control_raw(), PARENT_HEIGHT)
 }
 
-/// The served wallet whose tracker carries `planted`'s root at its height.
+/// The served wallet whose tracker carries `planted`'s root at its height,
+/// the network sealed (`support::sealed`).
 async fn serving(planted: &Planted) -> (WalletState, axum::Router, Arc<MockWalletServices>) {
-    seal_network();
-    let posts = Arc::new(accepting());
     let roots = [(PARENT_HEIGHT, planted.root.as_str())];
-    let (wallet, app) = served_rooted(&PrivateKey::random(), Some(&roots), posts.clone()).await;
-    (wallet, app, posts)
-}
-
-/// `createAction` naming output 0 of `txid` as the caller's input,
-/// `input_beef` carried as its `inputBEEF`: an unsigned template.
-async fn create_over(app: &axum::Router, txid: &str, input_beef: Vec<u8>) -> (StatusCode, Value) {
-    post_to(
-        app,
-        "/createAction",
-        json!({
-            "description": "a spend of a carried source",
-            "inputBEEF": input_beef,
-            "inputs": [{
-                "outpoint": format!("{txid}.0"),
-                "unlockingScriptLength": 1,
-                "inputDescription": "the carried source",
-            }],
-            "outputs": [{
-                "lockingScript": hex::encode(other_lock()),
-                "satoshis": 500,
-                "outputDescription": "an output",
-            }],
-            "options": { "signAndProcess": false, "randomizeOutputs": false },
-        }),
-    )
-    .await
+    sealed(&PrivateKey::random(), &roots).await
 }
 
 fn is_the_rules_refusal(status: StatusCode, body: &Value, txid: &str) -> bool {
@@ -99,7 +71,7 @@ async fn refused_at_the_doors(
         answers.push(("internalizeAction", answer));
     }
     if let Some(beef) = created {
-        answers.push(("createAction", create_over(&app, txid, beef).await));
+        answers.push(("createAction", create_over(&app, txid, beef, false).await));
     }
     let after = stored(&wallet).await;
     assert!(
@@ -186,7 +158,7 @@ async fn create_takes_a_source_of_65_bytes_a_path_of_the_bundle_carries() {
     assert_eq!(twin.raw.len(), 65);
     for input_beef in [twin.carried_beef(&[]), twin.beef().to_binary().unwrap()] {
         let (_wallet, app, posts) = serving(&twin).await;
-        let (status, body) = create_over(&app, &twin.txid, input_beef).await;
+        let (status, body) = create_over(&app, &twin.txid, input_beef, false).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(
             body["signableTransaction"]["reference"].is_string(),
@@ -246,8 +218,13 @@ async fn an_ordinary_proven_entry_is_admitted_at_both_doors() {
     assert_eq!((transactions, outputs, proven), (1, 1, 1));
 
     let (_wallet, app, _posts) = serving(&planted).await;
-    let (status, body) =
-        create_over(&app, &planted.txid, planted.beef().to_binary().unwrap()).await;
+    let (status, body) = create_over(
+        &app,
+        &planted.txid,
+        planted.beef().to_binary().unwrap(),
+        false,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
         body["signableTransaction"]["reference"].is_string(),

@@ -23,29 +23,28 @@
 //!
 //! What the served wallet's concrete `Services` can reach (#637): it is
 //! built from the mainnet options with no header service
-//! (`tests/support/served_internalize.rs:121-122`, `served_rooted`), and
+//! (`tests/support/served_internalize.rs:135-136`, `served_rooted`), and
 //! every non-loopback request of this process goes to a closed local port
-//! (`seal_network`, `src/test_support/seal.rs:17`, called by each test here
-//! before a wallet is built), so a request through it is a fault at once.
-//! The storage checks roots against a `TestChainTracker` carrying each
-//! named root (`rooted_store`), and its services, through which the
-//! internalize door posts, are the toolbox's mock broadcaster before any
-//! request (`served_internalize.rs:127`), read back by its call count. On
+//! (`seal_network`, `src/test_support/seal.rs:17`, called by `sealed`,
+//! `served_internalize.rs:87`, before each wallet here is built), so a
+//! request through it is a fault at once. The storage checks roots against
+//! a `TestChainTracker` carrying each named root (`rooted_store`), and its
+//! services, through which the internalize door posts, are the toolbox's
+//! mock broadcaster before any request (`served_internalize.rs:141`), read
+//! back by its call count. On
 //! the `createAction` road every action is `noSend`. Nothing is sent.
 
-use crate::seal::seal_network;
 use crate::support::*;
-
-use std::sync::Arc;
 
 use axum::http::StatusCode;
 use bsv_sdk::primitives::PrivateKey;
-use bsv_sdk::transaction::{Beef, MerklePath};
+use bsv_sdk::transaction::{Beef, BeefTx, MerklePath};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
-use serde_json::{json, Value};
+use serde_json::Value;
+use std::sync::Arc;
 
-/// This line's refusal of an input whose parent the BEEF carries by txid
-/// alone: the offset of the input, its index and its transaction.
+/// This line's refusal of input 0 of `txid`, at `offset`, whose parent the
+/// BEEF carries by txid alone.
 fn parent_is_txid_only(offset: usize, txid: &str) -> String {
     format!(
         "spend refused at offset {offset}, input 0 of {txid}: the parent is a txid-only entry: \
@@ -53,15 +52,24 @@ fn parent_is_txid_only(offset: usize, txid: &str) -> String {
     )
 }
 
-/// The served wallet of `root` whose tracker carries each of `roots`.
-async fn serving(
-    root: &PrivateKey,
-    roots: &[(u32, &str)],
-) -> (WalletState, axum::Router, Arc<MockWalletServices>) {
-    seal_network();
-    let posts = Arc::new(accepting());
-    let (wallet, app) = served_rooted(root, Some(roots), posts.clone()).await;
-    (wallet, app, posts)
+/// [`paying`]'s payment of `inputs` inputs with its parent carried by txid
+/// alone, beside the BUMP that proves the parent's txid at
+/// [`PARENT_HEIGHT`] when `bumped` (the stable line's `txid_only_beef`):
+/// its `AtomicBEEF`, its txid and the parent's.
+pub(crate) fn txid_alone_paying(
+    lock: &[u8],
+    inputs: u32,
+    bumped: bool,
+) -> (Vec<u8>, String, String) {
+    let (parent, child) = paying(lock, inputs);
+    let mut beef = Beef::new();
+    if bumped {
+        beef.merge_bump(MerklePath::from_coinbase_txid(&parent.id(), PARENT_HEIGHT));
+    }
+    beef.merge_txid_only(parent.id());
+    beef.merge_raw_tx(child.to_binary(), None).unwrap();
+    let txid = child.id();
+    (beef.to_binary_atomic(&txid).unwrap(), txid, parent.id())
 }
 
 /// The proof rows the store holds for `txid`.
@@ -114,7 +122,7 @@ async fn a_parent_carried_by_txid_alone_beside_its_bump_is_refused() {
         (&paid.txid, &paid.parent),
         "the same payment"
     );
-    let (wallet, app, posts) = serving(&paid.root, &[(PARENT_HEIGHT, &parent)]).await;
+    let (wallet, app, posts) = sealed(&paid.root, &[(PARENT_HEIGHT, &parent)]).await;
     let before = stored(&wallet).await;
 
     let answer = internalize(&app, &tx, paid.payment()).await;
@@ -124,32 +132,6 @@ async fn a_parent_carried_by_txid_alone_beside_its_bump_is_refused() {
     admitted(&app, &paid.tx, paid.payment()).await;
     assert_eq!(balance(&wallet).await, 4_500, "the control is credited");
     assert_eq!(posts.call_count("post_beef"), 1, "the control posts once");
-}
-
-/// A spend of a carried source, signed and not sent: one input naming
-/// output 0 of `txid` (an output `00` unlocks) and one output of 1,000 to
-/// another key, `input_beef` carried as the request's `inputBEEF`.
-async fn create_over(app: &axum::Router, txid: &str, input_beef: Vec<u8>) -> (StatusCode, Value) {
-    post_to(
-        app,
-        "/createAction",
-        json!({
-            "description": "a spend of a carried source",
-            "inputBEEF": input_beef,
-            "inputs": [{
-                "outpoint": format!("{txid}.0"),
-                "unlockingScript": "00",
-                "inputDescription": "the carried source",
-            }],
-            "outputs": [{
-                "lockingScript": hex::encode(other_lock()),
-                "satoshis": 1000,
-                "outputDescription": "an output",
-            }],
-            "options": { "noSend": true, "randomizeOutputs": false },
-        }),
-    )
-    .await
 }
 
 /// The anyone lock `paying`'s parent locks with: `00` unlocks it.
@@ -166,17 +148,17 @@ fn anyone() -> Vec<u8> {
 async fn a_source_whose_parent_is_carried_by_txid_alone_beside_its_bump_is_refused() {
     let (atomic, source, parent) = txid_alone_paying(&anyone(), 5, true);
     let input_beef = Beef::from_binary(&atomic).unwrap().to_binary().unwrap();
-    let (wallet, app, posts) = serving(&PrivateKey::random(), &[(PARENT_HEIGHT, &parent)]).await;
+    let (wallet, app, posts) = sealed(&PrivateKey::random(), &[(PARENT_HEIGHT, &parent)]).await;
     let before = stored(&wallet).await;
 
-    let answer = create_over(&app, &source, input_beef).await;
+    let answer = create_over(&app, &source, input_beef, true).await;
     let message = parent_is_txid_only(86, &source);
     refused_and_untouched(answer, Some(&message), &wallet, before, &parent, &posts).await;
 
     let (whole, whole_source, _) = beef_paying(&anyone());
     assert_eq!(whole_source, source, "the same source");
     let whole = Beef::from_binary(&whole).unwrap().to_binary().unwrap();
-    let (status, body) = create_over(&app, &source, whole).await;
+    let (status, body) = create_over(&app, &source, whole, true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["txid"].is_string() && body["tx"].is_array(), "{body}");
     assert_eq!(posts.call_count("post_beef"), 0, "noSend posts nothing");
@@ -189,20 +171,29 @@ async fn a_source_whose_parent_is_carried_by_txid_alone_beside_its_bump_is_refus
 /// `paid`'s payment with its parent carried whole beside its own BUMP at
 /// [`PARENT_HEIGHT`] and the parent's own source, the grandparent, carried
 /// by txid alone beside the BUMP proving it one block below: the
-/// `AtomicBEEF` and the grandparent's txid.
+/// `AtomicBEEF` and the grandparent's txid. The atomic writer leaves out an
+/// entry whose child the BEEF proves, so the bytes are the BEEF's whole
+/// serialization behind the `AtomicBEEF` prefix (`01010101` and the
+/// subject's txid in wire order), and the test reads the entry back.
 fn txid_alone_grandparent(paid: &Paid) -> (Vec<u8>, String) {
     let (parent, child) = paying(&paid.lock, 5);
     let grandparent = parent.inputs()[0].get_source_txid().unwrap();
     let mut beef = Beef::new();
-    beef.merge_bump(MerklePath::from_coinbase_txid(
-        &grandparent,
-        PARENT_HEIGHT - 1,
-    ));
+    let height = PARENT_HEIGHT - 1;
+    beef.merge_bump(MerklePath::from_coinbase_txid(&grandparent, height));
     beef.merge_txid_only(grandparent.clone());
-    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&parent.id(), PARENT_HEIGHT));
-    beef.merge_raw_tx(parent.to_binary(), Some(bump)).unwrap();
-    beef.merge_raw_tx(child.to_binary(), None).unwrap();
-    (beef.to_binary_atomic(&child.id()).unwrap(), grandparent)
+    let mut beef = with_parent_whole(beef, &parent, &child);
+    let mut subject = hex::decode(&paid.txid).unwrap();
+    subject.reverse();
+    let tx = [&[1, 1, 1, 1][..], &subject, &beef.to_binary().unwrap()].concat();
+    let carried = Beef::from_binary(&tx).unwrap();
+    let entry = carried.txs.iter().find(|entry| entry.txid() == grandparent);
+    assert!(
+        entry.is_some_and(BeefTx::is_txid_only),
+        "carried by txid alone"
+    );
+    assert_eq!(carried.bumps.len(), 2, "beside the BUMP proving it");
+    (tx, grandparent)
 }
 
 /// [`txid_alone_grandparent`]'s BEEF posted to a served wallet whose
@@ -221,7 +212,7 @@ async fn post_txid_alone_grandparent() -> (
         (PARENT_HEIGHT, paid.parent.as_str()),
         (PARENT_HEIGHT - 1, grandparent.as_str()),
     ];
-    let (wallet, app, posts) = serving(&paid.root, &roots).await;
+    let (wallet, app, posts) = sealed(&paid.root, &roots).await;
     let before = stored(&wallet).await;
     let answer = internalize(&app, &tx, paid.payment()).await;
     (wallet, answer, before, grandparent, posts)

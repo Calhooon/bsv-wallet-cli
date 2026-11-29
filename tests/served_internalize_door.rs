@@ -418,7 +418,7 @@ async fn a_change_row_holding_an_empty_sender_signs() {
 /// `beef_paying`'s payment of one input with its parent carried by txid
 /// alone and no BUMP in the BEEF: its `AtomicBEEF` and its parent's txid.
 fn unproven_stub_paying(lock: &[u8]) -> (Vec<u8>, String) {
-    let (tx, _, parent) = txid_alone_paying(lock, 1, false);
+    let (tx, _, parent) = txid_alone::txid_alone_paying(lock, 1, false);
     (tx, parent)
 }
 
