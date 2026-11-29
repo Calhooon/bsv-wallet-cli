@@ -722,13 +722,20 @@ pub async fn basket_beside_holds(reader: &SqlitePool) -> Result<u64> {
 
 /// End `txid`'s open hold by the operator's `release-held`, and write the
 /// note `{"what":"operatorRelease"}` on its request's history, in one
-/// transaction. Answers whether an open hold was ended (nothing is written
-/// when none was).
+/// transaction; with `retire_already_made` the note says so
+/// (`"retireAlreadyMade":true`: an earlier run retired the payment and
+/// stopped before the hold's end). Answers whether an open hold was ended
+/// (nothing is written when none was).
 ///
 /// # Errors
 ///
 /// A failed read or write.
-pub async fn end_by_operator(storage: &StorageSqlx, txid: &str, now: i64) -> Result<bool> {
+pub async fn end_by_operator(
+    storage: &StorageSqlx,
+    txid: &str,
+    now: i64,
+    retire_already_made: bool,
+) -> Result<bool> {
     ensure_schema(storage).await?;
     let mut tx = storage.write_tx().await?;
     let ended = sqlx::query(
@@ -750,7 +757,7 @@ pub async fn end_by_operator(storage: &StorageSqlx, txid: &str, now: i64) -> Res
             .await?;
     if let Some(history) = history {
         sqlx::query("UPDATE proven_tx_reqs SET history = ? WHERE txid = ?")
-            .bind(with_note(&history, now))
+            .bind(with_note(&history, now, retire_already_made))
             .bind(txid)
             .execute(&mut *tx)
             .await?;
@@ -762,7 +769,7 @@ pub async fn end_by_operator(storage: &StorageSqlx, txid: &str, now: i64) -> Res
 /// `history` with the operator's release note added to its `notes`, in
 /// the library's shape (`what`, `when`); a history that is not an object
 /// is kept under `previous`.
-fn with_note(history: &str, now: i64) -> String {
+fn with_note(history: &str, now: i64, retire_already_made: bool) -> String {
     let mut value: serde_json::Value = serde_json::from_str(history)
         .unwrap_or_else(|_| serde_json::json!({ "previous": history }));
     if !value.is_object() {
@@ -771,10 +778,104 @@ fn with_note(history: &str, now: i64) -> String {
     let when = chrono::DateTime::from_timestamp(now, 0)
         .map(|t| t.to_rfc3339())
         .unwrap_or_default();
-    let note = serde_json::json!({ "what": "operatorRelease", "when": when });
+    let mut note = serde_json::json!({ "what": "operatorRelease", "when": when });
+    if retire_already_made {
+        note["retireAlreadyMade"] = serde_json::Value::Bool(true);
+    }
     match value.get_mut("notes") {
         Some(serde_json::Value::Array(notes)) => notes.push(note),
         _ => value["notes"] = serde_json::json!([note]),
     }
     value.to_string()
+}
+
+/// The broadcast memory's row that says a broadcaster took `txid`, `(the
+/// provider, its word)`: an accepting word (`accepted`, `seen`, `mined`).
+/// `None` without one, or without the memory's table.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn memory_taker(reader: &SqlitePool, txid: &str) -> Result<Option<(String, String)>> {
+    if tables_present(reader, &["broadcast_seen"]).await? == 0 {
+        return Ok(None);
+    }
+    Ok(sqlx::query_as(
+        "SELECT provider, status FROM broadcast_seen \
+         WHERE txid = ? AND status IN ('accepted', 'seen', 'mined') ORDER BY provider LIMIT 1",
+    )
+    .bind(txid)
+    .fetch_optional(reader)
+    .await?)
+}
+
+/// What [`claim_request`] found of a held payment's request just before the
+/// retire writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Claim {
+    /// The request read this word and now reads `invalid`, so no post
+    /// starts from it; the retire writes it as before.
+    Claimed(String),
+    /// Nothing to claim: no request, or it reads `invalid`,
+    /// `doubleSpend` or `completed` already.
+    Unclaimed,
+    /// It reads `sending`: a post of it is in flight.
+    Sending,
+    /// It moved to this word between the read and the claim.
+    Moved(String),
+}
+
+/// Claim `txid`'s request for the retire: one compare-and-set from the word
+/// it reads to `invalid`, so a post that starts after the claim finds no
+/// request to send, and a post that started before it is seen (`sending`).
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn claim_request(storage: &StorageSqlx, txid: &str) -> Result<Claim> {
+    let word = request_word(storage.pool(), txid).await?;
+    let prior = match word.as_deref() {
+        None | Some("invalid" | "doubleSpend" | "completed") => return Ok(Claim::Unclaimed),
+        Some("sending") => return Ok(Claim::Sending),
+        Some(prior) => prior.to_string(),
+    };
+    let claimed =
+        sqlx::query("UPDATE proven_tx_reqs SET status = 'invalid' WHERE txid = ? AND status = ?")
+            .bind(txid)
+            .bind(&prior)
+            .execute(&mut *crate::store::writer(storage).await?)
+            .await?
+            .rows_affected();
+    if claimed > 0 {
+        return Ok(Claim::Claimed(prior));
+    }
+    Ok(match request_word(storage.pool(), txid).await?.as_deref() {
+        Some("sending") => Claim::Sending,
+        moved => Claim::Moved(moved.unwrap_or("none").to_string()),
+    })
+}
+
+/// Give `txid`'s request back the word [`claim_request`] took from it, when
+/// it still reads `invalid` (the retire wrote nothing over it).
+///
+/// # Errors
+///
+/// A failed write.
+pub async fn unclaim_request(storage: &StorageSqlx, txid: &str, prior: &str) -> Result<()> {
+    sqlx::query("UPDATE proven_tx_reqs SET status = ? WHERE txid = ? AND status = 'invalid'")
+        .bind(prior)
+        .bind(txid)
+        .execute(&mut *crate::store::writer(storage).await?)
+        .await?;
+    Ok(())
+}
+
+/// The word of `txid`'s proof request, `None` with no request.
+async fn request_word(reader: &SqlitePool, txid: &str) -> Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT status FROM proven_tx_reqs WHERE txid = ? LIMIT 1")
+            .bind(txid)
+            .fetch_optional(reader)
+            .await?,
+    )
 }

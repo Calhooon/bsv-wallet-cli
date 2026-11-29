@@ -13,10 +13,16 @@
 //!    index's clean 404 is refused.
 //! 5. On the definitive absence: a live payment is retired by the retire
 //!    `release` would have run ([`crate::broadcast_reconcile`]'s guarded
-//!    poisoned-chain retire), and nothing wider; a row of road `upgrade`
-//!    (already `failed`) is closed and the locked-input re-check returns
-//!    its coins on its rule. Then the hold ends `operator` with the note
-//!    `{"what":"operatorRelease"}` on the request.
+//!    poisoned-chain retire), and nothing wider, its request claimed just
+//!    before the library's write so a post started since step 2 is refused
+//!    `sending` there; a `failed` row (road `upgrade`, or an earlier run
+//!    that stopped between its retire and the hold's end) is closed and the
+//!    locked-input re-check returns its coins on its rule. Then the hold
+//!    ends `operator` with the note `{"what":"operatorRelease"}` on the
+//!    request (`"retireAlreadyMade":true` for the earlier run's row).
+//!
+//! `--all` runs step 1 once, before its holds ([`Releaser::close`]): a hold
+//! that step ended answers `closed` with what ended it.
 //!
 //! Every refusal leaves the hold row and every coin as they were. A dry
 //! run reads and writes nothing.
@@ -29,12 +35,18 @@ use crate::broadcast_reconcile::{classify, retire_never_announced, Guarded, Prob
 use crate::broadcast_verify::{
     BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
+use crate::store::refusal_hold::Claim;
 use crate::tracker_host::TickOptions;
 
 /// What the dry run prints after the hold.
 pub const RELEASE_WARNING: &str = "Anyone who holds this payment's bytes can still post it. \
      If it is mined after these coins are spent again, the later spend fails. Release only a \
      payment you know was never handed over, or one its recipient has given up.";
+
+/// What the dry run prints after [`RELEASE_WARNING`]: a release cannot be
+/// undone.
+pub const RELEASE_FINAL: &str = "A release cannot be undone: the payment is failed by it, \
+     and its one way back is its own proof.";
 
 /// The dry run's last line.
 pub const DRY_RUN_LINE: &str = "dry run: nothing written; add --execute to release";
@@ -147,41 +159,49 @@ impl Releaser<'_> {
         if open_hold(self.storage, txid).await?.is_none() {
             return Ok(Verdict::Refused(Refusal::NoHold));
         }
-        let closed = super::close_ended(self.storage, self.services, self.tick, now).await?;
-        if let Some((_, by)) = closed
-            .ended
-            .iter()
-            .find(|(t, _)| t.eq_ignore_ascii_case(txid))
-        {
-            return Ok(Verdict::Closed(*by));
+        let closed = self.close(now).await?;
+        if let Some(by) = closed_by(&closed, txid) {
+            return Ok(Verdict::Closed(by));
         }
+        self.release_open(txid, now).await
+    }
+
+    /// Step 1 alone, the close step, run once: `--all` runs it before its
+    /// holds and answers [`closed_by`] for each it ended.
+    ///
+    /// # Errors
+    ///
+    /// A failed read or write, or the tracker's read.
+    pub async fn close(&self, now: i64) -> Result<super::CloseReport> {
+        super::close_ended(self.storage, self.services, self.tick, now).await
+    }
+
+    /// Steps 2 to 5 over a hold the close step left open (the caller ran
+    /// it at this moment).
+    ///
+    /// # Errors
+    ///
+    /// A failed read or write.
+    pub async fn release_open(&self, txid: &str, now: i64) -> Result<Verdict> {
         let Some(hold) = open_hold(self.storage, txid).await? else {
             return Ok(Verdict::Refused(Refusal::NoHold));
         };
         let txid = hold.txid.clone();
-        if hold.req_status.as_deref() == Some("sending") {
-            return Ok(Verdict::Refused(Refusal::Sending));
+        if let Some(refusal) = self.before_the_retire(&hold).await? {
+            return Ok(Verdict::Refused(refusal));
         }
-        if crate::retire_guard::broadcaster_took(self.storage.pool(), &txid).await? {
-            return Ok(Verdict::Refused(Refusal::Taken(taken_words(&hold))));
-        }
-        let presence = self.verifier.verify_report(&txid).await;
-        let words = presence_words(&presence);
-        match classify(&presence) {
-            Probe::Fatal => {}
-            Probe::Chain(_) | Probe::Absent | Probe::Held => {
-                return Ok(Verdict::Refused(Refusal::Seen(words)));
-            }
-            Probe::Refused | Probe::Inconclusive => {
-                return Ok(Verdict::Refused(Refusal::NotAbsent(words)));
-            }
-        }
-        if hold.road != Road::Upgrade.as_str() {
+        // A `failed` payment was retired already: an `upgrade` row before
+        // the hold setting, or an earlier run that stopped between its
+        // retire and the hold's end. The retire is not asked again.
+        let already = hold.tx_status.as_deref() == Some("failed");
+        if !already {
             if let Some(refusal) = self.retire(&txid).await? {
                 return Ok(Verdict::Refused(refusal));
             }
         }
-        if !crate::store::refusal_hold::end_by_operator(self.storage, &txid, now).await? {
+        let made = already && hold.road != Road::Upgrade.as_str();
+        let store = crate::store::refusal_hold::end_by_operator(self.storage, &txid, now, made);
+        if !store.await? {
             return Ok(Verdict::Refused(Refusal::NoHold));
         }
         tracing::warn!(
@@ -190,50 +210,119 @@ impl Releaser<'_> {
             ended_by = EndedBy::Operator.as_str(),
             held_inputs = hold.held_inputs,
             held_satoshis = hold.held_satoshis,
+            retire_already_made = made,
             "refused payment's hold ended by the operator (bsv-wallet release-held): its coins \
              are returned on the retire's rules"
         );
         Ok(Verdict::Released(hold))
     }
 
-    /// Step 5 on a live payment: the retire `release` would have run, the
-    /// guard over its set first. `Some` refusal when it retired nothing.
-    async fn retire(&self, txid: &str) -> Result<Option<Refusal>> {
-        let guarded = retire_never_announced(
-            self.storage,
-            self.services,
-            txid,
-            true,
-            self.absence_minutes,
-        )
-        .await?;
-        Ok(match guarded {
-            Guarded::Kept { taken, .. } => Some(Refusal::Taken(format!(
-                "the retire's set holds {taken}, which a broadcaster took"
-            ))),
-            Guarded::Ran(poison) => match poison.outcome {
-                PoisonOutcome::Retired => None,
-                PoisonOutcome::Alive => Some(Refusal::Seen(
-                    "the status service knows it: it is in a mempool or on chain".to_string(),
-                )),
-                PoisonOutcome::Refused { proven_txid } => Some(Refusal::Seen(format!(
-                    "{proven_txid} of its chain is proven"
-                ))),
-                PoisonOutcome::NotFound => Some(Refusal::NotAbsent(
-                    "the store holds no transaction of that txid to retire".to_string(),
-                )),
-            },
+    /// Steps 2 to 4: a post in flight, a broadcaster's take since the hold,
+    /// anything short of the definitive absence asked again now.
+    async fn before_the_retire(&self, hold: &OpenHold) -> Result<Option<Refusal>> {
+        let txid = hold.txid.as_str();
+        if hold.req_status.as_deref() == Some("sending") {
+            return Ok(Some(Refusal::Sending));
+        }
+        if crate::retire_guard::broadcaster_took(self.storage.pool(), txid).await? {
+            return Ok(Some(Refusal::Taken(self.taken_words(hold).await?)));
+        }
+        let presence = self.verifier.verify_report(txid).await;
+        let words = presence_words(&presence);
+        Ok(match classify(&presence) {
+            Probe::Fatal => None,
+            Probe::Chain(_) | Probe::Absent | Probe::Held => Some(Refusal::Seen(words)),
+            Probe::Refused | Probe::Inconclusive => Some(Refusal::NotAbsent(words)),
         })
+    }
+
+    /// What took a held payment: the broadcast memory's accepting row when
+    /// the record has one, else the store's words.
+    async fn taken_words(&self, hold: &OpenHold) -> Result<String> {
+        let pool = self.storage.pool();
+        Ok(
+            match crate::store::refusal_hold::memory_taker(pool, &hold.txid).await? {
+                Some((provider, word)) => {
+                    format!("the broadcast memory's row: {provider} answered {word}")
+                }
+                None => format!(
+                    "the store's words: transaction {}, request {}",
+                    hold.tx_status.as_deref().unwrap_or("none"),
+                    hold.req_status.as_deref().unwrap_or("none")
+                ),
+            },
+        )
+    }
+
+    /// Step 5 on a live payment: the retire `release` would have run, the
+    /// guard over its set first, and the request claimed just before the
+    /// library's write ([`claim_request`]): a post started since step 2 is
+    /// refused `sending` there. `Some` refusal when it retired nothing.
+    ///
+    /// [`claim_request`]: crate::store::refusal_hold::claim_request
+    async fn retire(&self, txid: &str) -> Result<Option<Refusal>> {
+        let (storage, services) = (self.storage, self.services);
+        let dry = retire_never_announced(storage, services, txid, false, self.absence_minutes);
+        match dry.await? {
+            Guarded::Kept { taken, .. } => return Ok(Some(taken_in_the_set(&taken))),
+            Guarded::Ran(poison) if poison.outcome != PoisonOutcome::Retired => {
+                return Ok(Some(not_retired(&poison.outcome)));
+            }
+            Guarded::Ran(_) => {}
+        }
+        let prior = match crate::store::refusal_hold::claim_request(storage, txid).await? {
+            Claim::Sending => return Ok(Some(Refusal::Sending)),
+            Claim::Moved(word) => {
+                return Ok(Some(Refusal::Taken(format!(
+                    "its request turned {word} at this moment"
+                ))))
+            }
+            Claim::Claimed(prior) => Some(prior),
+            Claim::Unclaimed => None,
+        };
+        let poison = storage
+            .retire_poisoned_chain_from(services, txid, "invalid", true, self.absence_minutes)
+            .await?;
+        if poison.outcome == PoisonOutcome::Retired {
+            return Ok(None);
+        }
+        if let Some(prior) = prior {
+            crate::store::refusal_hold::unclaim_request(storage, txid, &prior).await?;
+        }
+        Ok(Some(not_retired(&poison.outcome)))
     }
 }
 
-/// What took a held payment, in the store's words.
-fn taken_words(hold: &OpenHold) -> String {
-    format!(
-        "the store's words: transaction {}, request {}",
-        hold.tx_status.as_deref().unwrap_or("none"),
-        hold.req_status.as_deref().unwrap_or("none")
-    )
+/// The end the close step's `report` made of `txid`'s hold, if it ended it.
+#[must_use]
+pub fn closed_by(report: &super::CloseReport, txid: &str) -> Option<EndedBy> {
+    report
+        .ended
+        .iter()
+        .find(|(t, _)| t.eq_ignore_ascii_case(txid))
+        .map(|(_, by)| *by)
+}
+
+/// The retire's guard refused: a broadcaster took `taken`, of its set.
+fn taken_in_the_set(taken: &str) -> Refusal {
+    Refusal::Taken(format!(
+        "the retire's set holds {taken}, which a broadcaster took"
+    ))
+}
+
+/// The library's retire did not retire: why, as a refusal.
+fn not_retired(outcome: &PoisonOutcome) -> Refusal {
+    match outcome {
+        PoisonOutcome::Alive | PoisonOutcome::Retired => {
+            Refusal::Seen("the status service knows it: it is in a mempool or on chain".to_string())
+        }
+        PoisonOutcome::Refused { proven_txid } => {
+            Refusal::Seen(format!("{proven_txid} of its chain is proven"))
+        }
+        PoisonOutcome::NotFound => {
+            Refusal::NotAbsent("the store holds no transaction of that txid to retire".to_string())
+        }
+    }
 }
 
 /// The verifier's words for a presence report: the broadcaster's, then the

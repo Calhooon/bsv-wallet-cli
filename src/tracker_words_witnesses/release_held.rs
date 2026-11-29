@@ -17,8 +17,10 @@ use super::{
     REJECTED_WORD,
 };
 use crate::broadcast_verify::BroadcastVerifier;
-use crate::commands::release_held::{answers, print, Target};
-use crate::refusal_hold::release::{Refusal, Releaser, Verdict, DRY_RUN_LINE, RELEASE_WARNING};
+use crate::commands::release_held::{answers, answers_each, print, Printer, Target};
+use crate::refusal_hold::release::{
+    Refusal, Releaser, Verdict, DRY_RUN_LINE, RELEASE_FINAL, RELEASE_WARNING,
+};
 use crate::refusal_hold::{EndedBy, Road};
 use crate::tracker_host::TickOptions;
 
@@ -166,7 +168,13 @@ async fn release_held_dry_run_writes_nothing_and_prints_the_sentence() {
         "{}",
         got[0].text
     );
-    assert!(got[0].text.ends_with(RELEASE_WARNING), "{}", got[0].text);
+    let close = format!("{RELEASE_WARNING}\n{RELEASE_FINAL}");
+    assert!(got[0].text.ends_with(&close), "{}", got[0].text);
+    assert_eq!(
+        RELEASE_FINAL,
+        "A release cannot be undone: the payment is failed by it, and its one way back is \
+         its own proof."
+    );
     assert_eq!(
         RELEASE_WARNING,
         "Anyone who holds this payment's bytes can still post it. If it is mined after these \
@@ -389,7 +397,6 @@ async fn release_held_all_releases_each_and_lists_the_refused() {
 /// whose own proof that step ended answers `closed` (nothing freed), never
 /// `no_hold`, and the command exits 0 when nothing was refused.
 #[tokio::test]
-#[ignore = "planted red: at the base the opening hold's close step ends the later one, which then reads no_hold"]
 async fn release_held_all_answers_closed_for_a_hold_its_close_step_ended() {
     let a = "d1".repeat(32);
     let (storage, _, _) = held(&a, "sending", "unsent", Road::ReconcileBroadcasts).await;
@@ -444,7 +451,6 @@ async fn release_held_all_answers_closed_for_a_hold_its_close_step_ended() {
 /// the hold `operator` with a note that the retire was already made, and
 /// retires nothing again.
 #[tokio::test]
-#[ignore = "planted red: at the base a second run asks the retire again of a failed payment"]
 async fn release_held_ends_a_hold_whose_retire_was_already_made() {
     let t = "d3".repeat(32);
     let (storage, _, _) = held(&t, "sending", "unsent", Road::ReconcileBroadcasts).await;
@@ -510,7 +516,6 @@ async fn rejecting_while_a_post_starts(storage: &StorageSqlx, t: &str) -> String
 /// (here, while the broadcaster answers step 4) is refused `sending` at the
 /// retire: the payment stays `sending`, its coin spent by it, its hold open.
 #[tokio::test]
-#[ignore = "planted red: at the base the retire writes a request that turned sending"]
 async fn release_held_refuses_a_request_that_turned_sending_before_the_retire() {
     let t = "d4".repeat(32);
     let (storage, coin, t_row) = held(&t, "sending", "unsent", Road::ReconcileBroadcasts).await;
@@ -528,4 +533,109 @@ async fn release_held_refuses_a_request_that_turned_sending_before_the_retire() 
         .await
         .unwrap();
     assert_eq!(req, "sending", "the post's word stands");
+}
+
+/// R2: each answer is printed as it is made: a fault on the later hold of
+/// `--all` leaves the earlier hold's `released:` line written, and the
+/// command fails.
+#[tokio::test]
+async fn release_held_all_prints_each_answer_before_a_later_fault() {
+    let a = "d5".repeat(32);
+    let (storage, _, _) = held(&a, "sending", "unsent", Road::ReconcileBroadcasts).await;
+    let b = second_hold(&storage, &a, "d6", "unsent").await;
+    // The later hold's request history is not text: the guard's read of it
+    // fails, a fault on that hold alone.
+    sqlx::query("UPDATE proven_tx_reqs SET history = x'ff' WHERE txid = ?")
+        .bind(&b)
+        .execute(storage.writer())
+        .await
+        .unwrap();
+    let v = verifier(REJECTED_WORD, NO_RECORD).await;
+    let (services, tick) = (MockWalletServices::new(), TickOptions::default());
+    let releaser = releaser(&storage, &services, &v, &tick);
+    let mut printer = Printer::new(Vec::new(), true, false);
+    let outcome = answers_each(&releaser, &Target::All, true, NOW, &mut |x| {
+        printer.answer(&x)
+    })
+    .await;
+    assert!(outcome.is_err(), "the later hold faults");
+    let text = String::from_utf8(printer.into_inner()).unwrap();
+    assert_eq!(text, format!("released: {a} (5000 sats in 1 input(s))\n"));
+    assert_eq!(ended_by(&storage, &a).await.as_deref(), Some("operator"));
+    assert_eq!(
+        ended_by(&storage, &b).await,
+        None,
+        "the faulted hold stays open"
+    );
+    let mut printer = Printer::new(Vec::new(), true, true);
+    printer.answer(&crate::commands::release_held::refused(
+        &b,
+        &Refusal::NoHold,
+    ));
+    assert!(printer.finish(Err(anyhow::anyhow!("a fault"))).is_err());
+}
+
+/// A second held payment of `t`'s wallet, `"<seed>"` repeated, its
+/// request `req`, spending a coin of its own: its txid.
+async fn second_hold(storage: &StorageSqlx, t: &str, seed: &str, req: &str) -> String {
+    let user: i64 = sqlx::query_scalar("SELECT user_id FROM transactions WHERE txid = ?")
+        .bind(t)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    let b = seed.repeat(32);
+    let b_row = super::insert_tx(storage, user, &b, "sending").await;
+    super::insert_req(storage, &b, req, "{}").await;
+    let source = format!("{seed}{seed}").replace(|c: char| c.is_ascii_digit(), "e");
+    let g = super::insert_tx(storage, user, &source.repeat(16), "completed").await;
+    let basket: i64 = sqlx::query_scalar("SELECT basket_id FROM output_baskets LIMIT 1")
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    super::insert_output(
+        storage,
+        user,
+        basket,
+        g,
+        &source.repeat(16),
+        false,
+        Some(b_row),
+    )
+    .await;
+    crate::refusal_hold::open(storage, &b, Road::Daemon, ABSENT, NOW - 300)
+        .await
+        .unwrap()
+        .unwrap();
+    b
+}
+
+/// R14 (and R5): a held payment a broadcaster took since it was held (an
+/// accepting row in the broadcast memory) is refused `taken`, naming the
+/// memory's provider; the hold and every coin as they were, and nothing is
+/// asked of the network. The test fails when step 3 is removed.
+#[tokio::test]
+async fn release_held_execute_is_refused_when_a_broadcaster_took_it() {
+    let t = "d7".repeat(32);
+    let (storage, coin, t_row) = held(&t, "sending", "unsent", Road::ReconcileBroadcasts).await;
+    storage
+        .record_broadcast_status(&t, "arc", "accepted")
+        .await
+        .unwrap();
+    let before = snapshot(&storage, false).await;
+    let (base, hits) = counting().await;
+    let v = BroadcastVerifier::explicit(true, &base, Some(&base));
+    let got = run(&storage, &v, &Target::One(t.clone()), true).await;
+    assert_eq!(got[0].json["refused"], "taken", "{}", got[0].text);
+    assert_eq!(
+        got[0].text,
+        format!(
+            "release-held refused: a broadcaster took {t} since it was held (the broadcast \
+             memory's row: arc answered accepted). Its hold stays until its proof or a \
+             competitor's checked proof"
+        )
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "no network ask");
+    assert_eq!(snapshot(&storage, false).await, before, "nothing written");
+    assert_eq!(output_state(&storage, coin).await, (0, Some(t_row)));
+    assert!(print(&got, true, false).is_err(), "exits non-zero");
 }
