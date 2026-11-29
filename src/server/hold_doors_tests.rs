@@ -104,7 +104,6 @@ fn held_abort_text(txid: &str) -> String {
 /// T23: the abort of a held payment, by its reference and by its txid, is
 /// refused 409 `CONFLICT` with place 3's text; nothing is freed.
 #[tokio::test]
-#[ignore = "planted before place 3: the abort does not read the hold record yet"]
 async fn abort_of_a_held_payment_is_refused_409() {
     let root = PrivateKey::random();
     let (storage, txid, input) = refused(&root.public_key().to_hex(), 0xc1, true).await;

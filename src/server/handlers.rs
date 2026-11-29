@@ -1279,7 +1279,8 @@ pub async fn abort_action(
 ///
 /// # Errors
 ///
-/// 409 `CONFLICT` for a transaction a broadcaster took; the store busy
+/// 409 `CONFLICT` for a transaction a broadcaster took or a held refused
+/// payment (its refusal hold open, whatever the setting); the store busy
 /// (503 `STORE_BUSY`) at the guard's read; the wallet's own refusal (an
 /// unknown reference, a status it does not abort) by its class.
 pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
@@ -1287,23 +1288,34 @@ pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
     args: AbortActionArgs,
     originator: &str,
 ) -> Result<AbortActionResult, AppError> {
-    if let Some(txid) =
+    if let Some(refused) =
         crate::retire_guard::abort_refused_for(wallet.storage().pool(), &args.reference)
             .await
             .map_err(abort_pre_check_fault)?
     {
-        return Err(AppError::new(
-            Kind::Conflict,
-            format!(
-                "Invalid operation: a broadcaster took transaction {txid}; it is not aborted. It stays, \
-             re-asked, until a proof, a node verdict or a competitor's checked proof decides it"
-            ),
-        ));
+        return Err(AppError::new(Kind::Conflict, abort_refusal_text(&refused)));
     }
     wallet
         .abort_action(args, Some(originator))
         .await
         .map_err(AppError::from)
+}
+
+/// The 409's text for an abort the host refuses.
+fn abort_refusal_text(refused: &crate::retire_guard::AbortRefusal) -> String {
+    match refused {
+        crate::retire_guard::AbortRefusal::Taken(txid) => format!(
+            "Invalid operation: a broadcaster took transaction {txid}; it is not aborted. It stays, \
+             re-asked, until a proof, a node verdict or a competitor's checked proof decides it"
+        ),
+        // TODO(L3): name the operator's `bsv-wallet release-held` once lane
+        // L3 adds it.
+        crate::retire_guard::AbortRefusal::Held(txid) => format!(
+            "Invalid operation: transaction {txid} is held: a broadcaster refused it and no chain \
+             index knows it, after its bytes were answered; it is not aborted. It stays until its \
+             proof or a competitor's checked proof"
+        ),
+    }
 }
 
 /// The abort's pre-check fault: the store busy by its type
