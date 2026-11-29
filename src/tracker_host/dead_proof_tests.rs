@@ -7,6 +7,7 @@ use bsv_wallet_toolbox::services::mock::MockWalletServices;
 
 mod could_not_look;
 mod feed;
+mod latch;
 mod reorged;
 mod reports;
 
