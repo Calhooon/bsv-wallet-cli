@@ -319,7 +319,8 @@ pub fn sqlx_is_busy(e: &sqlx::Error) -> bool {
 /// again, as the served pass's header move does through `moved_from`. Its
 /// `asks` stand, so a check that fails again pauses one doubling longer.
 /// A row of the tick's own (an unproven transaction under its re-ask
-/// pause) is not one of them. The rows changed.
+/// pause) is not one of them. `handed` stands beside `built`: a proven
+/// row is adopted, not posted again. The rows changed.
 ///
 /// # Errors
 ///
@@ -331,7 +332,7 @@ pub async fn end_dead_row_pauses<'e, E: sqlx::Executor<'e, Database = sqlx::Sqli
     let ended = sqlx::query(
         "UPDATE tracker_states SET next_ask_at = ? \
          WHERE bump IS NULL AND next_ask_at > ? \
-           AND word IN ('rejected', 'conflicted', 'abandoned', 'unknown', 'built') \
+           AND word IN ('rejected', 'conflicted', 'abandoned', 'unknown', 'built', 'handed') \
            AND txid IN (SELECT lower(t.txid) FROM transactions t \
                         JOIN proven_txs p ON p.proven_tx_id = t.proven_tx_id \
                         WHERE t.txid IS NOT NULL AND t.status = 'completed')",
