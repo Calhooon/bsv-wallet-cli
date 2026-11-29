@@ -158,10 +158,12 @@ async fn main() -> Result<()> {
         }
         Commands::Daemon { allow_no_token } => {
             server::refuse_open_bind_from_env(*allow_no_token)?;
+            server::allowed_origins_from_env()?;
             commands::daemon::run(&cli).await?;
         }
         Commands::Serve { allow_no_token } => {
             server::refuse_open_bind_from_env(*allow_no_token)?;
+            server::allowed_origins_from_env()?;
             let ctx = context::WalletContext::load(&cli).await?;
             commands::serve::run(ctx, cli.port).await?;
         }
@@ -171,6 +173,7 @@ async fn main() -> Result<()> {
             allow_no_token,
         } => {
             server::refuse_open_bind_from_env(*allow_no_token)?;
+            server::allowed_origins_from_env()?;
             commands::serve_fleet::run(wallet, cli.testnet, *daemon).await?;
         }
         Commands::Split {

@@ -272,6 +272,8 @@ pub async fn run(specs: &[String], testnet: bool, daemon: bool) -> Result<()> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<(u16, Result<()>)>(n.max(1));
     for (ctx, port) in tenants {
         let config = tenant_config(&ctx)?;
+        // Beside the bearer: the hosts whose web pages are answered without it.
+        let origins = server::allowed_origins_from_env()?;
         let db_path = ctx.db_path.clone();
         let chain = ctx.chain;
         let state = server::make_wallet_state(ctx.wallet);
@@ -281,7 +283,7 @@ pub async fn run(specs: &[String], testnet: bool, daemon: bool) -> Result<()> {
             crate::broadcast_reconcile::spawn_serve_loop(state.clone(), chain, &db_path);
         let tx = tx.clone();
         tokio::spawn(async move {
-            let res = server::run(state, port, config).await;
+            let res = server::run_listing(state, port, config, origins).await;
             if let Some(handle) = reconcile {
                 handle.abort();
             }

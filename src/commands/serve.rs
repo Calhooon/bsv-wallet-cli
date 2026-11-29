@@ -28,6 +28,8 @@ pub async fn run(ctx: WalletContext, port: u16) -> Result<()> {
 
     let bind_addr = server::bind_addr_from_env();
 
+    // Beside the bearer: the hosts whose web pages are answered without it.
+    let origins = server::allowed_origins_from_env()?;
     let config = ServerConfig {
         auth_token: std::env::var("AUTH_TOKEN").ok(),
         tls,
@@ -43,7 +45,7 @@ pub async fn run(ctx: WalletContext, port: u16) -> Result<()> {
     // transactions' unproven descendants, every 60 s.
     let reconcile =
         crate::broadcast_reconcile::spawn_serve_loop(wallet_state.clone(), ctx.chain, &db_path);
-    let result = server::run(wallet_state, port, config).await;
+    let result = server::run_listing(wallet_state, port, config, origins).await;
     if let Some(handle) = reconcile {
         handle.abort();
     }
