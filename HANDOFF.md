@@ -4870,3 +4870,137 @@ holds a slot between two cargo commands.
 - A count read at an instant admits a lane into a gap between two other lanes'
   steps: it happened to this captain and, an hour later, to another. Each said
   so to the other within minutes and offered to stop.
+
+## 2026-11-28 (22:30Z) to 2026-11-29 (07:05Z): the feed work whole on beta (#618), a legacy testnet store repaired (#682), this host's own check of BRC-237's rule, the hold default's record, bsv-tracker's work for its 0.9.0 whole on its beta, the pace rule, states as of 07:05Z
+
+**In one paragraph.** No release was made in these hours and none was due.
+`main` is at `441c2330`, unchanged. `beta` is at `39bbc399` with four more
+pull requests: #682, this host's own check of BRC-237's rule, the hold
+default's record, and #618's second lane. #618 and #682 are closed by hand;
+the cut's milestone holds nine open rows. bsv-tracker's `beta` is at
+`5ed21e56` with everything ruled for its 0.9.0: its #51, #56 and #47 are
+closed by hand, and its next prerelease waits only for the pin it takes. One
+pull request of this captain is in its cold reads (709, the hold default at
+the two places that retire), one is held (690), and one builder runs (#650's
+deciding test).
+
+**Landed.**
+
+| Pull request | Commit | What |
+|---|---|---|
+| 702 (the port of 697) | beta `3c28e602` | #682: `repair-chain` repairs, by the operator's act, a testnet store made before the chain word was recorded. A dry run by default. Only a match is evidence: a stored proof that matches a header of the target chain's own header service is `agrees`; one that matches on the other chain's service is `disagrees`, refused under every flag; everything else is `none` with its reason, and `--unchecked` is the operator's own word over `none` alone. The refusal at open names the command. Rows: #703 |
+| 704 (the port of 701) | beta `78e6d343` | a transaction of exactly 64 bytes is never taken as proven by a merkle path (BRC-237; GHSA-jjhc-7hvh-c3hm of `bsv-rs`): this host checks it at its own doors, ahead of the wallet library's, and the spend gate holds a coin whose creator's bytes the store cannot produce, under that reason and with no `Retry-After`. Wire rows 295 to 300. Rows: #705 |
+| 707 | beta `cfa4f406` | the hold default for a refused payment's coins, lane L1a: `REFUSED_PAYMENT_COINS` (`hold`, the default, or `release`), the hold record and the step that closes a hold on a proof or on a competitor's confirmed spend. Nothing a caller sees moves but one row of `bsv-wallet config`; the record's three tables are created only when a hold is written |
+| 708 (the port of 706) | beta `39bbc399` | #618, lane F2: with the served pass off, the served `createAction` pulls one page of the feed before it reads a depth, once an interval at most, never while the host is idle, its pull cut at three seconds; the pass keeps its ring of tips unless its own pull read the feed to its end; a 408 is a timeout; a 429 or a 403 is a pause and then one request (a 429's `Retry-After` between one interval and an hour, otherwise an hour); every other 4xx is a stop until a restart. `GET /chain-feed` gains `pace`, `pausedUntil` and the state `paused`, every earlier field kept. Rows: #710 |
+| bsv-tracker 70 | its beta `d78748b6` | the pages of the measured length (BRC-237's rule), the host's duties and the Hosts paragraph |
+| bsv-tracker 71 | its beta `13f8d490` | the tenth word `handed`: its tests of record (the Lean's 46 rows, 23 properties) |
+| bsv-tracker 72 | its beta `b2a22f7c` | its #47: `conflicted` keeps its competitors' record and the word it began from; the recheck of `conflicted` behind `Params::recheck_conflicted`, off by default (the latch stays the default). One fix round after its read: a competitor that joins a conflicted word names the word's unrecorded competitors on the record |
+| bsv-tracker 73 | its beta `7dea8448` | #47's tests of record: the Lean's rows under both machines, 26 properties |
+| bsv-tracker 74 | its beta `5ed21e56` | the pages of `handed` and of the recheck; the changelog's unreleased section as one account with one paragraph for a host of 0.9.0-beta.10 |
+
+**bsv-tracker.** Everything ruled for its 0.9.0 is on its `beta`: the doubts
+and the effective depth (#51), `handed` and version 2 of the compact form
+(#56), the record of a conflict and its recheck (#47), and the measured
+length. Left for its next prerelease: one release pull request (the `bsv-rs`
+requirement, the changelog folded into one account under its heading with the
+three sentences its last read named, the README's lead made true), two reads,
+then the captain's tag under the owner's standing word, and one line to him.
+Its 0.9.0 is the owner's. One thing is ahead of the stack's model and is said
+so in `docs/VERIFICATION.md`: the named join of 72's fix round; the model's
+mirror is owed by the stack.
+
+**In flight.**
+
+- **Pull request 709, the hold default's lane L1b.** Under the default, the
+  by-hand `reconcile-broadcasts --execute`, `cleanup-abandoned --execute` and
+  the daemon's ticker no longer retire a payment of ours on the definitive
+  absence: they open a hold, and under either value they never retire a
+  payment whose hold is open. The reports name the holds. Two cold reads run.
+  The merge queue can replay it on `beta`'s tip (dry-run by the captain). Two
+  rows it names go to the stack's keeper with the next lane: a hold that
+  ended on a proof is not opened again when that block is reorged out; and a
+  held payment can still be retired as a descendant of another root's retire.
+- **#650's deciding test** (one builder, the box): what `beta` answers today
+  for an ancestor carried by txid alone beside a path that proves it. The
+  issue was filed from a read; the test makes it a fact.
+- **Pull request 690 (#659, the received default)** stays held: it lands with
+  the pin of the wallet library's next prerelease, after a replay at this
+  host's door.
+
+**Put to the stack's keeper from 708's reads.** The figures the lane chose
+(the pull at use cut at three seconds; a whole pull bound at half the pass's
+interval). A pause is held in memory, so a restart inside one asks again at
+once. Each tenant of `serve-fleet` keeps its own pause, so one process makes
+one request a pause a tenant. A delivery slower than the three seconds is
+rolled back on every due pull and does not land; the gate's own check of the
+root at spend time is untouched.
+
+**The pace rule (the stack's DECISIONS 31.14, 2026-11-29, on the owner's
+words).** How fast a fix travels is decided by what a stranger can do with the
+fault, measured: a stable patch the same day only where a stranger can cheaply
+and today take money or end a production service; a real but narrow fault is
+fixed on `beta` and reaches the stable line in the week's one roll-up;
+hardening and parity ship at the cut. One advisory a release; the smallest
+fix; the stable lines closed otherwise; builders go to the cut in the order of
+dependency. Nothing leaves scope: the page that orders the work
+(`line-plan-2026-11-27/smallest-cut.md` on the lane volume) decides order and
+batching, and takes no row off the milestone. From 2026-11-30 this captain
+sends the keeper one line a day in place of one message an hour.
+
+**The stable line.** Closed but for the week's one roll-up, which is briefed
+and not started: it takes the libraries' stable patches that crates.io carries
+when it is built, and the version commit; its door run is made on the exact
+pins inside its lane. No test rides it: the tests of record are born on
+`beta`.
+
+**The cut's milestone: nine open rows.** #147 (the pass-through half), #175,
+#194, #607, #650, #659, #660, #685, #692. Beside them and not a row: the hold
+default's remaining lanes (L2 the spend gate, `abortAction`, the 402 and the
+upgrade pass; L3 the operator's commands and README; L4 the stable line in a
+weekly roll-up) and the pin lane. Sized, an estimate: the smallest cut that
+keeps every ruled guarantee had about 8.5 lane-days left at 01:5xZ; about 6
+to 6.5 are left now, of which #175, the hold default's L2 and L3 and #650's
+test need nothing below them, and the rest wait on a pin (bsv-tracker's next
+prerelease for #660's pin lane and #685; the wallet library's for #659, #650's
+row, #692 and #147). The whole milestone is about 4.4 lane-days more, all
+behind the wallet library's pin. What decides the calendar is when this host
+can pin that library's prerelease; that question is with the stack's keeper.
+
+**The direction rule's item 11.** More door runs were made in these hours on
+the released stable tree, every service the mock. Their record and their
+tests are the captain's, kept outside the repository.
+
+**Waiting on the owner.** Nothing new. Standing: the cut; `enforce_admins` on
+bsv-tracker's `beta`; the pick of the direction rule into bsv-tracker's `main`
+(and `beta-born` required there after it); one private matter told to him
+directly; the two rows moved after the cut that had a ruling of his behind
+them (#414's last lane, #564); the complete Nightly at a 17:00Z slot; the
+re-issue of one certificate before the cut; the daemon on port 3322, which
+this captain never touches.
+
+**The lessons of these hours.**
+
+- The merge queue rebases commit by commit, so "mergeable" is not its word. A
+  lane built over a moving `beta` that cleared its conflicts in later commits
+  merges cleanly and cannot be replayed. Three pull requests were ported by
+  hand (697, 701, 706). Before a pull request with an older base is queued,
+  the captain dry-runs `git rebase --onto origin/beta <base> <tip>` in a
+  scratch worktree; when it stops, the port is the same commits picked in
+  their order, a conflicted file taking its content from the plain merge's
+  tree, the final tree checked equal to that merge's (the tree the checks ran
+  on), and the new pull request says that the commits between are not each a
+  tree that was built by itself. The steps are a script on the lane volume
+  (`work/port-by-merge-tree.py`).
+- For a rule that guards against a false proof, a brief never asks for "what
+  the base answered" in the pull request's body. Those answers go to a private
+  record; the public text says what this host does now.
+- A brief's stop rule for a rebase names a class of file (a conflict in a test
+  file is resolved by meaning; a conflict in a source file the lane does not
+  own is a stop), never "any conflict".
+- A design read that was briefed before a word of the owner's is given a frame
+  by the captain before anyone acts on it: a page that said rows "move" was
+  re-read as order and batching, with nothing leaving scope.
+- A wait on another seat is said aloud within the hour. One silent wait cost
+  two hours this night, and one question found it.
+- A long compound shell command that a safety check cannot parse is not sent
+  again in pieces: its steps go into a script file that can be read.
