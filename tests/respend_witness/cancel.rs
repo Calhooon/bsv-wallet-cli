@@ -250,6 +250,17 @@ async fn with_the_word_from_announced_the_cancel_posts_and_is_recorded() {
 /// request's history `history`, no broadcast-memory row, its tracker row
 /// `built` with no hints.
 async fn untaken(f: &Fixture, req: &str, history: &str) {
+    untaken_unrowed(f, req, history).await;
+    tracker_row(f, "built", "[]").await;
+    assert!(
+        !bsv_wallet_cli::retire_guard::broadcaster_took(f.wallet.storage().pool(), &f.phantom)
+            .await
+            .unwrap()
+    );
+}
+
+/// [`untaken`]'s words with no tracker row and no tracker table made.
+async fn untaken_unrowed(f: &Fixture, req: &str, history: &str) {
     let s = f.wallet.storage();
     sqlx::query("UPDATE proven_tx_reqs SET status=?,history=? WHERE txid=?")
         .bind(req)
@@ -270,12 +281,6 @@ async fn untaken(f: &Fixture, req: &str, history: &str) {
             .await
             .unwrap();
     }
-    tracker_row(f, "built", "[]").await;
-    assert!(
-        !bsv_wallet_cli::retire_guard::broadcaster_took(s.pool(), &f.phantom)
-            .await
-            .unwrap()
-    );
 }
 
 /// The cancel from `built`, with the word, refused by name before any
@@ -322,6 +327,33 @@ async fn with_the_word_from_built_the_cancel_is_refused_by_name() {
     untaken(&f, "sending", "{}").await;
     let text = refused_from_built(&f).await;
     println!("built: {text}");
+}
+
+/// The store's schema as `sqlite_master` lists it: `(type, name, sql)`.
+async fn schema(f: &Fixture) -> Vec<(String, String, Option<String>)> {
+    sqlx::query_as("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
+        .fetch_all(f.wallet.storage().pool())
+        .await
+        .unwrap()
+}
+
+/// A refused cancel writes no schema (#660): on a store with no tracker
+/// tables the payment has no tracker row, so its word is `built` by the
+/// host's records, and the refusal leaves `sqlite_master` as it found it.
+#[tokio::test]
+async fn a_refused_cancel_on_a_store_without_tracker_tables_writes_no_schema() {
+    let f = fixture().await;
+    untaken_unrowed(&f, "sending", "{}").await;
+    let before = schema(&f).await;
+    assert!(
+        !before
+            .iter()
+            .any(|(_, name, _)| name.starts_with("tracker_")),
+        "the store has no tracker table: {before:?}"
+    );
+    let text = refused_from_built(&f).await;
+    assert_eq!(schema(&f).await, before, "no schema written");
+    println!("no tracker tables: {text}");
 }
 
 /// The post note the wallet library writes on a request's history after a
