@@ -5004,3 +5004,123 @@ this captain never touches.
   two hours this night, and one question found it.
 - A long compound shell command that a safety check cannot parse is not sent
   again in pieces: its steps go into a script file that can be read.
+
+## 2026-11-29 (07:05Z to 11:18Z): 0.18.12 and bsv-tracker 0.9.0-beta.11 released under the owner's standing word, the hold default on beta with its operator's way out, the feed's pause and its worker, the recorded cancel's core (#660), #650 decided by a run, states as of 11:18Z
+
+**In one paragraph.** Two releases were made in these hours, both by the
+captain under the owner's standing word of 2026-11-28: bsv-wallet-cli 0.18.12
+(the week's stable roll-up) and bsv-tracker 0.9.0-beta.11 (everything ruled
+for the crate's 0.9.0). `main` is at `4215201f`, the 0.18.12 version commit.
+`beta` is at `826ebc5f` with eight more pull requests. bsv-tracker's `beta` is
+at `c5fbc52b`. The cut's milestone holds nine open rows; nearly all of what is
+left for the cut now waits on one thing, the pin of the wallet library's next
+prerelease. Two builders run (the hold default's last lane; the re-line of the
+mutation record for #175).
+
+**Released under the standing word.**
+
+| What | Where | The undo |
+|---|---|---|
+| bsv-wallet-cli 0.18.12 | tag `v0.18.12` on `4215201f`; crates.io 2026-11-29 09:59Z; the release page with three binaries. `bsv-wallet-toolbox-rs` `=0.13.10` and `bsv-rs` `=0.8.16` (GHSA-3h6g-mj4h-rw57); no source line and no test of this crate moved | `cargo yank --version 0.18.12 bsv-wallet-cli` and a patch above it; an operator goes back with `cargo install bsv-wallet-cli --version 0.18.11 --locked` |
+| bsv-tracker 0.9.0-beta.11 | tag `v0.9.0-beta.11` on the crate's `beta` `c5fbc52b`; crates.io 2026-11-29 10:22Z. It pins `bsv-rs` `=0.9.0-beta.12` and is breaking for a host of 0.9.0-beta.10: its changelog's Hosts paragraph has each step | `cargo yank --version 0.9.0-beta.11 bsv-tracker` and a prerelease above it |
+
+How 0.18.12 went: two hop commits and the version commit, nothing else. The
+lane ran this host's served doors on the exact pins before its push; one more
+door was run in the fix round (`POST /signAction` naming `sendWith` on a
+deferred action with no inputs and no outputs of the caller's: 200 on the
+release before, 400 `VALIDATION_ERROR` now). The version commit was written
+three times: the two cold reads of the opening pull request asked five fixes
+of `CHANGELOG.md`'s section, and the key library published its advisory and
+notes five minutes after the second was written, so a third named them in its
+own words. Then two reads, the landing, one mainnet gate (23 of 23, net cost
+2,170 sats), the tag, the release page's opening, the link into beta, the
+funder's own binary moved to the published asset. bsv-tracker's release: one
+pull request (the pin; the changelog folded into one account), two reads, the
+tag.
+
+**Landed on beta since 07:05Z.**
+
+| Pull request | Commit | What |
+|---|---|---|
+| 709 | `c71675e6` | the hold default, lane L1b: under `REFUSED_PAYMENT_COINS=hold` (the default) `reconcile-broadcasts --execute`, `cleanup-abandoned --execute` and the daemon's ticker open a hold on the definitive absence where they retired; under either value an open hold is never retired there |
+| 713 (the port of 711) | `11ff2e75` | #650's deciding tests: the shape the stable line's test builds (a parent by txid alone beside its BUMP) is refused on `beta` at both doors; a neighbouring shape (a grandparent by txid alone under a parent carried whole with its own BUMP) is admitted today, a surplus entry; its rule's test is in the tree, ignored, beside a test that pins today's answer |
+| 714 | `08d0fce7` | the feed, lane F3: the pause after a 429 or a 403 is the process's (one request a pause a process, its answer every tenant's); the pull begun at use runs to its end outside the act, which waits three seconds at most |
+| 715 | `07c271e1` | the hold default, lane L2: the gate keeps every input of an open hold out of every offer; the abort of a held payment is a 409; the 402 names the held sum; `GET /tx/{txid}` and a new `GET /health` show the holds; the upgrade pass; a hold that ended on a proof is opened again when that proof no longer stands |
+| 717 (the port of 716, with a fix round) | `14b7d7d2` | #660, lane H9's core: `respend` is a recorded cancel: the word `--cancel` is required, the cancel is recorded, and it is refused from a payment ever seen and from `stale`. The cancel from `built` stays refused at this pin |
+| 722 | `a31691b0` | the link of 0.18.12 into beta |
+| 720 | `5244473d` | the hold default, lane L3: `release-held` (a dry run by default; `--execute` frees a held payment's coins only after the definitive absence is asked again at that moment), `actions --held`, `balance`'s line, the start line, the operator's texts |
+| 723 | `826ebc5f` | the feed, lane F4: the pull at use's worker is a task of its own (a panic in a pull ends that pull alone); the pause ends at a 200 alone; `GET /chain-feed` never answers `paused` with a `pausedUntil` in the past once the pause is over |
+
+**Ruled by the stack's keeper in these hours.** A hold that ended on a proof
+is opened again when that proof's block is reorged out (the captain's ruling,
+confirmed). A held payment that is a member of a root which died by a
+competitor's checked proof ends with that reason, and the behaviour does not
+change. The feed's pause is the process's, not a tenant's. The deadline of the
+pull at use bounds the act's wait and never the work. The core of the recorded
+cancel may be built ahead of the arm that waits for a ruling.
+
+**A class finding, and what it taught.** The skeptic's read of the recorded
+cancel found that a payment which was posted and met only faults read as
+`built` on this host, and that the change posted a cancel from `built` on the
+word alone, where the base refused. Fixed before landing: at this pin the
+cancel from `built` stays refused, because this host cannot yet tell a payment
+never handed to anyone from one handed and not answered. The rule taken from
+it: a state the host cannot yet distinguish takes the stricter of its two
+readings, and a brief that quotes one rule of a plan quotes every rule that
+narrows it.
+
+**In flight.**
+
+- **The hold default's last lane:** one hermetic scene that drives the default
+  end to end through the command line, and the rows the reads of the operator
+  lane left (among them: `release-held --all`'s reports, a dry run that says
+  what the upgrade pass would hold, the earlier fragments made true). No
+  prerelease of this crate is tagged before it lands.
+- **#175:** the six declared equivalents of `src/tracker_host.rs` name the file
+  by line and are stale, so no night can score the file; the lane re-lines
+  them and adds a check to the pull request's own checks. The floor rises from
+  a complete night's measure, not by hand.
+- **Pull request 690 (#659)** stays held, as before.
+
+**What the cut waits on.** The wallet library's current prerelease requires
+`bsv-rs` `=0.9.0-beta.10` exactly; bsv-tracker 0.9.0-beta.11 requires
+`=0.9.0-beta.12`; this crate's lock holds one. So this line's pin of the
+tracker (#660's pin lane, the effective depth of #685), #650's row, #659,
+#692 and the pass-through half of #147 all ride the wallet library's next
+prerelease, in one pin pull request with the gate once. Sized, an estimate:
+about 4.5 lane-days are left for the smallest cut, of which about half a
+lane-day needs nothing below it.
+
+**Waiting on the owner.** Asked in the captain's own window when he is next
+there: (1) before the next prerelease of this crate is tagged: two changes to
+an existing store that his standing word keeps for him (the hold default's
+upgrade pass, which runs once at a start; three columns the recorded cancel
+adds to one table), with a dry run's count on a copy of the production store;
+(2) the complete Nightly at a 17:00Z slot, which has not run since
+2026-11-03. Standing, unchanged: the cut; `enforce_admins` on bsv-tracker's
+`beta`; the direction rule's pick into bsv-tracker's `main`; one private
+matter; #414's last lane and #564; the re-issue of one certificate before the
+cut; the daemon on port 3322.
+
+**The lessons of these hours.**
+
+- The link of a stable release into `beta` is made and landed directly after
+  the landing on `main`, before the gate and before any other landing into
+  `beta`: `main-in-beta` is a required check, and a pull request queued in
+  between fails the queue's run while its own copy of the check stays green.
+  The captain's landing script enqueued one eight times in ten minutes before
+  the queue's runs were read. The script now enqueues a pull request at most
+  twice and stops on a failed queue run with the failing job named.
+- A sentence a changelog takes from a dependency's notes is checked against
+  the range of versions those notes bind it to, and against the lane's own run
+  rows, before it is written as this host's behaviour.
+- A release whose dependency has not yet published its notes names that
+  dependency by its version alone; the release page, which can be edited,
+  carries what the changelog could not.
+- A lane's ratchet commit also carries the scoreboard's render of the tree:
+  when a port leaves it out, the render is run on the ported tree.
+- After a bulk replace of a lane's name in a brief, the result is searched for
+  everything else that held that name: twice in one night a branch's name
+  moved with it.
+- A marker a launcher waits for is passed as the path the landing writes.
+- A large JSON record is read by a script that prints the keys asked for.
