@@ -315,6 +315,10 @@ pub fn make_router_owing(wallet: WalletState, config: ServerConfig, owed: HealOw
         // CHAIN FEED (not BRC-100): the daemon's chain-event feed status,
         // its stored cursor and, when it stopped, the fault it stopped on.
         .route("/chain-feed", get(host_reads::chain_feed_status))
+        // THE WALLET'S HEALTH (not BRC-100): the open refusal holds, their
+        // sum and whether it is past the share. Behind the same auth as
+        // `/chain-feed`.
+        .route("/health", get(host_reads::health))
         // THE TRACKER'S WORD (not BRC-100): one transaction's stored word,
         // its height, its pending re-ask and, for `mined`, the stored
         // proof's root and height. Behind the same auth as `/chain-feed`.

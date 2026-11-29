@@ -158,7 +158,50 @@ pub(super) async fn answer_tx_word(reads: &impl TxReads, txid: &str) -> Response
     }
 }
 
+/// The open refusal holds' fields of `GET /health`: how many, their sum,
+/// the default basket as it stands (its spendable sum plus the held sum)
+/// and whether the held sum is at the error line's share
+/// (`refusal_hold::past_share`). Zeros with no hold open: the basket is
+/// then not read.
+async fn read_health(storage: &StorageSqlx) -> Result<Value> {
+    let (open, held) = crate::store::refusal_hold::open_sum(storage.pool()).await?;
+    let basket = if open == 0 {
+        0
+    } else {
+        crate::store::refusal_hold::default_basket_sats(storage.pool()).await? + held
+    };
+    Ok(json!({
+        "healthy": true,
+        "service": "bsv-wallet",
+        "refusalHolds": {
+            "open": open,
+            "satoshis": held,
+            "basketSatoshis": basket,
+            "pastShare": crate::refusal_hold::past_share(held, basket),
+        },
+    }))
+}
+
+/// Answer a health request through the host routes' one store-fault site.
+pub(super) async fn answer_health(storage: &StorageSqlx) -> Response {
+    match read_health(storage).await {
+        Ok(body) => Json(body).into_response(),
+        Err(e) => super::host_route_fault(&e, "ERR_HEALTH"),
+    }
+}
+
 // The host routes' handlers (not BRC-100): the router serves them.
+
+/// GET /health — the wallet's health and its open refusal holds
+/// (`crate::refusal_hold`): `{healthy, service, refusalHolds: {open,
+/// satoshis, basketSatoshis, pastShare}}`, `refusalHolds` always present.
+/// Read on the reader without a write: a write lock held elsewhere leaves
+/// it answering; a store busy for reads is 503 `STORE_BUSY`.
+pub(super) async fn health(
+    axum::extract::State(wallet): axum::extract::State<super::handlers::WalletState>,
+) -> Response {
+    answer_health(wallet.storage()).await
+}
 
 /// GET /permission-audit — every permissioned request since start or reset.
 pub(super) async fn permission_audit() -> Json<serde_json::Value> {
