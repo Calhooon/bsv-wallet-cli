@@ -102,6 +102,7 @@ use sqlx::Row;
 use crate::broadcast_verify::{
     BroadcastVerification, BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
+use crate::config::RefusedPaymentCoins;
 use crate::tracker_host::{SystemClock, TickOptions, TickReport};
 
 /// Default minutes an unproven transaction must be old before a chain-index
@@ -154,17 +155,23 @@ pub struct ReconcileOptions {
     pub max_locked_checks: usize,
     /// The Arcade SSE stream to drain first, when the wallet has one.
     pub sse: Option<ArcadeSse>,
+    /// `REFUSED_PAYMENT_COINS`: under `hold` the definitive absence of a
+    /// payment no broadcaster took opens a hold and retires nothing.
+    pub refused_coins: RefusedPaymentCoins,
 }
 
 impl ReconcileOptions {
     /// The command's options: every unproven transaction, `max_probes` of
     /// them probed, applied only with `execute`, a chain-index absence
-    /// named after `absence_minutes` (`BROADCAST_ABSENCE_MINUTES`).
+    /// named after `absence_minutes` (`BROADCAST_ABSENCE_MINUTES`), a
+    /// refused payment's coins under `refused_coins`
+    /// (`REFUSED_PAYMENT_COINS`).
     pub fn for_command(
         execute: bool,
         max_probes: usize,
         absence_minutes: i64,
         sse: Option<ArcadeSse>,
+        refused_coins: RefusedPaymentCoins,
     ) -> Self {
         Self {
             execute,
@@ -173,6 +180,7 @@ impl ReconcileOptions {
             absence_minutes,
             max_locked_checks: max_probes.max(DEFAULT_MAX_LOCKED_CHECKS),
             sse,
+            refused_coins,
         }
     }
 }
@@ -239,6 +247,12 @@ pub struct ReconcileBroadcastsReport {
     /// The broadcaster's refusal with no clean absence at the chain indexes
     /// (one could not look, or none is configured): a hint, kept (txids).
     pub refusal_hints: Vec<String>,
+    /// The definitive absence under `hold` of a payment no broadcaster
+    /// took: a hold opened (on a dry run, one would be), no root (txids).
+    pub refusal_held: Vec<String>,
+    /// The definitive absence of a payment whose hold is open, under either
+    /// value: skipped, no root (txids).
+    pub held_open: Vec<String>,
     /// The poison retirements run (or, on a dry run, simulated), in order.
     pub retired: Vec<PoisonReport>,
     /// Retires refused because a broadcaster took a transaction of the set:
@@ -427,10 +441,13 @@ pub async fn run_pass(
             }
             Probe::Fatal => {
                 report.fatal.push(txid.clone());
-                roots.push((
-                    txid.clone(),
-                    "refused by the broadcaster, absent from every chain index",
-                ));
+                match at_the_absence(storage, txid, opts).await? {
+                    Absence::Open => report.held_open.push(txid.clone()),
+                    Absence::Held => report.refusal_held.push(txid.clone()),
+                    Absence::Retire => {
+                        roots.push((txid.clone(), crate::refusal_hold::ABSENCE_REASON));
+                    }
+                }
             }
             Probe::Refused => report.refusal_hints.push(txid.clone()),
             Probe::Absent => {
@@ -481,6 +498,42 @@ pub async fn run_pass(
         .await?;
 
     Ok(report)
+}
+
+/// What place 1 does on the definitive absence of a candidate.
+enum Absence {
+    /// Its hold is open (either value): skipped, never a root.
+    Open,
+    /// Held now (`hold`): never a root.
+    Held,
+    /// A retire root, as before the hold (`release`, or a payment a
+    /// broadcaster took, whose retire the guard refuses).
+    Retire,
+}
+
+/// Place 1's read before a root is pushed: an open hold is never retired,
+/// under either value; under `hold` a payment no broadcaster took is held.
+async fn at_the_absence(
+    storage: &StorageSqlx,
+    txid: &str,
+    opts: &ReconcileOptions,
+) -> Result<Absence> {
+    if crate::refusal_hold::is_held(storage.pool(), txid).await? {
+        return Ok(Absence::Open);
+    }
+    let holding = crate::refusal_hold::Holding::new(
+        opts.refused_coins,
+        crate::refusal_hold::Road::ReconcileBroadcasts,
+    );
+    if !holding.holds() || crate::retire_guard::broadcaster_took(storage.pool(), txid).await? {
+        return Ok(Absence::Retire);
+    }
+    let now = Utc::now().timestamp();
+    if crate::refusal_hold::hold_on_absence(storage, txid, holding, opts.execute, now).await? {
+        Ok(Absence::Held)
+    } else {
+        Ok(Absence::Retire)
+    }
 }
 
 /// The poisoned-chain sweep and the locked-input re-checks alone (no SSE,
@@ -1315,7 +1368,13 @@ mod tests {
 
     #[test]
     fn options_read_the_env_knobs_with_defaults() {
-        let command = ReconcileOptions::for_command(false, 7, DEFAULT_ABSENCE_MINUTES, None);
+        let command = ReconcileOptions::for_command(
+            false,
+            7,
+            DEFAULT_ABSENCE_MINUTES,
+            None,
+            RefusedPaymentCoins::Hold,
+        );
         assert!(!command.execute);
         assert_eq!(command.max_probes, 7);
         assert_eq!(command.max_age_hours, None);
@@ -1796,6 +1855,7 @@ mod tests {
             absence_minutes: 30,
             max_locked_checks: 20,
             sse: None,
+            refused_coins: RefusedPaymentCoins::Release,
         };
 
         let report = run_pass(&storage, &services, &verifier, &opts)
@@ -1940,6 +2000,7 @@ mod tests {
             absence_minutes: 30,
             max_locked_checks: 20,
             sse: None,
+            refused_coins: RefusedPaymentCoins::Release,
         };
         let report = run_pass(&storage, &services, &verifier, &opts)
             .await
@@ -2009,6 +2070,7 @@ mod tests {
             absence_minutes: 30,
             max_locked_checks: 20,
             sse: None,
+            refused_coins: RefusedPaymentCoins::Release,
         };
 
         let started = std::time::Instant::now();

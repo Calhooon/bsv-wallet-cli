@@ -57,6 +57,14 @@ pub struct ReconcileReport {
     /// source holding them) that no broadcaster ever took (the tracker's
     /// `built`): abandoned.
     pub abandoned: Vec<String>,
+    /// txids DEFINITIVELY absent that no broadcaster took, under `hold`: a
+    /// hold opened (on a dry run, one would be), never abandoned. Its
+    /// inputs stay locked until its proof or a competitor's checked proof.
+    pub held: Vec<String>,
+    /// txids whose hold is open (under either value): the presence probe is
+    /// not asked, the input-spend question is; never abandoned on an
+    /// absence, retired only by a competitor's confirmed spend of an input.
+    pub held_open: Vec<String>,
     /// txids DEFINITIVELY absent that a broadcaster took (an accepting word
     /// in the wallet's records, [`crate::retire_guard::broadcaster_took`]):
     /// kept, never abandoned (bsv-stack-lean #66; #24). They stay, re-asked,
@@ -136,6 +144,7 @@ impl ReconcileReport {
     /// Whether an `--execute` run would write anything.
     pub fn has_work(&self) -> bool {
         !self.abandoned.is_empty()
+            || !self.held.is_empty()
             || !self.conflicted.is_empty()
             || !self.stale_reqs_retired.is_empty()
     }
@@ -178,6 +187,14 @@ impl ReconcileReport {
 /// past the threshold) retires the req; a transaction the chain index knows
 /// is left alone (the `failed` verdict is the suspect one there).
 ///
+/// The hold (`REFUSED_PAYMENT_COINS`, [`crate::refusal_hold`]): under
+/// `hold` a definitive absence of a transaction no broadcaster took opens a
+/// hold by `road` and abandons nothing: its inputs stay locked until its
+/// proof or a competitor's checked proof. A row whose hold is open is not
+/// asked the presence probe under either value; its inputs are still asked
+/// the spend question, and a competitor's confirmed spend retires it by the
+/// conflict path and ends its hold `competitor`.
+///
 /// Operates on the caller's store: its reads on the reader, its writes in
 /// `write_tx` transactions on the store's one writer (bsv-wallet-cli #44),
 /// so the daemon's pass queues behind its own `createAction` instead of
@@ -187,6 +204,7 @@ pub async fn reconcile<V: WalletServices>(
     services: &V,
     chain: Chain,
     config: &crate::config::Config,
+    road: crate::refusal_hold::Road,
     min_age_secs: i64,
     execute: bool,
 ) -> Result<ReconcileReport> {
@@ -194,6 +212,7 @@ pub async fn reconcile<V: WalletServices>(
     let pool = storage.pool();
     reconcile_with(
         storage,
+        crate::refusal_hold::Holding::new(config.host.refused_payment_coins, road),
         min_age_secs,
         config.reconcile.absence_minutes,
         execute,
@@ -429,6 +448,7 @@ fn has_conflict(our_txid: &str, inputs: &[InputSpend]) -> bool {
 /// (the real probes hit four networks; the RULE is what is under test).
 pub async fn reconcile_with<P, PF, I, IF>(
     storage: &StorageSqlx,
+    holding: crate::refusal_hold::Holding,
     min_age_secs: i64,
     absence_minutes: i64,
     execute: bool,
@@ -452,6 +472,9 @@ where
 
     // (tx_id, txid, per-input answers) for every tx to abandon.
     let mut dead: Vec<DeadCandidate> = Vec::new();
+    // Held rows a competitor's confirmed spend retires: their holds end.
+    let mut held_conflicted: Vec<String> = Vec::new();
+    let now = chrono::Utc::now().timestamp();
     for row in &rows {
         let tx_id: i64 = row.get("transaction_id");
         let txid: String = row.get("txid");
@@ -463,19 +486,35 @@ where
             answers.push((i, a));
         }
         let spends: Vec<InputSpend> = answers.iter().map(|(_, a)| a.clone()).collect();
+        // A row whose hold is open is never asked its presence: only a
+        // competitor's confirmed spend of an input ends it here.
+        let held = crate::refusal_hold::is_held(pool, &txid).await?;
         // The conflict question is decided from the inputs alone; the
         // presence probe is only asked when no input says "dead".
-        let presence = if has_conflict(&txid, &spends) {
+        let presence = if held || has_conflict(&txid, &spends) {
             PresenceReport::from_verification(BroadcastVerification::Inconclusive)
         } else {
             probe(txid.clone()).await
         };
         let verdict = verdict_for(&txid, &spends, &presence, age_minutes, absence_minutes);
+        if held {
+            if verdict != Verdict::DeadConflict {
+                report.held_open.push(txid.clone());
+                continue;
+            }
+            held_conflicted.push(txid.clone());
+        }
         // The host abandons only a transaction no broadcaster took.
         if verdict == Verdict::DeadAbsent
             && crate::retire_guard::broadcaster_took(pool, &txid).await?
         {
             report.absent_announced.push(txid.clone());
+            continue;
+        }
+        if verdict == Verdict::DeadAbsent
+            && crate::refusal_hold::hold_on_absence(storage, &txid, holding, execute, now).await?
+        {
+            report.held.push(txid.clone());
             continue;
         }
         match verdict {
@@ -622,6 +661,10 @@ where
         report.reqs_retired += reqs;
         report.phantom_count = phantoms.0;
         report.phantom_sats = phantoms.1;
+        for txid in &held_conflicted {
+            crate::refusal_hold::end(storage, txid, crate::refusal_hold::EndedBy::Competitor, now)
+                .await?;
+        }
     }
     report.reqs_retired += retire_stale_reqs(storage, &retire_reqs).await?;
     report.applied = true;
@@ -742,6 +785,7 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
         ctx.wallet.services(),
         ctx.chain,
         &ctx.config,
+        crate::refusal_hold::Road::CleanupAbandoned,
         0,
         execute,
     )
@@ -1045,6 +1089,13 @@ mod tests {
     use bsv_wallet_toolbox::{BROADCAST_PROVIDER_CHAIN, PROVIDER_ARCADE_V2};
     use sqlx::Row;
 
+    /// `cleanup-abandoned` under `release`, the value before the hold: a
+    /// definitive absence abandons and returns the inputs on their rules.
+    const RELEASE: crate::refusal_hold::Holding = crate::refusal_hold::Holding::new(
+        crate::config::RefusedPaymentCoins::Release,
+        crate::refusal_hold::Road::CleanupAbandoned,
+    );
+
     /// A store over hand-made tables (no migration): the reader and the one
     /// writer of `StorageSqlx`, as the daemon's pass runs on them.
     async fn mem_pool_with(rows: &[(&str, &str, &str)]) -> StorageSqlx {
@@ -1344,6 +1395,7 @@ mod tests {
             .unwrap();
         let r = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -1378,6 +1430,7 @@ mod tests {
         place(&pool, &[(1, 1, 0), (2, 1, 1)]).await;
         let r = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -1410,6 +1463,7 @@ mod tests {
         place(&pool, &[(1, 1, 1), (2, 1, 1)]).await;
         let dry = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             false,
@@ -1421,6 +1475,7 @@ mod tests {
         assert_eq!(dry.balance_after, None, "a dry run reads the balance once");
         let wet = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -1454,6 +1509,7 @@ mod tests {
         place(&pool, &[(1, 1, 0), (2, 1, 1)]).await;
         let r = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -1490,6 +1546,7 @@ mod tests {
         let pool = store.writer().clone();
         let report = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -1515,6 +1572,7 @@ mod tests {
         let pool = store.writer().clone();
         let report = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -1539,6 +1597,7 @@ mod tests {
         let pool = store.writer().clone();
         let dry = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             false,
@@ -1561,6 +1620,7 @@ mod tests {
 
         let wet = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -1599,6 +1659,7 @@ mod tests {
         let probed = std::cell::Cell::new(false);
         let report = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -1645,6 +1706,7 @@ mod tests {
         let pool = store.writer().clone();
         let report = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -1669,6 +1731,7 @@ mod tests {
         let store = rule_fixture().await;
         let report = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -1693,6 +1756,7 @@ mod tests {
         let pool = store.writer().clone();
         let report = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -1728,6 +1792,7 @@ mod tests {
         let pool = store.writer().clone();
         let report = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -1768,6 +1833,7 @@ mod tests {
         insert_req(&pool, &"ab".repeat(32), "unmined", 0).await;
         let report = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -1831,6 +1897,7 @@ mod tests {
 
         let dry = reconcile_with(
             &store,
+            RELEASE,
             3600,
             30,
             false,
@@ -1863,6 +1930,7 @@ mod tests {
 
         let wet = reconcile_with(
             &store,
+            RELEASE,
             3600,
             30,
             true,
@@ -1894,6 +1962,7 @@ mod tests {
         // The next pass finds nothing left to do.
         let again = reconcile_with(
             &store,
+            RELEASE,
             3600,
             30,
             true,
@@ -1941,6 +2010,7 @@ mod tests {
         let spender = ours.clone();
         let report = reconcile_with(
             &store,
+            RELEASE,
             3600,
             30,
             true,
@@ -1999,6 +2069,7 @@ mod tests {
         insert_req(&pool, &"22".repeat(32), "callback", 0).await;
         let report = reconcile_with(
             &store,
+            RELEASE,
             0,
             30,
             true,
@@ -2071,6 +2142,7 @@ mod tests {
         insert_req(&pool, &"55".repeat(32), "unmined", 0).await;
         let report = reconcile_with(
             &store,
+            RELEASE,
             3600,
             30,
             true,
@@ -2401,6 +2473,7 @@ mod tests {
             let pool = store.writer().clone();
             let report = reconcile_with(
                 &store,
+                RELEASE,
                 0,
                 30,
                 true,
