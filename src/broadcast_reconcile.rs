@@ -945,7 +945,7 @@ async fn open_hold_txids(storage: &StorageSqlx) -> HashSet<String> {
 
 /// What a probe report means to the reconciler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Probe {
+pub(crate) enum Probe {
     /// The chain index holds it.
     Chain(NetworkEvidence),
     /// The broadcaster refuses it and every voting chain index answered a
@@ -964,7 +964,7 @@ enum Probe {
     Inconclusive,
 }
 
-fn classify(report: &PresenceReport) -> Probe {
+pub(crate) fn classify(report: &PresenceReport) -> Probe {
     if let ChainIndexAnswer::Present(evidence) = report.chain_index {
         return Probe::Chain(evidence);
     }

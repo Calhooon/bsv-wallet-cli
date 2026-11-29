@@ -45,6 +45,8 @@ use crate::commands::cleanup_abandoned::{reconcile_with, InputSpend};
 use crate::config::RefusedPaymentCoins;
 use crate::refusal_hold::{Holding, Road};
 
+mod release_held;
+
 const OLD: &str = "2026-01-01T00:00:00+00:00";
 
 /// A migrated in-memory wallet storage for `identity`: (storage, user id,

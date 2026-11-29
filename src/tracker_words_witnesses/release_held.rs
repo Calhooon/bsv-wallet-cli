@@ -1,0 +1,382 @@
+//! The operator's `release-held` (T29 to T35 of the hold plan): the dry run
+//! and the five steps of `--execute`, every refusal's code and text, and
+//! what it records. Real SQLite, the toolbox's `MockWalletServices`, and
+//! local HTTP fixtures on `127.0.0.1:0` for the broadcaster and the chain
+//! index ([`super::answering`]); nothing reaches the network.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use axum::routing::get;
+use axum::Router;
+use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::StorageSqlx;
+
+use super::{
+    answering, ended_by, output_state, spent_coin_fixture, tx_status, ABSENT, NO_RECORD,
+    REJECTED_WORD,
+};
+use crate::broadcast_verify::BroadcastVerifier;
+use crate::commands::release_held::{answers, print, Target};
+use crate::refusal_hold::release::{Refusal, Releaser, Verdict, DRY_RUN_LINE, RELEASE_WARNING};
+use crate::refusal_hold::{EndedBy, Road};
+use crate::tracker_host::TickOptions;
+
+const NOW: i64 = 1_800_000_000;
+
+/// A hold row (or an input row padded to its shape) as the snapshot reads it.
+type HoldRow = (String, i64, String, String, i64, i64, i64, String);
+
+/// T (`t_status`, its request `req_status`) spending G's coin, with its hold
+/// open by `road`: (storage, G's coin, T's row).
+async fn held(t: &str, t_status: &str, req_status: &str, road: Road) -> (StorageSqlx, i64, i64) {
+    let (storage, coin, t_row) = spent_coin_fixture(t, t_status, req_status).await;
+    let reason = if road == Road::Upgrade {
+        crate::refusal_hold::UPGRADE_REASON
+    } else {
+        ABSENT
+    };
+    let opened = crate::refusal_hold::open(&storage, t, road, reason, NOW - 600).await;
+    assert!(opened.unwrap().is_some(), "the hold opened");
+    (storage, coin, t_row)
+}
+
+/// A verifier over a broadcaster answering `broadcaster` and a chain index
+/// answering `chain`.
+async fn verifier(
+    broadcaster: (StatusCode, &'static str),
+    chain: (StatusCode, &'static str),
+) -> BroadcastVerifier {
+    let b = answering(broadcaster.0, broadcaster.1).await;
+    let c = answering(chain.0, chain.1).await;
+    BroadcastVerifier::explicit(true, &b, Some(&c))
+}
+
+/// `release-held` over `target` with `verifier`.
+async fn run(
+    storage: &StorageSqlx,
+    verifier: &BroadcastVerifier,
+    target: &Target,
+    execute: bool,
+) -> Vec<crate::commands::release_held::Answer> {
+    let services = MockWalletServices::new();
+    let tick = TickOptions::default();
+    let releaser = Releaser {
+        storage,
+        services: &services,
+        verifier,
+        tick: &tick,
+        absence_minutes: 30,
+    };
+    answers(&releaser, target, execute, NOW).await.unwrap()
+}
+
+/// `release-held --execute <t>`'s verdict over the definitive absence.
+async fn release(storage: &StorageSqlx, t: &str) -> Verdict {
+    let services = MockWalletServices::new();
+    let tick = TickOptions::default();
+    let v = verifier(REJECTED_WORD, NO_RECORD).await;
+    let releaser = Releaser {
+        storage,
+        services: &services,
+        verifier: &v,
+        tick: &tick,
+        absence_minutes: 30,
+    };
+    releaser.release(t, NOW).await.unwrap()
+}
+
+/// The store as a refusal must leave it: the hold rows, every output's
+/// columns, every transaction's and request's words and history; with
+/// `tables`, the store's tables too (the dry run creates none; an execute's
+/// close step may create the tracker's own, which hold no coin).
+async fn snapshot(storage: &StorageSqlx, tables: bool) -> String {
+    let mut out = String::new();
+    for sql in [
+        "SELECT txid, opened_at, road, reason, held_inputs, held_satoshis, \
+         COALESCE(ended_at, -1), COALESCE(ended_by, '') FROM refusal_holds ORDER BY txid",
+        "SELECT txid || ':' || source_txid || ':' || vout, satoshis, '', '', 0, 0, 0, '' \
+         FROM refusal_hold_inputs ORDER BY 1",
+    ] {
+        let rows: Vec<HoldRow> = sqlx::query_as(sql).fetch_all(storage.pool()).await.unwrap();
+        out.push_str(&format!("{rows:?}\n"));
+    }
+    let outputs: Vec<(i64, i64, Option<i64>)> =
+        sqlx::query_as("SELECT output_id, spendable, spent_by FROM outputs ORDER BY output_id")
+            .fetch_all(storage.pool())
+            .await
+            .unwrap();
+    let txs: Vec<(String, String)> =
+        sqlx::query_as("SELECT txid, status FROM transactions ORDER BY txid")
+            .fetch_all(storage.pool())
+            .await
+            .unwrap();
+    let reqs: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT txid, status, history FROM proven_tx_reqs ORDER BY txid")
+            .fetch_all(storage.pool())
+            .await
+            .unwrap();
+    out.push_str(&format!("{outputs:?}\n{txs:?}\n{reqs:?}"));
+    if tables {
+        let names: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+                .fetch_all(storage.pool())
+                .await
+                .unwrap();
+        out.push_str(&format!("\n{names:?}"));
+    }
+    out
+}
+
+/// T29: the dry run prints the hold and the sentence, ends with the dry
+/// run's line, and writes nothing (nor creates a table).
+#[tokio::test]
+async fn release_held_dry_run_writes_nothing_and_prints_the_sentence() {
+    let t = "c1".repeat(32);
+    let (storage, coin, t_row) = held(&t, "sending", "unsent", Road::ReconcileBroadcasts).await;
+    let before = snapshot(&storage, true).await;
+    let v = verifier(REJECTED_WORD, NO_RECORD).await;
+    let got = run(&storage, &v, &Target::One(t.clone()), false).await;
+    assert_eq!(got.len(), 1);
+    assert!(!got[0].refused);
+    assert!(got[0].text.contains(&t), "{}", got[0].text);
+    assert!(
+        got[0].text.contains("(road reconcile-broadcasts)"),
+        "{}",
+        got[0].text
+    );
+    assert!(
+        got[0].text.contains("5000 sats in 1 input(s)"),
+        "{}",
+        got[0].text
+    );
+    assert!(got[0].text.ends_with(RELEASE_WARNING), "{}", got[0].text);
+    assert_eq!(
+        RELEASE_WARNING,
+        "Anyone who holds this payment's bytes can still post it. If it is mined after these \
+         coins are spent again, the later spend fails. Release only a payment you know was \
+         never handed over, or one its recipient has given up."
+    );
+    assert_eq!(
+        DRY_RUN_LINE,
+        "dry run: nothing written; add --execute to release"
+    );
+    assert!(print(&got, false, false).is_ok());
+    assert_eq!(
+        snapshot(&storage, true).await,
+        before,
+        "the dry run wrote nothing"
+    );
+    assert_eq!(output_state(&storage, coin).await, (0, Some(t_row)));
+}
+
+/// T30: `--execute` on a fresh definitive absence retires T as `release`
+/// would have, its coin back; the hold ends `operator` with the history
+/// note and the warn line; a second run is refused `no_hold`.
+#[tokio::test]
+async fn release_held_execute_releases_on_a_fresh_definitive_absence() {
+    let t = "c2".repeat(32);
+    let (storage, coin, _) = held(&t, "sending", "unsent", Road::ReconcileBroadcasts).await;
+    let (markers, _guard) = crate::test_support::Markers::capture();
+    let verdict = release(&storage, &t).await;
+    assert!(
+        matches!(verdict, Verdict::Released(ref h) if h.held_satoshis == 5000),
+        "{verdict:?}"
+    );
+    assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("operator"));
+    assert_eq!(tx_status(&storage, &t).await, "failed");
+    assert_eq!(output_state(&storage, coin).await.0, 1, "G's coin is back");
+    let history: String = sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")
+        .bind(&t)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    assert!(history.contains(r#""what":"operatorRelease""#), "{history}");
+    let ended = markers.named("refusal_hold_ended");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(
+        ended[0].fields.get("ended_by").map(String::as_str),
+        Some("operator")
+    );
+    assert_eq!(ended[0].level, Some(tracing::Level::WARN));
+    let again = release(&storage, &t).await;
+    assert_eq!(again, Verdict::Refused(Refusal::NoHold));
+    assert_eq!(
+        Refusal::NoHold.message(&t),
+        format!(
+            "release-held refused: {t} has no open hold (bsv-wallet actions --held lists them)"
+        )
+    );
+}
+
+/// T31: a sighting now (the chain index answers 200) is refused `seen`; a
+/// chain index that cannot look (429) beside the broadcaster's negative is
+/// refused `not_absent`. Each leaves the store as it was.
+#[tokio::test]
+async fn release_held_execute_is_refused_on_a_fresh_sighting() {
+    const SEEN: (StatusCode, &str) = (StatusCode::OK, r#"{"txid":"x","blockheight":0}"#);
+    const BUSY: (StatusCode, &str) = (StatusCode::TOO_MANY_REQUESTS, "{}");
+    for (chain, code, start) in [
+        (SEEN, "seen", "is known now ("),
+        (
+            BUSY,
+            "not_absent",
+            "is not absent everywhere at this moment (",
+        ),
+    ] {
+        let t = "c3".repeat(32);
+        let (storage, _, _) = held(&t, "sending", "unsent", Road::ReconcileBroadcasts).await;
+        let before = snapshot(&storage, false).await;
+        let v = verifier(REJECTED_WORD, chain).await;
+        let got = run(&storage, &v, &Target::One(t.clone()), true).await;
+        assert!(got[0].refused, "{code}: {}", got[0].text);
+        assert_eq!(got[0].json["refused"], code, "{}", got[0].json);
+        let prefix = format!("release-held refused: {t} {start}");
+        assert!(got[0].text.starts_with(&prefix), "{code}: {}", got[0].text);
+        assert_eq!(
+            snapshot(&storage, false).await,
+            before,
+            "{code}: nothing written"
+        );
+        assert!(print(&got, true, false).is_err(), "{code}: exits non-zero");
+    }
+}
+
+/// A local server counting the requests it answers (404 to each).
+async fn counting() -> (String, Arc<AtomicUsize>) {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
+    let handler = move || {
+        let seen = seen.clone();
+        async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            StatusCode::NOT_FOUND
+        }
+    };
+    let app = Router::new().fallback(get(handler));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.ok();
+    });
+    (format!("http://{addr}"), hits)
+}
+
+/// T32: a request that reads `sending` (a post in flight) is refused
+/// `sending` before any network ask; nothing written.
+#[tokio::test]
+async fn release_held_execute_is_refused_while_the_request_reads_sending() {
+    let t = "c4".repeat(32);
+    let (storage, _, _) = held(&t, "sending", "sending", Road::ReconcileBroadcasts).await;
+    let before = snapshot(&storage, false).await;
+    let (base, hits) = counting().await;
+    let v = BroadcastVerifier::explicit(true, &base, Some(&base));
+    let got = run(&storage, &v, &Target::One(t.clone()), true).await;
+    assert_eq!(got[0].json["refused"], "sending");
+    assert_eq!(
+        got[0].text,
+        format!(
+            "release-held refused: {t}'s request reads sending: a post of it is in flight. \
+             Its hold stays; run release-held again after the post's word"
+        )
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "no network ask");
+    assert_eq!(snapshot(&storage, false).await, before);
+}
+
+/// T33: a proof present at the command's moment (the store's `completed`)
+/// closes the hold `proof` and frees nothing: G's coin stays spent by T.
+/// (The tracker's checked `mined` word ends a hold by the same close step,
+/// pinned by the record's own T6.)
+#[tokio::test]
+async fn release_held_execute_closes_on_a_proof_and_frees_nothing() {
+    let t = "c5".repeat(32);
+    let (storage, coin, t_row) = held(&t, "sending", "unsent", Road::ReconcileBroadcasts).await;
+    sqlx::query("UPDATE transactions SET status = 'completed' WHERE txid = ?")
+        .bind(&t)
+        .execute(storage.writer())
+        .await
+        .unwrap();
+    assert_eq!(release(&storage, &t).await, Verdict::Closed(EndedBy::Proof));
+    assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("proof"));
+    assert_eq!(output_state(&storage, coin).await, (0, Some(t_row)));
+}
+
+/// T34: an upgrade row (already `failed`, its request `invalid`) is closed
+/// `operator` on the fresh definitive absence; the locked-input re-check
+/// then returns its coin on its rule.
+#[tokio::test]
+async fn release_held_execute_on_an_upgrade_row_closes_it() {
+    let t = "c6".repeat(32);
+    let (storage, coin, _) = held(&t, "failed", "invalid", Road::Upgrade).await;
+    let verdict = release(&storage, &t).await;
+    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+    assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("operator"));
+    assert_eq!(tx_status(&storage, &t).await, "failed");
+    storage
+        .recheck_locked_inputs(&MockWalletServices::new(), 20, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        output_state(&storage, coin).await.0,
+        1,
+        "the re-check returned G's coin"
+    );
+}
+
+/// T35: `--all` judges each hold on its own: the releasable one is
+/// released, the refused one listed with its code and left as it was, and
+/// the command exits non-zero.
+#[tokio::test]
+async fn release_held_all_releases_each_and_lists_the_refused() {
+    let a = "c7".repeat(32);
+    let (storage, _, _) = held(&a, "sending", "unsent", Road::ReconcileBroadcasts).await;
+    let user: i64 = sqlx::query_scalar("SELECT user_id FROM transactions WHERE txid = ?")
+        .bind(&a)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    let b = "c8".repeat(32);
+    super::insert_tx(&storage, user, &b, "sending").await;
+    super::insert_req(&storage, &b, "sending", "{}").await;
+    let b_row: i64 = sqlx::query_scalar("SELECT transaction_id FROM transactions WHERE txid = ?")
+        .bind(&b)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    let g2 = super::insert_tx(&storage, user, &"22".repeat(32), "completed").await;
+    let basket: i64 = sqlx::query_scalar("SELECT basket_id FROM output_baskets LIMIT 1")
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    super::insert_output(
+        &storage,
+        user,
+        basket,
+        g2,
+        &"22".repeat(32),
+        false,
+        Some(b_row),
+    )
+    .await;
+    crate::refusal_hold::open(&storage, &b, Road::Daemon, ABSENT, NOW - 300)
+        .await
+        .unwrap()
+        .unwrap();
+    let v = verifier(REJECTED_WORD, NO_RECORD).await;
+    let got = run(&storage, &v, &Target::All, true).await;
+    assert_eq!(got.len(), 2);
+    assert_eq!(
+        got[0].text,
+        format!("released: {a} (5000 sats in 1 input(s))")
+    );
+    assert_eq!(got[1].json["refused"], "sending");
+    assert_eq!(ended_by(&storage, &a).await.as_deref(), Some("operator"));
+    assert_eq!(
+        ended_by(&storage, &b).await,
+        None,
+        "the refused hold stays open"
+    );
+    assert!(print(&got, true, true).is_err());
+}

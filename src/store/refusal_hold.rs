@@ -719,3 +719,62 @@ pub async fn basket_beside_holds(reader: &SqlitePool) -> Result<u64> {
     .await?;
     Ok(u64::try_from(sats).unwrap_or(0))
 }
+
+/// End `txid`'s open hold by the operator's `release-held`, and write the
+/// note `{"what":"operatorRelease"}` on its request's history, in one
+/// transaction. Answers whether an open hold was ended (nothing is written
+/// when none was).
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn end_by_operator(storage: &StorageSqlx, txid: &str, now: i64) -> Result<bool> {
+    ensure_schema(storage).await?;
+    let mut tx = storage.write_tx().await?;
+    let ended = sqlx::query(
+        "UPDATE refusal_holds SET ended_at = ?, ended_by = 'operator' \
+         WHERE txid = ? AND ended_at IS NULL",
+    )
+    .bind(now)
+    .bind(txid)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if ended == 0 {
+        return Ok(false);
+    }
+    let history: Option<String> =
+        sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ? LIMIT 1")
+            .bind(txid)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some(history) = history {
+        sqlx::query("UPDATE proven_tx_reqs SET history = ? WHERE txid = ?")
+            .bind(with_note(&history, now))
+            .bind(txid)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// `history` with the operator's release note added to its `notes`, in
+/// the library's shape (`what`, `when`); a history that is not an object
+/// is kept under `previous`.
+fn with_note(history: &str, now: i64) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(history)
+        .unwrap_or_else(|_| serde_json::json!({ "previous": history }));
+    if !value.is_object() {
+        value = serde_json::json!({ "previous": value });
+    }
+    let when = chrono::DateTime::from_timestamp(now, 0)
+        .map(|t| t.to_rfc3339())
+        .unwrap_or_default();
+    let note = serde_json::json!({ "what": "operatorRelease", "when": when });
+    match value.get_mut("notes") {
+        Some(serde_json::Value::Array(notes)) => notes.push(note),
+        _ => value["notes"] = serde_json::json!([note]),
+    }
+    value.to_string()
+}
