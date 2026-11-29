@@ -6,10 +6,9 @@
 //! its word back. The loop's writes land through the store's test seam
 //! ([`crate::store::refusal_hold::seam`]) or a plain write after the
 //! release. Real SQLite, the toolbox's `MockWalletServices`, and local HTTP
-//! fixtures on `127.0.0.1:0` for the broadcaster and the chain index;
-//! nothing reaches the network.
+//! fixtures ([`Fixture`]) for the broadcaster and the chain index; nothing
+//! reaches the network.
 
-use axum::http::StatusCode;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::StorageSqlx;
 
@@ -18,43 +17,33 @@ use crate::broadcast_verify::BroadcastVerifier;
 use crate::refusal_hold::release::{Refusal, Releaser, Verdict};
 use crate::refusal_hold::{close_ended, end, CloseReport, EndedBy, RELEASED_LOOKBACK_SECS};
 use crate::store::refusal_hold::seam::{self, At};
-use crate::test_support::{fixture_txid, Markers};
+use crate::test_support::{fixture_txid, Fixture, Markers};
 use crate::tracker_host::tests::wallet_storage;
 
 /// The broadcaster's own negative.
-const REJECTED: (StatusCode, &str) = (StatusCode::OK, r#"{"txid":"x","txStatus":"REJECTED"}"#);
+const REJECTED: &str = r#"{"txid":"x","txStatus":"REJECTED"}"#;
 /// A chain index's clean 404.
-const NOT_FOUND: (StatusCode, &str) = (StatusCode::NOT_FOUND, r#"{"error":"not found"}"#);
+const NOT_FOUND: &str = r#"{"error":"not found"}"#;
 
-/// A local port answering `code` and `body` on the verifier's paths.
-async fn answering((code, body): (StatusCode, &'static str)) -> String {
-    let handler = move || async move {
-        let mut resp = axum::response::Response::new(axum::body::Body::from(body));
-        *resp.status_mut() = code;
-        resp.headers_mut().insert(
-            reqwest::header::CONTENT_TYPE.as_str(),
-            "application/json".parse().unwrap(),
-        );
-        resp
-    };
-    let app = axum::Router::new()
-        .route("/tx/{txid}", axum::routing::get(handler))
-        .route("/v1/tx/{txid}", axum::routing::get(handler))
-        .route("/tx/hash/{txid}", axum::routing::get(handler));
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.ok();
-    });
-    base
+/// A local port answering `status` and `body` on the verifier's paths for
+/// `t` ([`Fixture`]), 404 on any other.
+async fn answering(t: &str, status: u16, body: &str) -> Fixture {
+    let paths = [
+        format!("/tx/{t}"),
+        format!("/v1/tx/{t}"),
+        format!("/tx/hash/{t}"),
+    ];
+    let routes: Vec<(&str, u16, &str)> = paths.iter().map(|p| (p.as_str(), status, body)).collect();
+    Fixture::start(&routes, 404).await
 }
 
 /// `release-held --execute <t>` over the definitive absence, at [`NOW`].
 async fn release(storage: &StorageSqlx, t: &str) -> anyhow::Result<Verdict> {
-    let (b, c) = (answering(REJECTED).await, answering(NOT_FOUND).await);
-    let verifier = BroadcastVerifier::explicit(true, &b, Some(&c));
+    let (b, c) = (
+        answering(t, 200, REJECTED).await,
+        answering(t, 404, NOT_FOUND).await,
+    );
+    let verifier = BroadcastVerifier::explicit(true, &b.base, Some(&c.base));
     let (services, tick) = (MockWalletServices::new(), opts());
     let releaser = Releaser {
         storage,
@@ -237,22 +226,27 @@ async fn the_close_step_opens_again_a_released_hold_whose_payment_was_posted() {
 #[tokio::test]
 async fn the_close_step_leaves_a_released_hold_that_stays_failed_and_other_ends() {
     let (markers, _guard) = Markers::capture();
-    let (storage, t, _) = a_hold(0x85).await;
-    released(&storage, &t).await;
-    close_at(&storage, NOW + 60).await;
-    assert_eq!(ended(&storage, &t).await.1.as_deref(), Some("operator"));
-    for (seed, by) in [(0x86, EndedBy::Proof), (0x87, EndedBy::Competitor)] {
+    let day = RELEASED_LOOKBACK_SECS;
+    let cases = [
+        (0x85, EndedBy::Operator, false, 60),
+        (0x86, EndedBy::Proof, true, 60),
+        (0x87, EndedBy::Competitor, true, 60),
+        (0x88, EndedBy::Operator, true, day + 1),
+    ];
+    for (seed, by, live, after) in cases {
         let (storage, t, _) = a_hold(seed).await;
-        assert!(end(&storage, &t, by, NOW).await.unwrap());
-        posted(&storage, &t).await;
-        close_at(&storage, NOW + 60).await;
-        assert_eq!(ended(&storage, &t).await.1.as_deref(), Some(by.as_str()));
+        if by == EndedBy::Operator {
+            released(&storage, &t).await;
+        } else {
+            assert!(end(&storage, &t, by, NOW).await.unwrap());
+        }
+        if live {
+            posted(&storage, &t).await;
+        }
+        close_at(&storage, NOW + after).await;
+        let ended_by = ended(&storage, &t).await.1;
+        assert_eq!(ended_by.as_deref(), Some(by.as_str()), "{seed:#x}");
     }
-    let (storage, t, _) = a_hold(0x88).await;
-    released(&storage, &t).await;
-    posted(&storage, &t).await;
-    close_at(&storage, NOW + RELEASED_LOOKBACK_SECS + 1).await;
-    assert_eq!(ended(&storage, &t).await.1.as_deref(), Some("operator"));
     let lines = markers.named("refusal_hold_reopened_after_release");
     assert!(lines.is_empty(), "{lines:?}");
 }
