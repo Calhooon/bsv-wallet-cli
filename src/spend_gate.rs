@@ -672,7 +672,7 @@ pub struct Refusal {
     /// satoshis they hold. `None` with no hold open; the funds' message then
     /// names nothing more.
     #[serde(skip)]
-    pub refusal_holds: Option<(usize, u64)>,
+    pub refusal_holds: Option<Box<(usize, u64)>>,
 }
 
 /// Offerable coins left out of an offer by its cap ([`OFFER_CAP`]): how
@@ -726,7 +726,7 @@ impl std::fmt::Display for Refusal {
                 )?;
             }
             // TODO(L3): name `bsv-wallet actions --held` once lane L3 adds it.
-            if let Some((payments, sats)) = self.refusal_holds {
+            if let Some((payments, sats)) = self.refusal_holds.as_deref() {
                 write!(
                     f,
                     "; {sats} sats are held by {payments} refused payment(s) until a proof or a \
@@ -2320,7 +2320,7 @@ async fn refusal(
     };
     let refusal_holds = match crate::store::refusal_hold::open_sum(coins.storage.pool()).await {
         Ok((0, _)) => None,
-        Ok((payments, sats)) => Some((payments, sats)),
+        Ok(sum) => Some(Box::new(sum)),
         Err(fault) => return GateError::Gate(fault),
     };
     GateError::Refused(Refusal {
