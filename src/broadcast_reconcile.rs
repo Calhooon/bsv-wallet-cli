@@ -850,14 +850,15 @@ async fn close_holds<C: bsv_tracker::Clock>(
 }
 
 /// Spawn the served loop: one pass every `BROADCAST_RECONCILE_INTERVAL_SECS`
-/// (default 60), one summary line per pass. Disabled by
-/// `BROADCAST_RECONCILE=0`. Under `serve` the pass drains the wallet's
+/// (default 60), one summary line per pass; with `BROADCAST_RECONCILE=0`
+/// the refusal holds' close step alone at that interval
+/// ([`close_step_alone`]). Under `serve` the pass drains the wallet's
 /// Arcade SSE stream when it has one.
 pub fn spawn_serve_loop(
     wallet: std::sync::Arc<ServedWallet>,
     config: &crate::config::Config,
     db_path: &str,
-) -> Option<tokio::task::JoinHandle<()>> {
+) -> tokio::task::JoinHandle<()> {
     let sse = arcade_sse_for(&config.services, config.chain(), db_path);
     spawn_served_loop(wallet, config, sse, None, false)
 }
@@ -871,75 +872,176 @@ pub fn spawn_serve_loop(
 /// feed at use instead ([`crate::chain_feed::FeedAtUse`]). `monitor_runs`: the caller runs the
 /// toolbox's monitor, whose reorg and review tasks follow a `stale` episode
 /// up at the broadcasters, so the pass does not ([`TickOptions::monitor_runs`]).
+/// With the pass off (`BROADCAST_RECONCILE=0`) the same task runs the
+/// refusal holds' close step alone at the same interval
+/// ([`close_step_alone`]), so a hold whose payment is posted after the
+/// operator's release is opened again in that mode too.
 pub fn spawn_served_loop(
     wallet: std::sync::Arc<ServedWallet>,
     config: &crate::config::Config,
     sse: Option<ArcadeSse>,
     feed: Option<crate::chain_feed::FeedPuller>,
     monitor_runs: bool,
-) -> Option<tokio::task::JoinHandle<()>> {
-    if !config.reconcile.enabled {
-        tracing::info!("broadcast reconcile loop disabled (BROADCAST_RECONCILE=0)");
-        return None;
-    }
-    let feed_pulled = feed.is_some();
-    let mut feed = feed;
+) -> tokio::task::JoinHandle<()> {
     let tracker = TickOptions {
         monitor_runs,
         ..TickOptions::from_config(config)
     };
     let interval_secs = config.reconcile.interval_secs;
-    let absence_minutes = config.reconcile.absence_minutes;
-    tracing::info!(
-        interval_secs,
-        tracker_age_secs = tracker.age_threshold,
-        tracker_max_asks = tracker.max_asks,
-        sse = sse.is_some(),
-        feed_pulled,
-        monitor_runs,
-        "broadcast reconcile loop started"
-    );
-    Some(tokio::spawn(async move {
-        // The holds a pass counts opened: the record's open holds the
-        // previous pass's close step did not read (at the start, those open
-        // when the loop started).
-        let mut seen = open_hold_txids(wallet.storage()).await;
+    let mode = if config.reconcile.enabled {
+        tracing::info!(
+            interval_secs,
+            tracker_age_secs = tracker.age_threshold,
+            tracker_max_asks = tracker.max_asks,
+            sse = sse.is_some(),
+            feed_pulled = feed.is_some(),
+            monitor_runs,
+            "broadcast reconcile loop started"
+        );
+        LoopMode::Pass(Box::new(PassParts {
+            sse,
+            feed,
+            absence_minutes: config.reconcile.absence_minutes,
+        }))
+    } else {
+        tracing::info!("broadcast reconcile loop disabled (BROADCAST_RECONCILE=0)");
+        LoopMode::HoldsAlone
+    };
+    tokio::spawn(async move {
+        let (storage, services) = (wallet.storage(), wallet.services());
+        let mut ticks = LoopTicks::new(storage, interval_secs).await;
+        match mode {
+            LoopMode::HoldsAlone => {
+                close_step_alone(storage, services, &SystemClock, &tracker, &mut ticks).await;
+            }
+            LoopMode::Pass(parts) => pass_loop(&wallet, *parts, &tracker, &mut ticks).await,
+        }
+    })
+}
+
+/// The whole served pass at each of `ticks`' intervals, one summary line
+/// a pass. Never returns.
+async fn pass_loop(
+    wallet: &ServedWallet,
+    parts: PassParts,
+    tracker: &TickOptions,
+    ticks: &mut LoopTicks,
+) {
+    let (storage, services) = (wallet.storage(), wallet.services());
+    let PassParts {
+        sse,
+        mut feed,
+        absence_minutes,
+    } = parts;
+    loop {
+        ticks.next().await;
+        let pass = run_served_pass(
+            storage,
+            services,
+            &SystemClock,
+            tracker,
+            sse.as_ref(),
+            feed.as_mut(),
+            absence_minutes,
+        );
+        match pass.await {
+            Ok(mut report) => {
+                report.holds_opened = ticks.opened(&report.holds);
+                crate::tracker_host::record_accepted(storage, wallet, &mut report.tracker).await;
+                log_pass(&report);
+            }
+            Err(e) => tracing::warn!(error = %e, "served pass failed"),
+        }
+    }
+}
+
+/// What the served loop runs at each interval: the whole pass, or, with
+/// the pass off (`BROADCAST_RECONCILE=0`), the refusal holds' close step
+/// alone.
+enum LoopMode {
+    /// The served pass ([`run_served_pass`]).
+    Pass(Box<PassParts>),
+    /// The close step alone ([`close_step_alone`]): no probe, no sweep, no
+    /// feed page, no tracker tick.
+    HoldsAlone,
+}
+
+/// What the whole pass reads beside the store and the services.
+struct PassParts {
+    /// The Arcade SSE stream the pass drains, under `serve`.
+    sse: Option<ArcadeSse>,
+    /// The chain-event feed the pass pulls before its tick.
+    feed: Option<crate::chain_feed::FeedPuller>,
+    /// `BROADCAST_ABSENCE_MINUTES`.
+    absence_minutes: i64,
+}
+
+/// The served loop's interval and the holds the previous step read open.
+pub(crate) struct LoopTicks {
+    /// One tick every `BROADCAST_RECONCILE_INTERVAL_SECS`.
+    interval: tokio::time::Interval,
+    /// The holds a step counts opened: the record's open holds the
+    /// previous step did not read (at the start, those open when the loop
+    /// started).
+    seen: HashSet<String>,
+}
+
+impl LoopTicks {
+    /// The interval, its immediate tick taken (the server settles before
+    /// the loop's work), and the holds open at the start.
+    pub(crate) async fn new(storage: &StorageSqlx, interval_secs: u64) -> Self {
+        let seen = open_hold_txids(storage).await;
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // The first tick fires at once; let the server settle first.
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            match run_served_pass(
-                wallet.storage(),
-                wallet.services(),
-                &SystemClock,
-                &tracker,
-                sse.as_ref(),
-                feed.as_mut(),
-                absence_minutes,
-            )
-            .await
-            {
-                Ok(mut report) => {
-                    report.holds_opened = report.holds.opened_since(&seen);
-                    seen = report.holds.read_open.iter().cloned().collect();
-                    crate::tracker_host::record_accepted(
-                        wallet.storage(),
-                        &*wallet,
-                        &mut report.tracker,
-                    )
-                    .await;
-                    if report.is_quiet() {
-                        tracing::debug!("{}", report.summary());
-                    } else {
-                        tracing::info!("{}", report.summary());
-                    }
-                }
-                Err(e) => tracing::warn!(error = %e, "served pass failed"),
-            }
+        Self { interval, seen }
+    }
+
+    /// Wait for the next interval.
+    async fn next(&mut self) {
+        self.interval.tick().await;
+    }
+
+    /// The holds `holds` read open that the previous step did not, and
+    /// remember them for the next.
+    fn opened(&mut self, holds: &crate::refusal_hold::CloseReport) -> usize {
+        let opened = holds.opened_since(&self.seen);
+        self.seen = holds.read_open.iter().cloned().collect();
+        opened
+    }
+}
+
+/// One summary line for a pass: at debug when quiet, else at info.
+fn log_pass(report: &ServedPassReport) {
+    if report.is_quiet() {
+        tracing::debug!("{}", report.summary());
+    } else {
+        tracing::info!("{}", report.summary());
+    }
+}
+
+/// With the served pass off (`BROADCAST_RECONCILE=0`): the refusal holds'
+/// close step at each of `ticks`' intervals, and nothing else of the pass
+/// (no tracker tick, no presence probe, no sweep, no spend guard, no feed
+/// page). A hold the operator ended whose payment was posted after the
+/// release is opened again here as on a pass. A step that changes nothing
+/// and holds nothing logs nothing; a store without the record's tables
+/// costs each step the tables' existence check alone. Never returns.
+pub(crate) async fn close_step_alone<C: bsv_tracker::Clock>(
+    storage: &StorageSqlx,
+    services: &dyn WalletServices,
+    clock: &C,
+    tracker: &TickOptions,
+    ticks: &mut LoopTicks,
+) {
+    loop {
+        ticks.next().await;
+        let holds = close_holds(storage, services, clock, tracker).await;
+        let clause = holds.clause(ticks.opened(&holds));
+        if !clause.is_empty() {
+            tracing::info!("served pass off (BROADCAST_RECONCILE=0): the close step alone{clause}");
         }
-    }))
+    }
 }
 
 /// The txids of the record's open holds; none on a fault (the next pass

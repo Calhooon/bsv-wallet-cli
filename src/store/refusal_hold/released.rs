@@ -12,23 +12,24 @@ use sqlx::SqlitePool;
 use super::{hold_of, hold_rows, readable, OpenHold};
 
 /// The close step's one read: every open hold, and beside them every hold
-/// ended `operator` at `released_since` or later, with its end's time (its
-/// words the payment's now), so a payment posted after its release is
-/// seen. A store without the tables answers none and creates
-/// none; the read is the one [`open_holds`] makes.
+/// ended `operator` whose payment is alive again, whenever it ended (the
+/// hold's whole life), with its end's time (its words the payment's now),
+/// so a payment posted after its release is seen however late the post
+/// lands; a released hold whose payment stays failed is not fetched. A store without the
+/// tables answers none and creates none; the read is the one
+/// [`open_holds`] makes, its scan of the hold table the same.
+///
+/// [`open_holds`]: super::open_holds
 ///
 /// # Errors
 ///
 /// A failed read.
-pub async fn holds_to_close(
-    reader: &SqlitePool,
-    released_since: i64,
-) -> Result<(Vec<OpenHold>, Vec<(OpenHold, i64)>)> {
+pub async fn holds_to_close(reader: &SqlitePool) -> Result<(Vec<OpenHold>, Vec<(OpenHold, i64)>)> {
     if !readable(reader).await? {
         return Ok((Vec::new(), Vec::new()));
     }
     let (mut open, mut released) = (Vec::new(), Vec::new());
-    for row in hold_rows(reader, Some(released_since)).await? {
+    for row in hold_rows(reader, true).await? {
         match hold_of(row) {
             (hold, Some(ended_at)) => released.push((hold, ended_at)),
             (hold, None) => open.push(hold),

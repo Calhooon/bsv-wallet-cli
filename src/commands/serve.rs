@@ -29,9 +29,7 @@ pub async fn run(ctx: WalletContext, port: u16) -> Result<()> {
     let reconcile =
         crate::broadcast_reconcile::spawn_serve_loop(wallet_state.clone(), &settings, &db_path);
     let result = server::run(wallet_state, port, config).await;
-    if let Some(handle) = reconcile {
-        handle.abort();
-    }
+    reconcile.abort();
     result?;
     Ok(())
 }

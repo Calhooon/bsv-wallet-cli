@@ -441,16 +441,24 @@ fn log_breach(hold: &OpenHold) {
         txid = %hold.txid,
         tx_status = hold.tx_status.as_deref().unwrap_or("none"),
         req_status = hold.req_status.as_deref().unwrap_or("none"),
-        "a held payment is failed by a road other than its hold's ends; its hold stays open"
+        "{}",
+        breach_words(hold)
     );
 }
 
-/// How far back the close step reads holds the operator ended, for a
-/// payment posted after its release: a day. A post the daemon's send loop
-/// had taken up before the release goes out within that loop's own pass,
-/// seconds to minutes later; a day also spans a daemon stopped mid-post and
-/// started again the same day, and keeps the read to the recent releases.
-pub const RELEASED_LOOKBACK_SECS: i64 = 86_400;
+/// The breach line's words for `hold`: a payment left `failed` with its
+/// request `sending` is a release that met a post (`release-held` refused
+/// it `sending` after the retire), and says so; any other is failed by a
+/// road other than its hold's ends.
+fn breach_words(hold: &OpenHold) -> &'static str {
+    if hold.tx_status.as_deref() == Some("failed") && hold.req_status.as_deref() == Some("sending")
+    {
+        "a held payment reads failed with its request sending: a release that met a post; its \
+         hold stands"
+    } else {
+        "a held payment is failed by a road other than its hold's ends; its hold stays open"
+    }
+}
 
 /// Whether a released hold's payment is alive again: its transaction reads
 /// a word other than `failed`, or its request one other than `invalid` (a
@@ -501,8 +509,8 @@ async fn reopen_posted_after_release(
 }
 
 /// The close step: read every open hold and end it on evidence alone
-/// (the module's list). The same read names every hold the operator ended
-/// in the last [`RELEASED_LOOKBACK_SECS`]: one whose payment is alive again
+/// (the module's list). The same read names every hold the operator ended,
+/// whenever it ended (the hold's whole life): one whose payment is alive again
 /// is opened again ahead of them ([`reopen_posted_after_release`]). A
 /// store without the record's tables answers an empty report and creates
 /// none; a store with no live hold asks the tracker nothing.
@@ -534,8 +542,7 @@ pub async fn close_into<V: WalletServices + ?Sized>(
     now: i64,
     report: &mut CloseReport,
 ) -> Result<()> {
-    let since = now - RELEASED_LOOKBACK_SECS;
-    let read = crate::store::refusal_hold::holds_to_close(storage.pool(), since);
+    let read = crate::store::refusal_hold::holds_to_close(storage.pool());
     let (mut holds, released) = read.await?;
     holds.extend(reopen_posted_after_release(storage, released, now).await?);
     report.start(&holds);
