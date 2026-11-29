@@ -193,11 +193,12 @@ async fn a_carried_path_for_a_subject_of_64_bytes_is_never_mined() {
 #[tokio::test]
 async fn a_path_for_a_subject_the_store_holds_no_bytes_of_is_could_not_look() {
     let planted = control();
+    // One capture for both stores: the row's refusal is logged once.
+    let (markers, _guard) = Markers::capture();
     for stored_bytes in [None, Some(raw_tx(&[(&"22".repeat(32), 1)], &[]))] {
         let (storage, user) = wallet_storage().await;
         unproven(&storage, user, &planted.txid, stored_bytes.as_deref()).await;
         let services = services(&planted);
-        let (markers, _guard) = Markers::capture();
 
         let report = asked(&storage, &services).await;
         let stored = word(&storage, &planted.txid).await;
@@ -262,4 +263,36 @@ async fn an_ordinary_subject_with_its_real_path_is_mined() {
         "{report:?}"
     );
     assert_eq!(word(&storage, &planted.txid).await, "mined");
+}
+
+/// A row's refusal is logged once a process: passes and gate readings over
+/// the same row log one line under its marker, and a row whose fault
+/// changes logs the new fault once.
+#[tokio::test]
+async fn a_rows_refusal_is_logged_once() {
+    let planted = sixty_four(HEIGHT);
+    let (storage, user) = wallet_storage().await;
+    proven(&storage, user, &planted).await;
+    let services = services(&planted);
+    let (markers, _guard) = Markers::capture();
+    for at in [100, 200, 300] {
+        pass(&storage, &services, at).await;
+        reading(
+            &storage,
+            &services,
+            &planted.txid,
+            Some(planted.path_bytes()),
+        )
+        .await;
+    }
+    let lines = markers.named("tracker_subject_64_bytes");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+
+    // Another store holds no bytes of the same txid: the fault changes.
+    let (other, _user) = wallet_storage().await;
+    for _ in 0..2 {
+        reading(&other, &services, &planted.txid, Some(planted.path_bytes())).await;
+    }
+    assert_eq!(markers.named("tracker_subject_not_read").len(), 1);
+    assert_eq!(markers.named("tracker_subject_64_bytes").len(), 1);
 }
