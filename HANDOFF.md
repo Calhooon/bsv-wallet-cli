@@ -5192,3 +5192,37 @@ Closed by hand in these hours: #618 and #194. Filed: #731 (wire fixture 220 can 
 - A fix that is public before its release can follow is a disclosure: a lane on such a fix keeps its commits local, and the captain pushes when the release can follow at once.
 - Wire fixture 220 can fail alone in `Test` (#731): rerun the failed job once.
 - The e2e funder is stopped between gates; its own binary is the published 0.18.12 asset.
+
+## 2026-11-29 (15:42Z to 17:35Z): 0.18.13 released: this crate's own advisory GHSA-v9v8-f47p-46f8; the seat is parked with nothing in flight
+
+**In one paragraph.** The piece of work the parking page left unnamed was a security fix of this crate's stable line, ruled an emergency by the stack's keeper. It is released: bsv-wallet-cli 0.18.13, by the captain under the owner's standing word of 2026-11-28. `main` is at `ee0382f0`, the 0.18.13 version commit. `beta` is at `7eaab9db` before this entry, with the release's link. The advisory is published. Nothing of this captain's is in flight now: no lane runs, no branch holds an uncommitted change, and the seat is parked as the page before this one says. The stand-up prompt's second opening is the true one.
+
+**Released under the owner's standing word.**
+
+| What | Where | The undo |
+|---|---|---|
+| bsv-wallet-cli 0.18.13 | tag `v0.18.13` on `ee0382f0`; crates.io since 2026-11-29 17:25Z; the release page with three binaries. One security fix of this crate, advisory [GHSA-v9v8-f47p-46f8](https://github.com/Calhooon/bsv-wallet-cli/security/advisories/GHSA-v9v8-f47p-46f8), severity high. The pins are unchanged. The mainnet gate once on `ee0382f0`: 23 of 23, net cost 2,170 sats | `cargo yank --version 0.18.13 bsv-wallet-cli` and a patch above it; an operator goes back with `cargo install bsv-wallet-cli --version 0.18.12 --locked`, which brings back what the advisory describes; `AUTH_TOKEN` closes it on any version |
+
+**What it is.** Before this release a wallet served with no bearer token answered a web page of any origin. Now, with no `AUTH_TOKEN` set:
+
+- a web page is answered only from a host the operator lists in `ALLOWED_ORIGINS` (the 0.19 line's name and entry form; unset lists none). A preflight, or a call its browser marks as leaving its page, from any other origin is 403 `ORIGIN_NOT_ALLOWED` before its body is read, and such an origin is granted no cross-origin header;
+- on a loopback bind, a request addressed to a host name other than `localhost` or a listed host is 403 `HOST_NOT_ALLOWED`; an address is answered. The inspector (`bsv-wallet ui`) takes the same rule;
+- no door that signs or changes state is reachable by a request a browser sends without a preflight (`POST /permission-audit/reset` now asks for a JSON body like the rest);
+- a program's calls get the same status and body as before, and a wallet with `AUTH_TOKEN` set answers every call unchanged.
+
+On this line the list governs a browser's calls alone. On the 0.19 line it has governed every caller since 0.19.0-beta.7, so `beta` needed no change; the fix's two commits on `main` each name, by their pick line, the `beta` commit that bore the rule (`3226368b`), and are its form for the stable line, built by hand.
+
+**Who must act.** Anyone who runs `daemon` or `serve` of the stable line without `AUTH_TOKEN` on a machine where a web browser is used: upgrade, or set `AUTH_TOKEN`. An operator whose browser application calls the wallet with no bearer lists its host in `ALLOWED_ORIGINS` and restarts; under `serve-fleet` the variable is read from the process's environment, never from a seat's `.env`. Two live dependents are such applications (`docs/DEPENDENTS.md`: LOW's fleet, and Zanaadu when its wallet URL is set): each sets the variable when it moves to 0.18.13, and until it moves it is as it was.
+
+**How it was built, for the next one like it.**
+
+- The consumers' list was read before the design: a shut door would have broken two live dependents, so the fix is the origin list's smallest form and not a refusal of every page.
+- Nothing was pushed until the release could follow in one sitting. The lane kept its commits local; the two cold reads and a read of the closing round's delta ran on the local branch; the captain ran a door witness on the built binary (a page in a headless browser, with the browser's own permission given and with it withheld, and a list of raw requests from the skeptic's read). The fix was public for three minutes before it landed and for eleven before crates.io carried the release.
+- Two closing rounds took the stricter reading for everything the door run found that only a raw program can send: every `Sec-Fetch-Site` line and every `Host` line is read; a name ending in `.localhost` passes only when listed; the refusal's log line writes the caller's bytes quoted.
+- In the stable line's shared target folder a `cargo publish --dry-run` leaves the crate's debug build pointing at the packaged source: `cargo clean -p bsv-wallet-cli` comes before a debug test run there is trusted.
+
+**Landed on beta since the parking page.** Pull request 739 (`7eaab9db`): the link of 0.18.13 (RELEASING.md, point 14). The e2e funder's own binary is the published 0.18.13 asset now; the funder is stopped.
+
+**For the cut's notes.** Listing `localhost` in `ALLOWED_ORIGINS` grants every port of that host, over `http` and `https` alike: a page of any local server among them. A listed public host is trusted the same way on plain `http`.
+
+**Waiting on the owner.** As the parking page says, and one thing more: LOW's captain has no seat open; the note for it is with the owner and beside the captain's private page.
