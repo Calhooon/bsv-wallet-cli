@@ -837,12 +837,15 @@ its inputs stay spent by it until its proof, a competitor's checked proof or
 the operator's act ends the hold. Under `release` they retire as before. An
 open hold is never retired by either command or the ticker under either
 value: `release` governs new absences alone. Both commands' dry runs say what
-`--execute` would hold, and write nothing.
+`--execute` would hold, and write nothing; on a store the upgrade pass has not
+run on, they also list the payments it would hold and their sum
+(`reconcile-broadcasts --json`: `upgradePass`), so the pass can be read on a
+copy of a store before an upgrade.
 
 The served pass's close step ends a hold on its proof or a competitor's
 checked proof. The operator reads the holds with `bsv-wallet actions` (a
 mark under each held payment and a total), `bsv-wallet actions --held` (every
-open hold, the oldest first) and `bsv-wallet balance` (`held by M refused
+open hold, from the oldest) and `bsv-wallet balance` (`held by M refused
 payment(s): S satoshis (bsv-wallet actions --held)` after the balance; the
 held sats are not in it); `serve` and `daemon` warn `refusal_holds_open` at
 start, and `GET /health` names the open holds and their share of the default
@@ -853,18 +856,31 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
 
 1. a proof present closes the hold and frees nothing;
 2. a request that reads `sending` (a post in flight) is refused;
-3. a payment a broadcaster took since the hold is refused;
+3. a payment a broadcaster took since the hold is refused (`taken`, naming
+   the broadcast memory's accepting row when the record has one);
 4. the definitive absence is asked again, and anything short of it is
    refused (`seen`, `not_absent`);
 5. the payment is retired as `release` would have retired it, its coins
    back on the retire's rules (a hold of road `upgrade`, a payment already
    failed before the hold setting, is closed and the locked-input re-check
-   returns its coins).
+   returns its coins). Just before the retire writes, the request is
+   claimed: a post that started since step 2 is refused `sending` there.
+   A payment already `failed` with its hold open (an earlier run that
+   stopped between its retire and the hold's end) is not retired again:
+   its hold ends `operator`, the note saying the retire was already made.
+
+Two of the retire's own answers are reported by the nearest code: a store
+that holds no transaction of that txid to retire is `not_absent`, and a
+status service that knows the payment (in a mempool or on chain) is
+`seen`. `--all` runs step 1 once, before its holds: a hold it ended answers
+`closed`, nothing freed. Each answer is printed as it is made, so a fault on
+a later hold leaves the earlier lines on the screen; the exit is non-zero.
 
 Every refusal exits non-zero and leaves the hold and every coin as they
 were; `--json` carries `{"txid", "refused", "message"}`. A release records
 `ended_by = operator` and a note on the payment's request, and cannot be
-undone. Anyone who holds the payment's bytes can still post it: release only
+undone: the payment is failed by it, and its one way back is its own proof
+(the dry run says so). Anyone who holds the payment's bytes can still post it: release only
 a payment you know was never handed over, or one its recipient has given up.
 
 ## The repair passes' report
