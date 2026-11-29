@@ -4,8 +4,8 @@
 //! word; the word and the cancel are recorded on the link; it is refused by
 //! name from a payment this host ever recorded `seen` (a hint on its
 //! tracker row, or a `seen` row in the broadcast memory) and from `stale`;
-//! from `announced` it needs the phantom check and the word, from `built`
-//! the word alone. Every service is `MockWalletServices` (`world.rs`'s
+//! from `announced` it needs the phantom check and the word; from `built`
+//! it is refused by name at this pin. Every service is `MockWalletServices` (`world.rs`'s
 //! `status_answer`) and every chain tracker `TestChainTracker`: no network.
 
 use bsv_wallet_toolbox::BroadcastStatus;
@@ -245,15 +245,15 @@ async fn with_the_word_from_announced_the_cancel_posts_and_is_recorded() {
     );
 }
 
-/// T5: with the word from `built` (no broadcaster took it), the cancel
-/// posts on the word alone and the link records `built`.
-#[tokio::test]
-async fn with_the_word_from_built_the_cancel_posts_and_is_recorded() {
-    let f = fixture().await;
+/// The phantom as no broadcaster took it by this host's records: its
+/// transaction and request `sending` (the request's word `req`), its
+/// request's history `history`, no broadcast-memory row, its tracker row
+/// `built` with no hints.
+async fn untaken(f: &Fixture, req: &str, history: &str) {
     let s = f.wallet.storage();
-    // No broadcaster took it: the request is still sending, its history
-    // holds no post, the memory nothing, its tracker row `built`.
-    sqlx::query("UPDATE proven_tx_reqs SET status='sending',history='{}' WHERE txid=?")
+    sqlx::query("UPDATE proven_tx_reqs SET status=?,history=? WHERE txid=?")
+        .bind(req)
+        .bind(history)
         .bind(&f.phantom)
         .execute(s.writer())
         .await
@@ -263,27 +263,106 @@ async fn with_the_word_from_built_the_cancel_posts_and_is_recorded() {
         .execute(s.writer())
         .await
         .unwrap();
-    if memory_rows(&f).await > 0 {
+    if memory_rows(f).await > 0 {
         sqlx::query("DELETE FROM broadcast_seen WHERE txid=?")
             .bind(&f.phantom)
             .execute(s.writer())
             .await
             .unwrap();
     }
-    tracker_row(&f, "built", "[]").await;
+    tracker_row(f, "built", "[]").await;
     assert!(
         !bsv_wallet_cli::retire_guard::broadcaster_took(s.pool(), &f.phantom)
             .await
             .unwrap()
     );
-    let (row, absent) = posted_while_silent(&f).await;
-    assert_eq!(
-        absent.call_count("get_status_for_txids"),
-        0,
-        "the word alone"
-    );
-    println!("built: {row:?}");
-    assert_eq!(row, ("cancel".into(), Some("built".into()), Some(SAID_AT)));
+}
+
+/// The cancel from `built`, with the word, refused by name before any
+/// service is asked: nothing posted, nothing moved, no link. Its text.
+async fn refused_from_built(f: &Fixture) -> String {
+    let absent = silent(f);
+    let before = unmoved(f).await;
+    let err = crate::build_and_post(f.wallet.storage(), &absent, &f.root, &f.phantom, &["mock"])
+        .await
+        .expect_err("no cancel from built at this pin");
+    assert_eq!(absent.call_count("post_beef"), 0, "nothing posted");
+    assert_eq!(absent.total_calls(), 0, "no service asked");
+    assert_unmoved(f, &before).await;
+    let text = err.to_string();
+    assert!(text.contains("word is built"), "{text}");
+    assert!(text.contains("no broadcaster has answered"), "{text}");
+    assert!(text.contains("not built yet"), "{text}");
+    assert!(text.contains("bsv-wallet abort-action"), "{text}");
+    text
+}
+
+/// T5: with the word, from `built` (no broadcaster took it by this host's
+/// records, its history empty), the cancel is refused by name: this host
+/// cannot yet tell a payment never handed to anyone from one handed and
+/// not answered.
+#[tokio::test]
+async fn with_the_word_from_built_the_cancel_is_refused_by_name() {
+    let f = fixture().await;
+    untaken(&f, "sending", "{}").await;
+    let text = refused_from_built(&f).await;
+    println!("built: {text}");
+}
+
+/// The post note the wallet library writes on a request's history after a
+/// post every broadcaster answered with a fault (bsv-wallet-toolbox-rs
+/// 0.14.0-beta.10 `src/storage/sqlx/process_action.rs:993`,
+/// `record_stored_post_words`: `processActionPost` with the per-broadcaster
+/// `words`, the four counts and `serviceError`).
+fn faulted_post_note(req: &str) -> String {
+    serde_json::json!({"notes": [{
+        "what": "processActionPost",
+        "when": "2026-11-29T00:00:00+00:00",
+        "reqStatus": req,
+        "attempts": 1,
+        "words": [
+            {"name": "arcade", "status": "error", "txidResults": [], "error": "timeout", "notes": []},
+            {"name": "bitails", "status": "error", "txidResults": [], "error": "503 Service Unavailable", "notes": []},
+            {"name": "whatsonchain", "status": "error", "txidResults": [], "error": "429 Too Many Requests", "notes": []}
+        ],
+        "successCount": 0,
+        "doubleSpendCount": 0,
+        "statusErrorCount": 0,
+        "serviceErrorCount": 3,
+        "serviceError": "no broadcaster answered"
+    }]})
+    .to_string()
+}
+
+/// The reader's state: a payment posted that met only faults (its request
+/// `sending` or `unsent`, its history the post note with service errors and
+/// no success). Its bytes may have reached a broadcaster all the same; the
+/// cancel is refused as from `built`.
+#[tokio::test]
+async fn a_payment_posted_into_faults_alone_is_refused_as_built() {
+    for req in ["sending", "unsent"] {
+        let f = fixture().await;
+        untaken(&f, req, &faulted_post_note(req)).await;
+        let text = refused_from_built(&f).await;
+        println!("{req}, faults alone: {text}");
+    }
+}
+
+const STALE_BLOCK: &str = r#"{"source":"arcade","status":"stale_block","observed":1700000120}"#;
+
+/// A stale-block hint says the network held the payment (a broadcaster
+/// saw it mined in a block): a row whose only hint it is reads as seen, at
+/// `announced` and at `built`.
+#[tokio::test]
+async fn a_stale_block_hint_is_a_sighting() {
+    for word in ["announced", "built"] {
+        let f = fixture().await;
+        tracker_row(&f, word, &format!("[{STALE_BLOCK}]")).await;
+        let text = refused_while_silent(&f).await;
+        println!("{word}, a stale-block hint: {text}");
+        assert!(text.contains("seen by the network"), "{text}");
+        assert!(text.contains("arcade, on its tracker row"), "{text}");
+    }
 }
 
 /// The base's own statement for the table, verbatim (`schema`,
