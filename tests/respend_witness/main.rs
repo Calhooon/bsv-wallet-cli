@@ -52,19 +52,6 @@ async fn build_and_post(
 /// The second the operator said the word, as the tests' clock reads it.
 pub(crate) const SAID_AT: i64 = 1_764_000_000;
 
-/// The respend with no word said.
-async fn respend_without_the_word(
-    storage: &StorageSqlx,
-    services: &dyn WalletServices,
-    root: &PrivateKey,
-    phantom: &str,
-    sources: &[&str],
-) -> anyhow::Result<String> {
-    let gate = GateOptions::default();
-    bsv_wallet_cli::respend::build_and_post(storage, services, root, phantom, sources, &gate, None)
-        .await
-}
-
 /// Add an unproven ancestor between the next phantom and the proven coin.
 async fn descendant_phantom(f: &world::Fixture) -> String {
     let result = f

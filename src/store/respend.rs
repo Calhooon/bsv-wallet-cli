@@ -160,6 +160,15 @@ mod tests {
     /// A link as these tests read it: phantom, settled, kind, word, second.
     type Link = (i64, i64, String, Option<String>, Option<i64>);
 
+    /// The table as the base made it, and one row as the base wrote it.
+    async fn as_the_base_wrote(storage: &StorageSqlx) {
+        for (sql, bound) in [(BASE_TABLE, false), (BASE_INSERT, true)] {
+            let query = sqlx::query(sql);
+            let query = if bound { query.bind(1).bind(2) } else { query };
+            query.execute(storage.writer()).await.unwrap();
+        }
+    }
+
     async fn columns(storage: &StorageSqlx) -> Vec<String> {
         sqlx::query_scalar("SELECT name FROM pragma_table_info('respend_links') ORDER BY cid")
             .fetch_all(storage.pool())
@@ -172,16 +181,7 @@ mod tests {
     #[tokio::test]
     async fn a_base_table_gains_the_columns_once_and_its_row_reads_cancel() {
         let storage = store().await;
-        sqlx::query(BASE_TABLE)
-            .execute(storage.writer())
-            .await
-            .unwrap();
-        sqlx::query(BASE_INSERT)
-            .bind(1)
-            .bind(2)
-            .execute(storage.writer())
-            .await
-            .unwrap();
+        as_the_base_wrote(&storage).await;
         ensure_schema(&storage).await.unwrap();
         let widened = columns(&storage).await;
         ensure_schema(&storage).await.unwrap();
@@ -217,16 +217,7 @@ mod tests {
             .await
             .unwrap();
         drop(writer);
-        sqlx::query(BASE_TABLE)
-            .execute(storage.writer())
-            .await
-            .unwrap();
-        sqlx::query(BASE_INSERT)
-            .bind(1)
-            .bind(2)
-            .execute(storage.writer())
-            .await
-            .unwrap();
+        as_the_base_wrote(&storage).await;
         let unsettled: Vec<(i64, i64, i64)> = sqlx::query_as(BASE_READ)
             .fetch_all(storage.pool())
             .await

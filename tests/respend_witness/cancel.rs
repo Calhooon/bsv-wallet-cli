@@ -13,6 +13,44 @@ use bsv_wallet_toolbox::BroadcastStatus;
 use crate::world::{coin_state, fixture, headed, status_source, words, Fixture};
 use crate::SAID_AT;
 
+/// Every status source silent: the phantom unknown to each, under the
+/// funding block's header.
+fn silent(f: &Fixture) -> bsv_wallet_toolbox::services::mock::MockWalletServices {
+    let absent = status_source(&f.phantom, "unknown", BroadcastStatus::Unknown);
+    headed(&absent, &f.funding);
+    absent
+}
+
+/// The cancel with every source silent, refused: nothing posted, nothing
+/// moved. Its refusal's text.
+async fn refused_while_silent(f: &Fixture) -> String {
+    let absent = silent(f);
+    let before = unmoved(f).await;
+    let err = crate::build_and_post(f.wallet.storage(), &absent, &f.root, &f.phantom, &["mock"])
+        .await
+        .expect_err("refused");
+    assert_eq!(absent.call_count("post_beef"), 0);
+    assert_unmoved(f, &before).await;
+    err.to_string()
+}
+
+/// The cancel with every source silent, posted once: the link it wrote,
+/// and the services it asked.
+async fn posted_while_silent(
+    f: &Fixture,
+) -> (
+    Record,
+    bsv_wallet_toolbox::services::mock::MockWalletServices,
+) {
+    let absent = silent(f);
+    let replacement =
+        crate::build_and_post(f.wallet.storage(), &absent, &f.root, &f.phantom, &["mock"])
+            .await
+            .expect("the cancel posts");
+    assert_eq!(absent.call_count("post_beef"), 1);
+    (record(f, &replacement).await, absent)
+}
+
 /// The broadcast memory's table, when the store has one.
 async fn memory_rows(f: &Fixture) -> i64 {
     let s = f.wallet.storage();
@@ -101,8 +139,11 @@ async fn tracker_row(f: &Fixture, word: &str, hints: &str) {
 const ACCEPTED: &str = r#"{"source":"arcade","status":"accepted","observed":1700000000}"#;
 const SEEN: &str = r#"{"source":"arcade","status":"seen","observed":1700000060}"#;
 
-/// The link the respend wrote: `(kind, word_at, said_at)`.
-async fn record(f: &Fixture, replacement: &str) -> (String, Option<String>, Option<i64>) {
+/// A link as the respend wrote it: `(kind, word_at, said_at)`.
+type Record = (String, Option<String>, Option<i64>);
+
+/// The link the respend wrote for `replacement`.
+async fn record(f: &Fixture, replacement: &str) -> Record {
     sqlx::query_as("SELECT l.kind,l.word_at,l.said_at FROM respend_links l JOIN transactions t ON t.transaction_id=l.replacement_id WHERE t.txid=?")
         .bind(replacement)
         .fetch_one(f.wallet.storage().pool())
@@ -115,15 +156,18 @@ async fn record(f: &Fixture, replacement: &str) -> (String, Option<String>, Opti
 #[tokio::test]
 async fn a_respend_with_no_word_is_refused_by_name_and_nothing_moves() {
     let f = fixture().await;
-    let absent = status_source(&f.phantom, "unknown", BroadcastStatus::Unknown);
-    headed(&absent, &f.funding);
+    let absent = silent(&f);
     let before = unmoved(&f).await;
-    let err = crate::respend_without_the_word(
-        f.wallet.storage(),
+    let gate = bsv_wallet_cli::spend_gate::GateOptions::default();
+    let (s, root) = (f.wallet.storage(), &f.root);
+    let err = bsv_wallet_cli::respend::build_and_post(
+        s,
         &absent,
-        &f.root,
+        root,
         &f.phantom,
         &["mock"],
+        &gate,
+        None,
     )
     .await
     .expect_err("no word, no cancel");
@@ -166,19 +210,10 @@ async fn a_payment_once_recorded_seen_is_refused_though_the_sources_are_silent()
                 .await
                 .unwrap();
         }
-        let absent = status_source(&f.phantom, "unknown", BroadcastStatus::Unknown);
-        headed(&absent, &f.funding);
-        let before = unmoved(&f).await;
-        let err =
-            crate::build_and_post(f.wallet.storage(), &absent, &f.root, &f.phantom, &["mock"])
-                .await
-                .expect_err("seen once: no cancel");
-        let text = err.to_string();
+        let text = refused_while_silent(&f).await;
         println!("{word} {hints} {memory:?}: {text}");
         assert!(text.contains("seen"), "{text}");
         assert!(text.contains("not yet"), "{text}");
-        assert_eq!(absent.call_count("post_beef"), 0);
-        assert_unmoved(&f, &before).await;
     }
 }
 
@@ -187,17 +222,9 @@ async fn a_payment_once_recorded_seen_is_refused_though_the_sources_are_silent()
 async fn a_stale_payment_is_refused() {
     let f = fixture().await;
     tracker_row(&f, "stale", &format!("[{ACCEPTED}]")).await;
-    let absent = status_source(&f.phantom, "unknown", BroadcastStatus::Unknown);
-    headed(&absent, &f.funding);
-    let before = unmoved(&f).await;
-    let err = crate::build_and_post(f.wallet.storage(), &absent, &f.root, &f.phantom, &["mock"])
-        .await
-        .expect_err("stale: no cancel");
-    let text = err.to_string();
+    let text = refused_while_silent(&f).await;
     println!("stale: {text}");
     assert!(text.contains("stale"), "{text}");
-    assert_eq!(absent.call_count("post_beef"), 0);
-    assert_unmoved(&f, &before).await;
 }
 
 /// T4: with the word from `announced`, the phantom check passing, the
@@ -206,18 +233,11 @@ async fn a_stale_payment_is_refused() {
 async fn with_the_word_from_announced_the_cancel_posts_and_is_recorded() {
     let f = fixture().await;
     tracker_row(&f, "announced", &format!("[{ACCEPTED}]")).await;
-    let absent = status_source(&f.phantom, "unknown", BroadcastStatus::Unknown);
-    headed(&absent, &f.funding);
-    let replacement =
-        crate::build_and_post(f.wallet.storage(), &absent, &f.root, &f.phantom, &["mock"])
-            .await
-            .expect("the word and the phantom check: the cancel posts");
-    assert_eq!(absent.call_count("post_beef"), 1);
+    let (row, absent) = posted_while_silent(&f).await;
     assert!(
         absent.call_count("get_status_for_txids") > 0,
         "the phantom check asked the sources"
     );
-    let row = record(&f, &replacement).await;
     println!("announced: {row:?}");
     assert_eq!(
         row,
@@ -256,13 +276,12 @@ async fn with_the_word_from_built_the_cancel_posts_and_is_recorded() {
             .await
             .unwrap()
     );
-    let absent = status_source(&f.phantom, "unknown", BroadcastStatus::Unknown);
-    headed(&absent, &f.funding);
-    let replacement = crate::build_and_post(s, &absent, &f.root, &f.phantom, &["mock"])
-        .await
-        .expect("the word alone from built: the cancel posts");
-    assert_eq!(absent.call_count("post_beef"), 1);
-    let row = record(&f, &replacement).await;
+    let (row, absent) = posted_while_silent(&f).await;
+    assert_eq!(
+        absent.call_count("get_status_for_txids"),
+        0,
+        "the word alone"
+    );
     println!("built: {row:?}");
     assert_eq!(row, ("cancel".into(), Some("built".into()), Some(SAID_AT)));
 }
@@ -293,8 +312,7 @@ async fn as_the_base_made_it(f: &Fixture) {
 async fn a_table_the_base_made_gains_the_columns_and_its_row_reads_as_before() {
     let f = fixture().await;
     let s = f.wallet.storage();
-    let absent = status_source(&f.phantom, "unknown", BroadcastStatus::Unknown);
-    headed(&absent, &f.funding);
+    let absent = silent(&f);
     let replacement = crate::build_and_post(s, &absent, &f.root, &f.phantom, &["mock"])
         .await
         .expect("the respend posts");
@@ -314,7 +332,11 @@ async fn a_table_the_base_made_gains_the_columns_and_its_row_reads_as_before() {
     // The pending list: the replacement's inputs stay reserved to the
     // phantom.
     bsv_wallet_cli::spend_guard::run(s).await.unwrap();
-    assert_eq!(coin_state(&f, f.coin).await, (false, Some(f.phantom_row)));
+    let reserved = coin_state(&f, f.coin).await;
+    assert!(
+        !reserved.0 && reserved.1 == Some(f.phantom_row),
+        "{reserved:?}"
+    );
     // The settle on proof moves the input to the replacement.
     let (replacement_row, services) = crate::lost_bound::settle_ready(&f, &replacement).await;
     bsv_wallet_cli::respend::settle_proven(s, services.as_ref())
