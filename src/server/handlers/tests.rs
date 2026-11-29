@@ -204,9 +204,13 @@ async fn cors_exposes_retry_after() {
     )
     .unwrap();
     let wallet = Wallet::new(Some(key), storage, services).await.unwrap();
-    let app = crate::server::make_router(
+    // With no bearer set a browser's origin is granted only when it is
+    // listed: this caller's host is.
+    let app = crate::server::make_router_listing(
         crate::server::make_wallet_state(wallet),
         crate::server::ServerConfig::default(),
+        crate::server::HealOwed::default(),
+        crate::server::AllowedOrigins::parse("app.example").unwrap(),
     );
     let response = app
         .oneshot(

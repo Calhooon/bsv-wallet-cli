@@ -145,6 +145,8 @@ pub async fn start(db: &str, root_key_hex: &str, chain: Chain, port: u16) -> Res
                 .filter(|s| !s.is_empty())
         });
     let bind_addr = server::bind_addr_from_env();
+    // Beside the bearer: the hosts whose web pages are answered without it.
+    let origins = server::allowed_origins_from_env()?;
     let config = ServerConfig {
         auth_token: std::env::var("AUTH_TOKEN").ok(),
         tls,
@@ -388,7 +390,7 @@ pub async fn start(db: &str, root_key_hex: &str, chain: Chain, port: u16) -> Res
         }
     }
 
-    let server = tokio::spawn(server::run(wallet_state, port, config));
+    let server = tokio::spawn(server::run_listing(wallet_state, port, config, origins));
     Ok(TenantHandle {
         port,
         monitor,

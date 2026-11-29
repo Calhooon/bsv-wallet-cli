@@ -73,9 +73,23 @@ the monitor with the HTTP server; `serve` runs the server alone. Initialization
 creates wallet state, while sends and gift actions can spend funds. Use the
 command help for arguments before operating a wallet.
 
+A wallet served with no bearer token answers a program's calls and refuses a
+web page's. A browser application that calls it with no bearer token is
+answered once its host is listed in `ALLOWED_ORIGINS` and the wallet restarted.
+
 The server implements the wallet interface and serializes spending operations.
 `serve`, `daemon` and `serve-fleet` refuse a non-loopback bind without
 `AUTH_TOKEN`, unless the operator explicitly supplies `--allow-no-token`.
+
+The server's access ([src/server/browser_gate.rs](src/server/browser_gate.rs),
+0.18.13, advisory GHSA-v9v8-f47p-46f8):
+
+| variable | effect |
+|---|---|
+| `AUTH_TOKEN` | the bearer token. Set, every route but `POST /arc-callback` asks `Authorization: Bearer <token>`, and a caller that sends it is answered from any origin, the cross-origin headers included. Unset, the wallet answers a program (a call with none of a browser's marks) and a web page only from a host `ALLOWED_ORIGINS` lists. A bind beyond loopback needs it, or `--allow-no-token` |
+| `ALLOWED_ORIGINS` | with no bearer token set, the hosts whose web pages the wallet answers: comma-separated, each a host with an optional port and no scheme (`app.example`, `localhost:5173`, `127.0.0.1`), read in any case; an entry answers every port of its host, over `http` and `https` alike. An entry with a scheme, credentials, a path, a query or a fragment refuses the start, naming the rule. Unset or blank lists none. A page of another host gets 403 `ORIGIN_NOT_ALLOWED` and no cross-origin header. On a loopback bind a request addressed to a host name other than `localhost` or a listed host is 403 `HOST_NOT_ALLOWED`, a name ending in `.localhost` among them unless it is listed (an address such as `127.0.0.1` or `[::1]` is answered). Under `serve-fleet`, set it in the process's environment: a seat's `.env` line is not read. On this line the list governs a browser's calls alone; on the 0.19 line, from 0.19.0-beta.7, it governs every caller |
+| `BIND_ADDR` | the address to bind, `127.0.0.1` by default |
+
 `CHAINTRACKS_URL` selects the header service. With `CHAINTRACKS_URL=off` there
 is no chain tracker: no merkle proof is stored and no payment is accepted, so
 `fund`, `receive`, `sync`, `split` and `gift-claim` refuse by name. From 0.18.9
@@ -370,8 +384,9 @@ guard and request read (`post_broadcast_status_write_failed`,
 adds `"selfInternalized": false` under `--json`). The word `STORE_BUSY` is in
 no 4xx body. Under
 `--json`, `send`, `drain`, `split` and `gift-send` print the same body and
-exit 1. CORS: `Access-Control-Expose-Headers` carries `Retry-After`, so a
-browser caller can read it.
+exit 1. CORS: to a caller with the bearer token, or with no bearer token set
+to a page of a host `ALLOWED_ORIGINS` lists, `Access-Control-Expose-Headers`
+carries `Retry-After`, so that browser caller can read it.
 
 ## One transaction's word
 

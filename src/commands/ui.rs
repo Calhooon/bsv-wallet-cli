@@ -2,7 +2,7 @@ use anyhow::Result;
 use axum::{
     extract::{Path, Query, State},
     http::{header, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -26,20 +26,54 @@ pub async fn run(db_path: &str, port: u16) -> Result<()> {
         db_path: db_path.to_string(),
     });
 
-    let app = Router::new()
-        .route("/", get(index))
-        .route("/api/tables", get(list_tables))
-        .route("/api/tables/{name}", get(table_data))
-        .route("/api/tables/{name}/schema", get(table_schema))
-        .route("/api/stats", get(stats))
-        .route("/api/query", post(query))
-        .with_state(state);
+    let app = router(state);
 
     let addr = format!("127.0.0.1:{port}");
     println!("Wallet Inspector running at http://{addr}");
     let listener = TcpListener::bind(&addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// The inspector's routes, behind the host rule ([`host_rule`]). It grants
+/// no cross-origin call: its own page calls it from its own origin.
+fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/api/tables", get(list_tables))
+        .route("/api/tables/{name}", get(table_data))
+        .route("/api/tables/{name}/schema", get(table_schema))
+        .route("/api/stats", get(stats))
+        .route("/api/query", post(query))
+        .layer(axum::middleware::from_fn(host_rule))
+        .with_state(state)
+}
+
+/// The served wallet's host rule, with no list (the inspector has no
+/// setting): a request addressed to `localhost` or an address is answered;
+/// one addressed to any other name (a `.localhost` name among them), or
+/// with a `Host` line that is not text, is refused, 403 `HOST_NOT_ALLOWED`.
+/// Every `Host` line and the request line's authority are judged.
+async fn host_rule(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    use crate::server::browser_gate::{hosts_shown, request_host_allowed, AllowedOrigins};
+    if request_host_allowed(request.headers(), request.uri(), &AllowedOrigins::default()).is_ok() {
+        return next.run(request).await;
+    }
+    tracing::warn!(
+        path = %request.uri().path(),
+        host = ?hosts_shown(request.headers(), request.uri()),
+        mark = "host",
+        code = "HOST_NOT_ALLOWED",
+        "browser_call_refused"
+    );
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "code": "HOST_NOT_ALLOWED",
+            "message": "the inspector answers a request addressed to localhost or to an address only: open it at http://127.0.0.1:<port> or http://localhost:<port>",
+        })),
+    )
+        .into_response()
 }
 
 async fn index() -> impl IntoResponse {

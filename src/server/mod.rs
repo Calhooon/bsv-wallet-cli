@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod broadcast_follow_up;
+pub mod browser_gate;
 pub mod handlers;
 pub mod post_word;
 pub mod types;
@@ -19,6 +20,9 @@ use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
 use handlers::WalletState;
+
+#[allow(unused_imports)] // the binary names the list alone
+pub use browser_gate::{AllowedOrigins, OriginRefused};
 
 /// Lock that serializes spending operations (createAction).
 /// Non-spending endpoints (encrypt, getPublicKey, listOutputs, etc.) are unaffected.
@@ -193,6 +197,9 @@ async fn heal_owed(
     next.run(request).await
 }
 
+/// The router with no host listed in `ALLOWED_ORIGINS`: with no bearer set,
+/// a web page of any origin is refused (see [`browser_gate`]); a program's
+/// calls are answered. [`make_router_listing`] takes the list.
 #[allow(dead_code)] // the binary serves through `run`; the tests build it
 pub fn make_router(wallet: WalletState, config: ServerConfig) -> Router {
     make_router_owing(wallet, config, HealOwed::default())
@@ -200,7 +207,20 @@ pub fn make_router(wallet: WalletState, config: ServerConfig) -> Router {
 
 /// [`make_router`], with the start-time heal owed when `owed` says so.
 pub fn make_router_owing(wallet: WalletState, config: ServerConfig, owed: HealOwed) -> Router {
-    // A browser caller reads `Retry-After` on a 503 STORE_BUSY (#44).
+    make_router_listing(wallet, config, owed, AllowedOrigins::default())
+}
+
+/// [`make_router_owing`], answering a web page of a host `origins` lists
+/// when no bearer is set ([`browser_gate`]).
+pub fn make_router_listing(
+    wallet: WalletState,
+    config: ServerConfig,
+    owed: HealOwed,
+    origins: AllowedOrigins,
+) -> Router {
+    // A browser caller reads `Retry-After` on a 503 STORE_BUSY (#44). With
+    // no bearer set the gate takes every `access-control-*` header off an
+    // answer to an origin the list does not name.
     let cors = CorsLayer::very_permissive().expose_headers([axum::http::header::RETRY_AFTER]);
     let cfg = config.clone();
     let spending_lock: SpendingLock = Arc::new(tokio::sync::Mutex::new(()));
@@ -304,11 +324,15 @@ pub fn make_router_owing(wallet: WalletState, config: ServerConfig, owed: HealOw
         .route("/arc-callback", post(arc_callback))
         // The last layer added runs first: body limit, trace, the
         // extensions, then auth BEFORE the body is read (an uncapped BEEF
-        // door is open only to the wallet's own caller), then the body.
+        // door is open only to the wallet's own caller), then the browser
+        // gate (no bearer set: a page of a host not listed is refused here),
+        // then the body.
         .layer(middleware::from_fn_with_state(wallet.clone(), heal_owed))
         .layer(cors)
         .layer(middleware::from_fn(lenient_json_body))
+        .layer(middleware::from_fn(browser_gate::gate))
         .layer(middleware::from_fn(auth_middleware))
+        .layer(axum::Extension(origins))
         .layer(axum::Extension(cfg))
         .layer(axum::Extension(spending_lock))
         .layer(axum::Extension(verifier))
@@ -520,7 +544,21 @@ async fn lenient_json_body(request: Request, next: Next) -> Response {
     next.run(Request::from_parts(parts, body)).await
 }
 
+/// Serve with no host listed in `ALLOWED_ORIGINS` ([`run_listing`] takes
+/// the list).
+#[allow(dead_code)] // public API for a crate that serves in process; the binary lists
 pub async fn run(wallet: WalletState, port: u16, config: ServerConfig) -> Result<()> {
+    run_listing(wallet, port, config, AllowedOrigins::default()).await
+}
+
+/// [`run`], answering a web page of a host `origins` lists when no bearer
+/// is set ([`browser_gate`]).
+pub async fn run_listing(
+    wallet: WalletState,
+    port: u16,
+    config: ServerConfig,
+    origins: AllowedOrigins,
+) -> Result<()> {
     // Once at start (daemon and serve both come here): the holds a 0.15
     // process left in `spend_gate_holds` are change again. The gate writes
     // no hold from 0.16: it offers (`create_action_offering`). A heal that
@@ -532,7 +570,7 @@ pub async fn run(wallet: WalletState, port: u16, config: ServerConfig) -> Result
     };
     let tls = config.tls.clone();
     let bind_addr = config.bind_addr;
-    let app = make_router_owing(wallet, config, owed);
+    let app = make_router_listing(wallet, config, owed, origins);
     let addr = SocketAddr::from((bind_addr, port));
 
     #[cfg(feature = "tls")]
@@ -691,9 +729,25 @@ async fn tx_word(
 }
 
 /// POST /permission-audit/reset — call immediately before the flow you measure.
-async fn permission_audit_reset() -> Json<serde_json::Value> {
+/// It reads no body but asks for a JSON one, as every other POST that
+/// changes state does: a request that declares none is the `Json`
+/// extractor's 415, and the record is kept.
+async fn permission_audit_reset(headers: HeaderMap) -> Response {
+    if !browser_gate::declares_json(&headers) {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Expected request with `Content-Type: application/json`",
+        )
+            .into_response();
+    }
     audit::reset();
-    Json(json!({ "ok": true }))
+    Json(json!({ "ok": true })).into_response()
+}
+
+/// The list in `ALLOWED_ORIGINS`, read at start beside `AUTH_TOKEN`; an
+/// entry that is not an originator refuses the start, naming its rule.
+pub fn allowed_origins_from_env() -> Result<AllowedOrigins> {
+    AllowedOrigins::from_env().map_err(|refused| anyhow::anyhow!("{refused}"))
 }
 
 #[cfg(test)]
