@@ -60,20 +60,34 @@ async fn settling() -> Settling {
     let replacement = crate::build_and_post(s, &absent, &f.root, &f.phantom, &["mock"])
         .await
         .expect("the respend builds and posts");
+    let (replacement_row, services) = settle_ready(&f, &replacement).await;
+    Settling {
+        f,
+        replacement,
+        replacement_row,
+        services,
+    }
+}
+
+/// From a posted replacement to one step before the settle: its
+/// competitor proof written `doubleSpend` on the phantom, its own proof
+/// ingested. The replacement's row and the services that answer its proof.
+pub(crate) async fn settle_ready(f: &Fixture, replacement: &str) -> (i64, Arc<MockWalletServices>) {
+    let s = f.wallet.storage();
     let raw: Vec<u8> = sqlx::query_scalar("SELECT raw_tx FROM transactions WHERE txid=?")
-        .bind(&replacement)
+        .bind(replacement)
         .fetch_one(s.pool())
         .await
         .unwrap();
-    let services = proof_services(&replacement, raw);
+    let services = proof_services(replacement, raw);
     WalletStorageProvider::set_services(s, services.clone() as Arc<dyn WalletServices>);
     s.set_max_acceptable_proof_height(871_000).await.unwrap();
-    s.set_chain_tracker(headers_with(&replacement)).await;
+    s.set_chain_tracker(headers_with(replacement)).await;
     s.synchronize_transaction_statuses().await.unwrap();
-    assert_eq!(words(&f).await, ("failed".into(), "doubleSpend".into()));
+    assert_eq!(words(f).await, ("failed".into(), "doubleSpend".into()));
     s.ingest_merkle_proof(
-        &replacement,
-        &proof(&replacement),
+        replacement,
+        &proof(replacement),
         870_900,
         &"aa".repeat(32),
         None,
@@ -82,16 +96,11 @@ async fn settling() -> Settling {
     .unwrap();
     let replacement_row =
         sqlx::query_scalar("SELECT transaction_id FROM transactions WHERE txid=?")
-            .bind(&replacement)
+            .bind(replacement)
             .fetch_one(s.pool())
             .await
             .unwrap();
-    Settling {
-        f,
-        replacement,
-        replacement_row,
-        services,
-    }
+    (replacement_row, services)
 }
 
 async fn settled(w: &Settling) -> i64 {
