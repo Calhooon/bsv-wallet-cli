@@ -179,3 +179,99 @@ async fn tx_word_carries_held_only_on_an_open_hold() {
         assert!(body["held"]["since"].as_i64().unwrap() > 0, "{body}");
     }
 }
+
+/// `GET /health`'s body over `storage`.
+async fn health_of(storage: &StorageSqlx) -> (axum::http::StatusCode, serde_json::Value) {
+    let response = super::host_reads::answer_health(storage).await;
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// T27 (change 5): `GET /health` names the open holds and the share: zeros
+/// with no hold; with the held sum at a quarter of the basket, `pastShare`
+/// true; 200 while another connection holds the write lock.
+#[tokio::test]
+async fn health_names_the_open_holds_and_the_share() {
+    use bsv_wallet_toolbox::{WalletStorageProvider, WalletStorageWriter};
+    use sqlx::{ConnectOptions, Connection};
+    let (_dir, db) = crate::test_support::temp_db();
+    let storage = StorageSqlx::open(&db).await.unwrap();
+    let identity = "02".to_string() + &"ab".repeat(32);
+    storage.migrate("health", &identity).await.unwrap();
+    storage.make_available().await.unwrap();
+    let (user, _) = storage.find_or_insert_user(&identity).await.unwrap();
+    let zeros = serde_json::json!({"healthy": true, "service": "bsv-wallet",
+        "refusalHolds": {"open": 0, "satoshis": 0, "basketSatoshis": 0, "pastShare": false}});
+    assert_eq!(
+        health_of(&storage).await,
+        (axum::http::StatusCode::OK, zeros)
+    );
+    let basket = storage
+        .find_or_create_default_basket(user.user_id)
+        .await
+        .unwrap()
+        .basket_id;
+    let (txid, id) =
+        crate::test_support::coins::mined_coin(&storage, (user.user_id, basket), 0xc9, 4_000, 900)
+            .await;
+    let spender = fixture_txid(0xca);
+    let row = sqlx::query(
+        "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx, created_at, updated_at) \
+         VALUES (?, 'sending', 'ref-health', 1, 0, 1, 0, 'refused', ?, X'01000000', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+    )
+    .bind(user.user_id)
+    .bind(&spender)
+    .execute(storage.writer())
+    .await
+    .unwrap()
+    .last_insert_rowid();
+    sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
+        .bind(row)
+        .bind(id)
+        .execute(storage.writer())
+        .await
+        .unwrap();
+    crate::test_support::coins::coin(
+        &storage,
+        (user.user_id, basket),
+        &fixture_txid(0xcb),
+        false,
+        Some(900),
+        12_000,
+        1,
+    )
+    .await;
+    let reason = crate::refusal_hold::ABSENCE_REASON;
+    let now = Utc::now().timestamp();
+    crate::refusal_hold::open(&storage, &spender, Road::Daemon, reason, now)
+        .await
+        .unwrap()
+        .expect("held");
+    let past = serde_json::json!({"healthy": true, "service": "bsv-wallet",
+        "refusalHolds": {"open": 1, "satoshis": 4_000, "basketSatoshis": 16_000, "pastShare": true}});
+    assert_eq!(
+        health_of(&storage).await,
+        (axum::http::StatusCode::OK, past.clone())
+    );
+    let _ = txid;
+    let mut holder = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&db)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    crate::test_support::no_busy_wait(storage.pool()).await;
+    assert_eq!(
+        health_of(&storage).await,
+        (axum::http::StatusCode::OK, past),
+        "under a held write lock"
+    );
+    sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
+    holder.close().await.unwrap();
+}
