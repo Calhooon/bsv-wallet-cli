@@ -418,9 +418,9 @@ dependencies = [
 
 [[package]]
 name = "bsv-wallet-toolbox-rs"
-version = "0.13.9"
+version = "0.13.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8101bde8949e43a0a1f26bfe18299002512c1a75bd5d0a028dcf06ce232669f"
+checksum = "8755b9ce6a69d0671452371803e2177aba90b3a25bfd4a1e6b383fc247232840"
 dependencies = [
  "anyhow",
  "async-trait",
