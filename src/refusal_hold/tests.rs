@@ -892,3 +892,35 @@ async fn the_upgrade_preview_lists_what_the_pass_would_hold_and_writes_nothing()
         "once marked, the preview lists nothing"
     );
 }
+
+/// R12: the walk's root must be a transaction of ours. A held payment whose
+/// listed input came from a received transaction that reads `failed` with
+/// its request `doubleSpend` is not ended `competitor` by that row: the
+/// payment `failed` by another road stays a breach, its hold open.
+#[tokio::test]
+#[ignore = "planted red: at the base the walk ends the hold on a received transaction's words"]
+async fn a_held_payment_below_a_received_root_is_a_breach_not_a_competitor() {
+    let (storage, _) = wallet_storage().await;
+    let user = user_of(&storage).await;
+    let received = fixture_txid(0xb5);
+    insert_tx(&storage, user, &received, "failed").await;
+    set_req(&storage, &received, "doubleSpend").await;
+    sqlx::query("UPDATE transactions SET is_outgoing = 0 WHERE txid = ?")
+        .bind(&received)
+        .execute(storage.writer())
+        .await
+        .unwrap();
+    let member = fixture_txid(0xb6);
+    insert_tx(&storage, user, &member, "sending").await;
+    set_req(&storage, &member, "unsent").await;
+    locked_input(&storage, &received, 0, 2_900, &member).await;
+    held(&storage, &member).await;
+    set_tx(&storage, &member, "failed").await;
+    set_req(&storage, &member, "invalid").await;
+    let report = close_ended(&storage, &silent(), &opts(), NOW)
+        .await
+        .unwrap();
+    assert!(report.ended.is_empty(), "{report:?}");
+    assert_eq!(report.breaches, [member.clone()]);
+    assert!(is_held(storage.pool(), &member).await.unwrap());
+}
