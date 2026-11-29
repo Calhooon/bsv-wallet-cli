@@ -24,9 +24,14 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the task table: the reconcile loop daemon and serve start, and its SSE drain",
     ),
     (
+        "src/chain_feed_at_use.rs",
+        1,
+        "the pull at use's worker, one task a tenant beside its server (`serve_beside`, joined when the server ends), so a panic in a pull ends that pull alone (#710, lane F4)",
+    ),
+    (
         "src/commands/daemon_tenant.rs",
         3,
-        "the task table: the abandoned reconcile, the relay poll, the server (the chain feed is pulled by the served pass, #618)",
+        "the task table: the abandoned reconcile, the relay poll, the server (the chain feed is pulled by the served pass, #618, or at use by its worker's task, `chain_feed::serve_beside`)",
     ),
     (
         "src/commands/serve_fleet.rs",

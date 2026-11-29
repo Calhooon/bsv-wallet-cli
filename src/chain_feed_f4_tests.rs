@@ -219,3 +219,229 @@ async fn a_pauses_end_is_said_once_with_its_service_and_how_long_it_stood() {
     assert_eq!(ended[0].fields["source"], base);
     assert_eq!(ended[0].fields["stood_secs"], "120");
 }
+
+/// The wall clock's margin over a deadline, for a loaded runner.
+const MARGIN: Duration = Duration::from_millis(700);
+
+/// The act's deadline in the tests of the worker's task.
+const DEADLINE: Duration = Duration::from_millis(300);
+
+/// One tenant with the served pass off, as `daemon_tenant` composes it: a
+/// wallet holding the coin at 900, the stub serving a fork at its height
+/// after `delay_ms`, the feed pulled at use under the process's `pauses`
+/// with `panics` deliveries hooked to panic, and its router (the wallet on
+/// `mock_services`, the pull at use and the pauses in its configuration).
+async fn tenant(
+    pauses: &Arc<FeedPauses>,
+    panics: usize,
+    delay_ms: u64,
+) -> (super::h5_tests::AtUse, AtUseWorker, axum::Router) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let (storage, user, services, txid) = super::h5_tests::coin_at_900().await;
+    let services = Arc::new(services);
+    let fork = Answer {
+        delay: Some(Duration::from_millis(delay_ms)),
+        ..page_of(&[(1, super::pull_tests::fork_at_900(&txid))], false)
+    };
+    let (base, shared) = super::tests::stub(vec![fork]).await;
+    let steps = Steps(Arc::new(AtomicU64::new(super::tests::clock().0)));
+    let puller = FeedPuller::open(&base, &storage, &steps, false)
+        .await
+        .with_interval(60)
+        .with_pauses(pauses.clone());
+    puller.panic_deliveries.store(panics, Ordering::SeqCst);
+    let handles = (storage.clone(), services.clone() as Arc<_>);
+    let (feed, worker) = FeedAtUse::new(puller, handles, steps.clone());
+    let feed = Arc::new(feed.with_deadline(DEADLINE));
+    let app = router(&storage, &base, Some(feed.clone()), pauses).await;
+    let u = super::h5_tests::AtUse {
+        storage,
+        user,
+        services,
+        txid,
+        shared,
+        steps,
+        feed,
+    };
+    (u, worker, app)
+}
+
+/// A tenant's router over `storage`, its wallet's services on the stub at
+/// `base` and the network sealed.
+async fn router(
+    storage: &bsv_wallet_toolbox::StorageSqlx,
+    base: &str,
+    at_use: Option<Arc<FeedAtUse>>,
+    pauses: &Arc<FeedPauses>,
+) -> axum::Router {
+    let key = bsv_sdk::primitives::PrivateKey::from_hex(&"07".repeat(32)).unwrap();
+    let services = crate::test_support::mock_services(base);
+    let wallet = bsv_wallet_toolbox::Wallet::new(Some(key), storage.clone(), services)
+        .await
+        .unwrap();
+    let config = crate::server::ServerConfig {
+        feed: ServedFeed {
+            at_use,
+            pauses: Some(pauses.clone()),
+        },
+        ..crate::server::ServerConfig::admitting(["host-route.test"]).expect("an originator")
+    };
+    crate::server::make_router(crate::server::make_wallet_state(wallet), config)
+}
+
+/// The tenant's server task as the fleet starts it: its router served on
+/// loopback beside the task of its pulls at use (`serve_beside`). Its URL,
+/// its port and the task.
+async fn serve(
+    app: axum::Router,
+    worker: AtUseWorker,
+) -> (String, u16, tokio::task::JoinHandle<std::io::Result<()>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    assert!(addr.ip().is_loopback(), "{addr}");
+    let port = addr.port();
+    let serve = async move { axum::serve(listener, app).await };
+    let task = tokio::spawn(serve_beside(serve, Some(worker), port));
+    (format!("http://{addr}"), port, task)
+}
+
+/// `GET /chain-feed` from the tenant's server, as a caller asks it.
+async fn get_chain_feed(url: &str) -> Value {
+    let answer = reqwest::Client::new()
+        .get(format!("{url}/chain-feed"))
+        .header("Origin", "http://host-route.test")
+        .send()
+        .await
+        .expect("the tenant's server answers");
+    assert_eq!(answer.status(), 200);
+    answer.json::<Value>().await.unwrap()["status"].clone()
+}
+
+/// The fork pulled at use landed: the cursor moved, the word marked, and
+/// the act held the coin.
+async fn assert_lands(u: &super::h5_tests::AtUse) {
+    let answered = u.act().await;
+    assert_eq!(answered.offered_satoshis(), 0, "the fork holds the coin");
+    assert_eq!(u.feed.status().await.state, "following");
+    assert_eq!(
+        crate::tracker_host::feed_cursor(&u.storage).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        super::tests::word(&u.storage, &u.txid).await.2.as_deref(),
+        Some("fork@900")
+    );
+}
+
+/// (1) THE WORKER IS ITS OWN TASK. A pull at use whose delivery panics (the
+/// test's hook, compiled into tests alone) while the tenant's server
+/// answers a request during it and after it: the panic ends that pull
+/// alone, logged at error once with the tenant named; the status says the
+/// pull could not look and nothing is left in flight; the server's task
+/// goes on; the next due act begins a new pull and it lands.
+#[tokio::test]
+async fn a_pull_whose_delivery_panics_ends_alone_and_the_tenants_server_answers_during_and_after() {
+    let (markers, _guard) = Markers::capture();
+    let pauses = Arc::default();
+    let (u, worker, app) = tenant(&pauses, 1, 800).await;
+    let (url, port, server) = serve(app, worker).await;
+
+    let (answered, took) = u.timed_act().await;
+    assert!(took < DEADLINE + MARGIN, "{took:?}");
+    assert_eq!(
+        answered.offered_satoshis(),
+        3_000,
+        "the held state's answer"
+    );
+    let during = get_chain_feed(&url).await;
+    assert_eq!(during["state"], "passOff", "during the pull: {during}");
+
+    let said = u.could_not_look().await;
+    assert!(said.contains("panicked"), "{said}");
+    let after = get_chain_feed(&url).await;
+    assert_eq!(after["state"], "reconnecting", "after it: {after}");
+    assert!(!server.is_finished(), "the tenant's server goes on");
+    let panicked = markers.named("chain_feed_pull_panicked");
+    assert_eq!(panicked.len(), 1, "logged once");
+    assert_eq!(panicked[0].level, Some(tracing::Level::ERROR));
+    assert_eq!(panicked[0].fields["tenant"], port.to_string());
+
+    // The next due act: a pass's interval later, the same row again.
+    push(
+        &u.shared,
+        page_of(&[(1, super::pull_tests::fork_at_900(&u.txid))], false),
+    );
+    u.steps.at(u.steps.now() + 60);
+    assert_lands(&u).await;
+    assert_eq!(u.reads(), ["0", "0"], "a new pull, from the stored cursor");
+    assert!(!server.is_finished());
+    server.abort();
+}
+
+/// (1) Under `serve-fleet`, a fleet of two tenants: `A`'s pull at use
+/// panics, and `B`'s server and feed go on (its act's pull lands), as does
+/// `A`'s server; neither tenant's server task ends, so the fleet's join
+/// (`serve_fleet::join_daemons`, which ends the fleet when one ends) sees
+/// nothing.
+#[tokio::test]
+async fn in_a_fleet_one_tenants_panicking_pull_ends_no_other_tenant() {
+    let pauses = Arc::default();
+    let (a, a_worker, a_app) = tenant(&pauses, 1, 0).await;
+    let (b, b_worker, b_app) = tenant(&pauses, 0, 0).await;
+    let (a_url, _, a_server) = serve(a_app, a_worker).await;
+    let (b_url, _, b_server) = serve(b_app, b_worker).await;
+
+    a.act().await;
+    assert!(a.could_not_look().await.contains("panicked"));
+    assert_lands(&b).await;
+    assert_eq!(get_chain_feed(&b_url).await["state"], "following");
+    assert_eq!(get_chain_feed(&a_url).await["state"], "reconnecting");
+    assert!(!a_server.is_finished() && !b_server.is_finished());
+
+    push(
+        &a.shared,
+        page_of(&[(1, super::pull_tests::fork_at_900(&a.txid))], false),
+    );
+    a.steps.at(a.steps.now() + 60);
+    assert_lands(&a).await;
+    a_server.abort();
+    b_server.abort();
+}
+
+/// (1) The task ends when its tenant's server ends: `serve_beside` ends
+/// the worker's task (aborted) and joins it before it returns, a pull in
+/// flight with it (its page still unanswered, its cursor unstored), so no
+/// task is left running at shutdown.
+#[tokio::test]
+async fn the_workers_task_ends_and_is_joined_when_its_tenants_server_ends() {
+    let pauses = Arc::default();
+    let (u, worker, _app) = tenant(&pauses, 0, 5_000).await;
+    let (shut, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve_beside(
+        async move { stopped.await.ok() },
+        Some(worker),
+        3370,
+    ));
+    u.act().await;
+    assert_eq!(u.reads(), ["0"], "a pull in flight");
+    assert!(!u.feed.worker_ended());
+
+    let started = std::time::Instant::now();
+    shut.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), server)
+        .await
+        .expect("the server's task ends at once, its pull ended with it")
+        .unwrap();
+    println!("ended in {:?}", started.elapsed());
+    assert!(u.feed.worker_ended(), "the worker's task has ended");
+    assert_eq!(
+        crate::tracker_host::feed_cursor(&u.storage).await.unwrap(),
+        0
+    );
+    assert!(u
+        .feed
+        .pull_if_due(&crate::tracker_host::tests::opts())
+        .await
+        .is_none());
+}
