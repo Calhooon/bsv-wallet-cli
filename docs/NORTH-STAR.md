@@ -56,7 +56,7 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 | ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at e7818db |
 | ratchet `duplicated_tokens` | 31392 |  | `docs/ratchets.json` at e7818db |
 | ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at e7818db |
-| wire fixtures | 299 |  | `tests/wire/MANIFEST.json` |
+| wire fixtures | 300 |  | `tests/wire/MANIFEST.json` |
 | consumers' fixtures | 48 over 7 consumers |  | `tests/wire_consumers/` |
 | architecture rules | 8 |  | `tests/arch_*.rs` |
 | arch rule A1 allowlist | 0 files, 0 sites |  | `tests/arch_env_reads.rs` ALLOWED |
