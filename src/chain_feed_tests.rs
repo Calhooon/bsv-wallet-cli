@@ -44,12 +44,14 @@ async fn read_status_preserves_query_fault_type() {
     assert!(!crate::store::is_store_busy(&fault));
 }
 
-/// One scripted answer of the stub: the status, the body, and a delay
-/// before it.
+/// One scripted answer of the stub: the status, the body, a delay before
+/// it, and any header beside the three every answer carries.
+#[derive(Default)]
 pub(super) struct Answer {
     pub(super) code: u16,
     pub(super) body: String,
     pub(super) delay: Option<Duration>,
+    pub(super) headers: Vec<(&'static str, String)>,
 }
 
 /// What the stub serves, in order, and what it was asked.
@@ -75,12 +77,12 @@ async fn page(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>)
     let answer = answer.unwrap_or_else(|| Answer {
         code: 200,
         body: json!({"v": 1, "cursor": since, "events": [], "hasMore": false}).to_string(),
-        delay: None,
+        ..Answer::default()
     });
     if let Some(delay) = answer.delay {
         tokio::time::sleep(delay).await;
     }
-    (
+    let mut response = (
         StatusCode::from_u16(answer.code).unwrap(),
         [
             ("content-type", "application/json"),
@@ -89,7 +91,11 @@ async fn page(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>)
         ],
         answer.body,
     )
-        .into_response()
+        .into_response();
+    for (name, value) in answer.headers {
+        response.headers_mut().insert(name, value.parse().unwrap());
+    }
+    response
 }
 
 async fn stray(State(s): State<Shared>, uri: Uri) -> Response {
@@ -144,7 +150,7 @@ pub(super) fn answer(code: u16, body: &str) -> Answer {
     Answer {
         code,
         body: body.to_string(),
-        delay: None,
+        ..Answer::default()
     }
 }
 
