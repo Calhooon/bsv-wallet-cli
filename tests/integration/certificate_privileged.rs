@@ -13,49 +13,49 @@
 //! so nothing here reaches a service (#637).
 
 use crate::certificates::signed_acquisition;
-use crate::support::{post_json, setup};
+use crate::privileged::{call, with};
+use crate::support::setup;
 use reqwest::Client;
 use serde_json::{json, Value};
+use tempfile::TempDir;
 
 const G: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 const REASON: &str = "a reason for it";
 
-/// The status and the body of one call.
-async fn call(client: &Client, url: &str, body: Value) -> (u16, Value) {
-    let resp = post_json(client, url, body).await;
-    let status = resp.status().as_u16();
-    (status, resp.json().await.unwrap())
-}
-
-/// `body` with `extra` merged in.
-fn with(body: &Value, extra: &Value) -> Value {
-    let mut body = body.clone();
-    body.as_object_mut()
-        .unwrap()
-        .extend(extra.as_object().cloned().unwrap_or_default());
-    body
-}
-
 /// The nine calls' refusal, named by `call`: 501
-/// `PRIVILEGED_NOT_SUPPORTED`, `{code, message}`, the message led by the
-/// call's name.
+/// `PRIVILEGED_NOT_SUPPORTED`, `{code, message}`, the message the shared
+/// refusal's with the call's name.
 fn assert_refused(call: &str, (status, served): &(u16, Value)) {
     assert_eq!(*status, 501, "{call}: {served}");
-    assert_eq!(
-        served["code"], "PRIVILEGED_NOT_SUPPORTED",
-        "{call}: {served}"
+    let message = format!(
+        "{call}: privileged is not supported: this wallet holds no privileged keyring, \
+         and a privileged request is never answered with the everyday key"
     );
-    let keys: Vec<_> = served.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(keys, ["code", "message"], "{call}: {served}");
-    let message = served["message"].as_str().unwrap();
-    assert_eq!(
-        message,
-        format!(
-            "{call}: privileged is not supported: this wallet holds no privileged keyring, \
-             and a privileged request is never answered with the everyday key"
-        ),
-        "{call}"
-    );
+    let refusal = json!({"code": "PRIVILEGED_NOT_SUPPORTED", "message": message});
+    assert_eq!(*served, refusal, "{call}");
+}
+
+/// The privileged asks: with a reason and without one.
+fn privileged_asks() -> [Value; 2] {
+    [
+        json!({"privileged": true, "privilegedReason": REASON}),
+        json!({"privileged": true}),
+    ]
+}
+
+/// A served wallet holding one certificate of serial `[serial; 32]`, the
+/// proof's URL, and the proof's body for each `fieldsToReveal`: a field,
+/// and none.
+async fn held_proofs(serial: u8) -> (Client, TempDir, String, Vec<Value>) {
+    let (base, client, tmp) = setup().await;
+    let acquire = signed_acquisition(&client, &base, [serial; 32]).await;
+    let (status, certificate) = call(&client, &format!("{base}/acquireCertificate"), acquire).await;
+    assert_eq!(status, 200, "{certificate}");
+    let bodies = [json!(["name"]), json!([])]
+        .into_iter()
+        .map(|fields| json!({"certificate": certificate, "verifier": G, "fieldsToReveal": fields}))
+        .collect();
+    (client, tmp, format!("{base}/proveCertificate"), bodies)
 }
 
 /// `proveCertificate` with `privileged: true` is the nine calls' refusal,
@@ -64,57 +64,40 @@ fn assert_refused(call: &str, (status, served): &(u16, Value)) {
 /// field!") with a field, and 200 with an empty keyring with none.
 #[tokio::test]
 async fn prove_certificate_privileged_is_the_nine_calls_refusal() {
-    let (base, client, _tmp) = setup().await;
-    let acquire = signed_acquisition(&client, &base, [21; 32]).await;
-    let (status, certificate) = call(&client, &format!("{base}/acquireCertificate"), acquire).await;
-    assert_eq!(status, 200, "{certificate}");
-    let url = format!("{base}/proveCertificate");
-    for fields in [json!(["name"]), json!([])] {
-        let body = json!({"certificate": certificate, "verifier": G, "fieldsToReveal": fields});
-        for extra in [
-            json!({"privileged": true, "privilegedReason": REASON}),
-            json!({"privileged": true}),
-        ] {
-            let served = call(&client, &url, with(&body, &extra)).await;
+    let (client, _tmp, url, bodies) = held_proofs(21).await;
+    for body in &bodies {
+        for extra in privileged_asks() {
+            let served = call(&client, &url, with(body, &extra)).await;
             assert_refused("proveCertificate", &served);
         }
     }
 }
 
 /// `proveCertificate` with `privileged: false` or none is the call as
-/// before: 200, the same keys, and with no field to reveal the same bytes
-/// (an empty keyring); with a field each keyring holds that one field.
+/// before: 200, and the keyring names the fields asked (the one field, or
+/// none: then the same bytes, an empty keyring).
 #[tokio::test]
 async fn prove_certificate_without_privilege_is_the_call_as_before() {
-    let (base, client, _tmp) = setup().await;
-    let acquire = signed_acquisition(&client, &base, [22; 32]).await;
-    let (status, certificate) = call(&client, &format!("{base}/acquireCertificate"), acquire).await;
-    assert_eq!(status, 200, "{certificate}");
-    let url = format!("{base}/proveCertificate");
-    for fields in [json!(["name"]), json!([])] {
-        let body = json!({"certificate": certificate, "verifier": G, "fieldsToReveal": fields});
+    let (client, _tmp, url, bodies) = held_proofs(22).await;
+    let names = |v: &Value| {
+        let keyring = v["keyringForVerifier"].as_object().unwrap();
+        keyring.keys().cloned().collect::<Vec<_>>()
+    };
+    for body in &bodies {
         let (status, plain) = call(&client, &url, body.clone()).await;
         assert_eq!(status, 200, "{plain}");
+        let asked: Vec<String> = serde_json::from_value(body["fieldsToReveal"].clone()).unwrap();
+        assert_eq!(names(&plain), asked, "{plain}");
         for extra in [
             json!({"privileged": false}),
             json!({"privileged": null}),
             json!({"privileged": false, "privilegedReason": REASON}),
         ] {
-            let (status, served) = call(&client, &url, with(&body, &extra)).await;
+            let (status, served) = call(&client, &url, with(body, &extra)).await;
             assert_eq!(status, 200, "{extra}: {served}");
-            if fields == json!([]) {
+            assert_eq!(names(&served), asked, "{extra}: {served}");
+            if asked.is_empty() {
                 assert_eq!(served, plain, "{extra}");
-            } else {
-                let names = |v: &Value| {
-                    v["keyringForVerifier"]
-                        .as_object()
-                        .unwrap()
-                        .keys()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(names(&served), ["name"], "{extra}: {served}");
-                assert_eq!(names(&served), names(&plain), "{extra}");
             }
         }
     }
@@ -129,19 +112,12 @@ async fn direct_acquire_privileged_is_the_nine_calls_refusal() {
     let (base, client, _tmp) = setup().await;
     let url = format!("{base}/acquireCertificate");
     let body = signed_acquisition(&client, &base, [23; 32]).await;
-    for extra in [
-        json!({"privileged": true, "privilegedReason": REASON}),
-        json!({"privileged": true}),
-    ] {
+    for extra in privileged_asks() {
         let served = call(&client, &url, with(&body, &extra)).await;
         assert_refused("acquireCertificate", &served);
     }
-    let listed = call(
-        &client,
-        &format!("{base}/listCertificates"),
-        json!({"certifiers": [], "types": []}),
-    )
-    .await;
+    let list = json!({"certifiers": [], "types": []});
+    let listed = call(&client, &format!("{base}/listCertificates"), list).await;
     assert_eq!(listed.0, 200, "{}", listed.1);
     assert_eq!(listed.1["totalCertificates"], 0, "{}", listed.1);
 
@@ -155,9 +131,9 @@ async fn direct_acquire_privileged_is_the_nine_calls_refusal() {
         let (status, mut served) = call(&client, &url, with(&body, &extra)).await;
         assert_eq!(status, 200, "{extra}: {served}");
         assert_eq!(served["serialNumber"], body["serialNumber"], "{extra}");
-        served.as_object_mut().unwrap().remove("serialNumber");
-        served.as_object_mut().unwrap().remove("signature");
-        served.as_object_mut().unwrap().remove("fields");
+        for own in ["serialNumber", "signature", "fields"] {
+            served.as_object_mut().unwrap().remove(own);
+        }
         answers.push(served);
     }
     assert_eq!(answers[1], answers[0]);
@@ -181,14 +157,7 @@ async fn issuance_acquire_privileged_is_the_call_as_without_the_flag() {
     let plain = call(&client, &url, body.clone()).await;
     assert_eq!(plain.0, 400, "{}", plain.1);
     assert_ne!(plain.1["code"], "PRIVILEGED_NOT_SUPPORTED");
-    let served = call(
-        &client,
-        &url,
-        with(
-            &body,
-            &json!({"privileged": true, "privilegedReason": REASON}),
-        ),
-    )
-    .await;
+    let privileged = json!({"privileged": true, "privilegedReason": REASON});
+    let served = call(&client, &url, with(&body, &privileged)).await;
     assert_eq!(served, plain);
 }
