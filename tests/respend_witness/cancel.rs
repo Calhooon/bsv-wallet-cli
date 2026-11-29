@@ -80,7 +80,7 @@ async fn assert_unmoved(f: &Fixture, before: &Unmoved) {
 }
 
 /// The phantom's tracker row as the pass would have stored it: `word`,
-/// with `hints` (the crate's stored form, oldest first).
+/// with `hints` (the crate's stored form, in the order heard).
 async fn tracker_row(f: &Fixture, word: &str, hints: &str) {
     let s = f.wallet.storage();
     // The tracker's tables, made as every read of them makes them.
