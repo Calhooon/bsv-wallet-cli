@@ -812,7 +812,6 @@ async fn release_held_closes_on_the_trackers_mined_word_and_frees_nothing() {
 /// R9: a dry run over a payment whose hold ended on a proof creates no
 /// table: `sqlite_master` reads the same before and after.
 #[tokio::test]
-#[ignore = "planted red: at the base the dry run asks the tracker's reader, which ensures its tables"]
 async fn a_dry_run_over_a_hold_ended_on_a_proof_creates_no_table() {
     let (storage, _) = wallet_storage().await;
     let txid = payment(&storage, 0x73, "sending", "unsent", 2_500).await;
@@ -838,5 +837,58 @@ async fn a_dry_run_over_a_hold_ended_on_a_proof_creates_no_table() {
         schema(&storage).await,
         before,
         "the dry run created no table"
+    );
+}
+
+/// R11: the dry runs' preview of the upgrade pass, on a store it has not
+/// run on, lists the rows it would hold and their sum, and writes nothing:
+/// no hold, no marker, no table. The pass then holds the same rows.
+#[tokio::test]
+async fn the_upgrade_preview_lists_what_the_pass_would_hold_and_writes_nothing() {
+    let (storage, _) = wallet_storage().await;
+    let a = retired(&storage, 0xc5, 1_800, true).await;
+    let b = retired(&storage, 0xc6, 700, true).await;
+    let unhinted = retired(&storage, 0xc7, 400, false).await;
+    let before = schema(&storage).await;
+    let hold = crate::config::RefusedPaymentCoins::Hold;
+    let preview = super::upgrade_preview(&storage, hold)
+        .await
+        .unwrap()
+        .expect("two rows to hold");
+    let mut listed: Vec<&str> = preview.would_hold.iter().map(|(t, _)| t.as_str()).collect();
+    listed.sort_unstable();
+    let mut want = [a.as_str(), b.as_str()];
+    want.sort_unstable();
+    assert_eq!(listed, want);
+    assert_eq!(preview.satoshis(), 2_500);
+    assert_eq!(preview.skipped.no_refusal_hint, [unhinted]);
+    assert_eq!(preview.json()["satoshis"], 2_500);
+    assert!(
+        preview.lines()[0].contains("would hold 2 payment(s)"),
+        "{:?}",
+        preview.lines()
+    );
+    assert_eq!(
+        schema(&storage).await,
+        before,
+        "the preview created no table"
+    );
+    assert!(!marker(&storage).await, "the preview wrote no marker");
+    assert!(open_holds(storage.pool()).await.unwrap().is_empty());
+    let release = crate::config::RefusedPaymentCoins::Release;
+    assert!(super::upgrade_preview(&storage, release)
+        .await
+        .unwrap()
+        .is_none());
+    let report = upgrade(&storage, NOW).await.expect("the pass ran");
+    let mut held = report.held.clone();
+    held.sort_unstable();
+    assert_eq!(held, want);
+    assert!(
+        super::upgrade_preview(&storage, hold)
+            .await
+            .unwrap()
+            .is_none(),
+        "once marked, the preview lists nothing"
     );
 }

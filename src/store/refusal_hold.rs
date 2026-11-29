@@ -538,8 +538,8 @@ pub async fn retired_awaiting_recheck(reader: &SqlitePool) -> Result<Vec<Retired
 /// The inputs of `txid` the upgrade pass holds: as an open reads them,
 /// less every input whose locked-input re-check verdict is the terminal
 /// spent one (the library's `spent-proven`).
-async fn upgrade_inputs(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+async fn upgrade_inputs<'e>(
+    executor: impl sqlx::SqliteExecutor<'e>,
     txid: &str,
     checks: bool,
 ) -> Result<Vec<(String, i64, i64)>> {
@@ -554,7 +554,7 @@ async fn upgrade_inputs(
     } else {
         INPUTS
     };
-    Ok(sqlx::query_as(sql).bind(txid).fetch_all(&mut **tx).await?)
+    Ok(sqlx::query_as(sql).bind(txid).fetch_all(executor).await?)
 }
 
 /// Hold each of `txids` by the road `upgrade` with `reason`, its inputs
@@ -576,7 +576,7 @@ pub async fn hold_upgraded(
     let mut tx = storage.write_tx().await?;
     let (mut held, mut empty) = (Vec::new(), Vec::new());
     for txid in txids {
-        let inputs = upgrade_inputs(&mut tx, txid, checks).await?;
+        let inputs = upgrade_inputs(&mut *tx, txid, checks).await?;
         let Opening::Opened(opened) = opening_of(&inputs) else {
             empty.push(txid.clone());
             continue;
@@ -605,6 +605,31 @@ pub async fn hold_upgraded(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    Ok((held, empty))
+}
+
+/// What [`hold_upgraded`] would hold of `txids`, read on the reader alone
+/// (the dry run's preview): `(txid, held)` for each it would hold, and the
+/// txids left with no input. Writes nothing and creates no table.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn would_hold_upgraded(
+    reader: &SqlitePool,
+    txids: &[String],
+) -> Result<(Vec<(String, Opened)>, Vec<String>)> {
+    let checks = tables_present(reader, &["locked_input_checks"]).await? == 1;
+    let (mut held, mut empty) = (Vec::new(), Vec::new());
+    for txid in txids {
+        if readable(reader).await? && row_end(reader, txid).await?.is_some() {
+            continue;
+        }
+        match opening_of(&upgrade_inputs(reader, txid, checks).await?) {
+            Opening::Opened(opened) => held.push((txid.clone(), opened)),
+            _ => empty.push(txid.clone()),
+        }
+    }
     Ok((held, empty))
 }
 
