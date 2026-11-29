@@ -94,6 +94,20 @@ pub(crate) async fn world(
     HashMap::from([(height, txid)])
 }
 
+/// The world of the not-spendable coin (#646) or of the refusal hold, by
+/// `name`: the two worlds of one coin a door must never offer.
+pub(crate) async fn world_named(
+    name: &str,
+    storage: &StorageSqlx,
+    identity: &str,
+    key: &PrivateKey,
+) -> HashMap<u32, String> {
+    match name {
+        "not-spendable" => super::cases_not_spendable::world(storage, identity, key).await,
+        _ => world(storage, identity, key).await,
+    }
+}
+
 pub(crate) async fn record(r: &mut Recorder) {
     let refused = r
         .case(

@@ -41,6 +41,7 @@ impl<V: PartialEq> Memory<V> {
     }
 
     /// The value of `subject` last logged, if any.
+    #[must_use]
     pub fn last(&self, subject: &str) -> Option<&V> {
         self.logged.get(subject)
     }
