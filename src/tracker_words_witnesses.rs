@@ -1440,3 +1440,170 @@ async fn the_by_hand_pass_counts_no_faulted_chain_index_toward_absence() {
         assert_kept(&storage, &t, "sending", coin, t_row).await;
     }
 }
+
+// ---------------------------------------------------------------------------
+// The hold default at places 1 and 2 (T9 to T15 of the hold plan): a refused
+// payment's inputs stay held until a proof or the operator's act ends the
+// hold
+// ---------------------------------------------------------------------------
+
+/// The reason places 1 and 2 record for the definitive absence.
+const ABSENT: &str = "refused by the broadcaster, absent from every chain index";
+
+/// T keeps its word `status`, G's coin stays spent by T, and T's hold is open.
+async fn assert_held(storage: &StorageSqlx, t: &str, status: &str, coin: i64, t_row: i64) {
+    assert!(
+        crate::refusal_hold::is_held(storage.pool(), t)
+            .await
+            .unwrap(),
+        "{status}: T's hold is open"
+    );
+    assert_kept(storage, t, status, coin, t_row).await;
+}
+
+/// `ended_by` of T's hold row.
+async fn ended_by(storage: &StorageSqlx, t: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT ended_by FROM refusal_holds WHERE txid = ?")
+        .bind(t)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap()
+}
+
+/// T9: `reconcile-broadcasts --execute` under `hold` on the definitive
+/// absence (the broadcaster's own REJECTED and the chain index's clean 404)
+/// opens a hold and retires nothing: T keeps its word, G's coin stays spent
+/// by T, and the report counts `refusal_held=1`.
+#[tokio::test]
+#[ignore = "planted ahead of its source: place 1 opens no hold at this base"]
+async fn the_by_hand_pass_holds_on_the_definitive_absence_under_hold() {
+    for (t, status) in [("91".repeat(32), "unproven"), ("92".repeat(32), "sending")] {
+        let (storage, coin, t_row) = refused_once(&t, status).await;
+        let report = by_hand(&storage, REJECTED_WORD, Some(NO_RECORD)).await;
+        assert_eq!(report.retired_txids(), Vec::<String>::new(), "{status}");
+        let line = report.summary(true);
+        assert!(line.contains(" refusal_held=1"), "{status}: {line}");
+        assert_held(&storage, &t, status, coin, t_row).await;
+    }
+}
+
+/// T11: `cleanup-abandoned --execute` under `hold` on the definitive absence
+/// opens a hold: T is not abandoned, keeps its word, and G's coin stays
+/// spent by T.
+#[tokio::test]
+#[ignore = "planted ahead of its source: place 2 opens no hold at this base"]
+async fn cleanup_holds_on_the_definitive_absence_under_hold() {
+    let t = "93".repeat(32);
+    let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
+    let report = reconcile_with(
+        &storage,
+        0,
+        30,
+        true,
+        |_txid| async { absent_everywhere() },
+        |_src, _vout| async { InputSpend::Unspent },
+    )
+    .await
+    .unwrap();
+    assert!(report.abandoned.is_empty(), "{:?}", report.abandoned);
+    assert_eq!(report.failed, 0);
+    assert_held(&storage, &t, "sending", coin, t_row).await;
+}
+
+/// T13: the ticker asks a held row's presence once: over two ticks the
+/// presence probe runs on the tick that opens the hold and never again,
+/// while each input is asked its spend on both ticks.
+#[tokio::test]
+#[ignore = "planted ahead of its source: place 2 opens no hold at this base"]
+async fn the_ticker_probes_a_held_row_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let t = "94".repeat(32);
+    let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
+    let (probes, inputs) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    for _ in 0..2 {
+        reconcile_with(
+            &storage,
+            0,
+            30,
+            true,
+            |_txid| {
+                probes.fetch_add(1, Ordering::SeqCst);
+                async { absent_everywhere() }
+            },
+            |_src, _vout| {
+                inputs.fetch_add(1, Ordering::SeqCst);
+                async { InputSpend::Unspent }
+            },
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(probes.load(Ordering::SeqCst), 1, "the presence probe");
+    assert_eq!(inputs.load(Ordering::SeqCst), 2, "the input-spend question");
+    assert_held(&storage, &t, "sending", coin, t_row).await;
+}
+
+/// T15: a held T with two inputs, one of them spent by a competitor whose
+/// proof checked (`SpentBy { confirmed: true }`), through the ticker:
+/// `DeadConflict` retires T by the conflict path, the spent input is
+/// relinquished, the other restored, and the hold ends `competitor`.
+#[tokio::test]
+#[ignore = "planted ahead of its source: cleanup's conflict path ends no hold at this base"]
+async fn a_held_row_whose_input_a_competitors_confirmed_spend_takes_ends_competitor() {
+    let t = "95".repeat(32);
+    let (storage, spent, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
+    let (user_id, basket): (i64, i64) =
+        sqlx::query_as("SELECT user_id, basket_id FROM outputs WHERE output_id = ?")
+            .bind(spent)
+            .fetch_one(storage.pool())
+            .await
+            .unwrap();
+    let other_parent = "22".repeat(32);
+    let g2 = insert_tx(&storage, user_id, &other_parent, "completed").await;
+    let other = insert_output(
+        &storage,
+        user_id,
+        basket,
+        g2,
+        &other_parent,
+        false,
+        Some(t_row),
+    )
+    .await;
+    let now = Utc::now().timestamp();
+    let road = crate::refusal_hold::Road::Daemon;
+    let opened = crate::refusal_hold::open(&storage, &t, road, ABSENT, now).await;
+    assert_eq!(opened.unwrap().map(|o| o.held_inputs), Some(2));
+    let competitor = "cc".repeat(32);
+    let report = reconcile_with(
+        &storage,
+        0,
+        30,
+        true,
+        |_txid| async { absent_everywhere() },
+        |src, _vout| {
+            let competitor = competitor.clone();
+            async move {
+                if src == "11".repeat(32) {
+                    InputSpend::SpentBy {
+                        txid: competitor,
+                        confirmed: true,
+                    }
+                } else {
+                    InputSpend::Unspent
+                }
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.conflicted, vec![t.clone()]);
+    assert_eq!(tx_status(&storage, &t).await, "failed");
+    assert_eq!(
+        output_state(&storage, spent).await,
+        (0, None),
+        "relinquished"
+    );
+    assert_eq!(output_state(&storage, other).await, (1, None), "restored");
+    assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("competitor"));
+}

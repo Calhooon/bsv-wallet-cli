@@ -32,6 +32,12 @@ async fn row_of(storage: &StorageSqlx, txid: &str) -> i64 {
 /// it) at `vout`, locked by our payment `spender`: not spendable, spent by
 /// it, as the library leaves a payment's inputs.
 async fn locked_input(storage: &StorageSqlx, source: &str, vout: i64, sats: i64, spender: &str) {
+    coin(storage, source, vout, sats, Some(spender)).await;
+}
+
+/// A coin of `source` at `vout` in the default basket: spent by `spender`
+/// (not spendable) when one is named, else spendable.
+async fn coin(storage: &StorageSqlx, source: &str, vout: i64, sats: i64, spender: Option<&str>) {
     let user = user_of(storage).await;
     let found: Option<i64> = sqlx::query_scalar("SELECT 1 FROM transactions WHERE txid = ?")
         .bind(source)
@@ -48,7 +54,7 @@ async fn locked_input(storage: &StorageSqlx, source: &str, vout: i64, sats: i64,
         .basket_id;
     sqlx::query(
         "INSERT INTO outputs (user_id, transaction_id, basket_id, vout, satoshis, locking_script, txid, type, spendable, change, provided_by, purpose, output_description, spent_by, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, X'76a914dbc0a7c84983c5bf199b7b2d41b3acf0408ee5aa88ac', ?, 'P2PKH', 0, 1, 'storage', 'change', 'c', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+         VALUES (?, ?, ?, ?, ?, X'76a914dbc0a7c84983c5bf199b7b2d41b3acf0408ee5aa88ac', ?, 'P2PKH', ?, 1, 'storage', 'change', 'c', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
     )
     .bind(user)
     .bind(row_of(storage, source).await)
@@ -56,7 +62,11 @@ async fn locked_input(storage: &StorageSqlx, source: &str, vout: i64, sats: i64,
     .bind(vout)
     .bind(sats)
     .bind(source)
-    .bind(row_of(storage, spender).await)
+    .bind(i64::from(spender.is_none()))
+    .bind(match spender {
+        Some(spender) => Some(row_of(storage, spender).await),
+        None => None,
+    })
     .execute(storage.writer())
     .await
     .unwrap();
@@ -414,3 +424,60 @@ async fn a_held_payment_failed_by_another_road_stays_open_and_logs_the_breach() 
         Some("invalid")
     );
 }
+
+/// One pass under `serve` over a store holding one refused payment of
+/// 1,500 sats (held) and a spendable coin of `spendable` sats in the
+/// default basket, with the error lines it logged.
+async fn a_pass_beside_a_hold(
+    spendable: i64,
+) -> (
+    crate::broadcast_reconcile::ServedPassReport,
+    Vec<crate::test_support::Marked>,
+) {
+    let (storage, _) = wallet_storage().await;
+    let txid = payment(&storage, 0x91, "sending", "unsent", 1_500).await;
+    held(&storage, &txid).await;
+    coin(&storage, &fixture_txid(0x92), 0, spendable, None).await;
+    let (markers, _guard) = Markers::capture();
+    let clock = crate::tracker_host::tests::FixedClock(u64::try_from(NOW).unwrap());
+    let report = served_pass(&storage, &silent(), &clock).await;
+    (report, markers.named("refusal_holds_share"))
+}
+
+/// T17 (change 5): the open holds' sum at exactly a quarter of the default
+/// basket (`B` = the basket's spendable sum plus the held sum) logs
+/// `refusal_holds_share` at error once on the pass; one sat below the share,
+/// no error line.
+#[tokio::test]
+#[ignore = "planted ahead of its source: the served pass logs no share line at this base"]
+async fn the_served_pass_logs_at_error_at_the_share() {
+    let (_, lines) = a_pass_beside_a_hold(4_500).await;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].level, Some(tracing::Level::ERROR));
+    let field = |name: &str| lines[0].fields.get(name).cloned();
+    assert_eq!(field("held_satoshis").as_deref(), Some("1500"));
+    assert_eq!(field("basket_satoshis").as_deref(), Some("6000"));
+    assert_eq!(field("open").as_deref(), Some("1"));
+    let (_, lines) = a_pass_beside_a_hold(4_501).await;
+    assert!(lines.is_empty(), "one sat below the share: {lines:?}");
+}
+
+/// T18: with no hold the served pass's line is the base's, byte for byte;
+/// with an open hold it gains the holds' clause.
+#[tokio::test]
+#[ignore = "planted ahead of its source: the served pass's line has no holds' clause at this base"]
+async fn a_quiet_served_pass_line_is_unchanged() {
+    let (storage, _) = wallet_storage().await;
+    let clock = crate::tracker_host::tests::FixedClock(u64::try_from(NOW).unwrap());
+    let report = served_pass(&storage, &silent(), &clock).await;
+    assert_eq!(report.summary(), QUIET_LINE);
+    let (report, _) = a_pass_beside_a_hold(100_000).await;
+    let line = report.summary();
+    assert!(
+        line.ends_with("; refusal holds: 1 open (1500 sats), 0 opened, 0 ended"),
+        "{line}"
+    );
+}
+
+/// The quiet served pass's line as the base writes it.
+const QUIET_LINE: &str = "served pass: 0 sse event(s); tracker tick: 0 tracked (0 new), 0 proven creator(s) adopted (0 mined, 0 proof failed), 0 hint(s), 0 announced again (0 still not final), 0 re-ask(s): 0 mined, 0 without a proof, 0 moved, 0 stale followed up (0 known, 0 announced, 0 refused (a hint), 0 the monitor's), 0 fault(s); 0 poison retirement(s), 0 kept (a broadcaster took it); locked inputs: 0 due, 0 restored, 0 spent, 0 unknown; spend guard: 0 held, 0 released";
