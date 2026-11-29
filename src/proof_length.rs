@@ -19,6 +19,8 @@
 //! signs, never a BRC-29 payment) is never read as `mined` here, and a
 //! BEEF that proves one is refused.
 
+use std::collections::HashMap;
+
 use bsv_sdk::transaction::{Beef, MerklePath};
 use bsv_tracker::{CheckError, HeaderError, Proof};
 use bsv_wallet_toolbox::StorageSqlx;
@@ -111,7 +113,8 @@ fn is_the_transaction_of(raw: &[u8], txid: &str) -> bool {
 
 /// The tracker crate's [`Proof`] of `txid` under `path`, built only on
 /// [`read_subject`]'s `Ok`: `subject` is its answer, `None` when it was
-/// not read (could not look). A refusal is logged under its marker.
+/// not read (could not look). A refusal is logged under its marker, once
+/// a row a process and again only when the row's fault changes.
 ///
 /// # Errors
 ///
@@ -122,8 +125,14 @@ pub fn bind(
     path: MerklePath,
 ) -> Result<Proof, CheckError> {
     match subject.unwrap_or(Err(SubjectRefusal::NotRead)) {
-        Ok(()) => Proof::new(txid.to_string(), path),
+        Ok(()) => {
+            with_logged(|logged| logged.remove(txid));
+            Proof::new(txid.to_string(), path)
+        }
         Err(refusal) => {
+            if !newly_logged(txid, refusal) {
+                return Err(refusal.check_error());
+            }
             tracing::warn!(
                 marker = refusal.marker(),
                 txid = %txid,
@@ -136,6 +145,48 @@ pub fn bind(
             Err(refusal.check_error())
         }
     }
+}
+
+/// The most refusals [`bind`] remembers; past it the memory starts again,
+/// and a row's refusal is logged once more.
+const LOGGED_AT_MOST: usize = 4_096;
+
+/// Each txid's refusal [`bind`] last logged, so a row's refusal is logged
+/// once a process, and again only when its fault changes: one memory a
+/// process, one a test thread under the unit tests (whose tests share one
+/// process and the witnesses' txids).
+fn with_logged<R>(f: impl FnOnce(&mut HashMap<String, SubjectRefusal>) -> R) -> R {
+    #[cfg(not(test))]
+    {
+        static LOGGED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, SubjectRefusal>>> =
+            std::sync::LazyLock::new(Default::default);
+        let mut logged = LOGGED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(&mut logged)
+    }
+    #[cfg(test)]
+    {
+        thread_local! {
+            static LOGGED: std::cell::RefCell<HashMap<String, SubjectRefusal>> =
+                std::cell::RefCell::default();
+        }
+        LOGGED.with(|logged| f(&mut logged.borrow_mut()))
+    }
+}
+
+/// `refusal` of `txid` is not the one last logged: remember it.
+fn newly_logged(txid: &str, refusal: SubjectRefusal) -> bool {
+    with_logged(|logged| {
+        if logged.get(txid) == Some(&refusal) {
+            return false;
+        }
+        if logged.len() >= LOGGED_AT_MOST {
+            logged.clear();
+        }
+        logged.insert(txid.to_string(), refusal);
+        true
+    })
 }
 
 /// An entry of a BEEF that is a transaction of exactly 64 bytes and that
