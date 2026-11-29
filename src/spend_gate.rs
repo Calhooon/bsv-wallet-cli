@@ -1374,6 +1374,24 @@ const FROZEN: &str = "frozen: never offered";
 /// `lost(c)`, `Wallet.coinWord`), on a `completed` or `unproven` transaction.
 const LOST: &str = "lost: the store marks it not spendable";
 
+/// The hold of an input of an open refusal hold (place 4,
+/// [`crate::refusal_hold`]): whatever the coin's `spendable` column reads,
+/// it is never offered while the hold of `holder` is open.
+// TODO(L3): name the operator once lane L3 adds `bsv-wallet release-held`.
+fn refusal_held_reason(holder: &str) -> String {
+    format!(
+        "held: an input of refused payment {holder} until its proof or a competitor's checked proof"
+    )
+}
+
+/// The word of a coin an open refusal hold lists.
+const REFUSAL_HELD: &str = "held";
+
+/// The inputs of the open refusal holds, by outpoint, with the holding
+/// payment's txid; empty (and no table read but `sqlite_master`) when no
+/// hold is on record.
+type RefusalHeld = HashMap<(String, i64), String>;
+
 /// The named record of a failed transaction, whatever its spendable flag.
 const FAILED: &str = "its transaction is failed: never offered";
 
@@ -1458,20 +1476,24 @@ async fn assess_inner<V: WalletServices + ?Sized>(
     let storage = coins.storage;
     opts.pull_feed_at_use().await;
     let all = candidates(coins).await?;
+    let refusal_held: RefusalHeld = crate::store::refusal_hold::held_inputs(storage.pool()).await?;
+    let judged = |c: &&Candidate| {
+        c.record_hold().is_none() && !refusal_held.contains_key(&(c.txid.clone(), c.vout))
+    };
     let tick = opts.tick();
     let lineage = lineage_of(
         coins,
-        all.iter()
-            .any(|c| c.origin == Origin::Made && c.record_hold().is_none()),
+        all.iter().filter(judged).any(|c| c.origin == Origin::Made),
     )
     .await?;
     // Only a coin its own record does not hold needs its creator read: a
-    // creator whose coins are all frozen or lost is never fetched.
+    // creator whose coins are all frozen, lost or held by a refused payment
+    // is never fetched.
     let mut by_creator: Vec<Pair> = Vec::new();
     join_pairs(
         &mut by_creator,
         all.iter()
-            .filter(|c| c.record_hold().is_none())
+            .filter(judged)
             .map(|c| (c.txid.clone(), c.proof.clone())),
     );
     let batch_end = |next: usize| match need {
@@ -1501,14 +1523,22 @@ async fn assess_inner<V: WalletServices + ?Sized>(
     let dead = lineage.dead(&readings);
     for c in &all {
         let covered = need.is_some_and(|need| out.offered_satoshis() >= need);
-        if let Some((word, reason)) = c.record_hold() {
+        let record = c
+            .record_hold()
+            .map(|(w, r)| (w, r.to_string()))
+            .or_else(|| {
+                refusal_held
+                    .get(&(c.txid.clone(), c.vout))
+                    .map(|holder| (REFUSAL_HELD, refusal_held_reason(holder)))
+            });
+        if let Some((word, reason)) = record {
             out.held.push(HeldCoin {
                 outpoint: format!("{}.{}", c.txid, c.vout),
                 satoshis: c.satoshis,
                 word: word.to_string(),
                 origin: c.origin,
                 age_minutes: c.age_minutes,
-                reason: reason.to_string(),
+                reason,
                 headers_fault: None,
                 before_genesis: None,
                 output_id: c.output_id,
@@ -1687,12 +1717,20 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
             }
         }
     }
+    let refusal_held: RefusalHeld = crate::store::refusal_hold::held_inputs(storage.pool())
+        .await
+        .map_err(GateError::Gate)?;
     let record_hold = |txid: &str, vout: u32, r: &SqliteRow| {
         named_record_hold(
             r,
             frozen.contains(&(txid.to_string(), i64::from(vout))),
             reserved_to,
         )
+        .or_else(|| {
+            refusal_held
+                .get(&(txid.to_string(), i64::from(vout)))
+                .map(|holder| (REFUSAL_HELD.to_string(), refusal_held_reason(holder)))
+        })
     };
     // Only an eligible coin whose record does not hold it needs its creator read.
     let creators: Vec<Pair> = named_coins

@@ -81,7 +81,6 @@ fn place_4_reason(refused: &str) -> String {
 /// to spendable is never offered: it is in `held` with place 4's reason. The
 /// control: with no hold on record the same coin is offered.
 #[tokio::test]
-#[ignore = "planted before place 4: the gate does not read the hold record yet"]
 async fn the_gate_never_offers_an_input_of_an_open_hold_whose_column_flipped() {
     let identity = "02".to_string() + &"ab".repeat(32);
     for held in [false, true] {
