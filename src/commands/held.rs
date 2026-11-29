@@ -69,17 +69,12 @@ pub fn add_to_listing(shown: &mut Value, holds: &[OpenHold], now: i64) {
         return;
     }
     if let Some(actions) = shown.get_mut("actions").and_then(Value::as_array_mut) {
-        for action in actions {
-            let txid = action
-                .get("txid")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let added = holds
-                .iter()
-                .find(|h| h.txid == txid)
-                .map(|h| object(h, now));
-            if let (Some(added), Some(o)) = (added, action.as_object_mut()) {
-                o.insert("held".to_string(), added);
+        for h in holds {
+            let found = actions
+                .iter_mut()
+                .find(|a| a["txid"].as_str() == Some(h.txid.as_str()));
+            if let Some(Value::Object(action)) = found {
+                action.insert("held".to_string(), object(h, now));
             }
         }
     }
@@ -100,12 +95,12 @@ pub fn list(holds: &[OpenHold], now: i64, json_output: bool) -> String {
     let Some(total) = total(holds) else {
         return "No refused payment is held.".to_string();
     };
-    let mut out = String::new();
-    for h in holds {
-        out.push_str(&format!("  {}\n{}\n", h.txid, mark(h, now)));
-    }
-    out.push_str(&total);
-    out
+    let mut lines: Vec<String> = holds
+        .iter()
+        .flat_map(|h| [format!("  {}", h.txid), mark(h, now)])
+        .collect();
+    lines.push(total);
+    lines.join("\n")
 }
 
 #[cfg(test)]

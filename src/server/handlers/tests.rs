@@ -724,9 +724,11 @@ async fn chain_feed_under_a_busy_store_is_503_store_busy() {
     host_route_store_faults("/chain-feed", "ERR_CHAIN_FEED").await;
 }
 
+/// `/tx/{txid}` and `GET /health` (500 `ERR_HEALTH` on another fault).
 #[tokio::test]
-async fn tx_word_under_a_busy_store_is_503_store_busy() {
+async fn tx_word_and_health_under_a_busy_store_are_503_store_busy() {
     host_route_store_faults(&format!("/tx/{}", "11".repeat(32)), "ERR_TX_WORD").await;
+    host_route_store_faults("/health", "ERR_HEALTH").await;
 }
 mod custom_instructions;
 mod page_bounds;
@@ -794,12 +796,4 @@ fn a_lenient_key_form_is_refused_at_the_doors() {
         assert_eq!(validate_public_key(&padded, "verifier").unwrap(), canonical);
     }
     assert!(matches!(parse_counterparty(G).unwrap(), Counterparty::Other(k) if k == canonical));
-}
-
-/// `GET /health`'s store faults, as the other host reads': a busy read is
-/// 503 `STORE_BUSY`, any other fault 500 `ERR_HEALTH`. (Under another
-/// connection's write lock alone it answers 200: T27.)
-#[tokio::test]
-async fn health_under_a_busy_store_is_503_store_busy() {
-    host_route_store_faults("/health", "ERR_HEALTH").await;
 }

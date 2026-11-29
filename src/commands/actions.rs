@@ -43,16 +43,14 @@ pub async fn run(ctx: &WalletContext, label: Option<&str>, only: Only) -> Result
     let prepared = super::prepared::read(ctx).await?;
     let holds = crate::refusal_hold::open_holds(ctx.wallet.storage().pool()).await?;
     let now = super::prepared::now();
-    match only {
-        Only::Prepared => {
-            println!("{}", super::prepared::list(&prepared, now, ctx.json_output));
-            return Ok(());
-        }
-        Only::Held => {
-            println!("{}", super::held::list(&holds, now, ctx.json_output));
-            return Ok(());
-        }
-        Only::All => {}
+    let alone = match only {
+        Only::Prepared => Some(super::prepared::list(&prepared, now, ctx.json_output)),
+        Only::Held => Some(super::held::list(&holds, now, ctx.json_output)),
+        Only::All => None,
+    };
+    if let Some(listing) = alone {
+        println!("{listing}");
+        return Ok(());
     }
     let args = ListActionsArgs {
         labels: label.map(|l| vec![l.to_string()]).unwrap_or_default(),
@@ -82,29 +80,42 @@ pub async fn run(ctx: &WalletContext, label: Option<&str>, only: Only) -> Result
         super::held::add_to_listing(&mut shown, &holds, now);
         println!("{}", serde_json::to_string_pretty(&shown)?);
     } else {
-        println!(
-            "{} actions (total: {})",
-            result.actions.len(),
-            result.total_actions
-        );
-        for action in &result.actions {
-            println!("{}", line(action, &rules)?);
-            let txid = hex::encode(action.txid);
-            if let Some(p) = prepared.iter().find(|p| p.txid == txid) {
-                println!("{}", super::prepared::mark(p, now));
-            }
-            if let Some(h) = holds.iter().find(|h| h.txid == txid) {
-                println!("{}", super::held::mark(h, now));
-            }
-        }
-        if let Some(total) = super::prepared::total(&prepared) {
-            println!("{total}");
-        }
-        if let Some(total) = super::held::total(&holds) {
-            println!("{total}");
-        }
+        print_text(&result, &rules, &prepared, &holds, now)?;
     }
 
+    Ok(())
+}
+
+/// The text listing: each action's line, its prepared and held marks, then
+/// the totals.
+fn print_text(
+    result: &bsv_sdk::wallet::ListActionsResult,
+    rules: &crate::spend_gate::ActionRules,
+    prepared: &[crate::store::HeldBy],
+    holds: &[crate::refusal_hold::OpenHold],
+    now: i64,
+) -> Result<()> {
+    println!(
+        "{} actions (total: {})",
+        result.actions.len(),
+        result.total_actions
+    );
+    for action in &result.actions {
+        println!("{}", line(action, rules)?);
+        let txid = hex::encode(action.txid);
+        if let Some(p) = prepared.iter().find(|p| p.txid == txid) {
+            println!("{}", super::prepared::mark(p, now));
+        }
+        if let Some(h) = holds.iter().find(|h| h.txid == txid) {
+            println!("{}", super::held::mark(h, now));
+        }
+    }
+    if let Some(total) = super::prepared::total(prepared) {
+        println!("{total}");
+    }
+    if let Some(total) = super::held::total(holds) {
+        println!("{total}");
+    }
     Ok(())
 }
 

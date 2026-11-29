@@ -82,6 +82,25 @@ fn held_abort_text(txid: &str) -> String {
     )
 }
 
+/// The abort of `reference` refused 409 `CONFLICT`: its body.
+async fn conflict_of<V>(
+    wallet: &bsv_wallet_toolbox::Wallet<StorageSqlx, V>,
+    reference: String,
+) -> serde_json::Value
+where
+    V: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static,
+{
+    let args = AbortActionArgs { reference };
+    let refused = crate::server::handlers::abort_guarded(wallet, args, "witness.local")
+        .await
+        .expect_err("refused");
+    let response = axum::response::IntoResponse::into_response(refused);
+    let (status, _, body) = crate::test_support::response_answer(response).await;
+    assert_eq!(status, axum::http::StatusCode::CONFLICT);
+    assert_eq!(body["code"], "CONFLICT");
+    body
+}
+
 /// Row 7: the abort of a held payment of road `upgrade` (already `failed`
 /// before the hold setting) is refused 409 with the upgrade's words: it
 /// ends by `bsv-wallet release-held` or its own proof, and this host never
@@ -98,15 +117,7 @@ async fn abort_of_an_upgrade_row_is_refused_409_with_the_upgrade_words() {
         .unwrap();
     let before = state(&storage, &txid, input).await;
     let wallet = wallet_of(storage, root).await;
-    let args = AbortActionArgs {
-        reference: txid.clone(),
-    };
-    let refused = crate::server::handlers::abort_guarded(&wallet, args, "witness.local")
-        .await
-        .expect_err("refused");
-    let response = axum::response::IntoResponse::into_response(refused);
-    let (status, _, body) = crate::test_support::response_answer(response).await;
-    assert_eq!(status, axum::http::StatusCode::CONFLICT);
+    let body = conflict_of(&wallet, txid.clone()).await;
     assert_eq!(
         body["message"],
         format!(
@@ -127,14 +138,7 @@ async fn abort_of_a_held_payment_is_refused_409() {
     let before = state(&storage, &txid, input).await;
     let wallet = wallet_of(storage, root).await;
     for reference in [format!("ref-{}", &txid[..8]), txid.clone()] {
-        let args = AbortActionArgs { reference };
-        let refused = crate::server::handlers::abort_guarded(&wallet, args, "witness.local")
-            .await
-            .expect_err("refused");
-        let response = axum::response::IntoResponse::into_response(refused);
-        let (status, _, body) = crate::test_support::response_answer(response).await;
-        assert_eq!(status, axum::http::StatusCode::CONFLICT);
-        assert_eq!(body["code"], "CONFLICT");
+        let body = conflict_of(&wallet, reference).await;
         assert_eq!(body["message"], held_abort_text(&txid));
         assert_eq!(state(wallet.storage(), &txid, input).await, before);
     }
