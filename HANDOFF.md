@@ -5124,3 +5124,71 @@ cut; the daemon on port 3322.
   moved with it.
 - A marker a launcher waits for is passed as the path the landing writes.
 - A large JSON record is read by a script that prints the keys asked for.
+
+## 2026-11-29 (11:18Z to 15:50Z): THE SEAT'S PARKING PAGE. The estate's new rule (one layer at a time, nothing published between our layers), where each line stands, what is parked, the ordered list for this captain's next turn, states as of 15:50Z
+
+**In one paragraph.** By the owner's order of 2026-11-29, carried by the stack's keeper, every captain but the key library's is closed within hours, each leaving a handoff and a stand-up prompt. This entry is this seat's handoff; with the two entries before it, it is what a captain needs to open the seat again. `main` is at `4215201f`, the 0.18.12 version commit. `beta` is at `e7bb5fa9` before this entry lands. bsv-tracker's `beta` is at `c5fbc52b`, its 0.9.0-beta.11; its `main` is untouched. Two pull requests are parked as drafts. One piece of work is in flight and is not described here: its state is in the captain's private record, and the stand-up prompt says where. If it is finished before the seat closes, an entry after this one says so.
+
+**The estate's rule now (bsv-stack-lean, `DECISIONS.md`, 31.15 and 31.16; read them at that repository's `main` before anything else).**
+
+- One goal, the cut. The builders go to one layer at a time, in the order of dependency: the key library, then the wallet library, then this crate with bsv-tracker, then the layers above. A layer is tagged once the layer above it has built and passed on it. The cut is published once, bottom up, on the owner's tag.
+- Until the cut there is no published version between the estate's own layers. On a `beta` line an edge to a crate of ours is `{ git = "https://github.com/Calhooon/<repo>", branch = "beta", features = [...] }`: the same spelling in every manifest, no `version`, no `rev`, no patch table in a tracked file. The commit lives in the lock; a move is one `cargo update -p <crate>` and one commit of the lock. The cut's last commit on `beta` turns the git sources back into the published versions. No prerelease of this crate or of bsv-tracker is tagged meanwhile, unless a consumer outside the combined build asks for one by name.
+- A stable line takes an emergency alone: a fault by which a stranger can, cheaply and today, take money or end a service we run, counted by the keeper before it is built. There are no weekly roll-ups any more; what was meant for the next roll-up ships in the cut.
+- This captain's turn opens when the wallet library's `beta` builds against the key library's tip.
+
+**Where each line stands.**
+
+| Line | Commit | What it is |
+|---|---|---|
+| bsv-wallet-cli `main` | `4215201f` | 0.18.12, on crates.io since 2026-11-29 09:59Z |
+| bsv-wallet-cli `beta` | `e7bb5fa9`, then this entry | 0.19.0-beta.10 is the last prerelease on crates.io; `beta` is well past it and stays unreleased until the cut |
+| bsv-tracker `beta` | `c5fbc52b` | 0.9.0-beta.11, on crates.io since 2026-11-29 10:22Z; everything ruled for its 0.9.0 is in it; no open pull request |
+| bsv-tracker `main` | untouched | this captain holds the crate's `beta` line alone |
+
+**Landed on beta since 11:18Z.**
+
+| Pull request | Commit | What |
+|---|---|---|
+| 724 | `0ced7c16` | #175: the six declared equivalents of `src/tracker_host.rs` re-lined, and a check in `lint` that holds each to its line |
+| 727 | `39bcfa70` | #660: the refusal of a cancel from `built` says what `abort-action` is for; a refused cancel writes no schema |
+| 728 | `3acef40c` | the pin's preparation: the edits that compile at today's pins, nothing moved |
+| 729 | `ff016f9f` | the hold default: hermetic scenario 36 and `release-held`'s remaining rows |
+| 733 | `846f1550` | #692: a payment retired by any road leaves its origin's monthly tally |
+| 734 | `5199c06b` | the hold default: the close step with the pass off, the whole-life look-back, `release-held`'s claim of a failed payment |
+| 735 | `e7bb5fa9` | #194: `proveCertificate` and a direct `acquireCertificate` refuse `privileged: true` with the nine calls' 501 |
+
+Closed by hand in these hours: #618 and #194. Filed: #731 (wire fixture 220 can fail alone) and #732 (the hold default's remaining rows). The cut's milestone holds eight open rows: #147, #175, #607, #650, #659, #660, #685, #692.
+
+**Parked, each on a named branch.**
+
+- **Pull request 736 (a draft), `lane/ceil-1` at `e0e74a07`:** the origin's month counts a payment once its signed bytes left (#692). Two cold reads asked for one more round. That round is briefed and has not started. Nothing of this branch is landed or rebased before it.
+- **Pull request 690 (a draft), `lane/p2-l2a`:** #659, the received default. It lands with this line's pin of the wallet library, after a replay at this host's door.
+- **Briefed and not started** (the briefs are the captain's, on the lane volume under `work/w1127/briefs/`): `g0-git` (this repository's checks admit a git source on `beta`), `trk-g0` (bsv-tracker's edge to the key library becomes that crate's `beta` branch), `ceil-1-fix1` (736's round).
+- Every other remote branch is history: landed through a port, or superseded and closed.
+
+**The ordered list for this captain's next turn.** Sized on one page of the captain's (`line-plan-2026-11-27/cut-under-31-15.md` on the lane volume): 29 lanes, about 11.4 lane-days, an estimate; the chain that decides the calendar is about 5.2 lane-days, ten landings and one complete Nightly; with two builders, three to four days after the turn opens.
+
+1. Read the two decisions named above and the stack's design read (`docs/p0/combined-build-design-2026-11-29.md` in bsv-stack-lean).
+2. Lane `g0-git`: `deny.toml` becomes the stack's `template/deny-beta.toml`, byte for byte, with this repository's own stamp; the `locks` step compares name and source; a release step refuses a tag while a git row is in the lock; the documents say the rule. It moves no pin. The stack's keeper asked for one answer from it: what `cargo deny check sources` says of that template.
+3. bsv-tracker, lane `trk-g0`. A break or a moved test at the key library's tip is news for that library's captain, not a thing to patch around.
+4. The pin: this crate's three edges by branch, one `bsv-rs` in the lock; the seven compile breaks and the notes N4 and N7 of `line-plan-2026-11-27/pin-plan.md`; `fuzz/Cargo.toml` in the same spelling; the mainnet gate once.
+5. With the pin: 690's replay and landing (#659); #650's row; the pass-through half of #147; 736's round and landing (#692).
+6. The chain of #660: H2, H3, H6, H10, H11, H12; #685's lanes with #710's four rows.
+7. One re-record of the ratchet on `beta`'s tip (lanes no longer re-record it); a complete Nightly at a 17:00Z slot; then #175's floor, in the commit that carries that night's record; #607.
+8. The cut's last commits on `beta`: the git sources turned back into the published versions, `deny.toml`'s main seed restored, the version commit. The cut is the owner's tag.
+
+**Waiting on the owner.** Closing this seat and standing it up again are his acts. Asked and not yet answered: the complete Nightly at a 17:00Z slot (it has not run since 2026-11-03); and, before the cut, the changes to an existing store that his standing word keeps for him (the hold default's upgrade pass; the columns the recorded cancel and the monthly tally add), with a dry run's count on a copy of the production store. Standing, unchanged: the cut; `enforce_admins` on bsv-tracker's `beta`; the direction rule's pick into bsv-tracker's `main`; one private matter; #414's last lane and #564; the re-issue of one certificate before the cut; the daemon on port 3322, which this captain never touches.
+
+**What a captain opening this cold must know.**
+
+- The record of the owner's words and of every ruling is the captain's memory file; it is read before this page's list is acted on. A word of the owner's that reached this seat through another seat is put to him in this seat's own window before anything irreversible moves on it.
+- A decision goes to the owner with its context, the options, the evidence and one recommendation. The stack's keeper stands only at handovers now.
+- The launchers and the landing scripts are on the lane volume (`work/w1127/builder7.sh` for a builder, `lane.sh` for a reader, `review-main2.sh` for a stable line's two reads, `work/land-pr5.sh` for `beta`, `work/land-main.sh` for `main`, `work/port-by-merge-tree.py` for a port). A launcher's exit is not a lane's end, and the most important lane is launched alone and seen to launch.
+- The merge queue rebases commit by commit: a branch with an older base is dry-run on `beta`'s tip before it is queued, and ported when the replay stops.
+- After a landing on `main`, the link into `beta` is made and landed directly, before the gate and before any other landing into `beta`.
+- A stable fix whose lines differ from `beta`'s is built by hand, and each of its commits names, by its pick line, the `beta` commit that bore the same rule (0.18.10's hold on a coin marked not spendable is the pattern).
+- A lane does not re-record the ratchet. A port leaves a lane's ratchet commit out and renders the scoreboard on the ported tree.
+- The consumers' list (`docs/DEPENDENTS.md`) is read before a change to what a served door answers is designed, not after it is built.
+- A fix that is public before its release can follow is a disclosure: a lane on such a fix keeps its commits local, and the captain pushes when the release can follow at once.
+- Wire fixture 220 can fail alone in `Test` (#731): rerun the failed job once.
+- The e2e funder is stopped between gates; its own binary is the published 0.18.12 asset.
