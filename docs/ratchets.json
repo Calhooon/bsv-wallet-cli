@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "commit": "a0de06672c681abfeb36d957b54ba00ba5e71900",
+  "commit": "e19ff0243da2378bb626c78685b8e9acd893155e",
   "toolchain": {
     "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
     "clippy": "clippy 0.1.98 (48a229ceae 2026-09-01)"
@@ -16,7 +16,7 @@
     "tests_files_over_800_lines": 3,
     "functions_over_60_lines": 82,
     "cognitive_complexity_over_25": 18,
-    "duplicated_tokens": 31340,
+    "duplicated_tokens": 31222,
     "missing_docs": 126
   },
   "detail": {
@@ -34,8 +34,8 @@
         "lines": 2099
       },
       "src": {
-        "files": 195,
-        "lines": 78106
+        "files": 196,
+        "lines": 78857
       },
       "tests": {
         "files": 103,
@@ -54,7 +54,7 @@
       },
       {
         "path": "src/commands/cleanup_abandoned.rs",
-        "lines": 2431
+        "lines": 2529
       },
       {
         "path": "src/spend_gate.rs",
@@ -62,7 +62,7 @@
       },
       {
         "path": "src/broadcast_reconcile.rs",
-        "lines": 2016
+        "lines": 2114
       },
       {
         "path": "src/server/handlers.rs",
@@ -92,7 +92,7 @@
       },
       {
         "path": "src/tracker_words_witnesses.rs",
-        "lines": 1442
+        "lines": 1667
       },
       {
         "path": "src/chain_feed_tests.rs",
@@ -105,7 +105,7 @@
       "src/gift/covenant.rs": 1,
       "src/respend.rs": 1
     },
-    "duplicated_blocks": 507,
+    "duplicated_blocks": 504,
     "clippy_pedantic_by_lint": {
       "clippy::doc_markdown": 233,
       "clippy::uninlined_format_args": 154,
