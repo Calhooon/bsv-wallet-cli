@@ -808,3 +808,35 @@ async fn release_held_closes_on_the_trackers_mined_word_and_frees_nothing() {
         .unwrap();
     assert_eq!(status, "sending", "nothing retired");
 }
+
+/// R9: a dry run over a payment whose hold ended on a proof creates no
+/// table: `sqlite_master` reads the same before and after.
+#[tokio::test]
+#[ignore = "planted red: at the base the dry run asks the tracker's reader, which ensures its tables"]
+async fn a_dry_run_over_a_hold_ended_on_a_proof_creates_no_table() {
+    let (storage, _) = wallet_storage().await;
+    let txid = payment(&storage, 0x73, "sending", "unsent", 2_500).await;
+    held(&storage, &txid).await;
+    assert!(end(&storage, &txid, EndedBy::Proof, NOW).await.unwrap());
+    let before = schema(&storage).await;
+    let services = silent();
+    let tick = opts();
+    let holding = super::Holding::new(
+        crate::config::RefusedPaymentCoins::Hold,
+        Road::ReconcileBroadcasts,
+    );
+    let proof: super::ProofReading<'_> = Some((&services, &tick));
+    let at = super::hold_on_absence(&storage, &txid, holding, false, NOW + 60, proof)
+        .await
+        .unwrap();
+    assert_eq!(
+        at,
+        super::AtAbsence::Held,
+        "the dry run says what execute would do"
+    );
+    assert_eq!(
+        schema(&storage).await,
+        before,
+        "the dry run created no table"
+    );
+}
