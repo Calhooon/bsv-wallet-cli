@@ -135,6 +135,9 @@ mod tests {
         storage
     }
 
+    /// A link as these tests read it: phantom, settled, kind, word, second.
+    type Link = (i64, i64, String, Option<String>, Option<i64>);
+
     async fn columns(storage: &StorageSqlx) -> Vec<String> {
         sqlx::query_scalar("SELECT name FROM pragma_table_info('respend_links') ORDER BY cid")
             .fetch_all(storage.pool())
@@ -212,7 +215,7 @@ mod tests {
             .execute(storage.writer())
             .await
             .unwrap();
-        let rows: Vec<(i64, i64, String, Option<String>, Option<i64>)> = sqlx::query_as(
+        let rows: Vec<Link> = sqlx::query_as(
             "SELECT phantom_id,settled,kind,word_at,said_at FROM respend_links ORDER BY phantom_id",
         )
         .fetch_all(storage.pool())
