@@ -499,6 +499,11 @@ identity for a bare-address payment is the BRC-29 "anyone" key
 (`KeyDeriver::anyone_key`, `src/commands/fund.rs:30-31`;
 `KeyDeriver::anyone_key`, `src/brc29.rs:19`).
 
+Ahead of hop 2, this host checks every BEEF it hands the toolbox's door:
+an entry that carries a BUMP index and is a transaction of exactly 64
+bytes is refused by name, nothing stored (BRC-237; bsv-rs's advisory
+GHSA-jjhc-7hvh-c3hm; `docs/WIRE.md`).
+
 **Hop 2, the toolbox's check.** `Wallet::internalize_action` refuses an
 incomplete ancestry and checks every merkle root the BEEF carries against
 the header service before anything is stored (`[D]` the toolbox's
