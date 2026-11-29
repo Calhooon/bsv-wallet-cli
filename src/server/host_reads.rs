@@ -159,7 +159,8 @@ pub(super) async fn answer_tx_word(reads: &impl TxReads, txid: &str) -> Response
 }
 
 /// The open refusal holds' fields of `GET /health`: how many, their sum,
-/// the default basket as it stands (its spendable sum plus the held sum)
+/// the default basket as it stands (its spendable sum, less any coin an
+/// open hold lists, plus the held sum)
 /// and whether the held sum is at the error line's share
 /// (`refusal_hold::past_share`). Zeros with no hold open: the basket is
 /// then not read.
@@ -168,7 +169,7 @@ async fn read_health(storage: &StorageSqlx) -> Result<Value> {
     let basket = if open == 0 {
         0
     } else {
-        crate::store::refusal_hold::default_basket_sats(storage.pool()).await? + held
+        crate::store::refusal_hold::basket_beside_holds(storage.pool()).await? + held
     };
     Ok(json!({
         "healthy": true,
