@@ -22,6 +22,15 @@ struct Calls {
     probes: AtomicUsize,
 }
 
+/// What the broadcaster answers a post.
+#[derive(Clone, Copy)]
+pub(super) enum Post {
+    /// 503: a fault, the bytes perhaps received.
+    Fault,
+    /// 465: a clean refusal of the transaction.
+    Refused,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Presence {
     Seen,
@@ -50,6 +59,16 @@ impl World {
 
     /// The same world, its caller `seed`-listed or (none) asked per power.
     pub(super) async fn serving(presence: Presence, keep: bool, seed: Option<String>) -> Self {
+        Self::posting(Post::Fault, presence, keep, seed).await
+    }
+
+    /// The same, every post answered `post`.
+    pub(super) async fn posting(
+        posted: Post,
+        presence: Presence,
+        keep: bool,
+        seed: Option<String>,
+    ) -> Self {
         let key = PrivateKey::from_hex(&"01".repeat(32)).unwrap();
         let (storage, user, basket) = storage_for(&key.public_key().to_hex()).await;
         let (funding, _) =
@@ -66,7 +85,7 @@ impl World {
             storage.clone(),
             funding.clone(),
             calls.clone(),
-            presence,
+            (posted, presence),
             keep,
         );
         let (url, mock) = serve_router(app).await;
@@ -147,13 +166,14 @@ impl World {
     }
 }
 
-/// The post is refused, but the independent presence probe can see the tx.
+/// The post faults (or is refused, `post`), but the independent presence
+/// probe can see the tx.
 /// `keep` models an acceptance arriving while an absence probe is in flight.
 fn mock_router(
     storage: StorageSqlx,
     funding: String,
     calls: Arc<Calls>,
-    presence: Presence,
+    (posted, presence): (Post, Presence),
     keep: bool,
 ) -> Router {
     Router::new().fallback(move |method: axum::http::Method, uri: axum::http::Uri| {
@@ -161,11 +181,17 @@ fn mock_router(
         async move {
             if method == axum::http::Method::POST {
                 calls.posts.fetch_add(1, Ordering::SeqCst);
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({"status": 503, "detail": "unavailable"})),
-                )
-                    .into_response();
+                return match posted {
+                    Post::Fault => (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({"status": 503, "detail": "unavailable"})),
+                    ),
+                    Post::Refused => (
+                        StatusCode::from_u16(465).unwrap(),
+                        Json(json!({"status": 465, "title": "Fee too low", "detail": "fee"})),
+                    ),
+                }
+                .into_response();
             }
             if uri.path().starts_with("/v1/tx/") || uri.path().starts_with("/tx/hash/") {
                 calls.probes.fetch_add(1, Ordering::SeqCst);

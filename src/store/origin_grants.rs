@@ -47,15 +47,17 @@ mod window;
 use migrate::{Case, Moved};
 pub use power::Power;
 pub use probes::{Probe, ProbeRow};
-use rebuild::{sequence_pending, window_pending};
+use rebuild::{mark_spends, sequence_pending, spend_marks, window_pending, SPEND_MARKS};
 pub use rows::{
     expired, key_of, month_of, when, when_exact, Abandoned, Answer, Answered, Asking, GrantRow,
     Granting, Kind, Listing, Pending, PendingRow, Reach, Refused, Reply, Standing,
 };
 use rows::{GrantTuple, PendingTuple};
 pub use shown::{GrantShown, GrantState, Shown, ShownJson};
+#[cfg(test)]
+pub use spends::spent;
 pub use spends::{
-    drop_spend, month_tally, open_spend, settle_spend, signed, spent, unspent, Flow, OPEN,
+    drop_spend, month, month_tally, open_spend, settle_spend, signed, unspent, Flow, Month, OPEN,
 };
 pub use window::{abandon, abandoned, expire, withdraw};
 
@@ -126,6 +128,8 @@ const DDL: [&str; 8] = [
         reference TEXT, \
         satoshis INTEGER NOT NULL, \
         at INTEGER NOT NULL, \
+        left_at INTEGER, \
+        user_id INTEGER, \
         CHECK (txid IS NOT NULL OR reference IS NOT NULL))",
     "CREATE INDEX IF NOT EXISTS origin_spends_month ON origin_spends (originator, month)",
     "CREATE TABLE IF NOT EXISTS origin_probes (\
@@ -180,7 +184,9 @@ pub async fn ensure(storage: &StorageSqlx) -> Result<bool> {
             create(&mut tx).await?;
             None
         }
+        Case::Unmarked => None,
     };
+    mark_spends(&mut tx).await?;
     tx.commit().await?;
     if let Some(moved) = moved {
         moved.log();
@@ -214,7 +220,9 @@ async fn shape(conn: &mut SqliteConnection) -> Result<Case> {
     )
     .fetch_one(&mut *conn)
     .await?;
-    Ok(Case::of(&present, kinded > 0, sequenced > 0, windowed > 0))
+    let marked = spend_marks(conn).await? == SPEND_MARKS.len();
+    let shape = (kinded > 0, sequenced > 0, windowed > 0, marked);
+    Ok(Case::of(&present, shape))
 }
 
 /// Move L1's shape inside the caller's transaction ([`migrate`]): rename
@@ -734,6 +742,8 @@ async fn listed(
     })
 }
 
+#[cfg(test)]
+mod left_tests;
 #[cfg(test)]
 mod migrate_tests;
 #[cfg(test)]

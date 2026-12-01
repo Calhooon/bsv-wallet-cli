@@ -51,7 +51,13 @@ fn todo_items() -> Power {
 
 /// `row`'s line read at `now`, with `spent` the month's tally.
 fn line(row: GrantRow, spent: Option<i64>, now: i64) -> String {
-    grant_line(&GrantShown::read(row, spent, now).unwrap())
+    let read = spent.map(|spent| month(spent, 0));
+    grant_line(&GrantShown::read(row, read, now).unwrap())
+}
+
+/// A month of `spent`, `unsettled` of it signed and unsettled.
+fn month(spent: i64, unsettled: i64) -> crate::store::origin_grants::Month {
+    crate::store::origin_grants::Month { spent, unsettled }
 }
 
 #[test]
@@ -69,9 +75,15 @@ fn the_grant_lines_are_section_fours() {
         ..row("app.example", &Power::Spending)
     };
     assert_eq!(
-        line(spending, Some(12_000), DAY),
+        line(spending.clone(), Some(12_000), DAY),
         "granted  app.example  spending     []  60000/month (12000 spent 2026-11)  since \
          2026-11-02T19:31Z  expires never"
+    );
+    let unsettled = GrantShown::read(spending, Some(month(12_000, 2_000)), DAY).unwrap();
+    assert_eq!(
+        grant_line(&unsettled),
+        "granted  app.example  spending     []  60000/month (12000 spent 2026-11, 2000 signed \
+         and unsettled)  since 2026-11-02T19:31Z  expires never"
     );
     let g = "03".to_string() + &"ab".repeat(32);
     let revoked = GrantRow {
@@ -154,8 +166,13 @@ fn the_pending_lines_are_section_fours_with_their_seen_time() {
         r#"pending  #8  app.example  spending  []  spend 2500 satoshis "Buy a coffee"  /createAction  2500 sat  renewal  seen 2026-11-03T09:13Z"#
     );
     assert_eq!(
-        spend.asked(Some((60_000, 12_000))),
+        spend.asked(Some((60_000, month(12_000, 0)))),
         "spend 2500 satoshis past this month's ceiling of 60000 (12000 spent)"
+    );
+    assert_eq!(
+        spend.asked(Some((60_000, month(12_000, 2_000)))),
+        "spend 2500 satoshis past this month's ceiling of 60000 \
+         (12000 spent, 2000 of it signed and unsettled)"
     );
     let denied = PendingRow {
         answered_at: Some(DAY + 86_400 + 33_180),

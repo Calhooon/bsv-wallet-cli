@@ -88,7 +88,7 @@ impl Asker {
             Standing::Expired(_) => return Ok(Some(true)),
             Standing::None => return Ok(Some(false)),
         };
-        let spent = grants::month_tally(storage, &admitted.originator, now)
+        let grants::Month { spent, unsettled } = grants::month(storage, &admitted.originator, now)
             .await
             .map_err(|e| refused(&e))?;
         if row
@@ -103,6 +103,7 @@ impl Asker {
             grant_id = row.grant_id,
             ceiling = row.amount,
             spent,
+            unsettled,
             amount,
             call,
             "browser gate: past the spending ceiling, held as a renewal"
@@ -127,7 +128,17 @@ impl Tally {
     /// nothing built.
     pub(crate) async fn open(self, wallet: &WalletState) -> Result<OpenSpend, AppError> {
         let now = clock()?;
-        let spend_id = grants::open_spend(wallet.storage(), &self.originator, self.amount, now)
+        let storage = wallet.storage();
+        let user_id = match storage.find_user(wallet.identity_key()).await {
+            Ok(Some(user)) => user.user_id,
+            Ok(None) => {
+                let e = anyhow::anyhow!("browser gate: the wallet's user is absent from the store");
+                return Err(refused(&e));
+            }
+            Err(e) => return Err(refused(&e.into())),
+        };
+        let (originator, amount) = (&self.originator, self.amount);
+        let spend_id = grants::open_spend(storage, originator, user_id, amount, now)
             .await
             .map_err(|e| refused(&e))?;
         Ok(OpenSpend {
@@ -163,14 +174,29 @@ impl OpenSpend {
                 return;
             }
         };
-        if let Err(e) = grants::settle_spend(wallet.storage(), self.spend_id, flow).await {
+        let now = clock().unwrap_or_default();
+        if let Err(e) = grants::settle_spend(wallet.storage(), self.spend_id, flow, now).await {
             tracing::warn!(originator = %originator, amount, flow = ?flow, error = %e, "browser gate: the spend's row stays open");
         }
     }
 
+    /// The served follow-up retired the payment and answers 502, its bytes
+    /// not in the answer: the row is deleted when the post's word was a
+    /// broadcaster's clean refusal ([`crate::server::post_word::refused_cleanly`]);
+    /// a post that met a fault handed the bytes to a broadcaster that may
+    /// have received them, so the row stays in the month (#692).
+    pub(crate) async fn retired(&self, wallet: &WalletState, txid: &str) {
+        if crate::server::post_word::refused_cleanly(wallet.storage(), txid).await {
+            self.drop_row(wallet).await;
+            return;
+        }
+        let Tally { originator, amount } = &self.tally;
+        tracing::info!(originator = %originator, amount, txid, "browser gate: the retired spend's post met a fault; its bytes left, so it stays in the month");
+    }
+
     /// The call failed (the toolbox's refusal of any kind, or a broadcast
-    /// refused and retired): the row deleted. A delete the store refuses
-    /// leaves the row counted, logged at warn by name.
+    /// cleanly refused and retired): the row deleted. A delete the store
+    /// refuses leaves the row counted, logged at warn by name.
     pub(crate) async fn drop_row(&self, wallet: &WalletState) {
         if let Err(e) = grants::drop_spend(wallet.storage(), self.spend_id).await {
             let Tally { originator, amount } = &self.tally;

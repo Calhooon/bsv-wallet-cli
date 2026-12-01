@@ -1,16 +1,24 @@
 //! #414 L6: the spend's row over a broadcast, for a page the seed does not
-//! list: a refused broadcast retired leaves the tally as it found it, an
-//! accepted one keeps its txid.
+//! list: a broadcast cleanly refused and retired, its bytes never
+//! answered, leaves the tally as it found it; one posted into a fault at
+//! every broadcaster stays in it, retired or not (#692); an accepted one
+//! keeps its txid.
 
-use super::mutants::{Presence, World};
+use super::mutants::{Post, Presence, World};
 use crate::store::origin_grants::{self as grants, Granting, Power};
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-/// The page asked per power, its month's ceiling `amount`.
+/// The page asked per power, its month's ceiling `amount`, every post a
+/// fault.
 async fn page(presence: Presence, amount: i64) -> World {
-    let w = World::serving(presence, false, None).await;
+    posting(Post::Fault, presence, amount).await
+}
+
+/// The same, every post answered `post`.
+async fn posting(post: Post, presence: Presence, amount: i64) -> World {
+    let w = World::posting(post, presence, false, None).await;
     let granting = Granting {
         originator: "handler.test",
         power: &Power::Spending,
@@ -40,17 +48,25 @@ async fn spend(w: &World) -> (StatusCode, Option<String>, Value) {
     (status, answer["code"].as_str().map(String::from), answer)
 }
 
-#[tokio::test]
-async fn a_broadcast_refused_and_retired_leaves_no_row_and_the_next_spend_is_admitted() {
-    // The spend fills the ceiling's whole month.
-    let w = page(Presence::Absent, 3000).await;
-    let retired = spend(&w).await;
+/// The page's spend, retired inline: 502 `BROADCAST_REJECTED`.
+async fn retired(w: &World) {
+    let retired = spend(w).await;
     assert_eq!(
         (retired.0, retired.1.as_deref()),
         (StatusCode::BAD_GATEWAY, Some("BROADCAST_REJECTED")),
         "{}",
         retired.2
     );
+}
+
+/// #692's own case: the broadcaster refuses the post (465), the probe
+/// finds the payment absent, the door retires it and answers 502 with no
+/// bytes: the spend leaves the month.
+#[tokio::test]
+async fn a_broadcast_refused_and_retired_leaves_no_row_and_the_next_spend_is_admitted() {
+    // The spend fills the ceiling's whole month.
+    let w = posting(Post::Refused, Presence::Absent, 3000).await;
+    retired(&w).await;
     assert!(
         spends(&w).await.is_empty(),
         "the retired spend kept its row"
@@ -92,13 +108,14 @@ async fn tally(w: &World) -> i64 {
         .unwrap()
 }
 
-/// #692 item 1: a spend whose broadcast is refused and whose inline probe
-/// cannot look keeps its row (the handler retires nothing); a later road
-/// retires it (here the served follow-up's retire, the toolbox's release
-/// path that `release-held` and the follow-up both take): the month no
-/// longer counts it. Its own proof brings it back, and it counts again.
+/// #692 item 1: a spend whose post faults and whose inline probe cannot
+/// look is answered 200 with its signed bytes and keeps its row (the
+/// handler retires nothing); a later road retires it (here the served
+/// follow-up's retire, the toolbox's release path that `release-held` and
+/// the follow-up both take): its bytes left, so the month still counts
+/// it, and its proof keeps it counted.
 #[tokio::test]
-async fn a_payment_retired_by_a_later_road_leaves_the_month_and_its_proof_brings_it_back() {
+async fn a_payment_retired_by_a_later_road_after_its_answer_stays_in_the_month() {
     let (w, txid) = kept(Presence::Unknown).await;
     assert_eq!(tally(&w).await, 3000, "kept by the handler, counted");
 
@@ -115,12 +132,32 @@ async fn a_payment_retired_by_a_later_road_leaves_the_month_and_its_proof_brings
         Some("failed"),
         "the later road retired the payment"
     );
-    assert_eq!(tally(&w).await, 0, "a retired payment is not a spend");
+    assert_eq!(
+        tally(&w).await,
+        3000,
+        "its bytes were answered: retired, it still counts"
+    );
 
     sqlx::query("UPDATE transactions SET status = 'completed' WHERE txid = ?")
         .bind(&txid)
         .execute(w.wallet.storage().writer())
         .await
         .unwrap();
-    assert_eq!(tally(&w).await, 3000, "its own proof: it counts again");
+    assert_eq!(tally(&w).await, 3000, "proven, it counts");
+}
+
+/// A spend whose post meets a fault at every broadcaster (503) and whose
+/// probe then finds it absent: the door retires it and answers 502, but
+/// the bytes were handed to broadcasters that may have received them, so
+/// the row stays and the month counts it; the same spend again is held
+/// past the ceiling.
+#[tokio::test]
+async fn a_payment_posted_into_a_fault_at_every_broadcaster_counts_through_its_retire() {
+    let w = page(Presence::Absent, 3000).await;
+    retired(&w).await;
+    let txid = spends(&w).await.first().and_then(|r| r.0.clone());
+    assert!(txid.is_some(), "the faulted spend kept its row");
+    assert_eq!(tally(&w).await, 3000);
+    let again = tokio::time::timeout(Duration::from_secs(2), w.create(json!({}))).await;
+    assert!(again.is_err(), "past the ceiling: held, never answered");
 }

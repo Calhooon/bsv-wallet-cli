@@ -523,9 +523,10 @@ pub async fn create_action(
             && super::broadcast_follow_up::tx_status(wallet.storage(), &txid_hex).await
                 == Some("failed".to_string())
         {
-            // Retired, its inputs released: the spend leaves the tally.
+            // Retired, its inputs released, no bytes answered: the spend
+            // leaves the tally on a clean refusal, and stays after a fault.
             if let Some(open) = &open {
-                open.drop_row(&wallet).await;
+                open.retired(&wallet, &txid_hex).await;
             }
             return Err(AppError::broadcast_rejected(&txid_hex));
         }
@@ -1211,8 +1212,10 @@ pub async fn sign_action(
     }
     // The deferred spend's tally row gains its txid (#414 L6).
     if let Some(txid) = result.txid.as_ref() {
+        let now = super::owner_door::now().unwrap_or_default();
+        let txid = to_hex(txid);
         if let Err(e) =
-            crate::store::origin_grants::signed(wallet.storage(), &reference, &to_hex(txid)).await
+            crate::store::origin_grants::signed(wallet.storage(), &reference, &txid, now).await
         {
             tracing::warn!(reference = %reference, error = %e, "browser gate: the signed spend's txid was not tallied");
         }

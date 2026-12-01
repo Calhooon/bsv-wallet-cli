@@ -3,7 +3,8 @@
 //! and a store holding mined coins the calls name as their inputs: the
 //! ceiling at its edge, two concurrent spends against one ceiling, `once`,
 //! a grant with a ceiling and its renewal, the tally across a UTC month,
-//! the deferred path's reference then txid, and the abort's delete.
+//! the deferred path's reference then txid, and the abort's delete of a
+//! template.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -129,6 +130,19 @@ impl World {
             .to_string()
     }
 
+    /// The page signs the template `reference` (`noSend`): 200, its txid.
+    async fn sign(&self, reference: &str) -> String {
+        let spends = json!({"0": {"unlockingScript": "51"}});
+        let signed = self
+            .post(
+                "/signAction",
+                json!({"reference": reference, "spends": spends, "options": {"noSend": true}}),
+            )
+            .await;
+        assert_eq!(signed.0, 200, "{}", signed.3);
+        signed.3["txid"].as_str().unwrap().to_string()
+    }
+
     /// The signed spend, sent at once and answered later (a held call).
     fn begin(&self, n: usize, satoshis: u64) -> tokio::task::JoinHandle<Read> {
         let (addr, body) = (self.addr, self.body(n, satoshis, false));
@@ -192,6 +206,14 @@ impl World {
             .await
             .unwrap();
         self.held.wake(id);
+    }
+
+    /// The prompt's text of `row`, as every surface shows it.
+    async fn asked(&self, row: &PendingRow) -> Value {
+        let shown = grants::Shown::of(self.wallet.storage(), vec![], vec![row.clone()], now())
+            .await
+            .unwrap();
+        serde_json::to_value(shown.json()).unwrap()["pending"][0]["asked"].clone()
     }
 
     async fn tally(&self) -> i64 {
@@ -338,12 +360,11 @@ async fn the_renewal_prompt_past_the_ceiling_names_the_ceiling_and_the_tally() {
     assert_eq!(w.call(0, 1000).await.0, 200);
     let call = w.begin(1, 2500);
     let row = w.held(2500, true).await;
-    let shown = grants::Shown::of(w.wallet.storage(), vec![], vec![row.clone()], now())
-        .await
-        .unwrap();
     assert_eq!(
-        serde_json::to_value(shown.json()).unwrap()["pending"][0]["asked"],
-        "spend 2500 satoshis past this month's ceiling of 3000 (1000 spent)"
+        w.asked(&row).await,
+        "spend 2500 satoshis past this month's ceiling of 3000 \
+         (1000 spent, 1000 of it signed and unsettled)",
+        "the noSend spend's answer carried its bytes and it is not yet proven"
     );
     w.answer(row.pending_id, Answer::Grant, Some(5000)).await;
     assert_eq!(call.await.unwrap().0, 200);
@@ -377,20 +398,12 @@ async fn the_deferred_path_tallies_its_reference_then_sign_action_fills_the_txid
         vec![(None, Some(reference.clone()), 3000)]
     );
 
-    let spends = json!({"0": {"unlockingScript": "51"}});
-    let signed = w
-        .post(
-            "/signAction",
-            json!({"reference": reference, "spends": spends, "options": {"noSend": true}}),
-        )
-        .await;
-    assert_eq!(signed.0, 200, "{}", signed.3);
-    let txid = signed.3["txid"].as_str().unwrap().to_string();
+    let txid = w.sign(&reference).await;
     assert_eq!(w.spends().await, vec![(Some(txid), Some(reference), 3000)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_abort_deletes_the_spend_and_a_spend_a_broadcaster_took_keeps_it() {
+async fn an_abort_deletes_a_template_and_keeps_a_spend_whose_bytes_left() {
     let w = World::new(3).await;
     w.ceiling(50_000).await;
     let abort = |name: String| w.post("/abortAction", json!({ "reference": name }));
@@ -402,11 +415,12 @@ async fn an_abort_deletes_the_spend_and_a_spend_a_broadcaster_took_keeps_it() {
         "the aborted template left the tally"
     );
 
-    // A noSend action, aborted by its txid.
+    // A noSend action, aborted by its txid: its answer carried its signed
+    // bytes, so it stays in the month through the abort (#692).
     let built = w.call(1, 2000).await;
     let aborted = abort(built.3["txid"].as_str().unwrap().to_string()).await;
     assert_eq!(aborted.0, 200, "{}", aborted.3);
-    assert_eq!(w.tally().await, 0);
+    assert_eq!(w.tally().await, 2000);
 
     // A spend a broadcaster took: the abort is refused and the row kept.
     let taken = w.call(2, 3000).await;
@@ -418,7 +432,7 @@ async fn an_abort_deletes_the_spend_and_a_spend_a_broadcaster_took_keeps_it() {
         .unwrap();
     let refused = abort(txid.clone()).await;
     assert_eq!(refused.0, 409, "{}", refused.3);
-    assert_eq!(w.spends().await, vec![(Some(txid), None, 3000)]);
+    assert_eq!(w.spends().await[1], (Some(txid), None, 3000));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -530,3 +544,7 @@ async fn a_ceiling_of_0_is_a_live_row_and_a_spend_is_held_as_a_renewal() {
     assert_eq!(w.grant_rows().await, 1);
     assert!(w.spends().await.is_empty());
 }
+
+#[cfg(test)]
+#[path = "spending_left_tests.rs"]
+mod left;
