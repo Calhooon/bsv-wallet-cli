@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use axum::extract::State;
 use axum::http::HeaderMap;
-use bsv_sdk::primitives::to_hex;
 use bsv_sdk::wallet::{
     validate_public_key,
     // Batch 4: Transaction types (have serde — pass through)
@@ -1211,7 +1210,8 @@ pub async fn sign_action(
     // The deferred spend's tally row gains its txid (#414 L6).
     if let Some(txid) = result.txid.as_ref() {
         if let Err(e) =
-            crate::store::origin_grants::signed(wallet.storage(), &reference, &txid.to_string()).await
+            crate::store::origin_grants::signed(wallet.storage(), &reference, &txid.to_string())
+                .await
         {
             tracing::warn!(reference = %reference, error = %e, "browser gate: the signed spend's txid was not tallied");
         }

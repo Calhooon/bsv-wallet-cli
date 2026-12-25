@@ -767,7 +767,8 @@ impl TrackedRow {
 
     fn proof_height(&self) -> Option<Height> {
         let path = MerklePath::from_hex(self.bump.as_deref()?).ok()?;
-        path.compute_root(Some(Txid::from_hex(&self.txid).ok()?)).ok()?;
+        path.compute_root(Some(Txid::from_hex(&self.txid).ok()?))
+            .ok()?;
         Some(path.block_height)
     }
 
@@ -3760,10 +3761,12 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
             .await?,
         ),
         ChainEvent::Invalidated { block_hash } => Some(
-            sqlx::query(sqlx::AssertSqlSafe(format!("{named} WHERE header_hash = ? ORDER BY txid")))
-                .bind(block_hash)
-                .fetch_all(storage.pool())
-                .await?,
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "{named} WHERE header_hash = ? ORDER BY txid"
+            )))
+            .bind(block_hash)
+            .fetch_all(storage.pool())
+            .await?,
         ),
         ChainEvent::Frozen { .. } | ChainEvent::TipAge { .. } => None,
     };

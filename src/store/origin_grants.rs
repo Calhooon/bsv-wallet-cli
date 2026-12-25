@@ -292,7 +292,10 @@ async fn covering<'e, E: sqlx::Executor<'e, Database = Sqlite>>(
             "SELECT {GRANT_COLUMNS} FROM origin_grants \
              WHERE originator = ? AND kind = 'certificate' ORDER BY grant_id"
         );
-        sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(key).fetch_all(executor).await?
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(key)
+            .fetch_all(executor)
+            .await?
     } else {
         let sql = format!(
             "SELECT {GRANT_COLUMNS} FROM origin_grants WHERE originator = ? AND kind = ? AND key = ?"
@@ -710,7 +713,9 @@ async fn listed(
 ) -> Result<Listing> {
     ensure(storage).await?;
     let sql = format!("SELECT {GRANT_COLUMNS} FROM origin_grants ORDER BY originator, kind, key");
-    let grants: Vec<GrantTuple> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).fetch_all(storage.pool()).await?;
+    let grants: Vec<GrantTuple> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .fetch_all(storage.pool())
+        .await?;
     let sql = format!(
         "SELECT {PENDING_COLUMNS} FROM origin_pending \
          WHERE ({pending_where}) AND {INSIDE} ORDER BY pending_id"

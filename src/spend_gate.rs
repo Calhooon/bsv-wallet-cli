@@ -1682,10 +1682,7 @@ impl From<(String, u32)> for NamedInput<'_> {
 impl<'a> From<&'a bsv_sdk::wallet::CreateActionInput> for NamedInput<'a> {
     fn from(input: &'a bsv_sdk::wallet::CreateActionInput) -> Self {
         Self {
-            outpoint: (
-                input.outpoint.txid.to_string(),
-                input.outpoint.vout,
-            ),
+            outpoint: (input.outpoint.txid.to_string(), input.outpoint.vout),
             unlocking_script: input.unlocking_script.as_deref(),
             unlocking_script_length: input.unlocking_script_length,
         }

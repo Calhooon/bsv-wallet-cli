@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use bsv_sdk::transaction::{Beef, MerklePath, Transaction};
+use bsv_sdk::Txid;
 use bsv_wallet_toolbox::services::GetBeefResult;
 use bsv_wallet_toolbox::WalletServices;
 use std::future::Future;
@@ -83,7 +84,12 @@ where
 /// Does the BEEF carry `txid` with no merkle path of its own? Bytes that do
 /// not parse say nothing.
 fn subject_unproven(beef_bytes: &[u8], txid: &str) -> bool {
-    Beef::from_binary(beef_bytes).is_ok_and(|beef| beef.find_bump(txid).is_none())
+    Beef::from_binary(beef_bytes).is_ok_and(|beef| {
+        Txid::from_hex(txid)
+            .ok()
+            .and_then(|id| beef.find_bump(id))
+            .is_none()
+    })
 }
 
 /// The BEEF of `txid`, and the output of it that pays us: `vout` when the
@@ -222,8 +228,9 @@ fn beef_from(found: GetBeefResult) -> Result<Vec<u8>> {
 fn vout_paying(beef_bytes: &[u8], txid: &str, deposit_script: &[u8]) -> Result<u32> {
     crate::atomic_beef::refuse_invalid_bytes(beef_bytes)?;
     let beef = Beef::from_binary(beef_bytes).context("the BEEF does not parse")?;
-    let held = beef
-        .find_txid(txid)
+    let held = Txid::from_hex(txid)
+        .ok()
+        .and_then(|id| beef.find_txid(id))
         .ok_or_else(|| anyhow!("the BEEF does not carry transaction {}", txid))?;
     let tx = match (held.tx(), held.raw_tx()) {
         (Some(tx), _) => tx.clone(),

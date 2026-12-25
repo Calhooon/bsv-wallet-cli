@@ -10,6 +10,7 @@
 use anyhow::{anyhow, Context, Result};
 use bsv_sdk::transaction::{Beef, Transaction};
 use bsv_sdk::wallet::{ListOutputsArgs, OutputInclude, WalletInterface};
+use bsv_sdk::Txid;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -98,14 +99,14 @@ pub(crate) async fn export<W: WalletInterface>(wallet: &W, to_dir: &Path) -> Res
 /// unproven ancestor back to the transactions `stored` carries a proof for.
 fn beef_of(stored: &Beef, txid: &str) -> Result<Vec<u8>> {
     let mut beef = Beef::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut pending = vec![txid.to_string()];
+    let mut seen: HashSet<Txid> = HashSet::new();
+    let mut pending = vec![Txid::from_hex(txid)?];
     while let Some(next) = pending.pop() {
-        if !seen.insert(next.clone()) {
+        if !seen.insert(next) {
             continue;
         }
         let held = stored
-            .find_txid(&next)
+            .find_txid(next)
             .ok_or_else(|| anyhow!("the wallet's storage does not hold transaction {next}"))?;
         let raw = match (held.raw_tx(), held.tx()) {
             (Some(raw), _) => raw.to_vec(),
@@ -116,7 +117,7 @@ fn beef_of(stored: &Beef, txid: &str) -> Result<Vec<u8>> {
                 ))
             }
         };
-        match held.bump_index().and_then(|i| stored.bumps.get(i)) {
+        match held.bump_index().and_then(|i| stored.bumps().get(i)) {
             Some(bump) => {
                 let index = beef.merge_bump(bump.clone());
                 beef.merge_raw_tx(raw, Some(index))?;
@@ -125,8 +126,8 @@ fn beef_of(stored: &Beef, txid: &str) -> Result<Vec<u8>> {
                 let tx = Transaction::from_binary(&raw)
                     .with_context(|| format!("stored transaction {next} does not parse"))?;
                 for input in tx.inputs() {
-                    if let Some(source) = &input.source_txid {
-                        pending.push(source.clone());
+                    if let Some(source) = input.source_txid {
+                        pending.push(source);
                     }
                 }
                 beef.merge_raw_tx(raw, None)?;

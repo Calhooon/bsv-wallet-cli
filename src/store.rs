@@ -213,7 +213,10 @@ pub async fn dead_lineage_rows(reader: &SqlitePool, user_id: i64) -> Result<Vec<
          WHERE t.txid IS NOT NULL AND t.user_id = ?1 \
          ORDER BY h.transaction_id, d.transaction_id DESC, d.rank"
     );
-    let rows: Vec<LineageTuple> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(user_id).fetch_all(reader).await?;
+    let rows: Vec<LineageTuple> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(user_id)
+        .fetch_all(reader)
+        .await?;
     Ok(rows
         .into_iter()
         .map(
