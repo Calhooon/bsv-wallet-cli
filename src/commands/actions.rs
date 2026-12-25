@@ -156,8 +156,34 @@ fn line(
 
 #[cfg(test)]
 mod tests {
-    use super::status_word;
-    use bsv_sdk::wallet::ActionStatus;
+    use super::{line, status_word};
+    use bsv_sdk::wallet::{ActionStatus, WalletAction};
+
+    /// The rule an action was made under is found by its txid as the store
+    /// writes it: the reversed byte order finds none.
+    #[test]
+    fn an_action_made_under_a_rule_names_it() {
+        let txid = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+        let action = WalletAction {
+            txid: txid.parse().unwrap(),
+            satoshis: -5,
+            status: ActionStatus::Sending,
+            is_outgoing: true,
+            description: "a payment".to_string(),
+            labels: None,
+            version: 1,
+            lock_time: 0,
+            inputs: None,
+            outputs: None,
+        };
+        let mut rules = crate::spend_gate::ActionRules::default();
+        let bare = "  OUT | 01020304 | sending | -5 sats | a payment";
+        assert_eq!(line(&action, &rules).unwrap(), bare);
+        let rule = crate::spend_gate::RECEIVED_PENDING;
+        rules.by_txid.insert(txid.to_string(), rule.to_string());
+        let shown = line(&action, &rules).unwrap();
+        assert_eq!(shown, format!("{bare} | under {rule}"));
+    }
 
     /// Ruling 7b (b): an `unproven` action, demoted by a reorg or not yet
     /// proven, reads "confirming"; the other words are the wire's.

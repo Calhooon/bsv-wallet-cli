@@ -29,8 +29,10 @@ pub fn refusal(txid: &str) -> String {
         "respend refused: this version does not cancel a payment by spending its coins again. The \
          wallet was not opened and nothing was changed. What to do for {txid} instead: if no \
          broadcaster took it, `bsv-wallet abort-action {txid}` ends it and frees its coins (it \
-         refuses when a broadcaster took the payment). A post that ended in a fault may still have \
-         arrived: if you abort and pay again, the payee may be paid twice. If a broadcaster took \
+         refuses when a broadcaster took the payment). If `bsv-wallet actions --held` lists it, \
+         abort-action refuses it too: `bsv-wallet release-held {txid}` says what ending the hold \
+         means and, with --execute, ends it. A post that ended in a fault may still have arrived: \
+         if you end the payment and pay again, the payee may be paid twice. If a broadcaster took \
          it, no command ends it in this version: keep `bsv-wallet daemon` running, which offers \
          the payment again until it is mined or a competing spend is proven; its coins stay held \
          until then"
@@ -38,7 +40,7 @@ pub fn refusal(txid: &str) -> String {
 }
 
 /// The outpoints `tx` spends.
-fn outpoints(tx: &Transaction) -> Result<Vec<(String, u32)>> {
+pub(crate) fn outpoints(tx: &Transaction) -> Result<Vec<(String, u32)>> {
     tx.inputs()
         .iter()
         .map(|i| Ok((i.get_source_txid()?.to_string(), i.source_output_index)))
@@ -48,24 +50,30 @@ fn outpoints(tx: &Transaction) -> Result<Vec<(String, u32)>> {
 /// Keep the inputs of every unsettled replacement with the payment it
 /// replaces, before selection. The toolbox's rollback can restore an input
 /// on an unspent hint; two tracked competitors spend this one, so that hint
-/// must not let a third spend select it.
+/// must not let a third spend select it. A replacement spends exactly its
+/// payment's inputs, so where its own bytes do not read the payment's name
+/// the same coins.
 ///
 /// # Errors
 ///
 /// A store fault.
 pub async fn reserve_inputs(storage: &StorageSqlx) -> Result<()> {
     for link in links::unsettled(storage.pool()).await? {
-        let inputs = link
-            .raw_tx
-            .context("no bytes are stored")
-            .and_then(|raw| outpoints(&Transaction::from_binary(&raw)?));
+        let of = |raw: &Option<Vec<u8>>, txid: &str| {
+            let tx = own_transaction(raw.as_deref()?, txid)?;
+            outpoints(&tx).ok()
+        };
+        let inputs =
+            of(&link.raw_tx, &link.txid).or_else(|| of(&link.payment_raw_tx, &link.payment_txid));
         match inputs {
-            Ok(inputs) => links::reserve(storage, link.phantom_id, link.user_id, &inputs).await?,
-            Err(e) => tracing::warn!(
+            Some(inputs) => {
+                links::reserve(storage, link.phantom_id, link.user_id, &inputs).await?;
+            }
+            None => tracing::warn!(
                 marker = "respend_replacement_unreadable",
                 txid = %link.txid,
-                error = %e,
-                "an old respend's replacement cannot be read; its inputs are not reserved by it"
+                payment = %link.payment_txid,
+                "neither an old respend's replacement nor the payment it replaces can be read; their inputs are not reserved"
             ),
         }
     }
@@ -154,8 +162,9 @@ async fn settle(storage: &StorageSqlx, row: &links::Proven) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    /// The refusal names the payment, both ways out and what each does not
-    /// do.
+    /// The refusal names the payment, each way out (`abort-action`, which a
+    /// held payment answers 409, and `release-held` for that one) and what
+    /// each does not do.
     #[test]
     fn the_refusal_says_what_to_do_instead() {
         let text = super::refusal("ab");
@@ -163,6 +172,8 @@ mod tests {
             "respend refused",
             "nothing was changed",
             "bsv-wallet abort-action ab",
+            "If `bsv-wallet actions --held` lists it, abort-action refuses it too",
+            "bsv-wallet release-held ab",
             "may be paid twice",
             "no command ends it in this version",
             "bsv-wallet daemon",

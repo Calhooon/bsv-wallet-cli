@@ -26,6 +26,10 @@ pub struct Unsettled {
     pub txid: String,
     /// The replacement's bytes, from wherever the store keeps them.
     pub raw_tx: Option<Vec<u8>>,
+    /// The payment's txid.
+    pub payment_txid: String,
+    /// The payment's bytes, from its row or its request.
+    pub payment_raw_tx: Option<Vec<u8>>,
 }
 
 /// A replacement signed and never handed over.
@@ -77,8 +81,11 @@ pub async fn unsettled(reader: &SqlitePool) -> Result<Vec<Unsettled>> {
     }
     Ok(sqlx::query_as(
         "SELECT l.phantom_id, t.user_id, COALESCE(t.txid, '') AS txid, \
-           COALESCE(t.raw_tx, r.raw_tx, p.raw_tx) AS raw_tx \
+           COALESCE(t.raw_tx, r.raw_tx, p.raw_tx) AS raw_tx, \
+           COALESCE(f.txid, '') AS payment_txid, COALESCE(f.raw_tx, q.raw_tx) AS payment_raw_tx \
          FROM respend_links l JOIN transactions t ON t.transaction_id = l.replacement_id \
+         JOIN transactions f ON f.transaction_id = l.phantom_id \
+         LEFT JOIN proven_tx_reqs q ON q.txid = f.txid \
          LEFT JOIN proven_tx_reqs r ON r.txid = t.txid \
          LEFT JOIN proven_txs p ON p.proven_tx_id = t.proven_tx_id WHERE l.settled = 0",
     )
@@ -115,7 +122,8 @@ pub async fn proven(reader: &SqlitePool) -> Result<Vec<Proven>> {
         return Ok(vec![]);
     }
     Ok(sqlx::query_as(
-        "SELECT l.phantom_id, l.replacement_id, t.txid, p.raw_tx, p.merkle_path, p.height, \
+        "SELECT l.phantom_id, l.replacement_id, COALESCE(t.txid, '') AS txid, p.raw_tx, \
+           p.merkle_path, p.height, \
            p.block_hash \
          FROM respend_links l JOIN transactions t ON t.transaction_id = l.replacement_id \
          JOIN transactions f ON f.transaction_id = l.phantom_id \

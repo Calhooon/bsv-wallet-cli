@@ -163,3 +163,44 @@ pub(crate) fn tally_lines(verb: &str, tallies: &[BasketTally]) -> Vec<String> {
         .map(|t| format!("{}: {} rows, {} sats in {}", verb, t.rows, t.sats, t.basket))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::split::genesis_tests::wallet_with_proven;
+    use crate::test_support::holds::{hold_open, refused_payment};
+    use bsv_sdk::primitives::PrivateKey;
+
+    /// A coin a hold keeps is left out by its own outpoint, even where a
+    /// library step gave it back: the reversed txid would leave it in.
+    #[tokio::test]
+    async fn a_held_coin_the_library_gave_back_is_left_out() {
+        let root = PrivateKey::from_hex(&"3c".repeat(32)).unwrap();
+        let coins = [(899_000, 7_000), (899_001, 500)];
+        let (ctx, txids) = wallet_with_proven(&root, &coins, bsv_wallet_toolbox::Chain::Main).await;
+        let storage = ctx.wallet.storage();
+        let user = crate::spend_gate::UserCoins::from_wallet(&ctx.wallet)
+            .await
+            .unwrap()
+            .user_id();
+        let refused = "cd".repeat(32);
+        let row = refused_payment(storage, user, &refused, "held").await;
+        let lock = "UPDATE outputs SET spendable = ?, spent_by = ? WHERE transaction_id = \
+                    (SELECT transaction_id FROM transactions WHERE txid = ?)";
+        let set = |spendable: i64, by: Option<i64>| {
+            let coin = sqlx::query(lock).bind(spendable).bind(by).bind(&txids[0]);
+            coin.execute(storage.writer())
+        };
+        set(0, Some(row)).await.unwrap();
+        hold_open(storage, &refused).await;
+        set(1, None).await.unwrap();
+
+        let kept = Beside::read(storage.pool()).await.unwrap();
+        let left = unheld(&ctx, &kept).await.unwrap();
+        let left: Vec<_> = left
+            .iter()
+            .map(|o| (o.outpoint.txid.to_string(), o.satoshis))
+            .collect();
+        assert_eq!(left, [(txids[1].clone(), 500)]);
+    }
+}
