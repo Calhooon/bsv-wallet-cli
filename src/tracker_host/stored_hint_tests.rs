@@ -231,7 +231,7 @@ async fn plant_row(storage: &StorageSqlx, txid: &str, hints: &str, word: &str, r
     .bind(reask)
     // No re-ask falls due in the passes below: nothing is fetched.
     .bind(i64::try_from(OBSERVED + 10_000_000).unwrap())
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
 }

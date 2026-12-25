@@ -203,6 +203,7 @@ mod tests {
     use bsv_sdk::primitives::PrivateKey;
     use bsv_sdk::transaction::{Beef, MerklePath};
     use bsv_wallet_toolbox::services::mock::MockWalletServices;
+    use bsv_wallet_toolbox::WriteOne;
     use bsv_wallet_toolbox::{StorageSqlx, Wallet, WalletStorageWriter};
 
     /// A wallet over an in-memory store holding one unspent output whose
@@ -233,6 +234,7 @@ mod tests {
             .unwrap();
         let now = chrono::Utc::now();
 
+        let mut write = storage.write_tx().await.unwrap();
         let proven_tx_id: i64 = sqlx::query_scalar(
             "INSERT INTO proven_txs (txid, height, idx, block_hash, merkle_root, merkle_path, raw_tx, created_at, updated_at) \
              VALUES (?, 900000, 0, ?, ?, ?, ?, ?, ?) RETURNING proven_tx_id",
@@ -244,9 +246,10 @@ mod tests {
         .bind(&raw)
         .bind(now)
         .bind(now)
-        .fetch_one(storage.writer())
+        .fetch_one(&mut *write)
         .await
         .unwrap();
+        write.commit().await.unwrap();
         let tx_row = sqlx::query(
             "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx, proven_tx_id, created_at, updated_at) \
              VALUES (?, 'completed', 'ref-export', 0, 1000, 1, 0, 'd', ?, ?, ?, ?, ?)",
@@ -257,7 +260,7 @@ mod tests {
         .bind(proven_tx_id)
         .bind(now)
         .bind(now)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap()
         .last_insert_rowid();
@@ -272,7 +275,7 @@ mod tests {
         .bind(&txid)
         .bind(now)
         .bind(now)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
 

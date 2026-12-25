@@ -4,6 +4,7 @@
 //! local HTTP fixtures on `127.0.0.1:0` for the broadcaster and the chain
 //! index ([`super::answering`]); nothing reaches the network.
 
+use bsv_wallet_toolbox::WriteOne;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -358,7 +359,7 @@ async fn release_held_execute_closes_on_a_proof_and_frees_nothing() {
     let (storage, coin, t_row) = held(&t, "sending", "unsent", Road::ReconcileBroadcasts).await;
     sqlx::query("UPDATE transactions SET status = 'completed' WHERE txid = ?")
         .bind(&t)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     assert_eq!(release(&storage, &t).await, Verdict::Closed(EndedBy::Proof));
@@ -405,7 +406,7 @@ async fn release_held_all_answers_closed_for_a_hold_its_close_step_ended() {
     let (storage, a, b, b_coin, b_row) = two_holds("d1", "d2", "unsent").await;
     sqlx::query("UPDATE transactions SET status = 'completed' WHERE txid = ?")
         .bind(&b)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let got = all_released_then(&storage, &a).await;
@@ -428,11 +429,7 @@ async fn release_held_ends_a_hold_whose_retire_was_already_made() {
         "UPDATE transactions SET status = 'failed' WHERE txid = ?",
         "UPDATE proven_tx_reqs SET status = 'invalid' WHERE txid = ?",
     ] {
-        sqlx::query(sql)
-            .bind(&t)
-            .execute(storage.writer())
-            .await
-            .unwrap();
+        sqlx::query(sql).bind(&t).write_on(&storage).await.unwrap();
     }
     let verdict = release(&storage, &t).await;
     assert!(
@@ -448,14 +445,14 @@ async fn release_held_ends_a_hold_whose_retire_was_already_made() {
 /// A broadcaster answering REJECTED that turns `t`'s request `sending` as
 /// it answers: a post the daemon starts after the command's `sending` read.
 async fn rejecting_while_a_post_starts(storage: &StorageSqlx, t: &str) -> String {
-    let writer = storage.writer().clone();
+    let writer = storage.clone();
     let t = t.to_string();
     let handler = move || {
         let (writer, t) = (writer.clone(), t.clone());
         async move {
             sqlx::query("UPDATE proven_tx_reqs SET status = 'sending' WHERE txid = ?")
                 .bind(&t)
-                .execute(&writer)
+                .write_on(&writer)
                 .await
                 .map_err(|e| eprintln!("the fixture's write: {e}"))
                 .ok();
@@ -571,7 +568,7 @@ async fn release_held_all_prints_each_answer_before_a_later_fault() {
     // fails, a fault on that hold alone.
     sqlx::query("UPDATE proven_tx_reqs SET history = x'ff' WHERE txid = ?")
         .bind(&b)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let v = verifier(REJECTED_WORD, NO_RECORD).await;

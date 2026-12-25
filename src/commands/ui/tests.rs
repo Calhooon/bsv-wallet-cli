@@ -6,6 +6,7 @@ use super::*;
 use axum::body::Body;
 use bsv_wallet_cli::store::origin_grants::{self as grants, Asking, Granting, Power};
 use bsv_wallet_toolbox::WalletStorageWriter;
+use bsv_wallet_toolbox::WriteOne;
 use std::fmt::Write as _;
 use tower::ServiceExt;
 
@@ -448,7 +449,7 @@ async fn a_held_received_payment_is_in_no_sum() {
     )
     .bind(user.user_id)
     .bind(&txid)
-    .execute(store.writer())
+    .write_on(&store)
     .await
     .unwrap()
     .last_insert_rowid();
@@ -460,7 +461,7 @@ async fn a_held_received_payment_is_in_no_sum() {
     .bind(tx)
     .bind(basket.basket_id)
     .bind(&txid)
-    .execute(store.writer())
+    .write_on(&store)
     .await
     .unwrap();
     let state = Arc::new(
@@ -471,7 +472,7 @@ async fn a_held_received_payment_is_in_no_sum() {
     for (word, sats, coins) in [("sending", 0, 0), ("unproven", 7_000, 1)] {
         sqlx::query("UPDATE transactions SET status = ?")
             .bind(word)
-            .execute(store.writer())
+            .write_on(&store)
             .await
             .unwrap();
         let read = stats(State(Arc::clone(&state))).await.unwrap().0;
@@ -511,7 +512,7 @@ async fn a_coin_a_hold_keeps_is_in_no_sum() {
             .bind(spendable)
             .bind(spender)
             .bind(coins[0].1)
-            .execute(store.writer())
+            .write_on(&store)
             .await
             .unwrap();
         if spender.is_some() {

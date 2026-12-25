@@ -8,6 +8,7 @@
 //! the network.
 
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{StorageSqlx, BROADCAST_STATUS_ACCEPTED, PROVIDER_ARCADE_V2};
 
 use super::release_held::{held, held_unposted, release, run, snapshot, verifier, NOW};
@@ -239,7 +240,7 @@ async fn release_held_of_a_live_payment_with_no_post_on_record_is_refused() {
                 }
                 None => sqlx::query("DELETE FROM proven_tx_reqs WHERE txid = ?"),
             };
-            write.bind(&t).execute(storage.writer()).await.unwrap();
+            write.bind(&t).write_on(&storage).await.unwrap();
             refused_and_untouched(&storage, &t, &refusal).await;
             assert_kept_coin(&storage, coin, t_row).await;
             let got = dry_run(&storage, &t).await;

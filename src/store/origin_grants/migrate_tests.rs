@@ -8,6 +8,7 @@ use super::tests::{
 };
 use super::*;
 use crate::test_support::Markers;
+use bsv_wallet_toolbox::WriteOne;
 
 /// L1's block as PR 449 landed it (`src/store/origin_grants.rs` at
 /// `bb9a742`): the shape a store an unreleased beta build touched holds.
@@ -34,7 +35,7 @@ const L1_DDL: [&str; 6] = [
 async fn l1_store(storage: &StorageSqlx, rows: &[&str]) {
     for sql in L1_DDL.iter().chain(rows) {
         sqlx::query(sqlx::AssertSqlSafe((*sql).to_string()))
-            .execute(storage.writer())
+            .write_on(storage)
             .await
             .unwrap();
     }
@@ -212,7 +213,7 @@ async fn the_move_leaves_the_toolboxs_side_byte_identical() {
     ensure(&storage).await.unwrap();
     // A fresh store's block and a partial one's leave it too.
     sqlx::query("DROP INDEX origin_grants_power")
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     assert!(
@@ -258,7 +259,7 @@ async fn spent(storage: &StorageSqlx, originator: &str, txid: Option<&str>, sats
     .bind(txid.is_none().then_some("cmVm"))
     .bind(sats)
     .bind(at)
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
 }
@@ -288,7 +289,7 @@ async fn the_months_tally_turns_at_the_month_boundary() {
         "INSERT INTO origin_spends (originator, month, satoshis, at) \
          VALUES ('app.example', '2026-11', 1, 0)",
     )
-    .execute(storage.writer())
+    .write_on(&storage)
     .await;
     assert!(neither.is_err());
 }
@@ -309,7 +310,7 @@ async fn the_tables_refuse_a_row_off_its_kinds_rules() {
              granted_at, expiry) VALUES {values}"
         );
         let refused = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .execute(storage.writer())
+            .write_on(&storage)
             .await;
         assert!(refused.is_err(), "{values}");
     }
@@ -420,7 +421,7 @@ async fn planted(storage: &StorageSqlx, block: &str, rows: &[&str]) {
         .chain(rows.iter().copied())
     {
         sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
-            .execute(storage.writer())
+            .write_on(storage)
             .await
             .unwrap();
     }

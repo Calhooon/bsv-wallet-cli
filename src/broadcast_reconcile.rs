@@ -1481,6 +1481,7 @@ mod tests {
     use axum::Router;
     use bsv_wallet_toolbox::services::mock::MockWalletServices;
     use bsv_wallet_toolbox::WalletStorageWriter;
+    use bsv_wallet_toolbox::WriteOne;
     use std::net::SocketAddr;
 
     fn rec(txid: &str, provider: &str, status: &str, age_secs: i64) -> BroadcastSeenRecord {
@@ -1702,7 +1703,7 @@ mod tests {
         .bind(crate::test_support::fixture_raw(txid))
         .bind(created_at)
         .bind(Utc::now())
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap()
         .last_insert_rowid()
@@ -1732,7 +1733,7 @@ mod tests {
         .bind(spent_by)
         .bind(now)
         .bind(now)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap()
         .last_insert_rowid()
@@ -1809,7 +1810,7 @@ mod tests {
             sqlx::query("UPDATE transactions SET is_outgoing = ? WHERE transaction_id = ?")
                 .bind(made)
                 .bind(row)
-                .execute(storage.writer())
+                .write_on(&storage)
                 .await
                 .unwrap();
         }
@@ -1817,7 +1818,7 @@ mod tests {
         let held = select_candidates(&storage, None).await.unwrap();
         assert_eq!(listed(held), vec![ours.clone()]);
         sqlx::query("UPDATE transactions SET status = 'unproven' WHERE is_outgoing = 0")
-            .execute(storage.writer())
+            .write_on(&storage)
             .await
             .unwrap();
         let taken = select_candidates(&storage, None).await.unwrap();
@@ -1893,7 +1894,7 @@ mod tests {
             "UPDATE broadcast_seen SET seen_at = datetime('now', '-31 minutes') WHERE txid = ?",
         )
         .bind(&txid)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
         note_absence(&storage, &txid, 40, 30).await;

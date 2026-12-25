@@ -3,6 +3,7 @@
 //! none every answer is as before. The start line of `serve` and `daemon`
 //! names the open holds. Real SQLite (the record's own tables), no service.
 
+use bsv_wallet_toolbox::WriteOne;
 use serde_json::json;
 
 use super::{add_to_listing, list, mark, total};
@@ -132,7 +133,7 @@ async fn serve_start_logs_the_open_holds() {
     sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
         .bind(row)
         .bind(coin)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     crate::test_support::holds::hold_open(&storage, &t).await;

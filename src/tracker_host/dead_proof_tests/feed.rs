@@ -60,7 +60,7 @@ async fn marked_at_the_cap(txid: &str) -> (StorageSqlx, MockWalletServices) {
     sqlx::query("UPDATE tracker_states SET asks = ? WHERE txid = ?")
         .bind(i64::from(MAX_BACKOFF_DOUBLINGS))
         .bind(txid)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let first = feed_pass(&storage, &services, 100).await;
@@ -109,7 +109,7 @@ async fn a_tip_ends_only_a_marked_creators_pause() {
         "INSERT INTO tracker_states (txid, word, asks, next_ask_at) VALUES (?, 'built', 3, 5000)",
     )
     .bind(crate::test_support::fixture_txid(0xf3))
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap();
     tip(&storage, &services, 102, 1, 1_001).await;
@@ -121,7 +121,7 @@ async fn a_tip_ends_only_a_marked_creators_pause() {
     // A tip at or below the stored cursor was delivered before.
     sqlx::query("UPDATE tracker_states SET next_ask_at = 9000 WHERE txid = ?")
         .bind(&txid)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     tip(&storage, &services, 103, 1, 1_001).await;

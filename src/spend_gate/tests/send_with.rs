@@ -15,6 +15,7 @@ use bsv_sdk::wallet::{
 use bsv_sdk::Txid;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::StorageSqlx;
+use bsv_wallet_toolbox::WriteOne;
 
 type Mocked = Wallet<StorageSqlx, MockWalletServices>;
 
@@ -85,7 +86,7 @@ async fn hold(wallet: &Mocked, holder: &str, road: &str, coin: &str, at: i64) {
             .bind(at)
             .bind(road)
             .bind(coin)
-            .execute(storage.writer())
+            .write_on(storage)
             .await
             .unwrap();
     }
@@ -115,7 +116,7 @@ async fn a_second_hold_on_the_coin_of_a_refused_payment_stops_its_send() {
 
     sqlx::query("UPDATE refusal_holds SET ended_at = 300, ended_by = 'competitor' WHERE txid = ?")
         .bind(&beaten)
-        .execute(wallet.storage().writer())
+        .write_on(wallet.storage())
         .await
         .unwrap();
     let word = sent(&wallet, &payment, &word).await;

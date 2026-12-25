@@ -1,5 +1,6 @@
 //! #313: the actual allocator and signer spend a named receipt beside a proven coin.
 use super::*;
+use bsv_wallet_toolbox::WriteOne;
 
 fn draft_payment(satoshis: u64) -> CreateActionArgs {
     let mut args = pay(satoshis);
@@ -34,7 +35,7 @@ async fn matching_proven_coin(
     .bind(row.get::<String, _>("derivation_prefix"))
     .bind(row.get::<String, _>("derivation_suffix"))
     .bind(id)
-    .execute(wallet.storage().writer())
+    .write_on(wallet.storage())
     .await
     .unwrap();
     id
@@ -59,7 +60,7 @@ async fn funded_receipt() -> (Wallet<StorageSqlx, MockWalletServices>, String, i
     .unwrap();
     sqlx::query("UPDATE output_baskets SET number_of_desired_utxos = 0 WHERE basket_id = ?")
         .bind(basket)
-        .execute(wallet.storage().writer())
+        .write_on(wallet.storage())
         .await
         .unwrap();
     let proven_id = matching_proven_coin(&wallet, &row, user.user_id(), basket).await;
@@ -73,12 +74,12 @@ async fn funded_receipt() -> (Wallet<StorageSqlx, MockWalletServices>, String, i
     // A synthetic received payment, with real signed bytes and stored ancestry.
     sqlx::query("UPDATE transactions SET is_outgoing = 0, status = 'unproven' WHERE txid = ?")
         .bind(&txid)
-        .execute(wallet.storage().writer())
+        .write_on(wallet.storage())
         .await
         .unwrap();
     sqlx::query("UPDATE outputs SET type = 'P2PKH', change = 1, spendable = 1, provided_by = 'storage', purpose = 'receive', basket_id = ?, derivation_prefix = ?, derivation_suffix = ? WHERE txid = ? AND vout = 0")
         .bind(basket).bind(row.get::<String, _>("derivation_prefix")).bind(row.get::<String, _>("derivation_suffix"))
-        .bind(&txid).execute(wallet.storage().writer()).await.unwrap();
+        .bind(&txid).write_on(wallet.storage()).await.unwrap();
     (wallet, txid, proven_id)
 }
 
@@ -147,7 +148,7 @@ async fn named_coins_refuse_foreign_duplicate_and_unmanaged_without_writes() {
     }
     sqlx::query("UPDATE outputs SET change = 0 WHERE txid = ? AND vout = 0")
         .bind(&receipt)
-        .execute(wallet.storage().writer())
+        .write_on(wallet.storage())
         .await
         .unwrap();
     let error = from_satoshis(&wallet, &[(receipt, 0)]).await.unwrap_err();

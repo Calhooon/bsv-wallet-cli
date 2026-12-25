@@ -1336,6 +1336,7 @@ async fn retire_stale_reqs(storage: &StorageSqlx, reqs: &[(i64, String)]) -> Res
 mod tests {
     use super::*;
     use crate::broadcast_verify::NetworkEvidence;
+    use bsv_wallet_toolbox::WriteOne;
     use bsv_wallet_toolbox::{BROADCAST_PROVIDER_CHAIN, PROVIDER_ARCADE_V2};
     use sqlx::Row;
 
@@ -1350,14 +1351,13 @@ mod tests {
     /// writer of `StorageSqlx`, as the daemon's pass runs on them.
     async fn mem_pool_with(rows: &[(&str, &str, &str)]) -> StorageSqlx {
         let store = StorageSqlx::in_memory().await.unwrap();
-        let pool = store.writer().clone();
         sqlx::query(
             "CREATE TABLE transactions (
                 transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 txid TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL,
                 updated_at TEXT, is_outgoing INTEGER NOT NULL DEFAULT 1, raw_tx BLOB)",
         )
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         sqlx::query(
@@ -1369,7 +1369,7 @@ mod tests {
              CREATE TABLE proven_txs (txid TEXT, raw_tx BLOB, height INTEGER,
                 merkle_root TEXT, merkle_path BLOB)",
         )
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         sqlx::query(
@@ -1377,13 +1377,13 @@ mod tests {
                 basket_id INTEGER PRIMARY KEY, name TEXT NOT NULL,
                 is_deleted INTEGER NOT NULL DEFAULT 0)",
         )
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         sqlx::query(
             "INSERT INTO output_baskets (basket_id, name) VALUES (1, 'default'), (2, 'protocol')",
         )
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         sqlx::query(
@@ -1394,7 +1394,7 @@ mod tests {
                 history TEXT NOT NULL DEFAULT '{}', raw_tx BLOB);
              CREATE TABLE tx_inputs (txid TEXT, source_txid TEXT, source_vout INTEGER)",
         )
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         for (txid, status, created_at) in rows {
@@ -1402,21 +1402,21 @@ mod tests {
                 .bind(txid)
                 .bind(status)
                 .bind(created_at)
-                .execute(&pool)
+                .write_on(&store)
                 .await
                 .unwrap();
         }
         store
     }
 
-    async fn insert_req(pool: &sqlx::SqlitePool, txid: &str, status: &str, attempts: i64) {
+    async fn insert_req(store: &StorageSqlx, txid: &str, status: &str, attempts: i64) {
         sqlx::query(
             "INSERT INTO proven_tx_reqs (txid, status, attempts, updated_at) VALUES (?,?,?,'2026-06-29T15:43:34.936649+00:00')",
         )
         .bind(txid)
         .bind(status)
         .bind(attempts)
-        .execute(pool)
+        .write_on(store)
         .await
         .unwrap();
     }
@@ -1501,7 +1501,7 @@ mod tests {
             ), // wrong status
         ])
         .await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         let rows = select_stale_unproven(&pool, 0).await.unwrap();
         let txids: Vec<String> = rows.iter().map(|r| r.get("txid")).collect();
         assert_eq!(
@@ -1524,14 +1524,14 @@ mod tests {
     async fn min_age_guard_respected_across_formats() {
         // "now" in both formats via SQLite itself
         let store = mem_pool_with(&[]).await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         sqlx::query(
             "INSERT INTO transactions (txid, status, created_at) VALUES
              ('fresh_iso', 'unproven', strftime('%Y-%m-%dT%H:%M:%f+00:00','now')),
              ('fresh_sp',  'unproven', datetime('now')),
              ('old_iso',   'unproven', '2020-01-01T00:00:00+00:00')",
         )
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         let guarded = select_stale_unproven(&pool, 300).await.unwrap();
@@ -1562,12 +1562,11 @@ mod tests {
 
     async fn rule_fixture_aged(created_at: &str) -> StorageSqlx {
         let store = mem_pool_with(&[("ab".repeat(32).leak(), "unproven", created_at)]).await;
-        let pool = store.writer().clone();
         sqlx::query(
             "INSERT INTO transactions (transaction_id, txid, status, created_at) VALUES (99, ?, 'completed', '2019-12-31T00:00:00+00:00')",
         )
         .bind("cd".repeat(32))
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         sqlx::query(
@@ -1575,10 +1574,10 @@ mod tests {
              (99, 0, 1, 5000),
              (1, 1, NULL, 4000)",
         )
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
-        insert_req(&pool, &"ab".repeat(32), "unmined", 1).await;
+        insert_req(&store, &"ab".repeat(32), "unmined", 1).await;
         store
     }
 
@@ -1587,13 +1586,12 @@ mod tests {
     /// hint shape). The host may abandon it.
     async fn rule_fixture_built() -> StorageSqlx {
         let store = rule_fixture().await;
-        let pool = store.writer().clone();
         sqlx::query("UPDATE transactions SET status = 'sending' WHERE transaction_id = 1")
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
         sqlx::query("UPDATE proven_tx_reqs SET status = 'unsent'")
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
         store
@@ -1608,13 +1606,13 @@ mod tests {
     }
 
     /// Put rule-fixture outputs in a basket: `(output_id, basket_id, spendable)`.
-    async fn place(pool: &sqlx::SqlitePool, rows: &[(i64, i64, i64)]) {
+    async fn place(store: &StorageSqlx, rows: &[(i64, i64, i64)]) {
         for (id, basket, spendable) in rows {
             sqlx::query("UPDATE outputs SET basket_id = ?, spendable = ? WHERE output_id = ?")
                 .bind(basket)
                 .bind(spendable)
                 .bind(id)
-                .execute(pool)
+                .write_on(store)
                 .await
                 .unwrap();
         }
@@ -1647,10 +1645,9 @@ mod tests {
     #[tokio::test]
     async fn a_relinquished_output_in_another_basket_leaves_the_balance_where_it_was() {
         let store = rule_fixture().await;
-        let pool = store.writer().clone();
-        place(&pool, &[(1, 2, 1), (2, 2, 1)]).await;
+        place(&store, &[(1, 2, 1), (2, 2, 1)]).await;
         sqlx::query("INSERT INTO outputs (transaction_id, spendable, satoshis, vout, basket_id) VALUES (99, 1, 700, 1, 1)")
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
         let r = reconcile_with(
@@ -1686,8 +1683,8 @@ mod tests {
     #[tokio::test]
     async fn a_relinquished_input_already_off_is_not_turned_off() {
         let store = rule_fixture().await;
-        let pool = store.writer().clone();
-        place(&pool, &[(1, 1, 0), (2, 1, 1)]).await;
+        let pool = store.pool().clone();
+        place(&store, &[(1, 1, 0), (2, 1, 1)]).await;
         let r = reconcile_with(
             &store,
             RELEASE,
@@ -1719,8 +1716,7 @@ mod tests {
     #[tokio::test]
     async fn the_measured_delta_equals_the_default_basket_rows_turned_off() {
         let store = rule_fixture().await;
-        let pool = store.writer().clone();
-        place(&pool, &[(1, 1, 1), (2, 1, 1)]).await;
+        place(&store, &[(1, 1, 1), (2, 1, 1)]).await;
         let dry = reconcile_with(
             &store,
             RELEASE,
@@ -1765,8 +1761,7 @@ mod tests {
     #[tokio::test]
     async fn a_restored_input_turns_on_and_the_delta_nets_it_against_the_phantom() {
         let store = rule_fixture_built().await;
-        let pool = store.writer().clone();
-        place(&pool, &[(1, 1, 0), (2, 1, 1)]).await;
+        place(&store, &[(1, 1, 0), (2, 1, 1)]).await;
         let r = reconcile_with(
             &store,
             RELEASE,
@@ -1803,7 +1798,7 @@ mod tests {
     #[tokio::test]
     async fn a_lone_index_miss_is_inconclusive_and_releases_nothing() {
         let store = rule_fixture().await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         let report = reconcile_with(
             &store,
             RELEASE,
@@ -1829,7 +1824,7 @@ mod tests {
     #[tokio::test]
     async fn a_held_tx_is_kept() {
         let store = rule_fixture().await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         let report = reconcile_with(
             &store,
             RELEASE,
@@ -1854,7 +1849,7 @@ mod tests {
     #[tokio::test]
     async fn a_definitive_absence_abandons_and_restores_under_execute() {
         let store = rule_fixture_built().await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         let dry = reconcile_with(
             &store,
             RELEASE,
@@ -1915,7 +1910,7 @@ mod tests {
     #[tokio::test]
     async fn a_held_tx_whose_input_is_chain_spent_by_another_confirmed_tx_is_dead() {
         let store = rule_fixture().await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         let probed = std::cell::Cell::new(false);
         let report = reconcile_with(
             &store,
@@ -1959,7 +1954,7 @@ mod tests {
     #[tokio::test]
     async fn a_competitor_short_of_the_spend_depth_frees_nothing() {
         let store = rule_fixture_built().await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         let report = reconcile_with(
             &store,
             RELEASE,
@@ -1998,9 +1993,9 @@ mod tests {
                 true => rule_fixture_built().await,
                 false => rule_fixture().await,
             };
-            let pool = store.writer().clone();
+            let pool = store.pool().clone();
             sqlx::query("UPDATE transactions SET is_outgoing = 0 WHERE transaction_id = 1")
-                .execute(&pool)
+                .write_on(&store)
                 .await
                 .unwrap();
             let before = (
@@ -2035,7 +2030,7 @@ mod tests {
     async fn an_input_a_standing_payment_spends_is_never_freed() {
         for (word, freed) in [("sending", 0), ("failed", 1)] {
             let store = rule_fixture_built().await;
-            let pool = store.writer().clone();
+            let pool = store.pool().clone();
             let other = crate::test_support::raw_tx(
                 &[(&"cd".repeat(32), 0)],
                 &[(4_500, crate::test_support::p2pkh([0x11; 20]))],
@@ -2047,7 +2042,7 @@ mod tests {
             .bind(crate::test_support::txid_of(&other))
             .bind(word)
             .bind(&other)
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
             let report = reconcile_with(
@@ -2076,7 +2071,7 @@ mod tests {
     #[tokio::test]
     async fn an_unconfirmed_competitor_does_not_kill_a_held_tx() {
         let store = rule_fixture().await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         let report = reconcile_with(
             &store,
             RELEASE,
@@ -2126,7 +2121,7 @@ mod tests {
     #[tokio::test]
     async fn a_definitive_absence_keeps_an_unknown_input_locked() {
         let store = rule_fixture_built().await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         let report = reconcile_with(
             &store,
             RELEASE,
@@ -2162,7 +2157,7 @@ mod tests {
     #[tokio::test]
     async fn a_seen_forever_transaction_past_the_threshold_is_named_and_kept() {
         let store = rule_fixture_aged("2026-01-01T00:00:00+00:00").await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         let report = reconcile_with(
             &store,
             RELEASE,
@@ -2190,20 +2185,20 @@ mod tests {
     #[tokio::test]
     async fn a_seen_but_absent_tx_younger_than_the_threshold_is_on_the_clock() {
         let store = mem_pool_with(&[]).await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         sqlx::query(
             "INSERT INTO transactions (transaction_id, txid, status, created_at) VALUES
              (1, ?, 'unproven', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-5 minutes'))",
         )
         .bind("ab".repeat(32))
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         sqlx::query("INSERT INTO outputs (transaction_id, spendable, spent_by, satoshis) VALUES (1, 1, NULL, 4000)")
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
-        insert_req(&pool, &"ab".repeat(32), "unmined", 0).await;
+        insert_req(&store, &"ab".repeat(32), "unmined", 0).await;
         let report = reconcile_with(
             &store,
             RELEASE,
@@ -2242,7 +2237,7 @@ mod tests {
     #[tokio::test]
     async fn the_june_shape_a_failed_tx_whose_req_the_proof_pass_still_polls() {
         let store = mem_pool_with(&[]).await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         let june: [(&str, i64, i64); 3] = [
             ("e9512972dc4f57b6", 2, 14),
             ("ca29779e41865656", 1, 15),
@@ -2256,15 +2251,15 @@ mod tests {
             )
             .bind(id)
             .bind(&txid)
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
             sqlx::query("INSERT INTO outputs (transaction_id, spendable, spent_by, satoshis) VALUES (?, 0, NULL, 10000)")
                 .bind(id)
-                .execute(&pool)
+                .write_on(&store)
                 .await
                 .unwrap();
-            insert_req(&pool, &txid, "unmined", attempts).await;
+            insert_req(&store, &txid, "unmined", attempts).await;
         }
         let probed = std::cell::RefCell::new(Vec::new());
 
@@ -2358,7 +2353,7 @@ mod tests {
     #[tokio::test]
     async fn the_september_shape_a_mined_tx_arcade_still_calls_in_flight_is_kept() {
         let store = mem_pool_with(&[]).await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         let ours = format!("f5258b036f7b2694{}", "0".repeat(48));
         sqlx::query(
             "INSERT INTO transactions (transaction_id, txid, status, created_at) VALUES
@@ -2367,7 +2362,7 @@ mod tests {
         )
         .bind(format!("ec7373a33c77cf6c{}", "0".repeat(48)))
         .bind(&ours)
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         sqlx::query(
@@ -2376,10 +2371,10 @@ mod tests {
              (70, 22, 1, NULL, 1, 0),
              (71, 22, 0, 23, 29947, 1)",
         )
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
-        insert_req(&pool, &ours, "unmined", 1).await;
+        insert_req(&store, &ours, "unmined", 1).await;
         let spender = ours.clone();
         let report = reconcile_with(
             &store,
@@ -2437,9 +2432,9 @@ mod tests {
             ),
         ])
         .await;
-        let pool = store.writer().clone();
-        insert_req(&pool, &"11".repeat(32), "unmined", 3).await;
-        insert_req(&pool, &"22".repeat(32), "callback", 0).await;
+        let pool = store.pool().clone();
+        insert_req(&store, &"11".repeat(32), "unmined", 3).await;
+        insert_req(&store, &"22".repeat(32), "callback", 0).await;
         let report = reconcile_with(
             &store,
             RELEASE,
@@ -2500,19 +2495,19 @@ mod tests {
             ),
         ])
         .await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         sqlx::query(
             "INSERT INTO transactions (txid, status, created_at) VALUES (?, 'failed', strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))",
         )
         .bind("44".repeat(32))
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
-        insert_req(&pool, &"11".repeat(32), "unmined", 0).await;
-        insert_req(&pool, &"22".repeat(32), "invalid", 4).await;
-        insert_req(&pool, &"33".repeat(32), "completed", 0).await;
-        insert_req(&pool, &"44".repeat(32), "unmined", 0).await;
-        insert_req(&pool, &"55".repeat(32), "unmined", 0).await;
+        insert_req(&store, &"11".repeat(32), "unmined", 0).await;
+        insert_req(&store, &"22".repeat(32), "invalid", 4).await;
+        insert_req(&store, &"33".repeat(32), "completed", 0).await;
+        insert_req(&store, &"44".repeat(32), "unmined", 0).await;
+        insert_req(&store, &"55".repeat(32), "unmined", 0).await;
         let report = reconcile_with(
             &store,
             RELEASE,
@@ -2848,7 +2843,7 @@ mod tests {
     async fn the_relinquish_moves_a_coin_only_on_a_spender_bound_by_bytes_outpoint_and_root() {
         for case in crate::test_support::lost_bound::cases() {
             let store = rule_fixture().await;
-            let pool = store.writer().clone();
+            let pool = store.pool().clone();
             let report = reconcile_with(
                 &store,
                 RELEASE,
@@ -2889,7 +2884,7 @@ mod tests {
     #[tokio::test]
     async fn the_probes_word_alone_never_ends_a_payment() {
         let store = rule_fixture().await;
-        let pool = store.writer().clone();
+        let pool = store.pool().clone();
         let r = reconcile_with(
             &store,
             RELEASE,

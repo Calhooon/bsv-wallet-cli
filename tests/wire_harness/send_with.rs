@@ -17,6 +17,7 @@
 //! named: a `sendWith` alone that leaves it out is sent at once.
 
 use axum::body::to_bytes;
+use bsv_wallet_toolbox::WriteOne;
 use serde_json::{json, Value};
 use sqlx::Row;
 use tower::ServiceExt;
@@ -85,7 +86,7 @@ pub(super) struct Store {
 }
 
 pub(super) async fn store(world: &World) -> Store {
-    let pool = world.wallet.storage().writer();
+    let pool = world.wallet.storage().pool();
     let transactions =
         sqlx::query("SELECT COALESCE(txid, ''), status FROM transactions ORDER BY transaction_id")
             .fetch_all(pool)
@@ -243,7 +244,7 @@ pub(super) async fn freeze_the_coin_of(world: &World, txid: &str) -> String {
     )
     .bind(&coin.0)
     .bind(coin.1)
-    .execute(world.wallet.storage().writer())
+    .write_on(world.wallet.storage())
     .await
     .unwrap();
     assert_eq!(frozen.rows_affected(), 1);

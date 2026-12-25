@@ -2,6 +2,7 @@
 //! rows of the default basket, kept apart from the `internalize` world so
 //! its listings do not move (wire rows 251 to 254).
 
+use bsv_wallet_toolbox::WriteOne;
 use std::collections::HashMap;
 
 use bsv_sdk::primitives::PrivateKey;
@@ -71,7 +72,7 @@ pub(crate) async fn seed_internalize_held(
             .bind(provided_by)
             .bind(purpose)
             .bind(&txid)
-            .execute(&rows.pool)
+            .write_on(&rows.store)
             .await
             .unwrap();
     }

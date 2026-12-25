@@ -35,6 +35,7 @@ use crate::tracker_host::tests::{header, header_with_hash};
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::wallet::CreateActionOptions;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{WalletServices, WalletStorageProvider};
 use chrono::Utc;
 use std::sync::Arc;
@@ -75,7 +76,7 @@ async fn a_store_with_one_lost_coin(root: &PrivateKey) -> (StorageSqlx, String, 
     .bind(PREFIX)
     .bind(SUFFIX)
     .bind(id)
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap();
     lose(&storage, id).await;
@@ -149,7 +150,7 @@ async fn send_pass(storage: &StorageSqlx) -> (usize, usize) {
     sqlx::query("UPDATE proven_tx_reqs SET created_at = ?, updated_at = ?")
         .bind(aged)
         .bind(aged)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
     let broadcaster = Arc::new(MockWalletServices::builder().post_beef_success().build());
@@ -239,7 +240,7 @@ async fn the_control_the_same_coin_spendable_is_signed_stored_sending_and_sent_b
     let (wallet, coin_txid, id) = a_wallet_with_one_lost_coin().await;
     sqlx::query("UPDATE outputs SET spendable = 1 WHERE output_id = ?")
         .bind(id)
-        .execute(wallet.storage().writer())
+        .write_on(wallet.storage())
         .await
         .unwrap();
 
@@ -308,7 +309,7 @@ async fn a_wallet_with_a_received_coin_no_broadcaster_took(
         sqlx::query("UPDATE proven_tx_reqs SET status = 'unsent', history = ? WHERE txid = ?")
             .bind(&note)
             .bind(&received)
-            .execute(wallet.storage().writer())
+            .write_on(wallet.storage())
             .await
             .unwrap()
             .rows_affected();

@@ -103,7 +103,7 @@ async fn own_tx(storage: &StorageSqlx, user_id: i64, raw: &[u8], input_beef: &[u
     .bind(input_beef)
     .bind(Utc::now())
     .bind(Utc::now())
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
 }

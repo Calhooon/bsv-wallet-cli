@@ -170,6 +170,7 @@ mod tests {
     use crate::commands::split::genesis_tests::wallet_with_proven;
     use crate::test_support::holds::{hold_open, refused_payment};
     use bsv_sdk::primitives::PrivateKey;
+    use bsv_wallet_toolbox::WriteOne;
 
     /// A coin a hold keeps is left out by its own outpoint, even where a
     /// library step gave it back: the reversed txid would leave it in.
@@ -189,7 +190,7 @@ mod tests {
                     (SELECT transaction_id FROM transactions WHERE txid = ?)";
         let set = |spendable: i64, by: Option<i64>| {
             let coin = sqlx::query(lock).bind(spendable).bind(by).bind(&txids[0]);
-            coin.execute(storage.writer())
+            coin.write_on(storage)
         };
         set(0, Some(row)).await.unwrap();
         hold_open(storage, &refused).await;

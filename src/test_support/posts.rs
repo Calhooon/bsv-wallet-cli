@@ -6,6 +6,7 @@
 
 use bsv_wallet_toolbox::services::{PostBeefResult, PostTxResultForTxid};
 use bsv_wallet_toolbox::StorageSqlx;
+use bsv_wallet_toolbox::WriteOne;
 use serde_json::{json, Value};
 
 /// What one broadcaster said of the payment.
@@ -61,7 +62,7 @@ async fn append(storage: &StorageSqlx, txid: &str, note: Value) {
     sqlx::query("UPDATE proven_tx_reqs SET history = ? WHERE txid = ?")
         .bind(history.to_string())
         .bind(txid)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
 }

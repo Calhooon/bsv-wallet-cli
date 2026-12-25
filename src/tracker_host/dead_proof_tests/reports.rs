@@ -70,7 +70,7 @@ async fn a_dead_row_whose_mark_cleared_is_reported_again() {
     // is a new mark again.
     sqlx::query("UPDATE tracker_states SET asks = 0, next_ask_at = NULL WHERE txid = ?")
         .bind(&txid)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     assert_eq!(pass(&storage, &services, 701).await.faults, stands);

@@ -16,6 +16,7 @@
 //! the toolbox's mock services, local HTTP fixtures; random throwaway keys;
 //! nothing reaches the network and nothing is broadcast.
 
+use bsv_wallet_toolbox::WriteOne;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -69,7 +70,7 @@ async fn insert_tx(storage: &StorageSqlx, user_id: i64, txid: &str, status: &str
     .bind(txid)
     .bind(OLD)
     .bind(Utc::now())
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap()
     .last_insert_rowid()
@@ -85,7 +86,7 @@ async fn insert_req(storage: &StorageSqlx, txid: &str, status: &str, history: &s
     .bind(history)
     .bind(OLD)
     .bind(OLD)
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
 }
@@ -113,7 +114,7 @@ async fn insert_output(
     .bind(spent_by)
     .bind(Utc::now())
     .bind(Utc::now())
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap()
     .last_insert_rowid()
@@ -436,7 +437,7 @@ async fn the_abort_door_refuses_a_transaction_a_broadcaster_took() {
         Some(t_row),
     )
     .await;
-    let pool = storage.writer().clone();
+    let pool = storage.pool().clone();
 
     let services = bsv_wallet_toolbox::Services::with_options(
         bsv_wallet_toolbox::Chain::Main,
@@ -604,7 +605,7 @@ async fn abort_incoming_by_reference_and_txid_keeps_validation_without_acceptanc
     let row = insert_tx(&storage, user, &txid, "unproven").await;
     sqlx::query("UPDATE transactions SET is_outgoing=0 WHERE transaction_id=?")
         .bind(row)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let output = insert_output(&storage, user, basket, row, &txid, true, None).await;
@@ -666,13 +667,13 @@ async fn plant_agreement_word(storage: &StorageSqlx, txid: &str, word: &str) {
         insert_req(storage, txid, status, "{}").await;
     } else if let Some(status) = word.strip_prefix("tracker ") {
         sqlx::query("CREATE TABLE IF NOT EXISTS tracker_states (txid TEXT PRIMARY KEY, word TEXT)")
-            .execute(storage.writer())
+            .write_on(storage)
             .await
             .unwrap();
         sqlx::query("INSERT INTO tracker_states (txid,word) VALUES (?,?)")
             .bind(txid)
             .bind(status)
-            .execute(storage.writer())
+            .write_on(storage)
             .await
             .unwrap();
     } else if let Some(status) = word.strip_prefix("memory ") {
@@ -853,6 +854,7 @@ async fn prove_funding(storage: &StorageSqlx, tx: &Transaction) {
     tracker.add_root(height, txid.clone());
     storage.set_chain_tracker(Arc::new(tracker)).await;
     let now = Utc::now();
+    let mut write = storage.write_tx().await.unwrap();
     let proven: i64 = sqlx::query_scalar(
         "INSERT INTO proven_txs (txid, height, idx, block_hash, merkle_root, merkle_path, raw_tx, created_at, updated_at) \
          VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?) RETURNING proven_tx_id",
@@ -865,13 +867,14 @@ async fn prove_funding(storage: &StorageSqlx, tx: &Transaction) {
     .bind(tx.to_binary())
     .bind(now)
     .bind(now)
-    .fetch_one(storage.writer())
+    .fetch_one(&mut *write)
     .await
     .unwrap();
+    write.commit().await.unwrap();
     sqlx::query("UPDATE transactions SET proven_tx_id = ? WHERE txid = ?")
         .bind(proven)
         .bind(&txid)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
 }
@@ -928,7 +931,7 @@ async fn refused_coin() -> (StorageSqlx, PrivateKey, String, i64) {
     .bind(grand.to_binary())
     .bind(now)
     .bind(now)
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap();
     prove_funding(&storage, &grand).await;
@@ -961,7 +964,7 @@ async fn refused_coin() -> (StorageSqlx, PrivateKey, String, i64) {
     .bind(parent.to_binary())
     .bind(now)
     .bind(now)
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap()
     .last_insert_rowid();
@@ -984,7 +987,7 @@ async fn refused_coin() -> (StorageSqlx, PrivateKey, String, i64) {
     .bind(parent.to_binary())
     .bind(now)
     .bind(now)
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap();
     let coin = sqlx::query(
@@ -1002,7 +1005,7 @@ async fn refused_coin() -> (StorageSqlx, PrivateKey, String, i64) {
     .bind(SUFFIX)
     .bind(now)
     .bind(now)
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap()
     .last_insert_rowid();
@@ -1113,7 +1116,7 @@ async fn the_same_coin_is_selected_once_a_status_source_holds_its_transaction() 
     sqlx::query("UPDATE proven_tx_reqs SET updated_at = ? WHERE txid = ?")
         .bind(Utc::now() - chrono::Duration::days(1))
         .bind(&p)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     bsv_wallet_toolbox::MonitorStorage::send_waiting_transactions(
@@ -1197,7 +1200,7 @@ async fn funded() -> (StorageSqlx, PrivateKey, String) {
     .bind(parent.to_binary())
     .bind(now)
     .bind(now)
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap()
     .last_insert_rowid();
@@ -1217,7 +1220,7 @@ async fn funded() -> (StorageSqlx, PrivateKey, String) {
     .bind(SUFFIX)
     .bind(now)
     .bind(now)
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap();
     (storage, root, p)

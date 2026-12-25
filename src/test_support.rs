@@ -5,6 +5,7 @@
 
 #![allow(dead_code)]
 
+use bsv_wallet_toolbox::WriteOne;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -19,7 +20,7 @@ pub(crate) mod genesis_coins;
 pub(crate) mod holds;
 pub(crate) mod lost_bound;
 pub(crate) mod posts;
-pub use busy::no_busy_wait;
+pub use busy::{no_busy_wait, no_busy_wait_on_writer};
 
 mod chain_tracker;
 pub use chain_tracker::TestChainTracker;
@@ -453,7 +454,7 @@ pub async fn store_subject(storage: &bsv_wallet_toolbox::StorageSqlx, txid: &str
     )
     .bind(txid)
     .bind(fixture_raw(txid))
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
 }
@@ -467,7 +468,7 @@ pub async fn seed_arc_requests(storage: &bsv_wallet_toolbox::StorageSqlx, txids:
         )
         .bind(txid)
         .bind(fixture_raw(txid))
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
     }
@@ -487,16 +488,18 @@ pub async fn seed_arc_transaction(
     )
     .bind(txid)
     .bind(raw_tx)
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
 }
 
 /// Callback state including row identities, proof bytes, links and memory.
 /// Timestamps are omitted: repeated delivery may refresh them without changing
-/// the status, anchor or rows. Reading on the writer also drains a cancelled
-/// SQLite operation before we inspect its effects.
+/// the status, anchor or rows. The read is inside a write of the store,
+/// rolled back: it waits for the store's one writer, which drains a
+/// cancelled SQLite operation before we inspect its effects.
 pub async fn arc_rows(storage: &bsv_wallet_toolbox::StorageSqlx, txid: &str) -> serde_json::Value {
+    let mut on_writer = storage.write_tx().await.unwrap();
     let rows: String = sqlx::query_scalar(
         "SELECT json_object( \
          'request', json_array(r.proven_tx_req_id, r.status, r.proven_tx_id, r.history), \
@@ -510,9 +513,10 @@ pub async fn arc_rows(storage: &bsv_wallet_toolbox::StorageSqlx, txid: &str) -> 
          LEFT JOIN proven_txs p ON p.txid = r.txid WHERE r.txid = ?",
     )
     .bind(txid)
-    .fetch_one(storage.writer())
+    .fetch_one(&mut *on_writer)
     .await
     .unwrap();
+    on_writer.rollback().await.unwrap();
     serde_json::from_str(&rows).unwrap()
 }
 

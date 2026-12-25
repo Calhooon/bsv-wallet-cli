@@ -13,6 +13,7 @@ use axum::{
 };
 use bsv_sdk::primitives::PublicKey;
 use bsv_sdk::{primitives::PrivateKey, transaction::Beef};
+use bsv_wallet_toolbox::WriteOne;
 use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tower::ServiceExt;
@@ -90,7 +91,7 @@ impl World {
         // caller input, whose script is supplied by createAction/signAction.
         sqlx::query("UPDATE outputs SET change = 0 WHERE txid = ?")
             .bind(&funding)
-            .execute(storage.writer())
+            .write_on(&storage)
             .await
             .unwrap();
         let calls = Arc::new(Calls::default());
@@ -224,7 +225,7 @@ fn mock_router(
                 if matches!(presence, Presence::Retired) {
                     sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
                         .bind(uri.path().rsplit('/').next().unwrap())
-                        .execute(storage.writer())
+                        .write_on(&storage)
                         .await
                         .unwrap();
                 }
@@ -473,7 +474,7 @@ async fn sending_guard(sign: bool, no_send: bool) {
             WHEN NEW.status = 'nosend' BEGIN UPDATE proven_tx_reqs SET status = 'unsent' \
             WHERE proven_tx_req_id = NEW.proven_tx_req_id; END",
         )
-        .execute(w.wallet.storage().writer())
+        .write_on(w.wallet.storage())
         .await
         .unwrap();
     }

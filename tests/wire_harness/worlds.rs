@@ -1,5 +1,6 @@
 //! The worlds a fixture is served from, each built from its name alone.
 
+use bsv_wallet_toolbox::WriteOne;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -206,7 +207,7 @@ async fn seed_internalize(
             "UPDATE outputs SET type = 'custom', change = 0, purpose = 'receive' WHERE txid = ?",
         )
         .bind(&txid)
-        .execute(&rows.pool)
+        .write_on(&rows.store)
         .await
         .unwrap();
     }
@@ -244,7 +245,7 @@ async fn seed_puzzle(storage: &StorageSqlx, identity: &str) {
     .await;
     sqlx::query("UPDATE outputs SET change = 0, type = 'custom' WHERE txid = ?")
         .bind(txid)
-        .execute(&rows.pool)
+        .write_on(&rows.store)
         .await
         .unwrap();
 }
@@ -252,7 +253,8 @@ async fn seed_puzzle(storage: &StorageSqlx, identity: &str) {
 /// A seeded world's way into the store: the wallet's user, its default
 /// basket, and the store's writer.
 pub(crate) struct Rows {
-    pub(crate) pool: sqlx::SqlitePool,
+    /// A handle of the wallet's store: each row is one write of it.
+    pub(crate) store: StorageSqlx,
     pub(crate) user: i64,
     basket: i64,
 }
@@ -283,7 +285,7 @@ impl Rows {
     pub(crate) async fn wanting_no_change(&self, key: &PrivateKey) -> HashMap<u32, String> {
         sqlx::query("UPDATE output_baskets SET number_of_desired_utxos = 0 WHERE basket_id = ?")
             .bind(self.basket)
-            .execute(&self.pool)
+            .write_on(&self.store)
             .await
             .unwrap();
         let mut roots = HashMap::new();
@@ -309,7 +311,7 @@ impl Rows {
             .user_id;
         let basket = storage.find_or_create_default_basket(user).await;
         Rows {
-            pool: storage.writer().clone(),
+            store: storage.clone(),
             user,
             basket: basket.unwrap().basket_id,
         }
@@ -338,7 +340,7 @@ impl Rows {
         .bind(raw)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .write_on(&self.store)
         .await
         .unwrap()
         .last_insert_rowid()
@@ -402,7 +404,7 @@ impl Rows {
         .bind(coin.raw)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .write_on(&self.store)
         .await
         .unwrap()
         .last_insert_rowid();
@@ -423,7 +425,7 @@ impl Rows {
         .bind(coin.derivation)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .write_on(&self.store)
         .await
         .unwrap();
     }
@@ -479,7 +481,7 @@ pub(crate) async fn seed(storage: &StorageSqlx, identity: &str, frozen: bool, wh
             .bind(word)
             .bind(height)
             .bind(reask)
-            .execute(&rows.pool)
+            .write_on(&rows.store)
             .await
             .unwrap();
     }
@@ -672,7 +674,7 @@ impl World {
             }
             "broken" => {
                 sqlx::query("DROP TABLE outputs")
-                    .execute(storage.writer())
+                    .write_on(storage)
                     .await
                     .unwrap();
             }
@@ -689,7 +691,7 @@ impl World {
                     "DROP TABLE tracker_states",
                     "CREATE TABLE tracker_states (txid TEXT PRIMARY KEY, chain TEXT NOT NULL DEFAULT '[]', verdict TEXT, follow_up TEXT)",
                 ] {
-                    sqlx::query(sql).execute(storage.writer()).await.unwrap();
+                    sqlx::query(sql).write_on(storage).await.unwrap();
                 }
             }
             _ => {}
@@ -706,7 +708,7 @@ impl World {
     ) -> Services {
         let stub = header_stub(name == "headers-down", roots, RECEIVED).await;
         let stub = if name == "review-race" {
-            super::review_race::headers(stub, storage.writer().clone()).await
+            super::review_race::headers(stub, storage.clone()).await
         } else {
             stub
         };
@@ -760,9 +762,8 @@ const DOTFILE: &str = "unix-dotfile";
 /// Busy at once, the same bytes: the lock is never released, so SQLite's
 /// 5,000 ms wait never succeeds.
 async fn answer_busy_at_once(storage: &StorageSqlx) {
-    for pool in [storage.pool(), storage.writer()] {
-        busy::no_busy_wait(pool).await;
-    }
+    busy::no_busy_wait(storage.pool()).await;
+    busy::no_busy_wait_on_writer(storage).await;
 }
 
 #[path = "../../src/test_support/busy.rs"]

@@ -7,6 +7,7 @@
 //! Real SQLite and the toolbox's `MockWalletServices` alone (its headers, its
 //! explorers, its bytes), so nothing reaches the network.
 
+use bsv_wallet_toolbox::WriteOne;
 use std::sync::Arc;
 
 use super::{assess, header, header_with_hash, opts, UserCoins};
@@ -60,7 +61,7 @@ async fn write(storage: &StorageSqlx, sql: &'static str, args: &[&str]) {
     for arg in args {
         query = query.bind(arg.to_string());
     }
-    query.execute(storage.writer()).await.unwrap();
+    query.write_on(storage).await.unwrap();
 }
 
 /// One unproven payment of `user` with real bytes, its output 0 in the
@@ -77,7 +78,7 @@ async fn payment(
     sqlx::query("UPDATE transactions SET raw_tx = ? WHERE txid = ?")
         .bind(raw)
         .bind(&txid)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
     sqlx::query(
@@ -86,7 +87,7 @@ async fn payment(
     )
     .bind(&txid)
     .bind(raw)
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
     for id in spends {
@@ -96,7 +97,7 @@ async fn payment(
         )
         .bind(&txid)
         .bind(id)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
     }
@@ -298,7 +299,7 @@ impl Family {
         .bind("bb".repeat(32))
         .bind(MerklePath::from_coinbase_txid(txid.parse().unwrap(), height).to_binary().unwrap())
         .bind(raw)
-        .execute(self.storage.writer())
+        .write_on(&self.storage)
         .await
         .unwrap();
     }
@@ -456,7 +457,7 @@ impl Family {
         for (_, id) in family.coins_owed() {
             sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE output_id = ?")
                 .bind(id)
-                .execute(family.storage.writer())
+                .write_on(&family.storage)
                 .await
                 .unwrap();
         }

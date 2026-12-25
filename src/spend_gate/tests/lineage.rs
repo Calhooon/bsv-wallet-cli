@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::test_support::fixture_txid;
+use bsv_wallet_toolbox::WriteOne;
 
 /// A wallet's store and its (user, basket).
 type Store = (StorageSqlx, (i64, i64));
@@ -31,7 +32,7 @@ async fn spends(storage: &StorageSqlx, child: &str, output_id: i64) {
     )
     .bind(child)
     .bind(output_id)
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
 }
@@ -51,7 +52,7 @@ async fn kill(storage: &StorageSqlx, txid: &str, death: Death) {
             sqlx::query("INSERT INTO tracker_states (txid, word) VALUES (?, ?)")
                 .bind(txid)
                 .bind(word)
-                .execute(storage.writer())
+                .write_on(storage)
                 .await
                 .unwrap();
         }
@@ -234,7 +235,7 @@ async fn second_output(store: &Store, txid: &str, vout: i64) -> i64 {
     .bind(vout)
     .bind(hex::decode(LOCK).unwrap())
     .bind(txid)
-    .execute(store.0.writer())
+    .write_on(&store.0)
     .await
     .unwrap()
     .last_insert_rowid()
@@ -372,7 +373,7 @@ async fn node_verdict(storage: &StorageSqlx, txid: &str, word: &str) {
         .bind(txid)
         .bind(word)
         .bind(verdict.to_string())
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
 }
@@ -658,7 +659,7 @@ async fn a_candidate_is_read_no_more_than_a_creator() {
     let candidate = header_calls(&store, &services, (&p, &d)).await;
     sqlx::query("DELETE FROM tracker_states WHERE txid = ?")
         .bind(&p)
-        .execute(store.0.writer())
+        .write_on(&store.0)
         .await
         .unwrap();
     assert_eq!(header_calls(&store, &services, (&p, &d)).await, candidate);

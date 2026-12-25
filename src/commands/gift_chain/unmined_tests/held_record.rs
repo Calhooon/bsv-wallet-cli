@@ -4,6 +4,7 @@
 
 use super::*;
 use bsv_wallet_toolbox::services::mock::{error_post_beef_result, success_post_beef_result};
+use bsv_wallet_toolbox::WriteOne;
 
 /// [`claimed`], and the claim mined.
 async fn claimed_and_mined() -> (Claim, String, Claimer) {
@@ -123,8 +124,8 @@ async fn a_restart_between_the_post_and_the_proof_loses_nothing() {
         held(&ctx, &claim_txid).await,
         "row: Some(\"word=announced record=held beef=none\"); transactions: 0; outputs: 0; spendable: 0"
     );
-    ctx.wallet.storage().pool().close().await;
-    ctx.wallet.storage().writer().close().await;
+    // Nothing of the store is in flight: the read above has returned.
+    ctx.wallet.storage().close().await;
     drop(ctx);
 
     // The process is gone. The claim is mined; a wallet opens the file.
@@ -182,7 +183,7 @@ async fn the_pass_leaves_an_output_the_wallet_spent_spent() {
     let (_, claim_txid, ctx) = gift_received_by_hand().await;
     sqlx::query("UPDATE outputs SET spendable = 0 WHERE txid = ? AND vout = 0")
         .bind(&claim_txid)
-        .execute(ctx.wallet.storage().writer())
+        .write_on(ctx.wallet.storage())
         .await
         .unwrap();
     assert_eq!(spendable(ctx.wallet.storage()).await, 0);
@@ -272,7 +273,7 @@ async fn a_claim_the_network_refused_leaves_no_coin_and_a_record_that_says_so() 
     let (_, claim_txid, ctx) = claimed_and_mined().await;
     sqlx::query("UPDATE tracker_states SET word = 'rejected' WHERE txid = ?")
         .bind(&claim_txid)
-        .execute(ctx.wallet.storage().writer())
+        .write_on(ctx.wallet.storage())
         .await
         .unwrap();
 
@@ -385,7 +386,7 @@ async fn a_record_tried_sixteen_times_is_named_and_left_to_receive() {
     sqlx::query("UPDATE tracker_meta SET value = ? WHERE key = 'owed:' || ?")
         .bind(tried(16, 0))
         .bind(&claim_txid)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
     let report = pass(&ctx, start + 600).await;

@@ -36,7 +36,7 @@ async fn a_store_an_older_release_made_gains_each_missing_table_and_column() {
     for (sql, missing) in older.into_iter().zip(present) {
         let (storage, _user) = wallet_storage().await;
         ensure_tables(&storage).await.unwrap();
-        sqlx::query(sql).execute(storage.writer()).await.unwrap();
+        sqlx::query(sql).write_on(&storage).await.unwrap();
         let (table, column) = missing;
         assert!(!crate::store::has_column(storage.pool(), table, column)
             .await

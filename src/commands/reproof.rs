@@ -440,6 +440,7 @@ mod tests {
     use super::*;
     use bsv_wallet_toolbox::services::mock::MockWalletServices;
     use bsv_wallet_toolbox::services::{BlockHeader, Services, ServicesOptions};
+    use bsv_wallet_toolbox::WriteOne;
     use bsv_wallet_toolbox::{BroadcastStatus, Chain, StorageSqlx, WalletStorageWriter};
 
     fn anchor(txid: &str, height: u32, hash: &str, root: &str) -> ProvenTxAnchor {
@@ -485,7 +486,7 @@ mod tests {
         .bind(height as i64)
         .bind(hash)
         .bind(root)
-        .execute(s.writer())
+        .write_on(s)
         .await
         .unwrap()
         .last_insert_rowid();
@@ -502,7 +503,7 @@ mod tests {
         .bind(format!("ref-{txid}"))
         .bind(now)
         .bind(now)
-        .execute(s.writer())
+        .write_on(s)
         .await
         .unwrap();
     }

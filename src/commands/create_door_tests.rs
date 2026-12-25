@@ -29,6 +29,7 @@ use bsv_sdk::primitives::PrivateKey;
 use bsv_wallet_cli::tracker_host::{self, TickOptions};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::Chain;
+use bsv_wallet_toolbox::WriteOne;
 
 type Ctx = WalletContext<MockWalletServices>;
 
@@ -256,7 +257,7 @@ async fn a_fault_writing_the_row_is_logged_and_the_action_stands() {
         "CREATE TRIGGER no_row BEFORE INSERT ON tracker_states \
          BEGIN SELECT RAISE(FAIL, 'no row'); END",
     )
-    .execute(ctx.wallet.storage().writer())
+    .write_on(ctx.wallet.storage())
     .await
     .unwrap();
     send_elsewhere(&ctx).await;
@@ -298,7 +299,7 @@ async fn with_a_held_coin() -> (Ctx, String) {
         sqlx::query(sql)
             .bind(row)
             .bind(&txids[0])
-            .execute(storage.writer())
+            .write_on(storage)
             .await
             .unwrap();
     }

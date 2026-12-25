@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::test_support::fixture_txid;
+use bsv_wallet_toolbox::WriteOne;
 
 /// A proven, conflicted P whose heir exists in the store, but neither
 /// P's nor its heir's outputs belong to the allocation's candidate set.
@@ -10,7 +11,7 @@ async fn unrelated_proven_lineage(store: &Store) {
     sqlx::query("UPDATE outputs SET change = 0 WHERE txid IN (?, ?)")
         .bind(p)
         .bind(d)
-        .execute(store.0.writer())
+        .write_on(&store.0)
         .await
         .unwrap();
 }
@@ -123,7 +124,7 @@ async fn ancestor_only() -> (Store, String, String) {
     let (store, (p, d), _) = conflicted_with_proof().await;
     sqlx::query("UPDATE outputs SET change = 0 WHERE txid = ?")
         .bind(&p)
-        .execute(store.0.writer())
+        .write_on(&store.0)
         .await
         .unwrap();
     (store, p, d)

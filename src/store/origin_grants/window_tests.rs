@@ -9,6 +9,7 @@ use super::tests::{
     ask, basket, count, listing_call, refusal, reply, say, spend_call, wallet_db, NOW,
 };
 use super::*;
+use bsv_wallet_toolbox::WriteOne;
 
 /// The disconnect's time in these tests.
 const A: i64 = NOW + 60;
@@ -157,7 +158,7 @@ async fn a_spending_row_is_deleted_at_the_disconnect_and_never_marked() {
         );
         assert!(
             sqlx::query(sqlx::AssertSqlSafe(sql))
-                .execute(storage.writer())
+                .write_on(&storage)
                 .await
                 .is_err(),
             "{values}"

@@ -6,6 +6,7 @@ use super::{coin, held_member, opts, set_req, set_tx, silent, user_of, NOW};
 use crate::refusal_hold::{close_ended, is_held};
 use crate::test_support::fixture_txid;
 use crate::tracker_host::tests::{insert_tx, wallet_storage};
+use bsv_wallet_toolbox::WriteOne;
 
 /// R12: the walk's root must be a transaction of ours. A held payment whose
 /// listed input came from a received transaction that reads `failed` with
@@ -20,7 +21,7 @@ async fn a_held_payment_below_a_received_root_is_a_breach_not_a_competitor() {
     set_req(&storage, &received, "doubleSpend").await;
     sqlx::query("UPDATE transactions SET is_outgoing = 0 WHERE txid = ?")
         .bind(&received)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let member = held_member(&storage, user, &received, 0xb6).await;
@@ -57,7 +58,7 @@ async fn a_held_received_payment_is_in_neither_sum() {
     assert_eq!(sums().await, (7_500, 7_500), "our own send's change counts");
     sqlx::query("UPDATE transactions SET is_outgoing = 0 WHERE txid = ?")
         .bind(&received)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     assert_eq!(sums().await, (500, 500), "held: in neither sum");

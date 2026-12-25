@@ -4,6 +4,7 @@
 
 use super::tests::{wallet_db, NOV_FIRST, NOW, OCT_LAST};
 use super::*;
+use bsv_wallet_toolbox::WriteOne;
 
 async fn rows(storage: &StorageSqlx) -> Vec<(String, String, Option<String>, Option<String>, i64)> {
     sqlx::query_as(
@@ -355,7 +356,7 @@ async fn ours(storage: &StorageSqlx, txid: &str, status: &str) {
     )
     .bind(txid)
     .bind(status)
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
 }
@@ -386,7 +387,7 @@ async fn the_tally_leaves_out_a_failed_payment_and_keeps_every_other_row() {
     );
     sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
         .bind(&failed)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     assert_eq!(

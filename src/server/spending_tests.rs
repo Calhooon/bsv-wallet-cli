@@ -5,6 +5,7 @@
 //! a grant with a ceiling and its renewal, the tally across a UTC month,
 //! the deferred path's reference then txid, and the abort's delete.
 
+use bsv_wallet_toolbox::WriteOne;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -64,7 +65,7 @@ impl World {
         for txid in &txids {
             sqlx::query("UPDATE outputs SET change = 0 WHERE txid = ?")
                 .bind(txid)
-                .execute(storage.writer())
+                .write_on(&storage)
                 .await
                 .unwrap();
         }
@@ -413,7 +414,7 @@ async fn an_abort_deletes_the_spend_and_a_spend_a_broadcaster_took_keeps_it() {
     let txid = taken.3["txid"].as_str().unwrap().to_string();
     sqlx::query("UPDATE transactions SET status = 'completed' WHERE txid = ?")
         .bind(&txid)
-        .execute(w.wallet.storage().writer())
+        .write_on(w.wallet.storage())
         .await
         .unwrap();
     let refused = abort(txid.clone()).await;
@@ -496,7 +497,7 @@ async fn a_tally_write_the_store_refuses_refuses_the_call_by_its_class_with_noth
         "CREATE TRIGGER refuse_spend BEFORE INSERT ON origin_spends \
          BEGIN SELECT RAISE(ABORT, 'refused'); END",
     )
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
     let actions = || async {
@@ -517,7 +518,7 @@ async fn a_tally_write_the_store_refuses_refuses_the_call_by_its_class_with_noth
     assert!(w.spends().await.is_empty());
 
     sqlx::query("DROP TRIGGER refuse_spend")
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
     let admitted = at_once(w.call(0, 3000)).await;

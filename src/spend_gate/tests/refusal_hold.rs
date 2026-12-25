@@ -10,6 +10,7 @@ use crate::test_support::coins::{mined_coin, storage_for};
 use crate::test_support::fixture_txid;
 use bsv_sdk::primitives::PrivateKey;
 use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
+use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{StorageSqlx, Wallet};
 
 /// The block of the held coin, and the header service's tip.
@@ -27,7 +28,7 @@ async fn a_flipped_input(identity: &str, held: bool) -> (StorageSqlx, String, St
     sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
         .bind(row)
         .bind(id)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     if held {
@@ -35,7 +36,7 @@ async fn a_flipped_input(identity: &str, held: bool) -> (StorageSqlx, String, St
     }
     sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE output_id = ?")
         .bind(id)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     (storage, coin, refused)
@@ -162,7 +163,7 @@ async fn a_held_payment_below_a_failed_root() -> (StorageSqlx, PrivateKey, Strin
         sqlx::query(sql)
             .bind(a)
             .bind(b)
-            .execute(storage.writer())
+            .write_on(&storage)
             .await
             .unwrap();
     }
@@ -172,7 +173,7 @@ async fn a_held_payment_below_a_failed_root() -> (StorageSqlx, PrivateKey, Strin
     ] {
         sqlx::query(sql)
             .bind(&root)
-            .execute(storage.writer())
+            .write_on(&storage)
             .await
             .unwrap();
     }
