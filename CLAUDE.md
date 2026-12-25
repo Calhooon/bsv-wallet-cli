@@ -55,7 +55,7 @@ cargo test --test integration
 
 # E2E tests (Node.js, requires funder wallet on :3320)
 # See "E2E Testing" section below for full setup.
-node tests/e2e/run.js                   # all 36 scenarios
+node tests/e2e/run.js                   # all 37 scenarios
 node tests/e2e/run.js --scenario 16     # single scenario
 node tests/e2e/run.js --dry-run         # setup only, no scenarios
 node tests/e2e/run.js --skip-woc        # skip WoC verification (faster)
@@ -65,7 +65,7 @@ Environment variables: `ROOT_KEY` (required, set by `bsv-wallet init`), `SPEND_D
 
 ## E2E Testing
 
-The E2E test suite (`tests/e2e/`) is a Node.js harness that spawns fresh wallets and runs 36 scenarios covering the HTTP API, CLI commands, MCP server, and database inspector UI.
+The E2E test suite (`tests/e2e/`) is a Node.js harness that spawns fresh wallets and runs 37 scenarios covering the HTTP API, CLI commands, MCP server, and database inspector UI.
 
 ### E2E Funder Wallet
 
@@ -96,7 +96,7 @@ cd e2e-funder && ../target/release/bsv-wallet init
 cd e2e-funder && ../target/release/bsv-wallet daemon --port 3320 &
 ```
 
-### Scenario Coverage (36 scenarios)
+### Scenario Coverage (37 scenarios)
 
 | # | Name | Tests | Cost |
 |---|------|-------|------|
@@ -118,6 +118,7 @@ cd e2e-funder && ../target/release/bsv-wallet daemon --port 3320 &
 | 30 | Browser gate: a disagreeing originator | an `Originator` header or a body `originator` naming another host than the `Origin` is 400 `VALIDATION_ERROR`, nothing reaching a door | 0 sats |
 | 31-35 | Browser gate: spending, the probe record, the open doors' bound, a brief reconnect, the grant surfaces | the browser gate's later scenes (#411) | 0 sats |
 | 36 | A refused payment's hold (hermetic alone) | A third wallet C (:3372) with a coin the stub mines for it: the stub's broadcaster refuses C's payment (`POST /_stub/reject`) and both voting chain indexes answer 404. `reconcile-broadcasts --execute` opens the hold: `balance` names the held line, `actions --held` lists it, a `createAction` over the offered sum is the 402 naming the held sum; `cleanup-abandoned --execute` leaves it held; `release-held` without `--execute` writes nothing; with it, refused `not_answered`, exit non-zero, naming WhatsOnChain and Bitails (behind the wall the toolbox's own explorers cannot answer, toolbox #98): the hold, the payment and its coin stand, and `GET /health` names the one open hold before and after. Then a payment handed to C that no broadcaster takes: the reference's client (`@bsv/sdk` 2.1.4's `HTTPWalletJSON`, pinned in `tests/e2e/package.json`) throws its review-actions error with `sending`, twice | 0 sats |
+| 37 | A payer's two calls | The reference's client (`@bsv/sdk` 2.1.4's `HTTPWalletJSON`): A prepares a payment with `noSend`, then a `createAction` carrying only `sendWith` sends exactly it (`sendWithResults` alone, `unproven`, no action added), at once and after a delayed ask (`sending`); then every byte member door by door: an array of numbers in each answer, hex text in a request 400 (#147) | fees only |
 
 ### Dependencies
 
