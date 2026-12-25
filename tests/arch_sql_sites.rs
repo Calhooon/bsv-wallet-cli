@@ -8,7 +8,9 @@
 //! and write `src/store/chain.rs` (#682), and its module
 //! `src/store/subject.rs` (the places a transaction's bytes are kept,
 //! BRC-237), and its module `src/store/refusal_hold.rs` (the hold record of
-//! a refused payment's coins) with its upgrade pass's rows
+//! a refused payment's coins) with the one reading of what the holds keep
+//! `src/store/refusal_hold/beside.rs`, its beaten payments' rows
+//! `src/store/refusal_hold/beaten.rs` and `beaten/replaced.rs`, its upgrade pass's rows
 //! `src/store/refusal_hold/upgrade.rs` and its release's rows
 //! `src/store/refusal_hold/released.rs`, and its module `src/store/respend.rs` (the
 //! respend's record, #660), and its module `src/store/competitors.rs` (what
@@ -33,6 +35,8 @@ const BOUNDARY: &[&str] = &[
     "src/store/subject.rs",
     "src/store/refusal_hold.rs",
     "src/store/refusal_hold/beaten.rs",
+    "src/store/refusal_hold/beaten/replaced.rs",
+    "src/store/refusal_hold/beside.rs",
     "src/store/refusal_hold/upgrade.rs",
     "src/store/refusal_hold/released.rs",
     "src/store/respend.rs",

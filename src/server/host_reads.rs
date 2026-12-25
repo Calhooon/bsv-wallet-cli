@@ -195,7 +195,8 @@ async fn read_health(storage: &StorageSqlx) -> Result<Value> {
         "pastShare": crate::refusal_hold::past_share(held, basket),
     });
     if open > 0 {
-        let rows = crate::refusal_hold::open_holds(storage.pool()).await?;
+        let now = chrono::Utc::now().timestamp();
+        let rows = crate::store::refusal_hold::beside::listed_holds(storage.pool(), now).await?;
         holds["holds"] = rows
             .iter()
             .map(|h| {

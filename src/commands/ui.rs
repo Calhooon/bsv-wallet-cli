@@ -16,6 +16,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 
 use crate::server::AllowedOrigins;
+use crate::store::refusal_hold::beside::{Beside, NOT_KEPT};
 
 mod origins;
 
@@ -334,35 +335,45 @@ struct WalletStats {
 }
 
 /// Common WHERE clause for spendable outputs with valid transaction status. A
-/// received payment no broadcaster has taken (`sending`, not ours) is held:
-/// `balance` leaves it out, and so does every sum here.
-const SPENDABLE_WHERE: &str = r"
-    o.spendable = 1
-    AND t.status IN ('completed', 'unproven', 'nosend', 'sending')
-    AND NOT (t.status = 'sending' AND t.is_outgoing = 0)
-";
+/// received payment no broadcaster has taken (`sending`, not ours) is held, and
+/// so is a coin an open hold keeps (`?1`, [`Beside::outpoints`]), whatever its
+/// column reads: `balance` leaves both out, and so does every sum here.
+fn spendable_where() -> String {
+    format!(
+        "o.spendable = 1 \
+         AND t.status IN ('completed', 'unproven', 'nosend', 'sending') \
+         AND NOT (t.status = 'sending' AND t.is_outgoing = 0) \
+         AND {NOT_KEPT}"
+    )
+}
 
-async fn stats(State(state): State<Arc<AppState>>) -> Json<WalletStats> {
+async fn stats(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<WalletStats>, (StatusCode, String)> {
+    let fault = |e: anyhow::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let kept = Beside::read(&state.pool).await.map_err(fault)?;
+    let kept = kept.outpoints().map_err(fault)?;
+    let spendable = spendable_where();
     // "default" basket balance — matches SDK's list_outputs(basket: "default")
     let balance_sql = format!(
         r"SELECT COALESCE(SUM(o.satoshis), 0) as v
         FROM outputs o
         JOIN transactions t ON o.transaction_id = t.transaction_id
         JOIN output_baskets b ON o.basket_id = b.basket_id
-        WHERE {SPENDABLE_WHERE} AND b.name = 'default' AND b.is_deleted = 0"
+        WHERE {spendable} AND b.name = 'default' AND b.is_deleted = 0"
     );
     // Total across ALL baskets (including basketless outputs)
     let total_sql = format!(
         r"SELECT COALESCE(SUM(o.satoshis), 0) as v
         FROM outputs o
         JOIN transactions t ON o.transaction_id = t.transaction_id
-        WHERE {SPENDABLE_WHERE}"
+        WHERE {spendable}"
     );
     let total_utxo_sql = format!(
         r"SELECT COUNT(*) as v
         FROM outputs o
         JOIN transactions t ON o.transaction_id = t.transaction_id
-        WHERE {SPENDABLE_WHERE}"
+        WHERE {spendable}"
     );
     // Per-basket breakdown
     let basket_sql = format!(
@@ -372,20 +383,21 @@ async fn stats(State(state): State<Arc<AppState>>) -> Json<WalletStats> {
         FROM outputs o
         JOIN transactions t ON o.transaction_id = t.transaction_id
         LEFT JOIN output_baskets b ON o.basket_id = b.basket_id
-        WHERE {SPENDABLE_WHERE}
+        WHERE {spendable}
         GROUP BY b.name
         ORDER BY sats DESC"
     );
 
-    let balance = query_i64(&state.pool, &balance_sql).await;
-    let total_balance = query_i64(&state.pool, &total_sql).await;
-    let total_utxo_count = query_i64(&state.pool, &total_utxo_sql).await;
+    let balance = query_beside(&state.pool, &balance_sql, &kept).await;
+    let total_balance = query_beside(&state.pool, &total_sql, &kept).await;
+    let total_utxo_count = query_beside(&state.pool, &total_utxo_sql, &kept).await;
     let utxo_count = total_utxo_count; // header pill shows total
     let tx_count = query_i64(&state.pool, "SELECT COUNT(*) as v FROM transactions").await;
     let proven_tx_count = query_i64(&state.pool, "SELECT COUNT(*) as v FROM proven_txs").await;
     let certificate_count = query_i64(&state.pool, "SELECT COUNT(*) as v FROM certificates").await;
 
     let basket_rows = sqlx::query(sqlx::AssertSqlSafe(basket_sql))
+        .bind(&kept)
         .fetch_all(&state.pool)
         .await
         .unwrap_or_default();
@@ -409,7 +421,7 @@ async fn stats(State(state): State<Arc<AppState>>) -> Json<WalletStats> {
         .map(|m| format_bytes(m.len()))
         .unwrap_or_else(|_| "unknown".to_string());
 
-    Json(WalletStats {
+    Ok(Json(WalletStats {
         balance,
         utxo_count,
         total_balance,
@@ -422,7 +434,7 @@ async fn stats(State(state): State<Arc<AppState>>) -> Json<WalletStats> {
         identity_key,
         db_path: state.db_path.clone(),
         db_size,
-    })
+    }))
 }
 
 // ─── Custom SQL query ───
@@ -575,7 +587,13 @@ async fn get_column_names(pool: &SqlitePool, table: &str) -> Vec<String> {
 }
 
 async fn query_i64(pool: &SqlitePool, sql: &str) -> i64 {
+    query_beside(pool, sql, "[]").await
+}
+
+/// [`query_i64`] with `?1`, where `sql` names it, the coins the holds keep.
+async fn query_beside(pool: &SqlitePool, sql: &str, kept: &str) -> i64 {
     sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
+        .bind(kept)
         .fetch_one(pool)
         .await
         .map(|r| r.get::<i64, _>("v"))

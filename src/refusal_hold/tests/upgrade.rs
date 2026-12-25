@@ -4,8 +4,9 @@
 
 use bsv_wallet_toolbox::StorageSqlx;
 
+use super::held_outpoints;
 use super::{insert_tx, locked_input, payment, schema, set_req, user_of, NOW};
-use crate::refusal_hold::{held_outpoints, is_held, open_holds};
+use crate::refusal_hold::{is_held, open_holds};
 use crate::test_support::fixture_txid;
 use crate::tracker_host::tests::wallet_storage;
 

@@ -19,7 +19,7 @@ const TIP: u32 = 900_000;
 
 /// A header at `height` whose merkle root is `root` (a one-transaction
 /// block), its hash computed when `hashed`.
-pub(super) fn header(height: u32, root: &str, hashed: bool) -> BlockHeader {
+pub(crate) fn header(height: u32, root: &str, hashed: bool) -> BlockHeader {
     let mut h = BlockHeader {
         height,
         merkle_root: root.to_string(),

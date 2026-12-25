@@ -2,10 +2,13 @@
 //! a payment is found beaten, ended when [`crate::competitor_depth`] says the
 //! transaction that beat it is deep enough.
 
+use std::time::Duration;
+
 use anyhow::Result;
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
 use super::{open_holds, word_of, CloseReport, EndedBy, OpenHold, Road, Word};
+use crate::competitor_depth::Judge;
 use crate::config::RefusedPaymentCoins;
 use crate::tracker_host::TickOptions;
 
@@ -53,9 +56,20 @@ pub(super) async fn close<V: WalletServices + ?Sized>(
     let payments: Vec<String> = holds.iter().map(|h| h.txid.clone()).collect();
     crate::store::refusal_hold::beaten::list_again(storage, &payments).await?;
     let at = u64::try_from(now).unwrap_or(0);
-    let judged = crate::competitor_depth::judge(storage, services, opts, &payments, at).await?;
+    let mut judge = Judge::begin(storage, services, opts, at).await?;
+    // Those with a proof on record first: they need no answer of a provider,
+    // which a spend may not wait for.
+    let (mut proven, mut asked) = (Vec::new(), Vec::new());
     for hold in holds {
-        let Some(why) = judged.get(&hold.txid).and_then(|s| lets_go(*s, opts)) else {
+        let row = crate::tracker_host::beaten::read(storage, &hold.txid).await;
+        if row.is_ok_and(|row| row.proof.is_some()) {
+            proven.push(hold);
+        } else {
+            asked.push(hold);
+        }
+    }
+    for hold in proven.into_iter().chain(asked) {
+        let Some(why) = lets_go(judge.stands(&hold.txid).await, opts) else {
             continue;
         };
         let by = EndedBy::Competitor;
@@ -89,10 +103,15 @@ pub(super) fn lets_go(
     }
 }
 
+/// How long a spending command waits for its round of the close step.
+pub const BEFORE_SPEND: Duration = Duration::from_secs(5);
+
 /// One round of the close step for the holds of beaten payments alone, ahead
 /// of a spending command's gate (`send`, `split`, `drain`, `gift-send`): a
 /// person who runs no daemon gets back what the chain has settled since. Never
-/// the command's error: what could not be looked at stays held.
+/// the command's error: what could not be looked at stays held, and so does
+/// whatever is not settled within [`BEFORE_SPEND`]; each hold ended before
+/// that stays ended.
 pub async fn close_before_spend<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
@@ -100,6 +119,7 @@ pub async fn close_before_spend<V: WalletServices + ?Sized>(
 ) {
     let round = async {
         let now = chrono::Utc::now().timestamp();
+        crate::competitor_depth::watch(storage, services, opts, now).await?;
         open(storage, now).await?;
         let mut holds = open_holds(storage.pool()).await?;
         holds.retain(|h| word_of(h) == Word::Beaten);
@@ -113,10 +133,17 @@ pub async fn close_before_spend<V: WalletServices + ?Sized>(
         )
         .await
     };
-    if let Err(e) = round.await {
-        tracing::warn!(
+    match tokio::time::timeout(BEFORE_SPEND, round).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(
             error = %e,
             "the holds of beaten payments were not looked at before this spend; they stand"
-        );
+        ),
+        Err(_) => tracing::warn!(
+            marker = "beaten_round_cut_short",
+            seconds = BEFORE_SPEND.as_secs(),
+            "the holds of beaten payments were not all looked at before this spend: a source did \
+             not answer in time; the rest stand"
+        ),
     }
 }

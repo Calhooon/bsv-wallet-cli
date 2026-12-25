@@ -660,3 +660,39 @@ async fn get_network_answers_the_served_network() {
         );
     }
 }
+
+/// `wallet_balance` beside the wallet's holds: `GET /health` names what they
+/// keep, and the answer is the basket without it; with none open, or no such
+/// route, the listed sum; a health read that failed is said, never hidden.
+#[tokio::test]
+async fn wallet_balance_leaves_out_what_the_wallet_holds() {
+    let holds = |open: u64| json!({"refusalHolds": {"open": open, "satoshis": 5000, "basketSatoshis": 7000}});
+    for (status, health, satoshis, warned) in [
+        (StatusCode::OK, holds(1), 2000, false),
+        (StatusCode::OK, holds(0), 7000, false),
+        (StatusCode::NOT_FOUND, json!({}), 7000, false),
+        (StatusCode::INTERNAL_SERVER_ERROR, json!({}), 7000, true),
+    ] {
+        let app = Router::new()
+            .route(
+                "/listOutputs",
+                post(|| async {
+                    Json(json!({"totalOutputs": 2, "outputs": [
+                        {"satoshis": 5000, "spendable": true},
+                        {"satoshis": 2000, "spendable": true},
+                    ]}))
+                }),
+            )
+            .route(
+                "/health",
+                get(move |headers: HeaderMap| async move {
+                    assert!(headers.get("origin").is_none(), "the owner's read");
+                    (status, Json(health))
+                }),
+            );
+        let mcp = WalletMcp::new(serve(app).await, "http://localhost".into());
+        let answer = text(mcp.wallet_balance().await.unwrap());
+        assert_eq!(answer["satoshis"], satoshis, "{status}: {answer}");
+        assert_eq!(answer.get("warning").is_some(), warned, "{answer}");
+    }
+}

@@ -34,7 +34,7 @@ use sqlx::Row;
 use std::future::Future;
 
 use crate::commands::balance::{
-    balance_line, default_basket_sats, tally, tally_lines, BasketTally, BASKET_NAME_SQL,
+    balance_line, basket_beside_holds, tally, tally_lines, BasketTally, BASKET_NAME_SQL,
 };
 use crate::commands::cleanup_abandoned::{probe_input_spend, stored_locking_script, InputSpend};
 use crate::context::WalletContext;
@@ -98,7 +98,7 @@ where
     IF: Future<Output = InputSpend>,
 {
     let mut report = OutputsReport {
-        balance_before: default_basket_sats(pool).await?,
+        balance_before: basket_beside_holds(pool).await?,
         ..OutputsReport::default()
     };
 
@@ -256,7 +256,7 @@ where
     }
     report.applied = execute;
     if execute {
-        report.balance_after = Some(default_basket_sats(pool).await?);
+        report.balance_after = Some(basket_beside_holds(pool).await?);
     }
     Ok(report)
 }

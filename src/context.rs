@@ -29,7 +29,18 @@ pub struct WalletContext<S: WalletServices + Send + Sync = Services> {
 }
 
 impl WalletContext {
+    /// [`Self::load`] for a command that spends, receives or settles: the
+    /// store's first open by a writer of this version is put on record before
+    /// the command acts ([`crate::store::first_open`]).
+    pub async fn load_to_write(config: &Arc<Config>, json: bool) -> Result<Self> {
+        let ctx = Self::load(config, json).await?;
+        crate::store::first_open(ctx.wallet.storage()).await?;
+        Ok(ctx)
+    }
+
     /// The wallet the configuration names: `--db`, `--testnet`, `ROOT_KEY`.
+    /// Of the holds' record it writes nothing and creates no table: a command
+    /// that reads opens the wallet here.
     pub async fn load(config: &Arc<Config>, json: bool) -> Result<Self> {
         let root_key_hex = config.wallet.root_key()?;
         let testnet = config.chain() == Chain::Test;
@@ -70,7 +81,6 @@ impl<S: WalletServices + Send + Sync + 'static> WalletContext<S> {
         config: &Arc<Config>,
     ) -> Result<Self> {
         crate::store::require_chain(&storage, db, chain)?;
-        crate::store::first_open(&storage).await?;
         let identity_key = root_key.public_key().to_hex();
         let wallet = Wallet::with_chain(
             Some(root_key.clone()),

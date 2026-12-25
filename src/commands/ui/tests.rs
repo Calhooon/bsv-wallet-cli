@@ -456,11 +456,52 @@ async fn a_held_received_payment_is_in_no_sum() {
             .execute(store.writer())
             .await
             .unwrap();
-        let read = stats(State(Arc::clone(&state))).await.0;
+        let read = stats(State(Arc::clone(&state))).await.unwrap().0;
         assert_eq!(
             (read.balance, read.total_balance, read.utxo_count),
             (sats, sats, coins),
             "{word}"
         );
     }
+}
+
+/// A coin an open hold keeps is in no sum of the inspector, its column
+/// reading spendable, as `balance` leaves it out.
+#[tokio::test]
+async fn a_coin_a_hold_keeps_is_in_no_sum() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("held.db").to_str().unwrap().to_string();
+    let store = StorageSqlx::open(&path).await.unwrap();
+    let identity = "02".to_string() + &"cd".repeat(32);
+    store.migrate("ui-held", &identity).await.unwrap();
+    store.make_available().await.unwrap();
+    let user = store.find_or_insert_user(&identity).await.unwrap().0;
+    let basket = store
+        .find_or_create_default_basket(user.user_id)
+        .await
+        .unwrap();
+    let at = (user.user_id, basket.basket_id);
+    let mut coins = Vec::new();
+    for (seed, sats) in [(0x71, 7_000), (0x72, 900)] {
+        coins.push(crate::test_support::coins::mined_coin(&store, at, seed, sats, 900).await);
+    }
+    let refused = "e7".repeat(32);
+    let row =
+        crate::test_support::holds::refused_payment(&store, user.user_id, &refused, "ref").await;
+    for (spendable, spender) in [(0, Some(row)), (1, None)] {
+        sqlx::query("UPDATE outputs SET spendable = ?, spent_by = ? WHERE output_id = ?")
+            .bind(spendable)
+            .bind(spender)
+            .bind(coins[0].1)
+            .execute(store.writer())
+            .await
+            .unwrap();
+        if spender.is_some() {
+            crate::test_support::holds::hold_open(&store, &refused).await;
+        }
+    }
+    let state = Arc::new(open(&path, bsv_wallet_toolbox::Chain::Main).await.unwrap());
+    let read = stats(State(state)).await.unwrap().0;
+    let sums = (read.balance, read.total_balance, read.utxo_count);
+    assert_eq!(sums, (900, 900, 1));
 }

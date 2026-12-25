@@ -199,7 +199,7 @@ pub const RECORD_HELD_WITHOUT_A_TRACKER: &str = "mined, and its record in the wa
      chain tracker is configured (CHAINTRACKS_URL=off), so the wallet could not record it; it is \
      recorded once CHAINTRACKS_URL names your header service";
 /// Recent tips kept to see a moved header (without the feed).
-const TIP_RING: usize = 12;
+pub(crate) const TIP_RING: usize = 12;
 /// Words whose root moved (`Reask::Reorg`) asked for a proof, and
 /// followed up at the broadcasters, per pass at most: a few, the pacing
 /// the host's (ruling (5); the bsv-tracker 0.7.0 migration note).
@@ -1824,6 +1824,23 @@ async fn moved_since<V: WalletServices + ?Sized>(
     (moved, ring)
 }
 
+/// A hold ended on the tip of `snapshot`, which may be newer than the last one
+/// a pass saw: the ring learns it, so that the next pass sees that block
+/// replaced. Where a block the ring holds is gone already the ring is left as
+/// it is, for the pass to find.
+pub(crate) async fn ring_learns<V: WalletServices + ?Sized>(
+    storage: &StorageSqlx,
+    services: &V,
+    snapshot: &mut HeaderSnapshot,
+) -> Result<()> {
+    let kept = read_ring(storage).await;
+    let (moved, ring) = moved_since(services, snapshot, kept.clone()).await;
+    if moved.is_none() && ring != kept {
+        write_ring(storage, &ring).await?;
+    }
+    Ok(())
+}
+
 /// The lowest height a replaced block may be at, `moved` being the lowest one
 /// the ring saw replaced: a pass may have skipped blocks, so every block above
 /// the last tip of `ring` that still stands (0 with none left). The current
@@ -1856,7 +1873,7 @@ async fn held_again(storage: &StorageSqlx, height: Height, now: Timestamp) -> Re
 /// `now`, and when a payment whose competitor's block was replaced is looked
 /// at next: ten minutes on, so that a header service behind the others does
 /// not end its hold on the old block.
-fn look_again(now: Timestamp) -> Result<(i64, i64)> {
+pub(crate) fn look_again(now: Timestamp) -> Result<(i64, i64)> {
     Ok((
         i64::try_from(now)?,
         i64::try_from(now.saturating_add(DEFAULT_AGE_SECS))?,
