@@ -37,6 +37,12 @@ pub(super) trait TxReads: Sync {
     fn tier(&self, txid: &str) -> impl Future<Output = Result<Option<&'static str>>> + Send;
     /// The open refusal hold of this transaction, if any.
     fn held(&self, txid: &str) -> impl Future<Output = Result<Option<HeldRow>>> + Send;
+    /// Where a received payment no broadcaster took stands
+    /// ([`crate::receive_door::standing`]).
+    fn received(
+        &self,
+        txid: &str,
+    ) -> impl Future<Output = Result<Option<(&'static str, &'static str)>>> + Send;
 }
 
 /// An open refusal hold: when it was opened (unix seconds), its road and
@@ -78,6 +84,10 @@ impl TxReads for StoreReads<'_> {
 
     async fn held(&self, txid: &str) -> Result<Option<HeldRow>> {
         crate::store::refusal_hold::open_hold_of(self.storage.pool(), txid).await
+    }
+
+    async fn received(&self, txid: &str) -> Result<Option<(&'static str, &'static str)>> {
+        crate::receive_door::standing(self.storage, txid).await
     }
 }
 
@@ -137,6 +147,9 @@ async fn read_word(reads: &impl TxReads, txid: &str) -> Result<Option<Value>> {
     }
     if let Some((since, road, reason)) = reads.held(txid).await? {
         body["held"] = json!({ "since": since, "road": road, "reason": reason });
+    }
+    if let Some((state, message)) = reads.received(txid).await? {
+        body["received"] = json!({ "state": state, "message": message });
     }
     Ok(Some(body))
 }

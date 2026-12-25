@@ -515,6 +515,7 @@ pub async fn run_pass(
                 covered.extend(members);
                 report.kept_announced.push((root, taken));
             }
+            Guarded::Unanswered(why) => log_unanswered(&root, &why),
         }
     }
 
@@ -613,6 +614,7 @@ pub async fn run_sweep(
                 covered.extend(members);
                 kept_announced.push((root, taken));
             }
+            Guarded::Unanswered(why) => log_unanswered(&root, &why),
         }
     }
     let locked = storage
@@ -632,6 +634,39 @@ pub(crate) enum Guarded {
     /// Nothing written: a broadcaster took `taken`, one of `members` (the
     /// transactions the retire would have written `failed`).
     Kept { members: Vec<String>, taken: String },
+    /// Nothing written: a status source did not answer for a transaction of
+    /// the set, or holds one as an orphan. Which, in words. Asked again at
+    /// the next pass.
+    Unanswered(String),
+}
+
+/// One root whose sources did not all answer: the pass goes on to the next.
+fn log_unanswered(root: &str, why: &str) {
+    tracing::warn!(
+        marker = "retire_status_source_unanswered",
+        root = %root,
+        "not retired, asked again next pass: {why}"
+    );
+}
+
+/// The status sources whose latest answer since `since` was no answer, by
+/// name; empty where the services keep no call history.
+fn silent_sources(services: &dyn WalletServices, since: DateTime<Utc>) -> Vec<String> {
+    let history = services.get_services_call_history(false);
+    let mut silent: Vec<String> = history
+        .get_status_for_txids
+        .into_iter()
+        .flat_map(|asked| asked.history_by_provider)
+        .filter(|(_, provider)| {
+            provider
+                .calls
+                .first()
+                .is_some_and(|call| call.when >= since && !call.success)
+        })
+        .map(|(name, _)| name)
+        .collect();
+    silent.sort();
+    silent
 }
 
 /// The toolbox's poisoned-chain retire from `origin`, refused when a
@@ -642,7 +677,46 @@ pub(crate) enum Guarded {
 /// the chain-evidence row it always writes); each of its retirable members
 /// is then asked of [`crate::retire_guard::broadcaster_took`]. Only a set
 /// no broadcaster took is retired.
+///
+/// The library retires nothing while a status source has not answered: its
+/// service fault is [`Guarded::Unanswered`] here, naming the source, so it
+/// never ends a pass over other roots. Any other fault is returned.
 pub(crate) async fn retire_never_announced(
+    storage: &StorageSqlx,
+    services: &dyn WalletServices,
+    origin: &str,
+    execute: bool,
+    absence_minutes: i64,
+) -> Result<Guarded> {
+    let since = Utc::now();
+    match guarded_retire(storage, services, origin, execute, absence_minutes).await {
+        Ok(done) => Ok(done),
+        Err(e) => match unanswered(services, since, &e) {
+            Some(why) => Ok(Guarded::Unanswered(why)),
+            None => Err(e),
+        },
+    }
+}
+
+/// The words of a retire's service fault: the sources that did not answer
+/// since `since`, then the library's own. `None` for any other fault.
+pub(crate) fn unanswered(
+    services: &dyn WalletServices,
+    since: DateTime<Utc>,
+    e: &anyhow::Error,
+) -> Option<String> {
+    let Some(bsv_wallet_toolbox::Error::ServiceError(words)) = e.downcast_ref() else {
+        return None;
+    };
+    let silent = silent_sources(services, since);
+    Some(if silent.is_empty() {
+        words.clone()
+    } else {
+        format!("{} did not answer; {words}", silent.join(", "))
+    })
+}
+
+async fn guarded_retire(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
     origin: &str,
@@ -1253,8 +1327,10 @@ fn parse_db_timestamp(text: &str) -> DateTime<Utc> {
     Utc.timestamp_opt(0, 0).single().unwrap_or_default()
 }
 
-/// `unproven` transactions (and `sending` ones older than ten minutes),
-/// oldest first, optionally limited to the last `max_age_hours`.
+/// `unproven` transactions (and `sending` ones of ours older than ten
+/// minutes), oldest first, optionally limited to the last `max_age_hours`. A
+/// received payment that reads `sending` is held: the wallet library goes on
+/// sending it and ends it itself, days later, so no absence ends it here.
 async fn select_candidates(
     storage: &StorageSqlx,
     max_age_hours: Option<i64>,
@@ -1264,7 +1340,8 @@ async fn select_candidates(
         "SELECT txid, CAST(created_at AS TEXT) AS created_at FROM transactions \
          WHERE txid IS NOT NULL \
            AND (status = 'unproven' \
-                OR (status = 'sending' AND datetime(created_at) <= datetime('now', '-600 seconds'))) \
+                OR (status = 'sending' AND is_outgoing <> 0 \
+                    AND datetime(created_at) <= datetime('now', '-600 seconds'))) \
            AND (? IS NULL OR datetime(created_at) >= datetime('now', ?)) \
          ORDER BY datetime(created_at) ASC, transaction_id ASC",
     )
@@ -2203,6 +2280,46 @@ mod tests {
             "failed"
         );
         assert_eq!(output_state(&storage, g0).await, (1, None));
+    }
+
+    /// B7: a status source that does not answer for one root stops nothing:
+    /// that root's payment is kept with a line in the log, the sweep goes on to
+    /// the next root, and the pass after, the source back, retires the first.
+    #[tokio::test]
+    async fn a_silent_status_source_keeps_its_payment_and_the_sweep_goes_on() {
+        use bsv_wallet_toolbox::services::mock::{MockErrorKind, MockResponse};
+        let (storage, user_id, basket) = wallet_storage().await;
+        let old = "2020-01-01T00:00:00+00:00";
+        let txid = crate::test_support::fixture_txid;
+        for (root, child) in [(0xa1, 0xa2), (0xa3, 0xa4)] {
+            let r = insert_tx(&storage, user_id, &txid(root), "failed", old).await;
+            let c = insert_tx(&storage, user_id, &txid(child), "sending", old).await;
+            insert_output(&storage, user_id, basket, r, &txid(root), false, Some(c)).await;
+        }
+        let services = MockWalletServices::builder()
+            .get_status_for_txids_response(MockResponse::Sequence(vec![
+                MockResponse::Error(MockErrorKind::NetworkError, "no answer".to_string()),
+                MockResponse::Success(bsv_wallet_toolbox::services::GetStatusForTxidsResult {
+                    name: "MockProvider".to_string(),
+                    status: "success".to_string(),
+                    error: None,
+                    results: vec![],
+                }),
+            ]))
+            .build();
+        let (markers, _guard) = crate::test_support::Markers::capture();
+        let report = run_sweep(&storage, &services, true, 30).await.unwrap();
+        assert_eq!(report.poison.len(), 1, "the second root was still read");
+        assert_eq!(tx_status(&storage, &txid(0xa2)).await, "sending", "kept");
+        assert_eq!(tx_status(&storage, &txid(0xa4)).await, "failed", "retired");
+        let lines = markers.named("retire_status_source_unanswered");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        run_sweep(&storage, &services, true, 30).await.unwrap();
+        assert_eq!(
+            tx_status(&storage, &txid(0xa2)).await,
+            "failed",
+            "asked again"
+        );
     }
 
     /// #50: the hand-run pass asks the chain indexes through the verifier,

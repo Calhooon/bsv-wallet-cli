@@ -549,6 +549,13 @@ pub async fn close_into<V: WalletServices + ?Sized>(
     let mut live = Vec::new();
     for hold in holds {
         match word_of(&hold) {
+            // A competitor's proof ends the hold at the spend depth, and not
+            // a block sooner: until then its block can still be replaced.
+            Word::Ends(EndedBy::Competitor)
+                if !crate::competitor_depth::beaten_at_depth(
+                    storage, services, opts, &hold.txid,
+                )
+                .await? => {}
             Word::Ends(by) => {
                 if end(storage, &hold.txid, by, now).await? {
                     report.ended(&hold, by);
@@ -559,10 +566,15 @@ pub async fn close_into<V: WalletServices + ?Sized>(
             Word::Breach => {
                 let root = crate::store::refusal_hold::dead_root_of(storage.pool(), &hold.txid);
                 match root.await? {
-                    Some(root) if end_under_root(storage, &hold.txid, &root, now).await? => {
-                        report.ended(&hold, EndedBy::Competitor);
+                    Some(root) => {
+                        // As its own competitor: at the depth, not before.
+                        let beaten = crate::competitor_depth::beaten_at_depth(
+                            storage, services, opts, &root,
+                        );
+                        if beaten.await? && end_under_root(storage, &hold.txid, &root, now).await? {
+                            report.ended(&hold, EndedBy::Competitor);
+                        }
                     }
-                    Some(_) => {}
                     None => {
                         log_breach(&hold);
                         report.breaches.push(hold.txid.clone());

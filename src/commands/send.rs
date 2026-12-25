@@ -4,10 +4,10 @@ use bsv_sdk::script::templates::P2PKH;
 use bsv_sdk::transaction::Beef;
 use bsv_sdk::wallet::{
     CreateActionArgs, CreateActionOptions, CreateActionOutput, InternalizeActionArgs,
-    InternalizeOutput, WalletInterface, WalletPayment,
+    InternalizeOutput, WalletPayment,
 };
 use bsv_sdk::Txid;
-
+use bsv_wallet_cli::receive_door::{take_in, TakenIn};
 use bsv_wallet_toolbox::WalletServices;
 
 use crate::brc29;
@@ -180,15 +180,22 @@ pub async fn run<S: WalletServices + Send + Sync + 'static>(
             satoshis,
             &description,
         );
-        Some(vout.await?)
+        let (vout, taken) = vout.await?;
+        if let Some(words) = taken.held_words() {
+            tracing::warn!(marker = "own_payment_held", txid = %txid_hex, "{words}");
+        }
+        Some((vout, taken.held_words()))
     } else {
         None
     };
 
     if ctx.json_output {
         let mut obj = serde_json::json!({ "txid": txid_hex });
-        if let Some(vout) = kept {
+        if let Some((vout, held)) = kept {
             obj["kept"] = serde_json::json!({ "vout": vout });
+            if let Some(words) = held {
+                obj["kept"]["held"] = serde_json::Value::from(words);
+            }
         }
         if let Some(ref bh) = beef_hex {
             obj["beef"] = serde_json::Value::String(bh.clone());
@@ -197,10 +204,14 @@ pub async fn run<S: WalletServices + Send + Sync + 'static>(
     } else {
         println!("Sent {} satoshis to {}", satoshis, address);
         println!("TxID: {}", txid_hex);
-        if let Some(vout) = kept {
-            println!(
+        match kept {
+            Some((vout, None)) => println!(
                 "Kept: output {vout} is this wallet's own address, back in its balance (fee only)"
-            );
+            ),
+            Some((vout, Some(words))) => {
+                println!("Kept: output {vout} is this wallet's own address; {words}");
+            }
+            None => {}
         }
         if let Some(ref bh) = beef_hex {
             println!("BEEF: {}", bh);
@@ -240,7 +251,7 @@ async fn keep_own_payment<S: WalletServices + Send + Sync + 'static>(
     to: &Destination,
     satoshis: u64,
     description: &str,
-) -> Result<u32> {
+) -> Result<(u32, TakenIn)> {
     let beef_hex =
         beef_hex.ok_or_else(|| anyhow!("send {txid_hex}: no BEEF to keep the payment with"))?;
     let atomic = hex::decode(beef_hex)?;
@@ -278,20 +289,10 @@ async fn keep_own_payment<S: WalletServices + Send + Sync + 'static>(
         seek_permission: None,
     };
     // Not screened (proof_length::screen_beef): a bundle this wallet built after its own post.
-    let accepted = ctx
-        .wallet
-        .internalize_action(args, Some("bsv-wallet-cli"))
-        .await
-        .map(|r| r.accepted)
-        .map_err(|e| e.to_string());
-    // The door's word (#645), as at every road a body is taken in by.
-    if accepted.is_ok() {
-        bsv_wallet_cli::tracker_host::door_word(ctx.wallet.storage(), txid_hex).await;
-    }
-    match accepted {
-        Ok(true) => Ok(vout),
-        Ok(false) => Err(anyhow!("the wallet did not accept its own payment")),
-        Err(e) => Err(anyhow!(e)),
+    match take_in(&ctx.wallet, ctx.wallet.storage(), args, "bsv-wallet-cli").await {
+        Ok(TakenIn::Declined) => Err(anyhow!("the wallet did not accept its own payment")),
+        Ok(taken) => Ok((vout, taken)),
+        Err(e) => Err(anyhow!(e.to_string())),
     }
     .with_context(|| {
         format!(

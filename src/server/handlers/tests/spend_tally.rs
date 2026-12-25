@@ -43,7 +43,7 @@ async fn spend(w: &World) -> (StatusCode, Option<String>, Value) {
 #[tokio::test]
 async fn a_broadcast_refused_and_retired_leaves_no_row_and_the_next_spend_is_admitted() {
     // The spend fills the ceiling's whole month.
-    let w = page(Presence::Absent, 3000).await;
+    let w = page(Presence::Retired, 3000).await;
     let retired = spend(&w).await;
     assert_eq!(
         (retired.0, retired.1.as_deref()),
@@ -95,7 +95,8 @@ async fn tally(w: &World) -> i64 {
 /// #692 item 1: a spend whose broadcast is refused and whose inline probe
 /// cannot look keeps its row (the handler retires nothing); a later road
 /// retires it (here the served follow-up's retire, the toolbox's release
-/// path that `release-held` and the follow-up both take): the month no
+/// path that `release-held` and the follow-up both take, every status source
+/// answering, the toolbox's mock): the month no
 /// longer counts it. Its own proof brings it back, and it counts again.
 #[tokio::test]
 async fn a_payment_retired_by_a_later_road_leaves_the_month_and_its_proof_brings_it_back() {
@@ -104,7 +105,7 @@ async fn a_payment_retired_by_a_later_road_leaves_the_month_and_its_proof_brings
 
     crate::server::broadcast_follow_up::retire_rejected_broadcast(
         w.wallet.storage(),
-        w.wallet.services(),
+        &bsv_wallet_toolbox::services::mock::MockWalletServices::new(),
         &txid,
     )
     .await;

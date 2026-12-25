@@ -39,15 +39,25 @@ async fn answering(t: &str, status: u16, body: &str) -> Fixture {
 
 /// `release-held --execute <t>` over the definitive absence, at [`NOW`].
 async fn release(storage: &StorageSqlx, t: &str) -> anyhow::Result<Verdict> {
+    release_over(storage, &MockWalletServices::new(), t).await
+}
+
+/// [`release`] with the wallet library's status sources answering as
+/// `services` does.
+async fn release_over(
+    storage: &StorageSqlx,
+    services: &MockWalletServices,
+    t: &str,
+) -> anyhow::Result<Verdict> {
     let (b, c) = (
         answering(t, 200, REJECTED).await,
         answering(t, 404, NOT_FOUND).await,
     );
     let verifier = BroadcastVerifier::explicit(true, &b.base, Some(&c.base));
-    let (services, tick) = (MockWalletServices::new(), opts());
+    let tick = opts();
     let releaser = Releaser {
         storage,
-        services: &services,
+        services,
         verifier: &verifier,
         tick: &tick,
         absence_minutes: 30,
@@ -172,6 +182,34 @@ async fn release_held_gives_the_claimed_request_back_when_the_retire_faults() {
     assert_eq!(ended(&storage, &t).await.1, None, "the hold stays open");
     let row = row_of(&storage, &t).await;
     assert_eq!(column(&storage, &coin).await, (0, Some(row)));
+}
+
+/// The definitive absence at the verifier, while one of the wallet library's
+/// own status sources does not answer: `not_answered`, naming what did not
+/// answer. The hold stands, and the payment, its request and its coin are as
+/// they were; asked again with every source answering, it is released.
+#[tokio::test]
+async fn release_held_keeps_the_hold_while_a_status_source_does_not_answer() {
+    use bsv_wallet_toolbox::services::mock::{MockErrorKind, MockResponse};
+    let (storage, t, coin) = a_hold(0x84).await;
+    let down = MockWalletServices::builder()
+        .get_status_for_txids_response(MockResponse::Error(
+            MockErrorKind::NetworkError,
+            "no answer".to_string(),
+        ))
+        .build();
+    let verdict = release_over(&storage, &down, &t).await.unwrap();
+    let Verdict::Refused(refusal) = verdict else {
+        panic!("released with a source down: {verdict:?}");
+    };
+    assert_eq!(refusal.code(), "not_answered");
+    let message = refusal.message(&t);
+    assert!(message.contains("not every status source"), "{message}");
+    assert_eq!(request(&storage, &t).await.0, "unsent");
+    assert_eq!(ended(&storage, &t).await.1, None, "the hold stands");
+    let row = row_of(&storage, &t).await;
+    assert_eq!(column(&storage, &coin).await, (0, Some(row)));
+    released(&storage, &t).await;
 }
 
 /// Write `t`'s request and transaction live, as the send loop's accepting

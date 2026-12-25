@@ -58,6 +58,13 @@ pub enum Kind {
     /// No broadcaster took the transaction and the chain index says it is
     /// absent; this wallet retired it.
     BroadcastRejected,
+    /// A payment handed to the wallet is valid and recorded, no broadcaster
+    /// has taken it, and the wallet goes on sending it
+    /// ([`crate::receive_door`]). The broadcasters' silence is upstream of
+    /// this wallet (502): nothing of the caller's is wrong (never a 4xx),
+    /// the payment is not yet one to ship on (never a 2xx), and asking again
+    /// is not what completes it (no `Retry-After`, so never a 503).
+    PaymentHeld,
     /// The store busy (#44), by its type: nothing was written, built,
     /// locked or posted.
     StoreBusy,
@@ -99,6 +106,7 @@ impl Kind {
             Kind::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
             Kind::Service => (StatusCode::BAD_GATEWAY, "SERVICE_ERROR"),
             Kind::BroadcastRejected => (StatusCode::BAD_GATEWAY, "BROADCAST_REJECTED"),
+            Kind::PaymentHeld => (StatusCode::BAD_GATEWAY, "PAYMENT_HELD"),
             Kind::StoreBusy => (StatusCode::SERVICE_UNAVAILABLE, "STORE_BUSY"),
             Kind::HeadersUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "HEADERS_UNAVAILABLE"),
             Kind::PrivilegedNotSupported => {
@@ -166,6 +174,8 @@ pub struct AppError {
     refusal: Option<Box<crate::spend_gate::Refusal>>,
     /// The reference's five review-action members, never inferred from words.
     review: Option<Box<bsv_sdk::wallet::ReviewActionsRefusal>>,
+    /// What stands of a held payment's post, beside its review members.
+    broadcast: Option<Box<super::post_word::PostWord>>,
     /// The operator's recovery hint, selected on a typed record (an
     /// abort's stored acceptance, #342) and served after the message.
     hint: Option<String>,
@@ -182,6 +192,7 @@ impl AppError {
             message: message.into(),
             refusal: None,
             review: None,
+            broadcast: None,
             hint: None,
             retry_after: None,
         }
@@ -275,6 +286,18 @@ impl AppError {
                  locked and is re-checked."
             ),
         )
+    }
+
+    /// A received payment held: the ruled sentence, the library's typed
+    /// results and what stands of the post.
+    pub(crate) fn payment_held(
+        review: Box<bsv_sdk::wallet::ReviewActionsRefusal>,
+        broadcast: Option<super::post_word::PostWord>,
+    ) -> Self {
+        let mut error = Self::new(Kind::PaymentHeld, crate::receive_door::HELD);
+        error.review = Some(review);
+        error.broadcast = broadcast.map(Box::new);
+        error
     }
 
     /// A classed refusal or fault. Generic `WalletError` has no typed family;
@@ -447,7 +470,21 @@ impl AppError {
     pub fn to_json(&self) -> serde_json::Value {
         let mut body = json!({"code": self.kind.code(), "message": self.served_message()});
         if let Some(review) = &self.review {
-            body = review_body(review);
+            let reviewed = review_body(review);
+            if self.kind == Kind::PaymentHeld {
+                // This wallet's own refusal, not the reference's code 5: the
+                // typed results stand beside its code and sentence.
+                for member in ["txid", "sendWithResults", "reviewActionResults"] {
+                    if let Some(value) = reviewed.get(member) {
+                        body[member] = value.clone();
+                    }
+                }
+            } else {
+                body = reviewed;
+            }
+        }
+        if let Some(broadcast) = &self.broadcast {
+            body["broadcast"] = json!(broadcast);
         }
         if let Some(refusal) = &self.refusal {
             body["offeredSatoshis"] = json!(refusal.offered_satoshis);

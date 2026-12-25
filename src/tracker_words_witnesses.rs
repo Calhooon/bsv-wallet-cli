@@ -1262,9 +1262,13 @@ async fn a_refused_create_action_is_answered_with_the_word_built_and_its_hint() 
         result.send_with_results.as_deref(),
         &txid
     ));
-    let word = crate::server::post_word::post_word(wallet.storage(), &txid.to_string())
-        .await
-        .expect("the door's word");
+    let word = crate::server::post_word::post_word(
+        wallet.storage(),
+        wallet.identity_key(),
+        &txid.to_string(),
+    )
+    .await
+    .expect("the door's word");
     assert_eq!(
         (word.word, word.request.as_str(), word.inputs),
         ("built", "unsent", "locked")

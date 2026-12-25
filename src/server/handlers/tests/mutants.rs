@@ -26,6 +26,11 @@ struct Calls {
 pub(super) enum Presence {
     Seen,
     Absent,
+    /// Absent, and another road of this store retired the payment while the
+    /// probe was in flight. The served wallet's own retire cannot be driven
+    /// here: the library asks every status source first, two of them have no
+    /// base to point at the mock, and the network is sealed.
+    Retired,
     Unknown,
 }
 
@@ -176,8 +181,15 @@ fn mock_router(
                         .await
                         .unwrap();
                 }
+                if matches!(presence, Presence::Retired) {
+                    sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
+                        .bind(uri.path().rsplit('/').next().unwrap())
+                        .execute(storage.writer())
+                        .await
+                        .unwrap();
+                }
                 return match presence {
-                    Presence::Absent => (
+                    Presence::Absent | Presence::Retired => (
                         StatusCode::NOT_FOUND,
                         Json(json!({"status": 404, "detail": "not found"})),
                     )
@@ -247,8 +259,10 @@ async fn broadcast_now_requires_sign_and_process() {
     broadcast_case(json!({"signAndProcess": true}), true).await;
 }
 
+/// A refused broadcast the probe found absent, its payment retired by the
+/// time the handler reads it back: 502 `BROADCAST_REJECTED`.
 async fn retired_broadcast() -> World {
-    let w = World::new(Presence::Absent, false).await;
+    let w = World::new(Presence::Retired, false).await;
     let (status, answer) = w.create(json!({})).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
     assert_eq!(answer["code"], "BROADCAST_REJECTED");
@@ -262,23 +276,51 @@ async fn retired_broadcast() -> World {
     w
 }
 
+/// A refused broadcast the probe found absent while two status sources
+/// (WhatsOnChain and Bitails, sealed here) could not answer: nothing is
+/// retired on that. The door answers 200 with the payment `built`, its
+/// transaction stays `sending` and its input locked. Answers the world and
+/// the txid.
+async fn kept_while_a_source_is_down() -> (World, String) {
+    let w = World::new(Presence::Absent, false).await;
+    let (status, answer) = w.create(json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["broadcast"]["word"], "built", "{answer}");
+    assert_eq!(answer["broadcast"]["inputs"], "locked", "{answer}");
+    let txid = answer["txid"].as_str().unwrap().to_string();
+    assert_eq!(word_of(&w, &txid).await.as_deref(), Some("sending"));
+    assert!(w.calls.probes.load(Ordering::SeqCst) >= 2);
+    (w, txid)
+}
+
+async fn word_of(w: &World, txid: &str) -> Option<String> {
+    super::super::super::broadcast_follow_up::tx_status(w.wallet.storage(), txid).await
+}
+
+#[tokio::test]
+async fn a_refused_broadcast_is_kept_while_a_status_source_is_down() {
+    kept_while_a_source_is_down().await;
+}
+
 /// T16 (c) of the hold default: the served follow-up's inline retire is
 /// the one road where no answer carried the bytes, so the hold does not
-/// govern it. Under the default (`hold`) the door answers 502
-/// `BROADCAST_REJECTED`, the payment is retired, and no hold is opened.
+/// govern it. Under the default (`hold`), once every status source answers
+/// (the toolbox's mock), the payment is retired and no hold is opened.
 #[tokio::test]
 async fn the_served_follow_up_retires_inline_under_hold_and_opens_no_hold() {
     assert_eq!(
         crate::config::DEFAULT_REFUSED_PAYMENT_COINS,
         crate::config::RefusedPaymentCoins::Hold
     );
-    let w = retired_broadcast().await;
+    let (w, failed) = kept_while_a_source_is_down().await;
+    crate::server::broadcast_follow_up::retire_rejected_broadcast(
+        w.wallet.storage(),
+        &bsv_wallet_toolbox::services::mock::MockWalletServices::new(),
+        &failed,
+    )
+    .await;
+    assert_eq!(word_of(&w, &failed).await.as_deref(), Some("failed"));
     let pool = w.wallet.storage().pool();
-    let failed: String =
-        sqlx::query_scalar("SELECT txid FROM transactions WHERE status = 'failed'")
-            .fetch_one(pool)
-            .await
-            .unwrap();
     assert!(!crate::refusal_hold::is_held(pool, &failed).await.unwrap());
     assert!(crate::refusal_hold::open_holds(pool)
         .await
@@ -343,9 +385,13 @@ async fn sending_guard(sign: bool, no_send: bool) {
     if no_send {
         let txid = answer["txid"].as_str().unwrap();
         assert!(
-            super::super::super::post_word::post_word(w.wallet.storage(), txid)
-                .await
-                .is_some(),
+            super::super::super::post_word::post_word(
+                w.wallet.storage(),
+                w.wallet.identity_key(),
+                txid
+            )
+            .await
+            .is_some(),
             "the queued row must expose a guard forced to true"
         );
     } else {

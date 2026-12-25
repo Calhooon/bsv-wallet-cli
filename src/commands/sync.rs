@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use bsv_sdk::wallet::{ListOutputsArgs, WalletInterface};
+use bsv_wallet_cli::receive_door::{TakenIn, HELD};
 use bsv_wallet_toolbox::WalletServices;
 use bsv_wallet_toolbox::{GetUtxoStatusOutputFormat, UtxoLeads};
 use std::collections::HashSet;
@@ -171,11 +172,15 @@ async fn sync_leads<C: WalletServices + Send + Sync + 'static, V: WalletServices
         // anything, whichever explorer listed it and however many did; a
         // lead from a list cut short is no different.
         match receive::receive_txid_from(ctx, explorers, services, &u.txid, Some(u.vout)).await {
-            Ok((_, true)) => {
+            Ok((_, TakenIn::Accepted)) => {
                 tally.received += 1;
                 tally.sats_in += u.satoshis.unwrap_or(0);
             }
-            Ok((_, false)) => {
+            Ok((_, TakenIn::Held(_))) => {
+                tally.held += 1;
+                eprintln!("{outpoint}: {HELD}");
+            }
+            Ok((_, TakenIn::Declined)) => {
                 tally.refused += 1;
                 eprintln!("not accepted: {}", outpoint);
             }
@@ -296,6 +301,8 @@ async fn sync_leads<C: WalletServices + Send + Sync + 'static, V: WalletServices
 #[derive(Debug, Default)]
 struct Tally {
     received: u32,
+    /// Recorded, and still being sent: not in the balance yet.
+    held: u32,
     refused: u32,
     skipped: u32,
     sats_in: u64,
@@ -308,7 +315,7 @@ struct Tally {
 /// `sync --json`: the scan (who listed, who could not look, whose list was
 /// cut short, each lead) and what was done with it.
 fn json_report(address: &str, scan: &UtxoLeads, tally: &Tally) -> serde_json::Value {
-    serde_json::json!({
+    let mut report = serde_json::json!({
         "address": address,
         "unspent_on_chain": scan.leads.len(),
         "unspent_listed_by": scan.answered,
@@ -329,7 +336,11 @@ fn json_report(address: &str, scan: &UtxoLeads, tally: &Tally) -> serde_json::Va
         "reconciled_spent": tally.reconciled,
         "spent_unproven": tally.spent_unproven,
         "unknown": tally.unknown,
-    })
+    });
+    if tally.held > 0 {
+        report["held"] = serde_json::Value::from(tally.held);
+    }
+    report
 }
 
 /// The human summary of the scan and what was received.
@@ -342,6 +353,12 @@ fn summary_line(scan: &UtxoLeads, tally: &Tally) -> String {
         tally.sats_in,
         tally.skipped
     );
+    if tally.held > 0 {
+        line.push_str(&format!(
+            "; {} recorded and held, not in the balance until a broadcaster takes them",
+            tally.held
+        ));
+    }
     if let Some(note) = cut_short_note(scan) {
         line.push_str("; ");
         line.push_str(&note);
@@ -372,7 +389,7 @@ fn reconcile_step(answer: &InputSpend) -> ReconcileStep {
         InputSpend::SpentBy {
             confirmed: false, ..
         } => ReconcileStep::LeaveUnproven,
-        InputSpend::Unknown => ReconcileStep::LeaveUnknown,
+        InputSpend::SpentBelowDepth { .. } | InputSpend::Unknown => ReconcileStep::LeaveUnknown,
     }
 }
 

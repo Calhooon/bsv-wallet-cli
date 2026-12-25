@@ -28,13 +28,22 @@ use sqlx::SqlitePool;
 
 /// Request statuses the toolbox writes only once a broadcaster accepted the
 /// transaction or a status source held it (`unmined`; the legacy `callback`
-/// and `unconfirmed`), or a proof landed (`completed`, `unfail`).
-/// `unfail` labels the proof that wins over every earlier word.
+/// and `unconfirmed`), or a proof landed (`completed`).
+/// `unfail` is a request the library is looking at again. That was once
+/// always a proof in hand; it no longer is (a payment presented again, a
+/// coin's re-check). It stays listed: a guard keeps what it cannot rule out,
+/// so a payment being looked at again is never retired under the look.
 const TAKEN_REQ_STATUSES: [&str; 5] = ["unmined", "callback", "unconfirmed", "completed", "unfail"];
 
 /// Broadcast-memory rows that are an accepting word (`accepted`) or more
-/// (`seen`, `mined`), from any provider or the chain index.
-const TAKEN_MEMORY_STATUSES: [&str; 3] = ["accepted", "seen", "mined"];
+/// (`seen`, `mined`), from any provider or the chain index. `handed` counts
+/// too: the wallet library renames every `accepted` row an older version
+/// wrote to `handed` the first time it opens the store, so for a payment
+/// made before the upgrade `handed` may be the only record of the take.
+/// Since then it says a broadcaster took the post without naming this
+/// transaction. Either way the bytes are out there, and retiring the payment
+/// could spend its coins twice.
+const TAKEN_MEMORY_STATUSES: [&str; 4] = ["accepted", "handed", "seen", "mined"];
 
 /// Tracker words past `built` (`maps/tracker.json`: the hint tier upward,
 /// and `stale`, which was `mined`).
@@ -43,7 +52,8 @@ const TAKEN_TRACKER_WORDS: [&str; 4] = ["announced", "seen", "mined", "stale"];
 type ProofRequest = (String, Option<i64>, String);
 
 /// Whether the wallet holds proof evidence for `txid`: the request's proof
-/// link, its `unfail` word, or a stored proof. A proof wins over every request
+/// link, a stored proof, or its `unfail` word (which no longer always means a
+/// proof, and is kept here so a guard errs to keeping). A proof wins over every request
 /// word (the keeper's rule, #244).
 ///
 /// # Errors
@@ -353,6 +363,41 @@ mod tests {
             .await
             .unwrap();
         broadcaster_took(&pool, "subject").await.unwrap()
+    }
+
+    /// B5: the wallet library renames an older version's `accepted` row to
+    /// `handed` when it first opens the store. A payment whose only record of
+    /// the take is that row is never retired: a broadcaster has its bytes, and
+    /// its coins would be spent twice. The same payment with a refusal is not
+    /// kept.
+    #[tokio::test]
+    async fn an_old_acceptance_renamed_to_handed_is_taken() {
+        for (word, taken) in [("handed", true), ("rejected", false)] {
+            let pool = pool().await;
+            sqlx::query("INSERT INTO proven_tx_reqs (txid, status) VALUES ('subject', 'unsent')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("CREATE TABLE broadcast_seen (txid TEXT, provider TEXT, status TEXT)")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO broadcast_seen VALUES ('subject', 'arcade', ?)")
+                .bind(word)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                broadcaster_took(&pool, "subject").await.unwrap(),
+                taken,
+                "{word}"
+            );
+            assert_eq!(
+                first_taken(&pool, ["subject"]).await.unwrap().is_some(),
+                taken,
+                "{word}: the set the retire would write failed"
+            );
+        }
     }
 
     #[tokio::test]

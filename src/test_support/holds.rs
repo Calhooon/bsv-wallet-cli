@@ -53,3 +53,49 @@ pub(crate) async fn write_locked(db: &str, storage: &StorageSqlx) -> sqlx::Sqlit
     super::no_busy_wait(storage.pool()).await;
     holder
 }
+
+/// `payment` beaten: its transaction `failed`, its request `doubleSpend`,
+/// its bytes spending `inputs`, and on record the competitor that spends the
+/// first of them, proven alone in a block at `height` (whose header must
+/// carry its txid as the root). The competitor's txid.
+pub(crate) async fn beaten(
+    storage: &StorageSqlx,
+    payment: &str,
+    inputs: &[(&str, u32)],
+    height: u32,
+) -> String {
+    let out = |sats| vec![(sats, super::p2pkh([0x7c; 20]))];
+    let theirs = super::raw_tx(&inputs[..1], &out(700));
+    let competitor = super::txid_of(&theirs);
+    let path =
+        bsv_sdk::transaction::MerklePath::from_coinbase_txid(competitor.parse().unwrap(), height);
+    sqlx::query(
+        "INSERT INTO proven_txs (txid, height, idx, block_hash, merkle_root, merkle_path, raw_tx, created_at, updated_at) \
+         VALUES (?1, ?2, 0, ?3, ?1, ?4, ?5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+    )
+    .bind(&competitor)
+    .bind(i64::from(height))
+    .bind("bb".repeat(32))
+    .bind(path.to_binary().unwrap())
+    .bind(&theirs)
+    .execute(storage.writer())
+    .await
+    .unwrap();
+    let history = serde_json::json!({ "competitorsQueued": [competitor] }).to_string();
+    let written = sqlx::query(
+        "UPDATE proven_tx_reqs SET status = 'doubleSpend', history = ?, raw_tx = ? WHERE txid = ?",
+    )
+    .bind(history)
+    .bind(super::raw_tx(inputs, &out(900)))
+    .bind(payment)
+    .execute(storage.writer())
+    .await
+    .unwrap();
+    assert_eq!(written.rows_affected(), 1, "{payment} has a request");
+    sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
+        .bind(payment)
+        .execute(storage.writer())
+        .await
+        .unwrap();
+    competitor
+}

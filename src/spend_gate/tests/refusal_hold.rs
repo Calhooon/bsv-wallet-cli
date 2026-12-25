@@ -250,3 +250,36 @@ async fn the_librarys_chain_retire_restores_a_held_input_and_the_gate_still_hold
             .unwrap()
     );
 }
+
+/// A payment of ours beaten by a competitor: the wallet library opens its
+/// other input again at one block. The gate offers that coin only when the
+/// competitor's proof is at `SPEND_DEPTH`: until then our payment can still
+/// be the one that is mined, and the coin would be spent twice.
+#[tokio::test]
+async fn a_beaten_payments_other_input_is_offered_only_at_the_spend_depth() {
+    const BEATEN_AT: u32 = 950;
+    let identity = "02".to_string() + &"ab".repeat(32);
+    let (storage, coin, refused) = a_flipped_input(&identity, false).await;
+    let contested = fixture_txid(0xe4);
+    let inputs = [(contested.as_str(), 0), (coin.as_str(), 0)];
+    let competitor =
+        crate::test_support::holds::beaten(&storage, &refused, &inputs, BEATEN_AT).await;
+    let user: i64 = sqlx::query_scalar("SELECT user_id FROM users LIMIT 1")
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    for (tip, offered) in [(BEATEN_AT, 0), (BEATEN_AT + 1, 6_000)] {
+        let services = headers_with(&competitor, BEATEN_AT, tip);
+        services.set_header_for_height(super::header(MINED_AT, &coin, 0));
+        let coins = UserCoins::new(&storage, user);
+        let a = assess(coins, &services, &opts(2, true), None)
+            .await
+            .unwrap();
+        assert_eq!(a.offered_satoshis(), offered, "tip {tip}: {:?}", a.held);
+        if offered == 0 {
+            assert_eq!(a.held.len(), 1, "{:?}", a.held);
+            assert_eq!(a.held[0].outpoint, format!("{coin}.0"));
+            assert!(a.held[0].reason.contains("SPEND_DEPTH"), "{:?}", a.held);
+        }
+    }
+}

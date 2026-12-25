@@ -30,6 +30,7 @@ async fn receive_by_hand(ctx: &Claimer, gift: &Claim, vout: Option<u32>) -> (u32
     let explorers = woc_only(&courier.base);
     receive_txid_from(ctx, &explorers, ctx.wallet.services(), &claim_txid, vout)
         .await
+        .map(|(vout, taken)| (vout, taken.accepted()))
         .expect("receive takes the mined claim in")
 }
 
