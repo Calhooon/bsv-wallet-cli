@@ -9,37 +9,12 @@
 //! The second user is written to the file by SQL, as a version that shared
 //! stores left it; this wallet has no door that makes one.
 
-use std::process::{Command, Output};
+use std::process::Command;
 use tempfile::TempDir;
 
-fn wallet(dir: &TempDir) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bsv-wallet"));
-    cmd.current_dir(dir.path())
-        .env_remove("ROOT_KEY")
-        .env_remove("AUTH_TOKEN")
-        .env_remove("BIND_ADDR")
-        .env_remove("TLS_CERT_PATH")
-        .env_remove("TLS_KEY_PATH")
-        .env_remove("ARC_MODE")
-        .env_remove("ARCADE")
-        .env_remove("ARC_URL")
-        .env("CHAINTRACKS_URL", "off")
-        .env("BROADCAST_RECONCILE", "0")
-        .env("RUST_LOG", "warn");
-    cmd
-}
-
-fn init(dir: &TempDir) {
-    let out = wallet(dir)
-        .args(["--db", "wallet.db", "init"])
-        .output()
-        .expect("run init");
-    assert!(
-        out.status.success(),
-        "init: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+#[path = "support/cli.rs"]
+mod cli;
+use cli::{init, wallet};
 
 /// Runs `sql` on the wallet file and answers its count of users.
 fn on_the_file(dir: &TempDir, sql: Option<&str>) -> i64 {
@@ -64,16 +39,28 @@ fn on_the_file(dir: &TempDir, sql: Option<&str>) -> i64 {
         })
 }
 
-/// The SQL of a user of the identity `02` and `byte` thirty-two times.
-fn user(byte: &str) -> String {
-    format!(
-        "INSERT INTO users (identity_key, active_storage) VALUES ('02{}', '')",
-        byte.repeat(32)
-    )
+/// A wallet folder made by `init` whose file then holds one user for each
+/// of `bytes`, written by SQL: the identity `02` and the byte thirty-two
+/// times.
+fn a_store_of(bytes: &[&str]) -> TempDir {
+    let dir = TempDir::new().expect("temp dir");
+    init(&dir);
+    for (held, byte) in bytes.iter().enumerate() {
+        let user = format!(
+            "INSERT INTO users (identity_key, active_storage) VALUES ('02{}', '')",
+            byte.repeat(32)
+        );
+        assert_eq!(on_the_file(&dir, Some(&user)), held as i64 + 1);
+    }
+    dir
 }
 
-fn stderr(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
+/// Runs `cmd`, which must exit non-zero, and answers what it said.
+fn refused(cmd: &mut Command) -> String {
+    let out = cmd.output().expect("run");
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success(), "{cmd:?} must fail: {said}");
+    said
 }
 
 /// `serve`, `daemon`, a tenant of `serve-fleet` (with and without
@@ -84,11 +71,8 @@ fn stderr(out: &Output) -> String {
 /// words, serves nothing, and leaves the file's users as they were.
 #[test]
 fn a_store_of_two_users_is_not_opened_and_the_person_is_told_what_to_do() {
-    let dir = TempDir::new().expect("temp dir");
-    init(&dir);
     // `init` makes the file and no user: the two are the sharing version's.
-    assert_eq!(on_the_file(&dir, Some(&user("5e"))), 1);
-    assert_eq!(on_the_file(&dir, Some(&user("6f"))), 2);
+    let dir = a_store_of(&["5e", "6f"]);
 
     for command in [
         vec!["serve"],
@@ -101,13 +85,11 @@ fn a_store_of_two_users_is_not_opened_and_the_person_is_told_what_to_do() {
         vec!["ui"],
         vec!["repair-chain"],
     ] {
-        let out = wallet(&dir)
-            .args(["--db", "wallet.db", "--port", "3999"])
-            .args(&command)
-            .output()
-            .expect("run");
-        let said = stderr(&out);
-        assert!(!out.status.success(), "{command:?} must fail: {said}");
+        let said = refused(
+            wallet(&dir)
+                .args(["--db", "wallet.db", "--port", "3999"])
+                .args(&command),
+        );
         for words in [
             "holds more than one wallet",
             "this version opens only a database that holds one",
@@ -129,15 +111,8 @@ fn a_store_of_two_users_is_not_opened_and_the_person_is_told_what_to_do() {
 /// store still holds its one user.
 #[test]
 fn another_root_key_on_a_store_is_refused_and_adds_no_user() {
-    let dir = TempDir::new().expect("temp dir");
-    init(&dir);
-    assert_eq!(on_the_file(&dir, Some(&user("5e"))), 1);
-    let out = wallet(&dir)
-        .args(["--db", "wallet.db", "balance"])
-        .output()
-        .expect("run");
-    let said = stderr(&out);
-    assert!(!out.status.success(), "{said}");
+    let dir = a_store_of(&["5e"]);
+    let said = refused(wallet(&dir).args(["--db", "wallet.db", "balance"]));
     for words in [
         "holds another wallet than the one the root key given for it names",
         "nothing was written",

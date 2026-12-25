@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::config::Config;
 use crate::services_env;
+use crate::store::shared::not_opened;
 
 pub async fn run(config: &Config, json: bool) -> Result<()> {
     let _root_key = PrivateKey::from_hex(config.wallet.root_key()?)?;
@@ -16,7 +17,7 @@ pub async fn run(config: &Config, json: bool) -> Result<()> {
 
     let storage = StorageSqlx::open_with_options(db, config.wallet.storage_options())
         .await
-        .map_err(|e| crate::store::shared::not_opened(db, e))?;
+        .map_err(not_opened(db))?;
     storage.make_available().await?;
     crate::store::require_chain(&storage, db, chain)?;
     crate::store::first_open(&storage).await?;

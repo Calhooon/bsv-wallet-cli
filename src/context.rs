@@ -13,6 +13,7 @@ use bsv_wallet_toolbox::{
 
 use crate::config::Config;
 use crate::services_env;
+use crate::store::shared::{another_wallets, not_opened};
 
 /// `S` is the services: the toolbox's `Services` in every command (the
 /// default); a test hands a mock.
@@ -90,7 +91,7 @@ impl<S: WalletServices + Send + Sync + 'static> WalletContext<S> {
             chain,
         )
         .await
-        .map_err(|e| crate::store::shared::another_wallets(db, e))?;
+        .map_err(another_wallets(db))?;
         Ok(Self {
             wallet,
             identity_key,
@@ -149,7 +150,7 @@ pub async fn open_store(
 ) -> Result<(StorageSqlx, Services)> {
     let storage = StorageSqlx::open_with_options(db, config.wallet.storage_options())
         .await
-        .map_err(|e| crate::store::shared::not_opened(db, e))?;
+        .map_err(not_opened(db))?;
     storage.make_available().await?;
 
     // Shared services config (CHAINTRACKS_URL, ARC_URL, ARC_MODE,

@@ -32,6 +32,11 @@ struct TwoUsers {
 impl TwoUsers {
     /// The other identity's rows, read as the gate reads a user's: the
     /// control that shows a row is there to be read.
+    /// The two user numbers: (the wallet's own, the other program's).
+    fn ids(&self) -> (i64, i64) {
+        (self.me.0, self.owner.0)
+    }
+
     fn owners(&self) -> UserCoins<'_> {
         UserCoins::new(self.wallet.storage(), self.owner.0)
     }
@@ -73,9 +78,11 @@ async fn two_users() -> TwoUsers {
 async fn one_wallet() -> (Wallet<StorageSqlx, MockWalletServices>, (i64, i64)) {
     let root = PrivateKey::random();
     let (storage, me, basket) = storage_for(&root.public_key().to_hex()).await;
-    let services = headers_with(&"0c".repeat(32), 900, 900);
-    let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
-    (wallet, (me, basket))
+    let headers = headers_with(&"0c".repeat(32), 900, 900);
+    match Wallet::new(Some(root), storage, headers).await {
+        Ok(wallet) => (wallet, (me, basket)),
+        Err(refused) => panic!("the store's own wallet: {refused}"),
+    }
 }
 
 async fn another_program_writes(
@@ -101,8 +108,8 @@ async fn another_program_writes(
 /// subject was two wallets served by one store.
 #[tokio::test]
 async fn a_second_identity_on_a_store_is_refused() {
-    let root = PrivateKey::random();
-    let (storage, _, _) = storage_for(&root.public_key().to_hex()).await;
+    let (wallet, _) = one_wallet().await;
+    let storage = wallet.storage().clone();
     let second = Wallet::new(
         Some(PrivateKey::random()),
         storage.clone(),
@@ -265,7 +272,7 @@ async fn another_users_lost_and_spent_coins_never_enter_a_refusal() {
 /// (the harness, this user's id, the other user's id).
 async fn with_my_coin(txid: &str, made: bool) -> (TwoUsers, i64, i64) {
     let w = two_users().await;
-    let (me, owner) = (w.me.0, w.owner.0);
+    let (me, owner) = w.ids();
     coin(w.wallet.storage(), w.me, txid, made, None, 6_000, 3).await;
     (w, me, owner)
 }
@@ -351,7 +358,7 @@ async fn another_users_label_never_reaches_our_rules() {
 #[tokio::test]
 async fn another_users_template_never_hides_our_rule() {
     let w = two_users().await;
-    let (me, owner) = (w.me.0, w.owner.0);
+    let (me, owner) = w.ids();
     let storage = w.wallet.storage();
     for (user, reference) in [(me, "our-template"), (owner, "their-template")] {
         let id: i64 = sqlx::query_scalar(
@@ -387,7 +394,7 @@ async fn another_users_template_never_hides_our_rule() {
 #[tokio::test]
 async fn another_users_015_records_never_reach_our_rules() {
     let w = two_users().await;
-    let (me, owner) = (w.me.0, w.owner.0);
+    let (me, owner) = w.ids();
     let storage = w.wallet.storage();
     let by_reference = fixture_txid(0xc4);
     coin(storage, w.owner, &by_reference, true, None, 1_000, 1).await;
@@ -432,7 +439,7 @@ async fn another_users_frozen_coin_is_not_in_our_frozen_set() {
     freeze(wallet.storage(), &theirs(), 7).await;
     freeze(wallet.storage(), &mine, 8).await;
     let w = another_program_writes(wallet, my).await;
-    let (me, owner) = (w.me.0, w.owner.0);
+    let (me, owner) = w.ids();
     let storage = w.wallet.storage();
     coin(storage, w.me, &mine, false, None, 6_000, 3).await;
     let frozen = |user| crate::tracker_host::frozen_outpoints(storage, user);
