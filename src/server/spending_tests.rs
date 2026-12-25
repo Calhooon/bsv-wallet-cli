@@ -1,6 +1,6 @@
 //! The spending power in `createAction` (#414, the design's L6, sections
 //! (1) and (2), W6 and W7), over the served router on a loopback listener
-//! and a store holding mined coins the calls name as their inputs: the
+//! and a file's store holding mined coins the calls name as their inputs: the
 //! ceiling at its edge, two concurrent spends against one ceiling, `once`,
 //! a grant with a ceiling and its renewal, the tally across a UTC month,
 //! the deferred path's reference then txid, and the abort's delete.
@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use crate::server::powers_tests::{page_call, serve_at, Read};
 use crate::server::*;
 use crate::store::origin_grants::{self as grants, Answer, Flow, Granting, PendingRow, Power};
-use crate::test_support::coins::{mined_coin_with_lock, storage_for};
+use crate::test_support::coins::{mined_coin_with_lock, storage_at};
 use crate::test_support::{header_answer, mock_services, serve_router};
 
 const PAGE: &str = "http://shop.example";
@@ -29,13 +29,16 @@ const PUZZLE: &str = "5187";
 
 /// A served wallet holding `coins` mined coins of 50,000 satoshis, each a
 /// caller input a call names (`coin(n)`), the seed unset: every page is
-/// asked per power.
+/// asked per power. Its store is a file, as a served wallet's is: these
+/// tests read it while a call writes, and an in-memory store refuses that
+/// read (`a_read_beside_a_table_being_made_answers`).
 struct World {
     wallet: WalletState,
     addr: SocketAddr,
     held: powers::Held,
     coins: Vec<String>,
     _headers: tokio::task::JoinHandle<()>,
+    _dir: tempfile::TempDir,
 }
 
 impl World {
@@ -46,7 +49,9 @@ impl World {
     /// The same, `ALLOWED_ORIGINS` listing `seed`.
     async fn seeded(coins: u8, seed: &[&str]) -> Self {
         let key = PrivateKey::from_hex(&"03".repeat(32)).unwrap();
-        let (storage, user, basket) = storage_for(&key.public_key().to_hex()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("wallet.db");
+        let (storage, user, basket) = storage_at(&file, &key.public_key().to_hex()).await;
         let mut roots = HashMap::new();
         let mut txids = Vec::new();
         for n in 0..coins {
@@ -57,10 +62,6 @@ impl World {
             roots.insert(height, txid.clone());
             txids.push(txid);
         }
-        // The grants' tables made before the router serves: the in-memory
-        // store's shared cache answers "database schema is locked" to a read
-        // racing their creation, which a wallet's file never does.
-        grants::ensure(&storage).await.unwrap();
         // A caller input: its script is the call's, not the wallet's change.
         for txid in &txids {
             sqlx::query("UPDATE outputs SET change = 0 WHERE txid = ?")
@@ -84,6 +85,7 @@ impl World {
             held,
             coins: txids,
             _headers: headers,
+            _dir: dir,
         }
     }
 
@@ -240,6 +242,30 @@ fn denied(read: &Read) -> bool {
     read.0 == 400
         && read.3["code"] == "ERR_PERMISSION_DENIED"
         && read.3["message"] == powers::PERMISSION_DENIED
+}
+
+/// The owner's listing read while a write holds a table it is making and has
+/// not committed (a first `createAction` makes the spend guard's, the frozen
+/// record's and the tracker's). A served wallet's file answers it from the
+/// last commit. An in-memory store's connections share one cache, where a
+/// statement not yet prepared is refused at once while another connection
+/// holds the schema (262, `SQLITE_LOCKED_SHAREDCACHE`), and one already
+/// prepared waits for that commit: so [`World`] is a file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_beside_a_table_being_made_answers() {
+    let w = World::new(0).await;
+    w.ceiling(3000).await;
+    let storage = w.wallet.storage();
+    let mut making = storage.write_tx().await.unwrap();
+    sqlx::query("CREATE TABLE being_made (x INTEGER)")
+        .execute(&mut *making)
+        .await
+        .unwrap();
+    let listing = grants::listing(storage, false, now());
+    let beside = tokio::time::timeout(Duration::from_secs(5), listing).await;
+    making.commit().await.unwrap();
+    let beside = beside.expect("answered before the commit").unwrap();
+    assert_eq!(beside.grants.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
