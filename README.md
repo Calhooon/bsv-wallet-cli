@@ -815,6 +815,24 @@ it freed, and a refusal prints the door's `{code, message}` and exits 1.
 while one is held the balance reads lower by the payment and its fee; after
 the abort it reads the freed coin again.
 
+## A received payment no broadcaster has taken
+
+A payment someone hands this wallet is checked, recorded and posted. When no
+broadcaster takes it, it is held, not refused: the wallet goes on sending it,
+its coins are in no balance and are not spent until a broadcaster takes it or
+it is mined, and `cleanup-abandoned` and `reconcile-broadcasts` leave it alone.
+`fund` and `receive` say so and exit non-zero; `POST /internalizeAction`
+answers 502 `PAYMENT_HELD`; `GET /tx/{txid}` carries `received`. Tell the payer:
+
+- while it is held: "held: this payment is valid and no broadcaster has taken
+  it yet; the wallet goes on sending it; do not ask the payer for a new
+  payment";
+- once the wallet has stopped sending it: "ended: no broadcaster took it; ask
+  the payer to send this same payment again, which is taken up anew; a
+  different payment in its place could pay you twice". In this version the
+  wallet library still refuses that same payment (400 `VALIDATION_ERROR`); a
+  later one takes it up.
+
 ## A refused payment's hold (`release-held`)
 
 Under `REFUSED_PAYMENT_COINS=hold` (the default) a payment of ours no
@@ -831,7 +849,8 @@ run on, they also list the payments it would hold and their sum
 copy of a store before an upgrade.
 
 The served pass's close step ends a hold on its proof or a competitor's
-checked proof. The operator reads the holds with `bsv-wallet actions` (a
+checked proof that is `SPEND_DEPTH` deep (one block short of it, that block
+can still be replaced: the hold stays open). The operator reads the holds with `bsv-wallet actions` (a
 mark under each held payment and a total), `bsv-wallet actions --held` (every
 open hold, from the oldest) and `bsv-wallet balance` (`held by M refused
 payment(s): S satoshis (bsv-wallet actions --held)` after the balance; the
@@ -848,6 +867,9 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
    the broadcast memory's accepting row when the record has one);
 4. the definitive absence is asked again, and anything short of it is
    refused (`seen`, `not_absent`);
+   so is a status source of the wallet library that does not answer at
+   steps 4 and 5 (`not_answered`, naming it): nothing is retired until
+   every one has answered, and the hold stands;
 5. the payment is retired as `release` would have retired it, its coins
    back on the retire's rules (a hold of road `upgrade`, a payment already
    failed before the hold setting, is closed and the locked-input re-check
