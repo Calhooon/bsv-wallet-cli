@@ -29,6 +29,22 @@ fn the_setting_reads_its_default_and_each_value_in_any_case() {
         row(&config(&[(VARIABLE, "release")]), VARIABLE),
         ("release".to_string(), Source::Env)
     );
+    // The row of `release` says what it trades and who asks afterwards;
+    // the default's says nothing more than its value.
+    let note = |c: &Config| {
+        let knobs = c.knobs();
+        let knob = knobs.into_iter().find(|k| k.name == VARIABLE);
+        knob.unwrap().note
+    };
+    assert_eq!(note(&Config::default()), None);
+    assert_eq!(
+        note(&config(&[(VARIABLE, "release")])),
+        Some(
+            "coins come free on an absence, with no person acting, and a payment mined later \
+             is taken back; afterwards its proof is asked for only while `bsv-wallet daemon` \
+             runs (under `serve` nothing asks)"
+        )
+    );
     let line = Config::default().log_line();
     assert!(
         line.contains(" REFUSED_PAYMENT_COINS=\"hold (default)\" "),

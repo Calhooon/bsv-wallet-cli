@@ -4,7 +4,9 @@
 //! boolean for a switch and a string otherwise. Keys and tokens print as `<set>`
 //! (`crate::config::Secret`). A setting refused at start is printed as set
 //! and marked (`refused` in the JSON), and the command then exits 1 naming
-//! every refused variable.
+//! every refused variable. A row that says more than its value carries it
+//! after its source (`note` in the JSON): what
+//! `REFUSED_PAYMENT_COINS=release` trades, and who asks afterwards.
 
 use anyhow::Result;
 
@@ -42,10 +44,20 @@ fn table(knobs: &[Knob]) -> String {
             "{:<name_width$}  {:<value_width$}  {}",
             k.name, k.value, k.source
         );
-        match &k.refused {
-            Some(expected) => out.push_str(&format!("{line}  REFUSED: not {expected}\n")),
-            None => out.push_str(&format!("{line}\n")),
+        // After the row: why it was refused, or what its value means.
+        out.push_str(&line);
+        match (&k.refused, k.note) {
+            (Some(expected), _) => {
+                out.push_str("  REFUSED: not ");
+                out.push_str(expected);
+            }
+            (None, Some(note)) => {
+                out.push_str("  ");
+                out.push_str(note);
+            }
+            (None, None) => {}
         }
+        out.push('\n');
     }
     out
 }
