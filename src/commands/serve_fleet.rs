@@ -45,6 +45,17 @@ pub struct FleetEntry {
     pub port: u16,
 }
 
+impl FleetEntry {
+    /// The seat's wallet database, `<seat-dir>/wallet.db`.
+    fn db(&self) -> Result<String> {
+        let db = self.dir.join("wallet.db");
+        let path = db
+            .to_str()
+            .with_context(|| format!("non-UTF8 path {}", db.display()))?;
+        Ok(path.to_string())
+    }
+}
+
 /// Parse `<seat-dir>:<port>`. The LAST colon splits (a path may not carry a
 /// colon on the platforms we run, but being deliberate costs nothing).
 pub fn parse_entry(spec: &str) -> Result<FleetEntry> {
@@ -242,12 +253,9 @@ pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>
     // one tenant's wrong key must not leave another's store written (its
     // marker, its upgrade pass) or its monitor started.
     for (e, key) in entries.iter().zip(&keys) {
-        let db = e.dir.join("wallet.db");
-        let db_str = db
-            .to_str()
-            .with_context(|| format!("non-UTF8 path {}", db.display()))?;
+        let db = e.db()?;
         let identity = super::daemon_tenant::identity_of(key)?;
-        crate::store::shared::judge(db_str, &identity, config.wallet.storage_options())
+        crate::store::shared::judge(&db, &identity, config.wallet.storage_options())
             .await
             .with_context(|| format!("tenant {}", e.dir.display()))?;
     }
@@ -260,10 +268,7 @@ pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>
         let pauses = std::sync::Arc::default();
         let (tx, rx) = tokio::sync::mpsc::channel::<(u16, Result<()>)>(n.max(1));
         for (e, key) in entries.iter().zip(&keys) {
-            let db = e.dir.join("wallet.db");
-            let db_str = db
-                .to_str()
-                .with_context(|| format!("non-UTF8 path {}", db.display()))?;
+            let db = e.db()?;
             let ident = super::daemon_tenant::identity_of(key)?;
             eprintln!(
                 "[serve-fleet] {} → port {} (identity {}…, daemon)",
@@ -272,7 +277,7 @@ pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>
                 &ident[..12.min(ident.len())]
             );
             let tenant =
-                super::daemon_tenant::start(db_str, key, chain, e.port, (config, &pauses, true))
+                super::daemon_tenant::start(&db, key, chain, e.port, (config, &pauses, true))
                     .await
                     .with_context(|| format!("starting tenant {}", e.dir.display()))?;
             let port = tenant.port;
@@ -299,11 +304,8 @@ pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>
     // HTTP-only mode.
     let mut tenants = Vec::with_capacity(n);
     for (e, key) in entries.iter().zip(&keys) {
-        let db = e.dir.join("wallet.db");
-        let db_str = db
-            .to_str()
-            .with_context(|| format!("non-UTF8 path {}", db.display()))?;
-        let ctx = WalletContext::load_with(db_str, key, testnet, false, config)
+        let db = e.db()?;
+        let ctx = WalletContext::load_with(&db, key, testnet, false, config)
             .await
             .with_context(|| format!("loading wallet {}", e.dir.display()))?;
         crate::store::first_open(ctx.wallet.storage()).await?;
