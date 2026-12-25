@@ -25,6 +25,7 @@ mod lineage;
 mod not_spendable;
 mod received_rule;
 mod refusal_hold;
+mod send_with;
 mod user_scope;
 
 const LOCK: &str = "76a914dbc0a7c84983c5bf199b7b2d41b3acf0408ee5aa88ac";
@@ -51,6 +52,7 @@ fn opts(spend_depth: u32, own_change: bool) -> GateOptions {
         spend_depth,
         own_change,
         allow_pending: AllowPending::Off,
+        sender: Default::default(),
         tracker: crate::tracker_host::TickOptions::default(),
         header_retry_pause: TEST_PAUSE,
         genesis_hold: Vec::new(),
@@ -2760,6 +2762,7 @@ async fn a_scoped_word_writes_the_label_and_a_mined_named_coin_passes() {
         labels_of(wallet.storage(), &reference).await,
         vec![
             RECEIVED_PENDING_LABEL.to_string(),
+            format!("{RECEIVED_COIN_LABEL}:{mined}.0"),
             STORED_RECEIVED_LABEL.to_string()
         ]
     );

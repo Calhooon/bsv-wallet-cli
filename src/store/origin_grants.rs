@@ -55,7 +55,8 @@ pub use rows::{
 use rows::{GrantTuple, PendingTuple};
 pub use shown::{GrantShown, GrantState, Shown, ShownJson};
 pub use spends::{
-    drop_spend, month_tally, open_spend, settle_spend, signed, spent, unspent, Flow, OPEN,
+    drop_spend, month_tally, open_spend, prepared_by, settle_spend, signed, spent, unspent, Flow,
+    OPEN,
 };
 pub use window::{abandon, abandoned, expire, withdraw};
 

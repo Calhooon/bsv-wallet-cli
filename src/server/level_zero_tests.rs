@@ -23,6 +23,7 @@ fn asker(wallet: &WalletState) -> Asker {
             originator: "page.example".into(),
             seed: None,
         }),
+        bearer: false,
     }
 }
 

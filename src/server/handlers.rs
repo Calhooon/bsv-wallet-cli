@@ -348,11 +348,15 @@ pub async fn create_action(
         )
         .await?;
 
+    let named = send_with::named_in(&args).to_vec();
+    let sender = asker.sender("/createAction", &named).await?;
+    let gate = gate.with_allow_pending(allow_pending).with_sender(sender);
+
     // The call only sends (#147): nothing is built and no coin is taken, so
-    // it takes no lock, asks no spend and leaves no row. The gate judges the
-    // coins of each payment it names.
+    // it takes no lock, asks no spend and leaves no row: the spend was asked
+    // and tallied when the payment was prepared. The gate judges the coins of
+    // each payment it names.
     if send_with::only_sends(&args) {
-        let gate = gate.with_allow_pending(allow_pending);
         let sent = crate::spend_gate::create_action(&wallet, args, &originator, &gate)
             .await
             .map_err(AppError::from_gate_error)?;
@@ -364,7 +368,6 @@ pub async fn create_action(
             ..Default::default()
         }));
     }
-    let named = send_with::named_in(&args).to_vec();
 
     // Whether this request performs an immediate broadcast (vs. no-send /
     // delayed / external-signing). Only immediate broadcasts are verified.
@@ -421,29 +424,16 @@ pub async fn create_action(
     // refusal lists every coin held back.
     // The spend's row opens first (#414 L6): a write the store refuses
     // refuses the call by the store's class, with nothing built.
-    let open = match tally {
-        Some(tally) => Some(tally.open(&wallet).await?),
-        None => None,
-    };
-    let built = crate::spend_gate::create_action(
-        &wallet,
-        args,
-        &originator,
-        &gate.with_allow_pending(allow_pending),
-    )
-    .await;
+    let open = tally.open(&wallet).await?;
+    let built = crate::spend_gate::create_action(&wallet, args, &originator, &gate).await;
     let result = match built {
         Ok(result) => result,
         Err(e) => {
-            if let Some(open) = &open {
-                open.drop_row(&wallet).await;
-            }
+            open.drop_row(&wallet).await;
             return Err(AppError::from_gate_error(e));
         }
     };
-    if let Some(open) = &open {
-        open.settle(&wallet, &result).await;
-    }
+    open.settle(&wallet, &result).await;
     drop(_guard);
     if let Some(template) = &result.signable_transaction {
         deferred.keep(
@@ -528,9 +518,7 @@ pub async fn create_action(
                 == Some("failed".to_string())
         {
             // Retired, its inputs released: the spend leaves the tally.
-            if let Some(open) = &open {
-                open.drop_row(&wallet).await;
-            }
+            open.drop_row(&wallet).await;
             return Err(AppError::broadcast_rejected(&txid_hex));
         }
     }
@@ -1208,21 +1196,25 @@ pub async fn verify_hmac(
 // =============================================================================
 
 /// The gate's judgment of the payments a `signAction` sends beside its own
-/// (#147), before anything is signed.
+/// (#147), before anything is signed; `args` then names what the library is
+/// handed, whether they were named here or when the action was made.
 async fn admit_signed_with(
     wallet: &WalletState,
     gate: &crate::spend_gate::GateOptions,
+    args: &mut SignActionArgs,
     named: &[bsv_sdk::Txid],
-) -> Result<(), AppError> {
+) -> Result<send_with::Named, AppError> {
     if named.is_empty() {
-        return Ok(());
+        return Ok(send_with::Named::default());
     }
     let coins = crate::spend_gate::UserCoins::from_wallet(wallet)
         .await
         .map_err(|e| AppError::from_pre_door(e, "spend gate"))?;
-    send_with::admit_named(coins, wallet.services(), gate, named)
+    let admitted = send_with::Named::of(coins, wallet.services(), gate, named)
         .await
-        .map_err(AppError::from_gate_error)
+        .map_err(AppError::from_gate_error)?;
+    args.options.get_or_insert_with(Default::default).send_with = Some(admitted.handed());
+    Ok(admitted)
 }
 
 /// POST /signAction
@@ -1235,22 +1227,23 @@ pub async fn sign_action(
     axum::Extension(gate): axum::Extension<crate::spend_gate::GateOptions>,
     axum::Extension(deferred): axum::Extension<send_with::Deferred>,
     headers: HeaderMap,
-    Json(args): Json<SignActionArgs>,
+    asker: Asker,
+    Json(mut args): Json<SignActionArgs>,
 ) -> Result<Json<McSignActionRes>, AppError> {
     let originator = extract_originator(&headers)?;
     let reference = args.reference.clone();
     let named = args.options.as_ref().and_then(|o| o.send_with.clone());
     let named = named.unwrap_or_else(|| deferred.of(&reference));
-    admit_signed_with(&wallet, &gate, &named).await?;
-    let result = wallet
+    let gate = gate.with_sender(asker.sender("/signAction", &named).await?);
+    let named = admit_signed_with(&wallet, &gate, &mut args, &named).await?;
+    let mut result = wallet
         .sign_action(args, Some(&originator))
         .await
-        .map_err(AppError::from_sign_action)?;
+        .map_err(|e| AppError::from_sign_action(named.error(e)))?;
     tracing::info!(originator = %originator, reference = %reference, "signAction");
     deferred.forget(&reference);
-    if !named.is_empty() {
-        send_with::taken(wallet.storage(), result.send_with_results.as_deref()).await;
-    }
+    let results = result.send_with_results.as_mut();
+    named.sent(wallet.storage(), results).await;
     // The create door's word (#659): the deferred action is signed, so it
     // is `built` from here, its post's take heard.
     if let Some(txid) = result.txid.as_ref() {

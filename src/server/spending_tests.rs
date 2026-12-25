@@ -423,6 +423,12 @@ async fn an_abort_deletes_the_spend_and_a_spend_a_broadcaster_took_keeps_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_spend_of_nothing_and_a_seed_listed_spend_ask_no_power_and_tally_nothing() {
+    // Each leaves its row all the same, of 0 satoshis: who prepared the
+    // payment, which a later `sendWith` asks (#147).
+    let made = |answer: &Read| {
+        let txid = answer.3["txid"].as_str().unwrap().to_string();
+        vec![(Some(txid), None, 0)]
+    };
     // W6: outputs summing to 0 ask no spend; the page is answered at once.
     let w = World::new(1).await;
     let mut nothing = w.body(0, 0, false);
@@ -430,15 +436,16 @@ async fn a_spend_of_nothing_and_a_seed_listed_spend_ask_no_power_and_tally_nothi
     let nothing = at_once(w.post("/createAction", nothing)).await;
     assert_eq!(nothing.0, 200, "{}", nothing.3);
     assert!(w.open(0).await.is_empty());
-    assert!(w.spends().await.is_empty());
+    assert_eq!(w.spends().await, made(&nothing));
 
     // The seed admits its listed page before any power, with no ceiling and
-    // no tally (the design's question 6).
+    // nothing counted in its month (the design's question 6).
     let w = World::seeded(1, &[SHOP]).await;
     let seeded = at_once(w.call(0, 3000)).await;
     assert_eq!(seeded.0, 200, "{}", seeded.3);
     assert_eq!(w.grant_rows().await, 0);
-    assert!(w.spends().await.is_empty());
+    assert_eq!(w.spends().await, made(&seeded));
+    assert_eq!(w.tally().await, 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
