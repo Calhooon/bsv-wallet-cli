@@ -8,7 +8,10 @@ use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::services::{BoundSpender, UtxoVerdict};
 use bsv_wallet_toolbox::{BlockHeader, Chain, GetMerklePathResult, StorageSqlx};
 
-use super::{absent_everywhere, insert_output, insert_req, insert_tx, spent_coin_fixture};
+use super::{
+    absent_everywhere, insert_output, insert_req, insert_tx, output_state, spent_coin_fixture,
+    tx_status,
+};
 use crate::commands::cleanup_abandoned::{
     reconcile, reconcile_with, InputSpend, InputWord, ReconcileReport,
 };
@@ -83,23 +86,6 @@ async fn cleanup(storage: &StorageSqlx, competitor: &str, tip: u32) -> Reconcile
     .unwrap()
 }
 
-/// An output's `spendable` and `spent_by`.
-async fn lock(storage: &StorageSqlx, id: i64) -> (i64, Option<i64>) {
-    sqlx::query_as("SELECT spendable, spent_by FROM outputs WHERE output_id = ?")
-        .bind(id)
-        .fetch_one(storage.pool())
-        .await
-        .unwrap()
-}
-
-async fn word(storage: &StorageSqlx, txid: &str) -> String {
-    sqlx::query_scalar("SELECT status FROM transactions WHERE txid = ?")
-        .bind(txid)
-        .fetch_one(storage.pool())
-        .await
-        .unwrap()
-}
-
 /// The command itself, not its depth check alone: one block short of the
 /// depth the payment, its input and its request stand; at the depth it is
 /// ended.
@@ -111,14 +97,14 @@ async fn cleanup_ends_a_beaten_payment_only_at_the_depth() {
     let short = cleanup(&storage, &competitor, BEATEN_AT).await;
     assert_eq!(short.conflict_below_depth, std::slice::from_ref(&t));
     assert!(short.conflicted.is_empty() && short.abandoned.is_empty());
-    assert_eq!(lock(&storage, coin).await, (0, Some(t_row)));
-    assert_eq!(word(&storage, &t).await, "sending");
+    assert_eq!(output_state(&storage, coin).await, (0, Some(t_row)));
+    assert_eq!(tx_status(&storage, &t).await, "sending");
 
     let deep = cleanup(&storage, &competitor, BEATEN_AT + 1).await;
     assert_eq!(deep.conflicted, std::slice::from_ref(&t));
     assert!(deep.conflict_below_depth.is_empty());
-    assert_eq!(lock(&storage, coin).await, (0, None));
-    assert_eq!(word(&storage, &t).await, "failed");
+    assert_eq!(output_state(&storage, coin).await, (0, None));
+    assert_eq!(tx_status(&storage, &t).await, "failed");
 }
 
 /// A payment built on one found beaten in the same pass is kept with it: its
@@ -167,6 +153,6 @@ async fn cleanup_keeps_what_is_built_on_a_payment_beaten_below_the_depth() {
     kept.sort();
     assert_eq!(kept, [t, child.clone()]);
     assert!(report.abandoned.is_empty());
-    assert_eq!(lock(&storage, outside).await, (0, Some(child_row)));
-    assert_eq!(word(&storage, &child).await, "sending");
+    assert_eq!(output_state(&storage, outside).await, (0, Some(child_row)));
+    assert_eq!(tx_status(&storage, &child).await, "sending");
 }

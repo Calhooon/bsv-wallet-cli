@@ -488,6 +488,34 @@ mod tests {
         }))
     }
 
+    /// Services whose explorer lists `txid`'s output 0 unspent, and prove it.
+    fn listing(txid: &str, satoshis: u64) -> MockWalletServicesBuilder {
+        proved_by(MockWalletServices::builder(), txid).get_utxo_status_response(
+            MockResponse::Success(GetUtxoStatusResult {
+                name: "WhatsOnChain".to_string(),
+                status: "success".to_string(),
+                is_utxo: Some(true),
+                details: vec![bsv_wallet_toolbox::UtxoDetail {
+                    txid: txid.to_string(),
+                    index: 0,
+                    satoshis,
+                    height: Some(900_000),
+                }],
+                error: None,
+            }),
+        )
+    }
+
+    /// A `WhatsOnChain` that knows nothing, a `BananaBlocks` that serves `raw`,
+    /// and the explorers at the two.
+    async fn bananablocks_serving(txid: &str, raw: &[u8]) -> (Fixture, Fixture, Explorers) {
+        let woc = Fixture::start(&[], 404).await;
+        let route = format!("/tx/{txid}/hex");
+        let bb = Fixture::start(&[(&route, 200, &hex::encode(raw))], 404).await;
+        let explorers = Explorers::at(Some(&woc.base), Some(&bb.base), None);
+        (woc, bb, explorers)
+    }
+
     /// A stub context whose header service takes the root of a proof at
     /// height 900,000.
     async fn headed_context() -> WalletContext {
@@ -574,7 +602,7 @@ mod tests {
             .await
             .expect("the sync completes");
         assert_eq!(woc.hits(), vec![beef_route]);
-        assert_eq!(bb.hits(), vec![hex_route]);
+        assert_eq!(bb.hits(), vec![format!("/tx/{txid}/hex")]);
         let known = known_outpoints(&ctx).await.unwrap();
         assert!(known.contains(&format!("{txid}.0")), "{known:?}");
     }
@@ -600,7 +628,7 @@ mod tests {
         sync_leads(&ctx, false, &explorers, &services, "addr", scan)
             .await
             .expect("the sync completes on BananaBlocks' list alone");
-        assert_eq!(bb.hits(), vec![hex_route]);
+        assert_eq!(bb.hits(), vec![format!("/tx/{txid}/hex")]);
         let known = known_outpoints(&ctx).await.unwrap();
         assert!(known.contains(&format!("{txid}.0")), "{known:?}");
     }
@@ -672,16 +700,13 @@ mod tests {
         let services = proved_by(MockWalletServices::builder(), &txid)
             .get_utxo_leads_response(MockResponse::Success(scan))
             .build();
-        let woc = Fixture::start(&[], 404).await;
-        let hex_route = format!("/tx/{txid}/hex");
-        let bb = Fixture::start(&[(&hex_route, 200, &hex::encode(&raw))], 404).await;
-        let explorers = Explorers::at(Some(&woc.base), Some(&bb.base), None);
+        let (_woc, bb, explorers) = bananablocks_serving(&txid, &raw).await;
 
         run_from(&ctx, false, &explorers, &services)
             .await
             .expect("the sync completes on a list cut short");
         assert_eq!(services.call_count("get_utxo_leads"), 1);
-        assert_eq!(bb.hits(), vec![hex_route]);
+        assert_eq!(bb.hits(), vec![format!("/tx/{txid}/hex")]);
         let known = known_outpoints(&ctx).await.unwrap();
         assert_eq!(known, HashSet::from([format!("{txid}.0")]));
     }
@@ -693,25 +718,9 @@ mod tests {
     async fn a_list_through_the_trait_is_received() {
         let ctx = headed_context().await;
         let (raw, txid) = payment(&ctx, 0x36, 2100);
-        let services = proved_by(MockWalletServices::builder(), &txid)
-            .get_utxo_status_response(MockResponse::Success(GetUtxoStatusResult {
-                name: "WhatsOnChain".to_string(),
-                status: "success".to_string(),
-                is_utxo: Some(true),
-                details: vec![bsv_wallet_toolbox::UtxoDetail {
-                    txid: txid.clone(),
-                    index: 0,
-                    satoshis: 2100,
-                    height: Some(900_000),
-                }],
-                error: None,
-            }))
-            .build();
+        let services = listing(&txid, 2100).build();
         let beef_route = format!("/tx/{txid}/beef");
-        let woc = Fixture::start(&[], 404).await;
-        let hex_route = format!("/tx/{txid}/hex");
-        let bb = Fixture::start(&[(&hex_route, 200, &hex::encode(&raw))], 404).await;
-        let explorers = Explorers::at(Some(&woc.base), Some(&bb.base), None);
+        let (woc, _bb, explorers) = bananablocks_serving(&txid, &raw).await;
 
         run_from(&ctx, false, &explorers, &services)
             .await
@@ -732,25 +741,10 @@ mod tests {
         for by_sync in [true, false] {
             let ctx = headed_context().await;
             let (raw, txid) = payment(&ctx, 0x3a, 2100);
-            let services = proved_by(MockWalletServices::builder(), &txid)
+            let services = listing(&txid, 2100)
                 .is_utxo_response(MockResponse::Success(true))
-                .get_utxo_status_response(MockResponse::Success(GetUtxoStatusResult {
-                    name: "WhatsOnChain".to_string(),
-                    status: "success".to_string(),
-                    is_utxo: Some(true),
-                    details: vec![bsv_wallet_toolbox::UtxoDetail {
-                        txid: txid.clone(),
-                        index: 0,
-                        satoshis: 2100,
-                        height: Some(900_000),
-                    }],
-                    error: None,
-                }))
                 .build();
-            let woc = Fixture::start(&[], 404).await;
-            let hex_route = format!("/tx/{txid}/hex");
-            let bb = Fixture::start(&[(&hex_route, 200, &hex::encode(&raw))], 404).await;
-            let explorers = Explorers::at(Some(&woc.base), Some(&bb.base), None);
+            let (_woc, _bb, explorers) = bananablocks_serving(&txid, &raw).await;
             run_from(&ctx, false, &explorers, &services).await.unwrap();
             let coin = HashSet::from([format!("{txid}.0")]);
             assert_eq!(known_outpoints(&ctx).await.unwrap(), coin);

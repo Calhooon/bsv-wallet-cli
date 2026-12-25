@@ -288,7 +288,7 @@ impl Family {
         let coins = UserCoins::new(&self.storage, self.user);
         let a = assess(coins, services, &opts(2, true), None).await.unwrap();
         let mut offered: Vec<i64> = a.offered.iter().map(|(id, _)| *id).collect();
-        offered.sort();
+        offered.sort_unstable();
         offered
     }
 
@@ -318,7 +318,7 @@ impl Family {
             assert!(self.open(id).await, "{coin} was not restored at the depth");
             owed.push(id);
         }
-        owed.sort();
+        owed.sort_unstable();
         assert_eq!(self.offered(&deep).await, owed);
         assert_eq!(self.words(&self.child).await.0, "failed");
     }
@@ -359,11 +359,7 @@ async fn a_live_child_of_a_beaten_payment_is_retired_only_at_the_depth() {
 #[tokio::test]
 async fn an_opened_coin_of_the_family_is_not_offered_before_the_depth() {
     for received in [false, true] {
-        let family = Family::live(received).await;
-        family.beaten_by_the_library().await;
-        for (_, id) in family.coins_owed() {
-            family.open_by_hand(id).await;
-        }
+        let family = Family::opened(received).await;
         let short = family.services(BEATEN_AT, false);
         assert_eq!(
             family.offered(&short).await,
@@ -376,13 +372,19 @@ async fn an_opened_coin_of_the_family_is_not_offered_before_the_depth() {
 }
 
 impl Family {
-    /// The coin as a restore leaves it: spendable, no spender.
-    async fn open_by_hand(&self, id: i64) {
-        sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE output_id = ?")
-            .bind(id)
-            .execute(self.storage.writer())
-            .await
-            .unwrap();
+    /// A family the library ended, its coins as a restore leaves them:
+    /// spendable, no spender.
+    async fn opened(received: bool) -> Self {
+        let family = Self::live(received).await;
+        family.beaten_by_the_library().await;
+        for (_, id) in family.coins_owed() {
+            sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE output_id = ?")
+                .bind(id)
+                .execute(family.storage.writer())
+                .await
+                .unwrap();
+        }
+        family
     }
 }
 
@@ -390,11 +392,7 @@ impl Family {
 /// longer in the chain) says nothing of how deep the competitor is.
 #[tokio::test]
 async fn an_orphaned_higher_proof_does_not_end_the_withholding() {
-    let family = Family::live(false).await;
-    family.beaten_by_the_library().await;
-    for (_, id) in family.coins_owed() {
-        family.open_by_hand(id).await;
-    }
+    let family = Family::opened(false).await;
     let orphan = raw_tx(&[(&fixture_txid(0xd7), 0)], &[(1, p2pkh([9; 20]))]);
     family
         .prove(&txid_of(&orphan), &orphan, BEATEN_AT + 40)
@@ -409,11 +407,7 @@ async fn an_orphaned_higher_proof_does_not_end_the_withholding() {
 #[tokio::test]
 async fn a_replaced_block_is_not_the_depth() {
     for received in [false, true] {
-        let family = Family::live(received).await;
-        family.beaten_by_the_library().await;
-        for (_, id) in family.coins_owed() {
-            family.open_by_hand(id).await;
-        }
+        let family = Family::opened(received).await;
         let replaced = family.services(BEATEN_AT + 60, true);
         assert_eq!(
             family.offered(&replaced).await,
