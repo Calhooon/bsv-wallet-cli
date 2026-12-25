@@ -1,6 +1,6 @@
-# The line's [deny_beta] table, copied from bsv-stack-lean stack.toml at 4aed8367:
+# The line's [deny_beta] table, copied from bsv-stack-lean stack.toml at a8d472bb:
 # a beta line's seed admits the estate's own repositories by `branch = "beta"`.
 [deny]
 path = "template/deny-beta.toml"
-sha256 = "f2059f4df417735fdfe5786523fe62c7fbd32b8811d6448e9a99ecd73ad48061"
-stamped = "2026-11-29T15:02:02Z"
+sha256 = "384540906bb5cdf942d4ab408d9f3720e581376798dc47b1121fa55b2e8f2519"
+stamped = "2026-12-25T02:07:58Z"
