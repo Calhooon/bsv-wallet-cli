@@ -57,9 +57,9 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 | consumers' fixtures | 48 over 7 consumers |  | `tests/wire_consumers/` |
 | architecture rules | 8 |  | `tests/arch_*.rs` |
 | arch rule A1 allowlist | 0 files, 0 sites |  | `tests/arch_env_reads.rs` ALLOWED |
-| arch rule A2 allowlist | 14 files, 253 sites |  | `tests/arch_sql_sites.rs` ALLOWED |
+| arch rule A2 allowlist | 13 files, 209 sites |  | `tests/arch_sql_sites.rs` ALLOWED |
 | arch rule A3 allowlist | 6 files, 48 sites |  | `tests/arch_explorer_sites.rs` ALLOWED |
-| arch rule A4 allowlist | 4 files, 4 sites |  | `tests/arch_no_unwrap.rs` ALLOWED |
+| arch rule A4 allowlist | 3 files, 3 sites |  | `tests/arch_no_unwrap.rs` ALLOWED |
 | arch rule A5 allowlist | 5 files, 11 sites |  | `tests/arch_no_prefix_errors.rs` ALLOWED |
 | arch rule A6 allowlist | 8 files, 12 sites | the rise of `src/chain_feed_at_use.rs` recorded, #710: 7 to 8 files, 11 to 12 sites (2026-11-29) | `tests/arch_spawn_sites.rs` ALLOWED |
 | arch rule A7 allowlist | 0 files, 0 sites |  | `tests/arch_config_env.rs` ALLOWED |
