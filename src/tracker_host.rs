@@ -1476,17 +1476,44 @@ pub async fn door<C: Clock>(
         Some(Ok(row)) => (row, false),
         None => (TrackedRow::new(&txid), true),
     };
-    let (mut row, mut changed) = (row, new);
+    let mut row = row;
     let params = opts.params();
-    let headers = HeaderSnapshot::unread();
-    let (mut state, _) = row.replay(&params, &headers);
+    let (mut state, _) = row.replay(&params, &HeaderSnapshot::unread());
     let now = clock.now();
+    let heard = hear_takes(storage, &params, now, &mut row, &mut state, sighting).await?;
+    if new || heard {
+        store_row(storage, &row, &state, now).await?;
+    }
+    Ok(Some((
+        word_label(state.word()).to_string(),
+        state.reask().map(reask_label),
+    )))
+}
+
+/// What [`door`] hears of `row`'s transaction, fed to its `state` and kept
+/// on the row: the broadcasters' takes, then a courier's `sighting`. Whether
+/// anything was new. The caller stores the row.
+///
+/// Apart from [`door`] so that a test can hand it a state the stored inputs
+/// do not give (one that was ended) and parameters this host never uses
+/// (`Params::doors` on; `tests/arch_tracker_doors.rs` keeps them off in the
+/// shipped code).
+async fn hear_takes(
+    storage: &StorageSqlx,
+    params: &Params,
+    now: Timestamp,
+    row: &mut TrackedRow,
+    state: &mut State,
+    sighting: Option<&str>,
+) -> Result<bool> {
+    let headers = HeaderSnapshot::unread();
+    let mut changed = false;
     // The take: what the broadcasters said of these bytes, as the
     // toolbox's broadcast memory holds it (the pass's hints, each
     // `(provider, word)` heard once). Nothing else is a take.
-    let mut memory = MemoryHints::read(storage, std::slice::from_ref(&row)).await?;
+    let mut memory = MemoryHints::read(storage, std::slice::from_ref(row)).await?;
     while let Ok(Some((_, hint))) = memory.next_hint() {
-        row.hear(&mut state, &params, &headers, hint);
+        row.hear(state, params, &headers, hint);
         changed = true;
     }
     // A courier's sighting: the crate's mempool-presence hint, heard once
@@ -1497,18 +1524,11 @@ pub async fn door<C: Clock>(
             let status = HintStatus::MempoolPresent {
                 source: courier.to_string(),
             };
-            let hint = Hint::new(source, status, now);
-            row.hear(&mut state, &params, &headers, hint);
+            row.hear(state, params, &headers, Hint::new(source, status, now));
             changed = true;
         }
     }
-    if changed {
-        store_row(storage, &row, &state, now).await?;
-    }
-    Ok(Some((
-        word_label(state.word()).to_string(),
-        state.reask().map(reask_label),
-    )))
+    Ok(changed)
 }
 
 /// [`door`] on the host's clock and default parameters, for a caller that
@@ -4008,6 +4028,9 @@ mod stored_hint_tests;
 
 #[cfg(test)]
 mod subject_64_tests;
+
+#[cfg(test)]
+pub(crate) mod take_door_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
