@@ -1,10 +1,11 @@
-//! Who may send a prepared payment (#147): the origin that prepared it and
-//! the owner. To any other origin it is a txid this wallet does not know: the
+//! Who may send a prepared payment (#147): the origin that prepared it, with
+//! the bearer token or without. To any other origin it is a txid this wallet does not know: the
 //! same status and the same body, whatever the payment's state, and nothing
 //! of its coins. An origin whose spending grant is revoked sends nothing; one
 //! whose payment was granted once sends that payment. Beside them, what a
 //! send refuses of its own: a payment whose request ended, and a scoped
-//! `allowPending` naming a coin the call could not spend.
+//! `allowPending` naming a coin the call could not spend, with no reason
+//! given to a call that asked no spending power.
 //!
 //! The `funded` world, as `send_with` uses it: its broadcaster is a local
 //! stub that logs every post.
@@ -16,8 +17,10 @@ use bsv_wallet_cli::store::origin_grants::{self as grants, Answer, Granting, Pow
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use super::recorder::{post, ORIGIN};
-use super::send_with::{freeze_the_coin_of, posts, prepare, status_of, store, submit, template};
+use super::recorder::{post, ORIGIN, ORIGINATOR};
+use super::send_with::{
+    freeze_the_coin_of, posts, prepare, status_of, store, submit, template, Output,
+};
 use super::worlds::{World, UNKNOWN};
 use crate::wire_support::on_runtime;
 
@@ -93,7 +96,7 @@ fn posted(world: &World, txid: &str) -> bool {
     posts(world).iter().any(named)
 }
 
-/// Another origin's payment and the owner's own, prepared, then with a coin
+/// Another origin's payment and a command's, prepared, then with a coin
 /// frozen, then sent by the one that may: each time, to an origin that did
 /// not prepare it, it is what a txid the wallet does not know is.
 #[test]
@@ -170,10 +173,12 @@ fn a_sign_action_does_not_send_what_another_prepared() {
     });
 }
 
-/// Under a bearer token its holder is the owner: any origin's payment and a
-/// command's own are sent.
+/// Under a bearer token a caller is still its origin: to another listed
+/// origin and to one with no grant, each holding it, another's payment and a
+/// command's are txids the wallet does not know. The origin that prepared one
+/// sends it.
 #[test]
-fn the_bearers_holder_sends_what_any_origin_prepared() {
+fn the_bearer_never_stands_in_for_the_origin_that_prepared() {
     on_runtime(|| async {
         let world = World::build("funded").await;
         let theirs = prepared_by(&world.router, ORIGIN).await;
@@ -181,14 +186,24 @@ fn the_bearers_holder_sends_what_any_origin_prepared() {
         let config = ServerConfig {
             auth_token: Some(BEARER.to_string()),
             settings: crate::wire_support::quiet_config(),
-            ..ServerConfig::admitting(["app.example"]).unwrap()
+            ..ServerConfig::admitting(["app.example", ORIGINATOR]).unwrap()
         };
         let guarded = server::make_router(world.wallet.clone(), config);
-        for txid in [theirs, command] {
-            let answer = by(&guarded, OTHER, "/createAction", submit(&txid)).await;
-            assert_eq!(word_of(&answer, &txid), "unproven");
-            assert!(posted(&world, &txid));
+        let before = store(&world).await;
+        for origin in [OTHER, PAGE] {
+            let unknown = by(&guarded, origin, "/createAction", submit(UNKNOWN)).await;
+            assert_eq!(word_of(&unknown, UNKNOWN), "failed");
+            for txid in [&theirs, &command] {
+                let answer = by(&guarded, origin, "/createAction", submit(txid)).await;
+                assert_eq!(blank(&answer, txid), blank(&unknown, UNKNOWN), "{origin}");
+            }
         }
+        assert!(posts(&world).is_empty());
+        assert_eq!(store(&world).await, before, "nothing moved");
+
+        let own = by(&guarded, ORIGIN, "/createAction", submit(&theirs)).await;
+        assert_eq!(word_of(&own, &theirs), "unproven");
+        assert!(posted(&world, &theirs));
     });
 }
 
@@ -300,33 +315,67 @@ fn a_payment_whose_request_ended_is_not_sent() {
     });
 }
 
-/// A call that only sends has its scoped `allowPending` judged as any other
-/// call's: a coin that is not this wallet's, one that is spent and one of
-/// its own change are each the caller's error, and nothing is sent.
+/// The coins of the prepared payment `txid` a scoped word cannot reach: one
+/// it spends and its own change.
+async fn coins_of(world: &World, txid: &str) -> [String; 2] {
+    let store = store(world).await;
+    let spent = |o: &&Output| o.4.as_deref() == Some(txid);
+    let change = |o: &&Output| o.0 == txid && o.2 != 1_000;
+    let spent = store.outputs.iter().find(spent).unwrap();
+    let change = store.outputs.iter().find(change).unwrap();
+    [spent, change].map(|o| format!("{}:{}", o.0, o.1))
+}
+
+/// `body` under a scoped `allowPending` naming `coin`.
+fn scoped(mut body: Value, coin: &str) -> Value {
+    body["allowPending"] = json!({"received": [coin]});
+    body
+}
+
+/// A call that asks no spending power, one that only sends or one whose
+/// outputs sum to 0, has a scoped `allowPending` judged as any other call's,
+/// and is told which coin was refused and never why: a coin of another's
+/// prepared payment is answered as one the wallet does not know. A call that
+/// was admitted to spend reads the reason.
 #[test]
-fn a_send_with_alone_judges_its_scope() {
+fn a_refused_scope_gives_its_reason_to_a_spender_alone() {
     on_runtime(|| async {
         let world = World::build("funded").await;
         let router = &world.router;
-        let txid = prepared_by(router, ORIGIN).await;
+        let theirs = prepared_by(router, ORIGIN).await;
         let before = store(&world).await;
-        let gone = before.outputs.iter().find(|o| o.4.is_some()).unwrap();
-        let change = before.outputs.iter().find(|o| o.0 == txid && o.2 != 1_000);
-        let change = change.unwrap();
-        for coin in [
-            format!("{UNKNOWN}:0"),
-            format!("{}:{}", gone.0, gone.1),
-            format!("{}:{}", change.0, change.1),
+        let [spent, change] = coins_of(&world, &theirs).await;
+        let nowhere = format!("{UNKNOWN}:0");
+
+        let mut nothing_paid = prepare();
+        nothing_paid["outputs"][0]["satoshis"] = json!(0);
+        for origin in [PAGE, ORIGIN] {
+            for body in [submit(UNKNOWN), submit(&theirs), nothing_paid.clone()] {
+                for coin in [&nowhere, &spent, &change] {
+                    let answer = by(router, origin, "/createAction", scoped(body.clone(), coin));
+                    let message = format!(
+                        "Invalid argument: allowPending: received names {coin}, which is not \
+                         a received coin this wallet could spend under it"
+                    );
+                    let refused = json!({"code": "VALIDATION_ERROR", "message": message});
+                    assert_eq!(answer.await, (400, refused), "{origin} {body}");
+                }
+            }
+        }
+
+        for (coin, why) in [
+            (&nowhere, "not a coin of this wallet".to_string()),
+            (&spent, format!("spent by {theirs}")),
+            (
+                &change,
+                "own change of an action of this wallet".to_string(),
+            ),
         ] {
-            let mut body = submit(&txid);
-            body["allowPending"] = json!({"received": [coin]});
-            let (status, answer) = by(router, ORIGIN, "/createAction", body.clone()).await;
-            assert_eq!(status, 400, "{coin}: {answer}");
-            assert_eq!(answer["code"], "VALIDATION_ERROR");
-            let mut spend = prepare();
-            spend["allowPending"] = body["allowPending"].clone();
-            let as_a_spend = by(router, ORIGIN, "/createAction", spend).await;
-            assert_eq!((status, answer), as_a_spend, "the words a spend gets");
+            let (status, answer) =
+                by(router, ORIGIN, "/createAction", scoped(prepare(), coin)).await;
+            assert_eq!((status, &answer["code"]), (400, &json!("VALIDATION_ERROR")));
+            let message = answer["message"].as_str().unwrap();
+            assert!(message.contains(&why), "{message}");
         }
         assert_eq!(store(&world).await, before);
         assert!(posts(&world).is_empty());

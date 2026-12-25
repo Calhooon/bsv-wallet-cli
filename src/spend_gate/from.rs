@@ -90,7 +90,8 @@ async fn assessment_from<V: WalletServices + ?Sized>(
     opts: &GateOptions,
     from: &[(String, u32)],
 ) -> std::result::Result<(Assessment, Vec<i64>), GateError> {
-    check_action_scope(coins, opts).await?;
+    // A command's own door: its caller is the owner.
+    check_action_scope(coins, opts, true).await?;
     let named = resolve(coins, from).await?;
     let inputs: Vec<_> = from.iter().cloned().map(NamedInput::from).collect();
     let held = assess_named(coins, services, opts, &inputs, &[], true).await?;

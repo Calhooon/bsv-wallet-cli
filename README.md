@@ -555,7 +555,8 @@ under allowPending: received` for a stale received coin; the action
 carries the same label. A named coin that is not a received coin this
 wallet could spend under the word (not one of its coins, its own change,
 a coin another action consumed, a `nosend`) refuses the call before
-anything is read, `400 VALIDATION_ERROR` naming the coin and why; a named
+anything is read, `400 VALIDATION_ERROR` naming the coin and why (the coin
+alone on a served call that asks no spending power); a named
 coin already mined is offered as any mined coin (the word is moot for it,
 not wrong). An empty list is off; an object of another shape is the
 caller's 400; the string form `"received"` stays every received coin. The
@@ -614,9 +615,11 @@ Toolbox 0.14.0-beta.1 leaves noSend output flags spendable. The gate holds
 those coins by `nosend` status until the action is sent: a `createAction`
 naming its txid in `sendWith` sends it (#147). The spending permission is asked
 and counted when a payment is prepared, in that month; the send asks nothing
-more of an origin whose grant stands. Only the origin that prepared a payment,
-or the owner (a command, the bearer token's holder), can send it: to another
-origin its txid is unknown, and a revoked origin is refused. `noSendChange`, which would
+more of an origin whose grant stands. Only the origin that prepared a payment
+can send it, with the bearer token or without: to another origin its txid is
+unknown, and a revoked origin is refused. A payment prepared by an older
+version that has no record of who prepared it cannot be sent by a `sendWith`;
+it can be aborted. `noSendChange`, which would
 spend such a coin before that, is refused by name. Every named hold is served as
 `403 INPUT_NOT_OFFERED`. The scoped word's domain still refuses statuses
 outside `completed` and `unproven` with `400 VALIDATION_ERROR`.

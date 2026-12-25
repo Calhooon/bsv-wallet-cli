@@ -383,11 +383,7 @@ pub async fn create_action(
         .unwrap_or((false, false));
 
     let output_count = args.outputs.as_ref().map(|o| o.len()).unwrap_or(0);
-    let total_sats: u64 = args
-        .outputs
-        .as_ref()
-        .map(|o| o.iter().map(|x| x.satoshis).sum())
-        .unwrap_or(0);
+    let total_sats = crate::spend_gate::amount_of(&args);
 
     // Acquire spending lock — queues behind any in-flight createAction.
     // Once the previous tx completes (and its change UTXO exists), we proceed.

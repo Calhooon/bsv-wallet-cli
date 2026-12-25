@@ -158,6 +158,8 @@
 //! nosend) refuses the action before the door, naming it
 //! ([`GateError::Scope`]). The scope narrows what the word reaches and
 //! never widens it; the string form `"received"` stays every received coin.
+//! The refusal says why, but to an origin whose call asks no spending power
+//! (its outputs sum to 0, or it only sends) it says only which coin.
 //!
 //! # The header service's fault (#59, 0.18.0)
 //!
@@ -2095,7 +2097,7 @@ pub async fn create_action<V: WalletServices + Send + Sync + 'static>(
         .map_err(GateError::Gate)?;
     // A scoped word names coins this wallet could spend under it, or it is
     // the caller's error (#63), before anything is read for the action.
-    check_action_scope(coins, opts).await?;
+    check_action_scope(coins, opts, tells_why(&opts.sender, &args)).await?;
     // The payments a `sendWith` names are judged before anything is built or
     // sent; a call that names them alone builds nothing.
     let named = send_with::Named::admit(coins, wallet.services(), opts, &args).await?;
@@ -2149,17 +2151,41 @@ pub(crate) async fn signed(storage: &StorageSqlx, made: &CreateActionResult) {
     }
 }
 
+/// The satoshis a call asks its originator's spending power for: its outputs'
+/// sum (W6). At 0, a call that only sends among them, no power is asked.
+pub(crate) fn amount_of(args: &CreateActionArgs) -> u64 {
+    let sums = args.outputs.iter().flatten().map(|o| o.satoshis);
+    sums.fold(0, u64::saturating_add)
+}
+
+/// Whether `sender` is told why a coin its scope names is refused: the owner,
+/// and an origin admitted to spend for this very call. Any page can make a
+/// call that asks no spending power, and the reason would tell it what this
+/// wallet holds.
+fn tells_why(sender: &send_with::Sender, args: &CreateActionArgs) -> bool {
+    matches!(sender, send_with::Sender::Owner) || amount_of(args) > 0
+}
+
+/// Refuse a scoped word naming a coin it does not reach ([`check_scope`]):
+/// with the reason if the caller is `told`, else logged and left out.
 async fn check_action_scope(
     coins: UserCoins<'_>,
     opts: &GateOptions,
+    told: bool,
 ) -> std::result::Result<(), GateError> {
-    if let Some(error) = check_scope(coins, opts.allow_pending.named())
-        .await
-        .map_err(GateError::Gate)?
-    {
-        return Err(GateError::Scope(error));
+    let refused = check_scope(coins, opts.allow_pending.named()).await;
+    let Some((coin, why)) = refused.map_err(GateError::Gate)? else {
+        return Ok(());
+    };
+    let what = "a received coin this wallet could spend under it";
+    if told {
+        let refusal = named_refusal("allowPending: received", &coin, what, &why);
+        return Err(GateError::Scope(refusal));
     }
-    Ok(())
+    tracing::info!(sender = ?opts.sender, %coin, %why, "allowPending: a named coin refused");
+    Err(GateError::Scope(format!(
+        "Invalid argument: allowPending: received names {coin}, which is not {what}"
+    )))
 }
 
 /// The labels the door's word adds: R1 (d)'s record and the toolbox's
@@ -2258,7 +2284,7 @@ fn offered_status(status: &str) -> bool {
 /// be a received coin this wallet could spend under the word (an output of
 /// ours, change of the default basket, not consumed, not frozen or lost,
 /// its transaction `completed` or `unproven`, not an action of ours). The
-/// first that is not is the caller's error, naming it and why: the word
+/// first that is not is answered with why, for the caller's error: the word
 /// never reaches own change, a nosend, a coin another action consumed, a
 /// coin its own record holds (frozen, or lost: the store's `spendable = 0`
 /// with no spender, #165), or a coin that is not ours. A named coin already
@@ -2277,7 +2303,10 @@ fn offered_status(status: &str) -> bool {
 /// write at the failure (0.13.0 `mark_internalized_tx_failed`), so a failed
 /// coin reads its status, never lost; a failed and frozen coin reads frozen,
 /// and a spent coin of any status reads spent by.
-async fn check_scope(coins: UserCoins<'_>, named: &[(String, u32)]) -> Result<Option<String>> {
+async fn check_scope(
+    coins: UserCoins<'_>,
+    named: &[(String, u32)],
+) -> Result<Option<(String, String)>> {
     if named.is_empty() {
         return Ok(None);
     }
@@ -2312,12 +2341,7 @@ async fn check_scope(coins: UserCoins<'_>, named: &[(String, u32)]) -> Result<Op
                 }
             }
         };
-        return Ok(Some(named_refusal(
-            "allowPending: received",
-            &format!("{txid}:{vout}"),
-            "a received coin this wallet could spend under it",
-            &why,
-        )));
+        return Ok(Some((format!("{txid}:{vout}"), why)));
     }
     Ok(None)
 }
@@ -2329,11 +2353,7 @@ async fn run_gated<V: WalletServices + Send + Sync + 'static>(
     originator: &str,
     opts: &GateOptions,
 ) -> std::result::Result<CreateActionResult, GateError> {
-    let outputs = args
-        .outputs
-        .as_ref()
-        .map(|o| o.iter().map(|x| x.satoshis).sum::<u64>())
-        .unwrap_or(0);
+    let outputs = amount_of(&args);
     let need = outputs.saturating_add(FEE_MARGIN);
     let first = assess_inner(coins, wallet.services(), opts, Some(need), true)
         .await
