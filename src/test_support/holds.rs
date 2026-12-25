@@ -2,7 +2,9 @@
 //! ours and its open hold, and another connection's write lock. Real SQLite;
 //! nothing reaches the network.
 
-use bsv_wallet_toolbox::StorageSqlx;
+use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
+use bsv_wallet_toolbox::services::GetRawTxResult;
+use bsv_wallet_toolbox::{GetMerklePathResult, StorageSqlx};
 
 /// Our refused payment `txid` under `reference`: `sending`, its request
 /// `unsent` with one attempt (no broadcaster's accepting word), as the
@@ -98,4 +100,24 @@ pub(crate) async fn beaten(
         .await
         .unwrap();
     competitor
+}
+
+/// The mock's services that list every coin unspent and answer an ask for a
+/// competitor: its bytes `raw`, and `path` for its proof.
+pub(crate) fn competitor_known(
+    txid: &str,
+    raw: &[u8],
+    path: MockResponse<GetMerklePathResult>,
+) -> MockWalletServices {
+    MockWalletServices::builder()
+        .is_utxo_response(MockResponse::Success(true))
+        .get_raw_tx_response(MockResponse::Success(GetRawTxResult {
+            name: "mock".to_string(),
+            txid: txid.to_string(),
+            raw_tx: Some(raw.to_vec()),
+            error: None,
+            could_not_look: false,
+        }))
+        .get_merkle_path_response(path)
+        .build()
 }

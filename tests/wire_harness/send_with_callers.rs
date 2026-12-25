@@ -40,6 +40,11 @@ async fn by(router: &Router, origin: &str, path: &str, body: Value) -> (u16, Val
     (status, serde_json::from_slice(&bytes.unwrap()).unwrap())
 }
 
+/// The txid of the payment `origin` prepares.
+async fn prepared_by(router: &Router, origin: &str) -> String {
+    txid_of(&by(router, origin, "/createAction", prepare()).await)
+}
+
 fn txid_of(answer: &(u16, Value)) -> String {
     assert_eq!(answer.0, 200, "{}", answer.1);
     answer.1["txid"].as_str().unwrap().to_string()
@@ -70,7 +75,7 @@ fn beside(named: &str) -> Value {
 }
 
 /// The answer's status and body with the txid it was asked for blanked.
-fn blank(answer: (u16, Value), txid: &str) -> (u16, String) {
+fn blank(answer: &(u16, Value), txid: &str) -> (u16, String) {
     (answer.0, answer.1.to_string().replace(txid, "<named>"))
 }
 
@@ -96,15 +101,15 @@ fn a_payment_another_prepared_is_a_txid_this_wallet_does_not_know() {
     on_runtime(|| async {
         let world = World::build("funded").await;
         let router = &world.router;
-        let theirs = txid_of(&by(router, ORIGIN, "/createAction", prepare()).await);
+        let theirs = prepared_by(router, ORIGIN).await;
         let command = prepared_by_a_command(&world).await;
         let unknown = by(router, OTHER, "/createAction", submit(UNKNOWN)).await;
         assert_eq!(word_of(&unknown, UNKNOWN), "failed");
-        let unknown = blank(unknown, UNKNOWN);
+        let unknown = blank(&unknown, UNKNOWN);
         let before = store(&world).await;
         for txid in [&theirs, &command] {
             let answer = by(router, OTHER, "/createAction", submit(txid)).await;
-            assert_eq!(blank(answer, txid), unknown);
+            assert_eq!(blank(&answer, txid), unknown);
         }
         assert!(posts(&world).is_empty());
         assert_eq!(store(&world).await, before, "nothing moved");
@@ -114,7 +119,7 @@ fn a_payment_another_prepared_is_a_txid_this_wallet_does_not_know() {
         for txid in [&theirs, &command] {
             let coin = freeze_the_coin_of(&world, txid).await;
             let answer = by(router, OTHER, "/createAction", submit(txid)).await;
-            assert_eq!(blank(answer, txid), unknown);
+            assert_eq!(blank(&answer, txid), unknown);
             if txid == &theirs {
                 let own = by(router, ORIGIN, "/createAction", submit(txid)).await;
                 assert_eq!((own.0, &own.1["code"]), (403, &json!("INPUT_NOT_OFFERED")));
@@ -134,7 +139,7 @@ fn a_payment_another_prepared_is_a_txid_this_wallet_does_not_know() {
         let own = by(router, ORIGIN, "/createAction", submit(&theirs)).await;
         assert_eq!(word_of(&own, &theirs), "unproven");
         let answer = by(router, OTHER, "/createAction", submit(&theirs)).await;
-        assert_eq!(blank(answer, &theirs), unknown);
+        assert_eq!(blank(&answer, &theirs), unknown);
     });
 }
 
@@ -146,7 +151,7 @@ fn a_sign_action_does_not_send_what_another_prepared() {
     on_runtime(|| async {
         let world = World::build("funded").await;
         let router = &world.router;
-        let theirs = txid_of(&by(router, OTHER, "/createAction", prepare()).await);
+        let theirs = prepared_by(router, OTHER).await;
         // The harness's own origin makes both actions; the first names the
         // payment there, the second at the signing.
         let at_the_making = template(&world, json!([theirs])).await;
@@ -171,7 +176,7 @@ fn a_sign_action_does_not_send_what_another_prepared() {
 fn the_bearers_holder_sends_what_any_origin_prepared() {
     on_runtime(|| async {
         let world = World::build("funded").await;
-        let theirs = txid_of(&by(&world.router, ORIGIN, "/createAction", prepare()).await);
+        let theirs = prepared_by(&world.router, ORIGIN).await;
         let command = prepared_by_a_command(&world).await;
         let config = ServerConfig {
             auth_token: Some(BEARER.to_string()),
@@ -239,7 +244,7 @@ fn a_page_sends_what_was_granted_once_and_nothing_once_revoked() {
             expiry: 0,
         };
         grants::grant(storage, &granting, now).await.unwrap();
-        let own = txid_of(&by(&router, PAGE, "/createAction", prepare()).await);
+        let own = prepared_by(&router, PAGE).await;
         let mut unsigned = prepare();
         unsigned["options"] = json!({"signAndProcess": false, "randomizeOutputs": false});
         let (_, made) = by(&router, PAGE, "/createAction", unsigned).await;
@@ -279,7 +284,7 @@ fn a_payment_whose_request_ended_is_not_sent() {
         for ended in ["invalid", "doubleSpend"] {
             let world = World::build("funded").await;
             let router = &world.router;
-            let txid = txid_of(&by(router, ORIGIN, "/createAction", prepare()).await);
+            let txid = prepared_by(router, ORIGIN).await;
             sqlx::query("UPDATE proven_tx_reqs SET status = ? WHERE txid = ?")
                 .bind(ended)
                 .bind(&txid)
@@ -303,14 +308,14 @@ fn a_send_with_alone_judges_its_scope() {
     on_runtime(|| async {
         let world = World::build("funded").await;
         let router = &world.router;
-        let txid = txid_of(&by(router, ORIGIN, "/createAction", prepare()).await);
+        let txid = prepared_by(router, ORIGIN).await;
         let before = store(&world).await;
-        let spent = before.outputs.iter().find(|o| o.4.is_some()).unwrap();
+        let gone = before.outputs.iter().find(|o| o.4.is_some()).unwrap();
         let change = before.outputs.iter().find(|o| o.0 == txid && o.2 != 1_000);
         let change = change.unwrap();
         for coin in [
             format!("{UNKNOWN}:0"),
-            format!("{}:{}", spent.0, spent.1),
+            format!("{}:{}", gone.0, gone.1),
             format!("{}:{}", change.0, change.1),
         ] {
             let mut body = submit(&txid);
