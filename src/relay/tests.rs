@@ -8,18 +8,30 @@ async fn test_state(
     require_register: bool,
     admin: Option<&str>,
 ) -> (RelayState, tempfile::TempDir) {
+    state_under(UNAGED, require_register, admin).await
+}
+
+/// A relay's state over a fresh file, under `limits`.
+async fn state_under(
+    limits: RelayLimits,
+    require_register: bool,
+    admin: Option<&str>,
+) -> (RelayState, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("relay.db");
     let pool = open_relay_db(db.to_str().unwrap()).await.unwrap();
-    (
-        RelayState {
-            pool,
-            admin_token: admin.map(|s| Arc::new(s.to_string())),
-            require_register,
-        },
-        dir,
-    )
+    let admin = admin.map(|s| Arc::new(s.to_string()));
+    (RelayState::new(pool, admin, require_register, limits), dir)
 }
+
+/// The default limits, but for the age: these tests store rows under
+/// fixed times ([`TIME`]), which no day the tests run on makes old.
+const UNAGED: RelayLimits = RelayLimits {
+    row_max_age: Duration::from_secs(1_000 * 365 * 24 * 3_600),
+    ..RelayLimits::DEFAULT
+};
+
+mod bounds;
 
 /// The whole answer a caller reads: its status, its content type and
 /// its body, byte for byte.
@@ -367,9 +379,9 @@ async fn a_register_is_refused_by_its_bearer_before_its_body_is_read() {
 }
 
 /// An accepted caller's body is refused as it was before the order
-/// changed, byte for byte: these answers are the framework's extractor's,
-/// which the doors still call, now after the token. Green before the
-/// change and after it: what it pins is that nothing moved.
+/// changed, byte for byte: these answers are the framework's extractors',
+/// which the doors still call, now after the token. A callback over the
+/// bound alone is answered in the relay's own words.
 #[tokio::test]
 async fn an_accepted_callers_body_is_refused_as_before() {
     let (state, _dir) = test_state(false, Some("admin-secret")).await;
@@ -393,32 +405,20 @@ async fn an_accepted_callers_body_is_refused_as_before() {
             "Expected request with `Content-Type: application/json`",
         ),
     ];
+    let too_large = r#"{"code":"TOO_LARGE","message":"payload too large"}"#;
     for (uri, auth) in [("/arc-callback", callback), ("/register", admin)] {
         for ((what, kind, body), (status, text)) in telltale_bodies().into_iter().zip(refusals) {
             let got = answer(&router, post(uri, &auth, kind, body)).await;
-            assert_eq!(
-                got,
-                (status, TEXT, text.to_string()),
-                "{uri}: a body {what}"
-            );
+            // A callback over the bound is the relay's own refusal, the one
+            // a callback too long to be stored has always been given.
+            let expected = match (uri, status) {
+                ("/arc-callback", StatusCode::PAYLOAD_TOO_LARGE) => (status, JSON, too_large),
+                _ => (status, TEXT, text),
+            };
+            let expected = (expected.0, expected.1, expected.2.to_string());
+            assert_eq!(got, expected, "{uri}: a body {what}");
         }
     }
-
-    // The bound, from below: a body of exactly `BODY_LIMIT` bytes is
-    // read whole and parsed, and refused only by what it would store.
-    let mut at_the_bound = vec![b'a'; BODY_LIMIT];
-    at_the_bound[0] = b'"';
-    at_the_bound[BODY_LIMIT - 1] = b'"';
-    let got = answer(
-        &router,
-        post("/arc-callback", &callback, Some(JSON), at_the_bound),
-    )
-    .await;
-    let too_large = r#"{"code":"TOO_LARGE","message":"payload too large"}"#;
-    assert_eq!(
-        got,
-        (StatusCode::PAYLOAD_TOO_LARGE, JSON, too_large.to_string())
-    );
 
     // `/register`: JSON that is no registration.
     let got = answer(
@@ -503,16 +503,8 @@ async fn a_refused_caller_is_answered_while_its_body_is_unsent() {
 /// others' whole; the bad row is named at warn by its id and never by
 /// its bytes; and an `ack` deletes it with the rest.
 async fn a_bad_row_fails_alone(bad: &[u8], at: &[u8]) {
-    let (state, dir) = test_state(false, None).await;
-    // The lines logged at warn or above, as the relay's own subscriber
-    // would write them.
-    let log = dir.path().join("relay.log");
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::WARN)
-        .with_ansi(false)
-        .with_writer(std::sync::Arc::new(std::fs::File::create(&log).unwrap()))
-        .finish();
-    let _capture = tracing::subscriber::set_default(subscriber);
+    let (log, _capture) = crate::test_support::LogFile::capture(tracing::Level::WARN);
+    let (state, _dir) = test_state(false, None).await;
     let pool = state.pool.clone();
     let router = make_relay_router(state);
     let tok = "c0ffee00c0ffee00c0ffee00c0ffee00";
@@ -548,11 +540,8 @@ async fn a_bad_row_fails_alone(bad: &[u8], at: &[u8]) {
     assert_eq!(rows, [(1, &good), (2, &null), (3, &good)]);
     assert_eq!(page[1]["receivedAt"], *String::from_utf8_lossy(at));
 
-    let logged = std::fs::read_to_string(&log).unwrap();
-    let named: Vec<&str> = logged
-        .lines()
-        .filter(|line| line.contains("marker=\"relay_stored_payload_unparsed\""))
-        .collect();
+    let logged = log.all();
+    let named = log.named("relay_stored_payload_unparsed");
     assert_eq!(named.len(), 1, "{logged}");
     assert!(
         named[0].contains(" WARN ") && named[0].contains(" id=2 "),
