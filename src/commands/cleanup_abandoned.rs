@@ -345,12 +345,12 @@ struct TrackedInput {
 }
 
 async fn tracked_inputs(pool: &sqlx::SqlitePool, tx_id: i64) -> Result<Vec<TrackedInput>> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT o.output_id, o.satoshis, o.spendable, o.vout, t.txid AS src, \
          {BASKET_NAME_SQL} AS basket \
          FROM outputs o JOIN transactions t ON t.transaction_id = o.transaction_id \
          WHERE o.spent_by = ?"
-    ))
+    )))
     .bind(tx_id)
     .fetch_all(pool)
     .await?;
@@ -759,10 +759,10 @@ async fn phantom_rows<'e, E>(executor: E, tx_id: i64) -> Result<Vec<(i64, i64, S
 where
     E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
 {
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT o.output_id, o.satoshis, {BASKET_NAME_SQL} AS basket FROM outputs o \
          WHERE o.transaction_id = ? AND o.spendable = 1"
-    ))
+    )))
     .bind(tx_id)
     .fetch_all(executor)
     .await?)
@@ -798,12 +798,12 @@ async fn select_stale_unproven(
     // their OWN floor — at least 10 minutes old — regardless of the caller's
     // min_age (the CLI passes 0). WoC-404 remains the only abandonment
     // verdict either way.
-    Ok(sqlx::query(&format!(
+    Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT transaction_id, txid, {AGE_MINUTES_SQL} AS age_minutes FROM transactions \
          WHERE (status='unproven' AND datetime(created_at) <= datetime('now', ?)) \
             OR (status='sending' AND datetime(created_at) <= datetime('now', ?) \
                 AND datetime(created_at) <= datetime('now', '-600 seconds'))"
-    ))
+    )))
     .bind(&age_modifier)
     .bind(&age_modifier)
     .fetch_all(pool)
@@ -825,13 +825,13 @@ async fn select_stale_reqs(
 ) -> Result<Vec<sqlx::sqlite::SqliteRow>> {
     let age_modifier = format!("-{} seconds", min_age_secs.max(0));
     let age = AGE_MINUTES_SQL.replace("created_at", "t.created_at");
-    Ok(sqlx::query(&format!(
+    Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT r.proven_tx_req_id, r.txid, r.status AS req_status, {age} AS age_minutes \
          FROM proven_tx_reqs r JOIN transactions t ON t.txid = r.txid \
          WHERE t.status = 'failed' AND r.status IN ({POLLED_REQ_STATUSES}) \
            AND datetime(t.created_at) <= datetime('now', ?) \
          ORDER BY r.proven_tx_req_id ASC"
-    ))
+    )))
     .bind(&age_modifier)
     .fetch_all(pool)
     .await?)
@@ -1118,10 +1118,10 @@ async fn mark_failed(storage: &StorageSqlx, targets: &[(i64, String)]) -> Result
         .execute(&mut *tx)
         .await?;
         failed += res.rows_affected();
-        let res = sqlx::query(&format!(
+        let res = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE proven_tx_reqs SET status = 'invalid', attempts = attempts + 1, \
              updated_at = CURRENT_TIMESTAMP WHERE txid = ? AND status IN ({POLLED_REQ_STATUSES})"
-        ))
+        )))
         .bind(txid)
         .execute(&mut *tx)
         .await?;

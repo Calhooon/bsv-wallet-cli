@@ -201,7 +201,9 @@ pub async fn probes(storage: &StorageSqlx) -> Result<Vec<ProbeRow>> {
         "SELECT {PROBE_COLUMNS} FROM origin_probes \
          ORDER BY originator, door = '{REMAINDER}', door, power"
     );
-    let rows: Vec<ProbeTuple> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).fetch_all(storage.pool()).await?;
+    let rows: Vec<ProbeTuple> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .fetch_all(storage.pool())
+        .await?;
     Ok(rows.into_iter().map(ProbeRow::from_tuple).collect())
 }
 

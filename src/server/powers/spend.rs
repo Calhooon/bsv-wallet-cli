@@ -4,7 +4,6 @@
 //! answer; its row opened before the toolbox's call, settled on its
 //! action, dropped on its failure.
 
-use bsv_sdk::primitives::to_hex;
 use bsv_sdk::wallet::CreateActionResult;
 use tokio::sync::OwnedMutexGuard;
 

@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use bsv_sdk::primitives::to_hex;
 use bsv_sdk::script::templates::P2PKH;
 use bsv_sdk::transaction::Beef;
 use bsv_sdk::wallet::{
@@ -7,6 +6,7 @@ use bsv_sdk::wallet::{
     InternalizeOutput, KeyDeriver, ListOutputsArgs, Protocol, SecurityLevel, WalletInterface,
     WalletPayment,
 };
+use bsv_sdk::Txid;
 
 use crate::context::WalletContext;
 
@@ -239,7 +239,7 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
     let txid = result
         .txid
         .context("create_action returned no txid for a signed, sent split")?;
-    let txid_hex = to_hex(&txid);
+    let txid_hex = txid.to_string();
 
     // Self-internalize each split output with wallet payment protocol
     // so the wallet stores proper derivation info and can sign for them.
@@ -341,9 +341,9 @@ async fn self_internalize<W: WalletInterface + ?Sized>(
     count: u32,
     sender_identity_key: &str,
 ) -> bool {
-    let atomic = match beef
-        .map(|b| Beef::from_binary(b).and_then(|mut beef| beef.to_binary_atomic(txid_hex)))
-    {
+    let atomic = match beef.map(|b| {
+        Beef::from_binary(b).and_then(|mut beef| beef.to_binary_atomic(Txid::from_hex(txid_hex)?))
+    }) {
         Some(Ok(atomic)) => atomic,
         Some(Err(e)) => {
             tracing::error!(

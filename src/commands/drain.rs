@@ -1,5 +1,4 @@
 use anyhow::{anyhow, Context, Result};
-use bsv_sdk::primitives::to_hex;
 use bsv_sdk::script::templates::P2PKH;
 use bsv_sdk::wallet::{CreateActionArgs, CreateActionOptions, CreateActionOutput, WalletInterface};
 use bsv_wallet_toolbox::ListOutputsArgs;
@@ -80,11 +79,10 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
         .await,
         ctx.json_output,
     )?;
-    let txid_hex = to_hex(
-        &result
-            .txid
-            .context("create_action returned no txid for a signed, sent drain")?,
-    );
+    let txid_hex = result
+        .txid
+        .context("create_action returned no txid for a signed, sent drain")?
+        .to_string();
 
     // Same loud-failure bar as `send` (2026-08-27): `create_action` returns Ok
     // with a txid even when the broadcast never reached the network (ARC 465
