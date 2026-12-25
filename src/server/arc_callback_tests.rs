@@ -364,7 +364,7 @@ async fn seeded_callback(status: &str, root_delay: Option<Duration>) -> Callback
 async fn arc_callback_deadline_slow_tracker_on_idle_store() {
     let case = seeded_callback("MINED", Some(Duration::from_secs(3))).await;
     let storage = case.wallet.storage();
-    let mut expected = arc_rows(storage, &case.txid).await;
+    let expected = arc_rows(storage, &case.txid).await;
     deadline_answer(
         router_with_deadline(case.wallet.clone(), Duration::from_secs(1)),
         &case.payload,
@@ -373,9 +373,7 @@ async fn arc_callback_deadline_slow_tracker_on_idle_store() {
     .await;
     // MINED marks seen before the root check. No proof or completion is
     // stored while the header answer is pending; those earlier writes remain.
-    expected["request"][1] = json!("unmined");
-    expected["transaction"][1] = json!("unproven");
-    expected["memory"] = json!([["ArcadeV2", "seen"]]);
+    let expected = status_landed(expected);
     let waiting = arc_rows(storage, &case.txid).await;
     eprintln!("idle store awaiting header: {waiting}");
     assert_eq!(waiting, expected);
@@ -412,10 +410,13 @@ async fn assert_retries_converge(case: &CallbackCase, status: &str, clean: &serd
     assert_retried_rows(&once, status, &case.bump, &case.raw, 850_000);
 }
 
-/// MINED's statuses and seen memory landed, no proof stored.
+/// MINED's statuses, its take and seen memory landed, no proof stored. The
+/// take is the wallet library's record, in the request's history, that a
+/// broadcaster answered for the transaction and which one.
 fn status_landed(mut rows: serde_json::Value) -> serde_json::Value {
     rows["request"][1] = json!("unmined");
     rows["transaction"][1] = json!("unproven");
+    rows["request"][3] = json!(r#"{"lastTake":{"by":["ArcadeV2"],"pushedBy":"ArcadeV2"}}"#);
     rows["memory"] = json!([["ArcadeV2", "seen"]]);
     rows
 }

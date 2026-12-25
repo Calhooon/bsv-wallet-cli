@@ -17,9 +17,11 @@
 //!
 //! Every wallet here is `split`'s tests' (`wallet_with_proven`): the
 //! toolbox's mock services, its header service carrying each coin's block
-//! and the tip, its broadcaster the mock's, which keeps no broadcast
-//! memory, so no take is recorded and a signed action reads `built`. The
-//! post-broadcast verifier is off. Nothing reaches the network.
+//! and the tip, its broadcaster the mock's, which takes every post. The
+//! wallet library writes that take down at the post, so an action a road
+//! posted reads `announced` as soon as the command returns, and one that
+//! was signed and not posted reads `built`. The post-broadcast verifier is
+//! off. Nothing reaches the network.
 
 use crate::context::WalletContext;
 use crate::spend_gate::AllowPending;
@@ -79,9 +81,10 @@ async fn words(ctx: &Ctx, txid: &str) -> (Option<String>, &'static str) {
     (served, readings[txid].word)
 }
 
-/// The road's action reads `built`, served and at the gate. The readings
-/// are printed for the record of a run.
-async fn reads_built(ctx: &Ctx, road: &str) {
+/// The road's action reads `word`, served and at the gate: `announced`
+/// when the road posted it and the broadcaster took it, `built` when it is
+/// signed and not posted. The readings are printed for the record of a run.
+async fn reads(ctx: &Ctx, word: &'static str, road: &str) {
     let (txid, status) = last_made(ctx).await;
     let seen = words(ctx, &txid).await;
     println!(
@@ -90,59 +93,59 @@ async fn reads_built(ctx: &Ctx, road: &str) {
     );
     assert_eq!(
         seen,
-        (Some("built".to_string()), "built"),
+        (Some(word.to_string()), word),
         "{road}: status {status}"
     );
 }
 
 /// `send` to another party's address: signed and posted.
 #[tokio::test]
-async fn a_send_reads_built_at_signing() {
+async fn a_send_reads_announced_once_taken() {
     let (_, ctx) = wallet().await;
     send_elsewhere(&ctx).await;
-    reads_built(&ctx, "send").await;
+    reads(&ctx, "announced", "send").await;
 }
 
 /// `send` to the wallet's own address: signed, posted and taken in.
 #[tokio::test]
-async fn a_self_send_reads_built_at_signing() {
+async fn a_self_send_reads_announced_once_taken() {
     let (root, ctx) = wallet().await;
     let own = crate::brc29::deposit_address(&root, Chain::Main).unwrap();
     crate::commands::send::run(&ctx, &own, 1_000, AllowPending::Off, &[])
         .await
         .expect("sent");
-    reads_built(&ctx, "send to its own address").await;
+    reads(&ctx, "announced", "send to its own address").await;
 }
 
 /// `split` of two outputs: signed, posted and taken in.
 #[tokio::test]
-async fn a_split_reads_built_at_signing() {
+async fn a_split_reads_announced_once_taken() {
     let (_, ctx) = wallet().await;
     crate::commands::split::run(&ctx, 2, AllowPending::Off, &[])
         .await
         .expect("split");
-    reads_built(&ctx, "split").await;
+    reads(&ctx, "announced", "split").await;
 }
 
 /// `drain` to another party's address: signed and posted.
 #[tokio::test]
-async fn a_drain_reads_built_at_signing() {
+async fn a_drain_reads_announced_once_taken() {
     let (_, ctx) = wallet().await;
     crate::commands::drain::run(&ctx, &elsewhere(), AllowPending::Off)
         .await
         .expect("drained");
-    reads_built(&ctx, "drain").await;
+    reads(&ctx, "announced", "drain").await;
 }
 
 /// `gift-send` of 1,000 sats: signed and posted.
 #[tokio::test]
-async fn a_gift_send_reads_built_at_signing() {
+async fn a_gift_send_reads_announced_once_taken() {
     let (_, ctx) = wallet().await;
     let recipient = PrivateKey::random().public_key().to_hex();
     crate::commands::gift_send::run(&ctx, &recipient, 1_000, "+90d", 1_000, AllowPending::Off)
         .await
         .expect("the gift is sent");
-    reads_built(&ctx, "gift-send").await;
+    reads(&ctx, "announced", "gift-send").await;
 }
 
 /// An action through the spend gate's door with `options`: 1,000 sats to
@@ -174,7 +177,7 @@ async fn a_no_send_action_reads_built_at_signing() {
         0,
         "not posted"
     );
-    reads_built(&ctx, "noSend").await;
+    reads(&ctx, "built", "noSend").await;
 }
 
 /// An action that accepts delayed broadcast: signed, not posted by the
@@ -183,7 +186,7 @@ async fn a_no_send_action_reads_built_at_signing() {
 async fn a_delayed_action_reads_built_at_signing() {
     let (_, ctx) = wallet().await;
     gated(&ctx, serde_json::json!({ "acceptDelayedBroadcast": true })).await;
-    reads_built(&ctx, "delayed").await;
+    reads(&ctx, "built", "delayed").await;
 }
 
 /// An unsigned template (`signAndProcess` false): nothing is signed, so
@@ -213,7 +216,7 @@ async fn row(ctx: &Ctx, txid: &str) -> Option<(i64, String, String, i64)> {
 
 /// Written once: a second write (the internalize door's, on the same
 /// transaction) and the pass's adoption change nothing. The pass adopts no row for the action (it has one) and it
-/// still reads `built`.
+/// still reads `announced`.
 #[tokio::test]
 async fn a_second_write_and_the_pass_change_nothing() {
     let (_, ctx) = wallet().await;
@@ -236,7 +239,7 @@ async fn a_second_write_and_the_pass_change_nothing() {
         .await
         .unwrap()
         .expect("a row");
-    assert_eq!(word, "built");
+    assert_eq!(word, "announced");
 }
 
 /// A fault writing the row is logged by name and never fails the action:

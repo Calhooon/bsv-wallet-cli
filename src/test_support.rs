@@ -497,8 +497,8 @@ pub async fn arc_rows(storage: &bsv_wallet_toolbox::StorageSqlx, txid: &str) -> 
          'proof', json_array(p.proven_tx_id, p.height, p.block_hash, p.merkle_root, \
                                 hex(p.merkle_path), hex(p.raw_tx)), \
          'proof_count', (SELECT COUNT(*) FROM proven_txs WHERE txid = r.txid), \
-         'memory', (SELECT json_group_array(json_array(provider, status)) \
-                    FROM broadcast_seen WHERE txid = r.txid)) \
+         'memory', json((SELECT json_group_array(json_array(provider, status)) \
+                         FROM broadcast_seen WHERE txid = r.txid))) \
          FROM proven_tx_reqs r LEFT JOIN transactions t ON t.txid = r.txid \
          LEFT JOIN proven_txs p ON p.txid = r.txid WHERE r.txid = ?",
     )
