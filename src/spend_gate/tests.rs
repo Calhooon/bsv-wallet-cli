@@ -52,7 +52,7 @@ fn opts(spend_depth: u32, own_change: bool) -> GateOptions {
         spend_depth,
         own_change,
         allow_pending: AllowPending::Off,
-        sender: Default::default(),
+        sender: crate::spend_gate::send_with::Sender::default(),
         tracker: crate::tracker_host::TickOptions::default(),
         header_retry_pause: TEST_PAUSE,
         genesis_hold: Vec::new(),

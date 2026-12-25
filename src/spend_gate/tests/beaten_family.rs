@@ -15,7 +15,7 @@ use crate::test_support::{fixture_txid, p2pkh, raw_tx, txid_of, TestChainTracker
 use crate::tracker_host::tests::{path_of, proof_answer};
 use bsv_sdk::transaction::MerklePath;
 use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
-use bsv_wallet_toolbox::services::{GetMerklePathResult, GetRawTxResult};
+use bsv_wallet_toolbox::services::GetMerklePathResult;
 use bsv_wallet_toolbox::{MonitorStorage, StorageSqlx, WalletStorageProvider};
 
 mod holds;
@@ -211,17 +211,8 @@ impl Family {
         replaced: bool,
         path: MockResponse<GetMerklePathResult>,
     ) -> MockWalletServices {
-        let services = MockWalletServices::builder()
-            .is_utxo_response(MockResponse::Success(true))
-            .get_raw_tx_response(MockResponse::Success(GetRawTxResult {
-                name: "mock".to_string(),
-                txid: self.competitor.clone(),
-                raw_tx: Some(self.competitor_raw.clone()),
-                error: None,
-                could_not_look: false,
-            }))
-            .get_merkle_path_response(path)
-            .build();
+        let (txid, raw) = (&self.competitor, &self.competitor_raw);
+        let services = crate::test_support::holds::competitor_known(txid, raw, path);
         for (txid, height) in &self.coins {
             services.set_header_for_height(header(*height, txid, 0));
         }
