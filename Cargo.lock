@@ -371,9 +371,9 @@ dependencies = [
 
 [[package]]
 name = "bsv-rs"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92091b8bc63c9c5a32f84008986064c46507384e52300b3ee4e46309e65163c0"
+checksum = "ccda0b72d1a53e30a7dc34eddfccff457111fb079534bbaf3caa8afa515cd36c"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -470,7 +470,7 @@ dependencies = [
 [[package]]
 name = "bsv-wallet-toolbox-rs"
 version = "0.14.0-beta.10"
-source = "git+https://github.com/Calhooon/bsv-wallet-toolbox-rs?branch=beta#249910023bc82137ad631fb4cd1bfbb4b6be2c9d"
+source = "git+https://github.com/Calhooon/bsv-wallet-toolbox-rs?branch=beta#ce9d53cd884b80f26a7bd0c7675dba87ffc1793c"
 dependencies = [
  "argon2",
  "async-trait",
