@@ -31,6 +31,8 @@ use bsv_wallet_cli::tracker_host;
 use bsv_wallet_cli::retire_guard;
 // The replacement act uses the same host implementation as its harness.
 use bsv_wallet_cli::respend;
+// How deep a competitor stands: every retire and every re-check asks it.
+use bsv_wallet_cli::competitor_depth;
 // The spend guard too: every spend of the binary runs it first.
 use bsv_wallet_cli::spend_guard;
 // The hold record of a refused payment's coins: the served pass closes it.

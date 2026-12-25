@@ -295,6 +295,7 @@ pub async fn start(
                     check_wallet.services(),
                     true,
                     reconcile_config.reconcile.absence_minutes,
+                    &crate::tracker_host::TickOptions::from_config(&reconcile_config),
                 )
                 .await
                 {

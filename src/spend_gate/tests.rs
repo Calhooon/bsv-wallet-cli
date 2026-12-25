@@ -18,6 +18,7 @@ use chrono::Utc;
 /// (#437), so the gate's `underReceivedRule` is stored `underreceivedrule`.
 const STORED_RECEIVED_LABEL: &str = "underreceivedrule";
 
+mod beaten_family;
 mod carried;
 mod from;
 mod lineage;

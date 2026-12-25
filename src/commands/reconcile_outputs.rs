@@ -248,7 +248,6 @@ where
             InputSpend::SpentBy {
                 confirmed: false, ..
             }
-            | InputSpend::SpentBelowDepth { .. }
             | InputSpend::Unknown => {
                 report.unknown_count += 1;
                 report.unknown.push(format!("{}.{}", c.source_txid, c.vout));

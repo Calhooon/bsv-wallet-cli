@@ -1387,7 +1387,8 @@ type RefusalHeld = HashMap<(String, i64), (String, bool)>;
 
 /// The coins this wallet keeps back whatever their columns read: the inputs
 /// of the open refusal holds, and those of a payment beaten by a competitor
-/// short of the spend depth ([`crate::competitor_depth`]).
+/// short of the spend depth, or of a payment built on it
+/// ([`crate::competitor_depth`]).
 struct Withheld {
     refusals: RefusalHeld,
     beaten: HashMap<(String, i64), String>,
@@ -1401,7 +1402,9 @@ impl Withheld {
     ) -> Result<Self> {
         Ok(Self {
             refusals: crate::store::refusal_hold::held_inputs(storage.pool()).await?,
-            beaten: crate::competitor_depth::withheld(storage, services, tick).await?,
+            beaten: crate::competitor_depth::shallow(storage, services, tick)
+                .await?
+                .coins,
         })
     }
 
@@ -1411,8 +1414,9 @@ impl Withheld {
         self.refusals.get(&at).map(refusal_held_reason).or_else(|| {
             self.beaten.get(&at).map(|payment| {
                 format!(
-                    "held: an input of payment {payment}, which another transaction beat; that \
-                     one is not at this wallet's spend depth yet (SPEND_DEPTH)"
+                    "held: an input of payment {payment}, or of one built on it; another \
+                     transaction beat {payment} and is not at this wallet's spend depth yet \
+                     (SPEND_DEPTH)"
                 )
             })
         })

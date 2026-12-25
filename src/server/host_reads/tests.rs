@@ -62,10 +62,7 @@ impl TxReads for FaultReads {
         ready(self.read("held", None))
     }
 
-    fn received(
-        &self,
-        _: &str,
-    ) -> impl Future<Output = Result<Option<(&'static str, &'static str)>>> + Send {
+    fn received(&self, _: &str) -> impl Future<Output = Result<Option<Standing>>> + Send {
         ready(self.read("received", None))
     }
 }

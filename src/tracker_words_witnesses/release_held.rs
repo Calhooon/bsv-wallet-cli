@@ -256,6 +256,43 @@ async fn release_held_execute_is_refused_on_a_fresh_sighting() {
     }
 }
 
+/// A payment already `failed` is released on this wallet's own verifier alone
+/// (its retire, which asks the library's sources, was already made), so there
+/// too a chain index that does not answer is "could not look", never
+/// "absent": refused `not_absent`, everything as it was, by either road.
+#[tokio::test]
+async fn a_failed_payment_is_not_released_while_the_chain_index_does_not_answer() {
+    let t = "c8".repeat(32);
+    let closed = "http://127.0.0.1:9";
+    let mut silent = vec![BroadcastVerifier::explicit(
+        true,
+        &answering(REJECTED_WORD.0, REJECTED_WORD.1).await,
+        Some(closed),
+    )];
+    for status in [
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    ] {
+        silent.push(verifier(REJECTED_WORD, (status, "{}")).await);
+    }
+    for road in [Road::Upgrade, Road::ReconcileBroadcasts] {
+        let (storage, coin, _) = held(&t, "failed", "invalid", road).await;
+        let (coin_before, before) = (
+            output_state(&storage, coin).await,
+            snapshot(&storage, false).await,
+        );
+        for v in &silent {
+            let got = run(&storage, v, &Target::One(t.clone()), true).await;
+            assert_eq!(got[0].json["refused"], "not_absent", "{}", got[0].json);
+            assert_eq!(snapshot(&storage, false).await, before, "nothing written");
+            assert_eq!(output_state(&storage, coin).await, coin_before);
+        }
+        // Every index answering its clean 404, the same payment is released.
+        assert!(matches!(release(&storage, &t).await, Verdict::Released(_)));
+    }
+}
+
 /// A local port counting the connections made to it (any ask of the
 /// broadcaster or a chain index is one); each is closed at once.
 async fn counting() -> (String, Arc<AtomicUsize>) {

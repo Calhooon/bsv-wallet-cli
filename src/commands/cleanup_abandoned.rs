@@ -22,15 +22,35 @@ pub enum InputSpend {
     /// as an input; `confirmed` = we hold a merkle proof of that spend
     /// whose root the header service checked.
     SpentBy { txid: String, confirmed: bool },
-    /// The outpoint is spent by `txid`, mined and proven, but not at this
-    /// wallet's spend depth yet ([`bsv_wallet_cli::competitor_depth`]): its block can
-    /// still be replaced, so nothing is freed and nothing retired on it.
-    SpentBelowDepth { txid: String },
     /// Cannot say: could not look, no spender named while the explorers
     /// do not list the outpoint as unspent (a phantom parent reads this
     /// way), or one explorer's answer (unspent or not listed) no second
     /// explorer confirmed. Never released.
     Unknown,
+}
+
+/// One input of a candidate as this pass judges it: the chain's answer, or a
+/// spend that frees nothing yet. The probe never answers the second
+/// ([`InputSpend`] has no such word), so `reconcile-outputs` and `sync`, which
+/// act on a competitor's first block, have none to handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputWord {
+    /// The probe's answer, a confirmed spender at the spend depth.
+    Chain(InputSpend),
+    /// Lost to a mined transaction that is not at this wallet's spend depth
+    /// yet, or a coin of a payment so beaten
+    /// ([`bsv_wallet_cli::competitor_depth`]): its block can still be
+    /// replaced, so nothing is freed and nothing retired on it.
+    BelowDepth {
+        /// The spender, or the beaten payment.
+        txid: String,
+    },
+}
+
+impl From<InputSpend> for InputWord {
+    fn from(answer: InputSpend) -> Self {
+        Self::Chain(answer)
+    }
 }
 
 /// `proven_tx_reqs` statuses the monitor's proof pass (and the send/no-send
@@ -86,7 +106,8 @@ pub struct ReconcileReport {
     /// Abandoned like the absent set.
     pub conflicted: Vec<String>,
     /// txids an input of which is spent by a mined transaction that is not
-    /// at `SPEND_DEPTH` yet: kept, nothing freed, asked again next pass.
+    /// at `SPEND_DEPTH` yet, and those built on one: kept, nothing freed,
+    /// asked again next pass.
     pub conflict_below_depth: Vec<String>,
     /// Proof requests still polled for transactions this wallet already
     /// failed (after the min-age filter): inspected.
@@ -221,6 +242,7 @@ pub async fn reconcile<V: WalletServices>(
     let verifier = BroadcastVerifier::single_pass(chain, config);
     let pool = storage.pool();
     let tick = &crate::tracker_host::TickOptions::from_config(config);
+    let shallow = &crate::competitor_depth::shallow(storage, services, tick).await?;
     reconcile_with(
         storage,
         crate::refusal_hold::HoldingAt(
@@ -237,7 +259,20 @@ pub async fn reconcile<V: WalletServices>(
         |src: String, vout: u32| async move {
             let script = stored_locking_script(pool, &src, vout).await;
             let answer = probe_input_spend(services, &src, vout, script.as_deref()).await;
-            at_the_depth(storage, services, tick, answer).await
+            match at_the_depth(storage, services, tick, answer).await {
+                // Lost to a transaction deep enough, whatever else is open.
+                lost @ InputWord::Chain(InputSpend::SpentBy {
+                    confirmed: true, ..
+                }) => lost,
+                // A coin of a payment beaten by one that is not, or of what
+                // was built on it: nothing of it is freed.
+                answer => match shallow.coins.get(&(src, i64::from(vout))) {
+                    Some(payment) => InputWord::BelowDepth {
+                        txid: payment.clone(),
+                    },
+                    None => answer,
+                },
+            }
         },
     )
     .await
@@ -250,23 +285,23 @@ async fn at_the_depth<V: WalletServices>(
     services: &V,
     tick: &crate::tracker_host::TickOptions,
     answer: InputSpend,
-) -> InputSpend {
+) -> InputWord {
     let InputSpend::SpentBy {
         txid,
         confirmed: true,
     } = answer
     else {
-        return answer;
+        return answer.into();
     };
-    match bsv_wallet_cli::competitor_depth::spender_at_depth(storage, services, tick, &txid).await {
-        Ok(true) => InputSpend::SpentBy {
+    match crate::competitor_depth::spender_at_depth(storage, services, tick, &txid).await {
+        Ok(true) => InputWord::Chain(InputSpend::SpentBy {
             txid,
             confirmed: true,
-        },
-        Ok(false) => InputSpend::SpentBelowDepth { txid },
+        }),
+        Ok(false) => InputWord::BelowDepth { txid },
         Err(e) => {
             tracing::warn!(spender = %txid, error = %e, "how deep a competitor is could not be read: it frees nothing");
-            InputSpend::SpentBelowDepth { txid }
+            InputWord::BelowDepth { txid }
         }
     }
 }
@@ -368,7 +403,7 @@ pub(crate) async fn probe_case(
 }
 
 /// A candidate to abandon: `(transaction_id, txid, per-input chain answers)`.
-type DeadCandidate = (i64, String, Vec<(TrackedInput, InputSpend)>);
+type DeadCandidate = (i64, String, Vec<(TrackedInput, InputWord)>);
 
 /// One tracked input of a candidate tx: the coin it locks and where it came from.
 struct TrackedInput {
@@ -472,7 +507,7 @@ pub fn presence_verdict(
 /// decides.
 pub fn verdict_for(
     our_txid: &str,
-    inputs: &[InputSpend],
+    inputs: &[InputWord],
     presence: &PresenceReport,
     age_minutes: i64,
     absence_minutes: i64,
@@ -486,17 +521,17 @@ pub fn verdict_for(
     presence_verdict(presence, age_minutes, absence_minutes)
 }
 
-fn has_conflict(our_txid: &str, inputs: &[InputSpend]) -> bool {
+fn has_conflict(our_txid: &str, inputs: &[InputWord]) -> bool {
     inputs.iter().any(|i| {
-        matches!(i, InputSpend::SpentBy { txid, confirmed: true }
+        matches!(i, InputWord::Chain(InputSpend::SpentBy { txid, confirmed: true })
                      if !txid.eq_ignore_ascii_case(our_txid))
     })
 }
 
-fn has_shallow_conflict(our_txid: &str, inputs: &[InputSpend]) -> bool {
-    inputs.iter().any(|i| {
-        matches!(i, InputSpend::SpentBelowDepth { txid } if !txid.eq_ignore_ascii_case(our_txid))
-    })
+fn has_shallow_conflict(our_txid: &str, inputs: &[InputWord]) -> bool {
+    inputs.iter().any(
+        |i| matches!(i, InputWord::BelowDepth { txid } if !txid.eq_ignore_ascii_case(our_txid)),
+    )
 }
 
 /// [`reconcile`] with both chain probes injected — the seam the cells drive
@@ -518,7 +553,8 @@ where
     P: Fn(String) -> PF,
     PF: Future<Output = PresenceReport>,
     I: Fn(String, u32) -> IF,
-    IF: Future<Output = InputSpend>,
+    IF: Future,
+    IF::Output: Into<InputWord>,
 {
     let crate::refusal_hold::HoldingAt(holding, proof) = holding.into();
     let pool = storage.pool();
@@ -541,12 +577,12 @@ where
         let txid: String = row.get("txid");
         let age_minutes: i64 = row.get("age_minutes");
         let inputs = tracked_inputs(pool, tx_id).await?;
-        let mut answers: Vec<(TrackedInput, InputSpend)> = Vec::with_capacity(inputs.len());
+        let mut answers: Vec<(TrackedInput, InputWord)> = Vec::with_capacity(inputs.len());
         for i in inputs {
             let a = input_spend(i.source_txid.clone(), i.vout).await;
-            answers.push((i, a));
+            answers.push((i, a.into()));
         }
-        let spends: Vec<InputSpend> = answers.iter().map(|(_, a)| a.clone()).collect();
+        let spends: Vec<InputWord> = answers.iter().map(|(_, a)| a.clone()).collect();
         // A row whose hold is open is never asked its presence: only a
         // competitor's confirmed spend of an input ends it here.
         let held = crate::refusal_hold::is_held(pool, &txid).await?;
@@ -601,6 +637,22 @@ where
         }
         if verdict.is_dead() {
             dead.push((tx_id, txid, answers));
+        }
+    }
+
+    // What is built on a payment kept for a competitor's depth is kept too:
+    // both are mined if that competitor's block is replaced.
+    for payment in report.conflict_below_depth.clone() {
+        let family = crate::store::competitors::family(pool, &payment).await?;
+        for (_, txid, _) in dead.extract_if(.., |(_, txid, _)| family.members.contains(txid)) {
+            for list in [
+                &mut report.abandoned,
+                &mut report.conflicted,
+                &mut held_conflicted,
+            ] {
+                list.retain(|t| *t != txid);
+            }
+            report.conflict_below_depth.push(txid);
         }
     }
 
@@ -800,13 +852,13 @@ enum Release {
     KeepLocked,
 }
 
-fn release_of(our_txid: &str, answer: &InputSpend) -> Release {
+fn release_of(our_txid: &str, answer: &InputWord) -> Release {
     match answer {
-        InputSpend::Unspent => Release::Restore,
-        InputSpend::SpentBy {
+        InputWord::Chain(InputSpend::Unspent) => Release::Restore,
+        InputWord::Chain(InputSpend::SpentBy {
             txid,
             confirmed: true,
-        } if !txid.eq_ignore_ascii_case(our_txid) => Release::Relinquish,
+        }) if !txid.eq_ignore_ascii_case(our_txid) => Release::Relinquish,
         _ => Release::KeepLocked,
     }
 }
@@ -990,7 +1042,7 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
     }
     for txid in &report.conflict_below_depth {
         println!(
-            "    keep (an input is spent by another mined tx that is not at SPEND_DEPTH yet: nothing is freed before it is): {}",
+            "    keep (an input of it, or of a payment it is built on, is spent by another mined tx that is not at SPEND_DEPTH yet: nothing is freed before it is): {}",
             txid
         );
     }
@@ -1034,12 +1086,16 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
     // A set holding a transaction a broadcaster took is kept whole.
     let mut descendants_retired = 0usize;
     for txid in report.dead_txids() {
+        let act = crate::broadcast_reconcile::RetireAct {
+            execute,
+            absence_minutes: report.absence_minutes,
+            tick: &crate::tracker_host::TickOptions::from_config(&ctx.config),
+        };
         let poison = match crate::broadcast_reconcile::retire_never_announced(
             ctx.wallet.storage(),
             ctx.wallet.services(),
             &txid,
-            execute,
-            report.absence_minutes,
+            &act,
         )
         .await?
         {
@@ -1048,6 +1104,12 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
                 println!(
                     "    the unproven descendants of {} are kept: a broadcaster took {}",
                     txid, taken
+                );
+                continue;
+            }
+            crate::broadcast_reconcile::Guarded::BelowDepth { payment, .. } => {
+                println!(
+                    "    the unproven descendants of {txid} are kept: the transaction that beat {payment} is not at SPEND_DEPTH yet"
                 );
                 continue;
             }
@@ -1276,7 +1338,7 @@ mod tests {
                 output_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 transaction_id INTEGER NOT NULL, spendable INTEGER NOT NULL DEFAULT 0,
                 spent_by INTEGER, satoshis INTEGER NOT NULL DEFAULT 0, vout INTEGER NOT NULL DEFAULT 0,
-                basket_id INTEGER, updated_at TEXT);
+                txid TEXT, basket_id INTEGER, updated_at TEXT);
              CREATE TABLE proven_txs (txid TEXT, raw_tx BLOB, height INTEGER,
                 merkle_root TEXT, merkle_path BLOB)",
         )
@@ -1302,7 +1364,8 @@ mod tests {
                 proven_tx_req_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 status TEXT NOT NULL DEFAULT 'unknown', attempts INTEGER NOT NULL DEFAULT 0,
                 txid TEXT NOT NULL UNIQUE, proven_tx_id INTEGER, updated_at TEXT,
-                history TEXT NOT NULL DEFAULT '{}')",
+                history TEXT NOT NULL DEFAULT '{}', raw_tx BLOB);
+             CREATE TABLE tx_inputs (txid TEXT, source_txid TEXT, source_vout INTEGER)",
         )
         .execute(&pool)
         .await
@@ -1876,7 +1939,7 @@ mod tests {
             true,
             |_txid| async { absent_everywhere() },
             |_src, _vout| async {
-                InputSpend::SpentBelowDepth {
+                InputWord::BelowDepth {
                     txid: "98".repeat(32),
                 }
             },
@@ -2472,6 +2535,11 @@ mod tests {
             confirmed: true,
         };
         use BroadcastVerification as V;
+        // The table in the probe's words.
+        let verdict_for = |ours: &str, inputs: &[InputSpend], seen: &PresenceReport, age, limit| {
+            let words: Vec<InputWord> = inputs.iter().cloned().map(Into::into).collect();
+            super::verdict_for(ours, &words, seen, age, limit)
+        };
         let held = presence(V::Confirmed);
         assert_eq!(
             verdict_for(&ours, std::slice::from_ref(&other), &held, 0, 30),

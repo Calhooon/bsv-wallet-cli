@@ -199,9 +199,10 @@ async fn the_librarys_chain_retire_restores_a_held_input_and_the_gate_still_hold
     services.set_tip_header(crate::tracker_host::tests::header_with_hash(
         MINED_AT, &coin, 0,
     ));
-    let sweep = crate::broadcast_reconcile::run_sweep(&storage, &services, true, 30)
-        .await
-        .unwrap();
+    let sweep =
+        crate::broadcast_reconcile::run_sweep(&storage, &services, true, 30, &opts(1, true).tick())
+            .await
+            .unwrap();
     let restored: u32 = sweep.poison.iter().map(|p| p.restored).sum();
     assert_eq!(
         restored, 1,
