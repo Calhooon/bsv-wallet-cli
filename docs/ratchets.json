@@ -1,20 +1,17 @@
 {
-  "schema": 2,
-  "commit": "7cbfebbe9974112fe4734584671825ca94c23c5e",
+  "schema": 3,
+  "commit": "380d12980e02c03e00e13edb3077480af509869f",
   "toolchain": {
     "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
     "clippy": "clippy 0.1.98 (48a229ceae 2026-09-01)"
   },
   "tool": {
-    "ratchet": "cafed0031e56fb7f5b846f1bd71e04e4c50318d14e3286d59fc920717420a351",
-    "clippy_toml": "7277d8419d80a6030cc579d1bedd3cc70eb495dd53eaea9074a3d7482e787f96"
+    "ratchet": "9b91c33b68d2bea828d6cdcfd2ff73e7a64f3d19b5cb28edf2365c0132a34694",
+    "clippy_toml": "cdf2696e40c95ee004a9441a3d64c1e0b835d164c70ec620eac4114be547d0a9"
   },
   "ratchets": {
     "clippy_pedantic": 814,
     "unwrap_expect_outside_tests": 4,
-    "files_over_800_lines": 10,
-    "tests_files_over_800_lines": 3,
-    "functions_over_60_lines": 81,
     "cognitive_complexity_over_25": 18,
     "duplicated_tokens": 31098,
     "missing_docs": 126
@@ -31,74 +28,18 @@
       },
       "mcp/src": {
         "files": 3,
-        "lines": 2099
+        "lines": 2110
       },
       "src": {
-        "files": 213,
-        "lines": 85403
+        "files": 218,
+        "lines": 87530
       },
       "tests": {
-        "files": 107,
-        "lines": 25816
+        "files": 109,
+        "lines": 26130
       }
     },
-    "test_files": 221,
-    "files_over_800_lines": [
-      {
-        "path": "src/tracker_host.rs",
-        "lines": 6276
-      },
-      {
-        "path": "src/broadcast_verify.rs",
-        "lines": 2580
-      },
-      {
-        "path": "src/commands/cleanup_abandoned.rs",
-        "lines": 2567
-      },
-      {
-        "path": "src/spend_gate.rs",
-        "lines": 2361
-      },
-      {
-        "path": "src/broadcast_reconcile.rs",
-        "lines": 2155
-      },
-      {
-        "path": "src/server/handlers.rs",
-        "lines": 1692
-      },
-      {
-        "path": "mcp/src/main.rs",
-        "lines": 1130
-      },
-      {
-        "path": "src/commands/sync.rs",
-        "lines": 1003
-      },
-      {
-        "path": "src/server/broadcast_follow_up.rs",
-        "lines": 914
-      },
-      {
-        "path": "src/commands/reproof.rs",
-        "lines": 826
-      }
-    ],
-    "tests_files_over_800_lines": [
-      {
-        "path": "src/spend_gate/tests.rs",
-        "lines": 3925
-      },
-      {
-        "path": "src/tracker_words_witnesses.rs",
-        "lines": 1776
-      },
-      {
-        "path": "src/chain_feed_tests.rs",
-        "lines": 974
-      }
-    ],
+    "test_files": 225,
     "unwrap_expect_by_file": {
       "src/atomic_beef.rs": 1,
       "src/commands/gift_send.rs": 1,
