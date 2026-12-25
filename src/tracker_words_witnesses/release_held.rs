@@ -19,19 +19,24 @@ use super::{
 use crate::broadcast_verify::BroadcastVerifier;
 use crate::commands::release_held::{answers, answers_each, print, Printer, Target};
 use crate::refusal_hold::release::{
-    Refusal, Releaser, Verdict, DRY_RUN_LINE, RELEASE_FINAL, RELEASE_WARNING,
+    Refusal, Releaser, Verdict, DRY_RUN_LINE, RELEASE_ASKING, RELEASE_FINAL, RELEASE_WARNING,
 };
 use crate::refusal_hold::{EndedBy, Road};
 use crate::tracker_host::TickOptions;
 
-const NOW: i64 = 1_800_000_000;
+pub(super) const NOW: i64 = 1_800_000_000;
 
 /// A hold row (or an input row padded to its shape) as the snapshot reads it.
 type HoldRow = (String, i64, String, String, i64, i64, i64, String);
 
 /// T (`t_status`, its request `req_status`) spending G's coin, with its hold
 /// open by `road`: (storage, G's coin, T's row).
-async fn held(t: &str, t_status: &str, req_status: &str, road: Road) -> (StorageSqlx, i64, i64) {
+pub(super) async fn held(
+    t: &str,
+    t_status: &str,
+    req_status: &str,
+    road: Road,
+) -> (StorageSqlx, i64, i64) {
     let (storage, coin, t_row) = spent_coin_fixture(t, t_status, req_status).await;
     let reason = if road == Road::Upgrade {
         crate::refusal_hold::UPGRADE_REASON
@@ -45,7 +50,7 @@ async fn held(t: &str, t_status: &str, req_status: &str, road: Road) -> (Storage
 
 /// A verifier over a broadcaster answering `broadcaster` and a chain index
 /// answering `chain`.
-async fn verifier(
+pub(super) async fn verifier(
     broadcaster: (StatusCode, &'static str),
     chain: (StatusCode, &'static str),
 ) -> BroadcastVerifier {
@@ -55,7 +60,7 @@ async fn verifier(
 }
 
 /// `release-held` over `target` with `verifier`.
-async fn run(
+pub(super) async fn run(
     storage: &StorageSqlx,
     verifier: &BroadcastVerifier,
     target: &Target,
@@ -83,7 +88,7 @@ fn releaser<'a>(
 }
 
 /// `release-held --execute <t>`'s verdict over the definitive absence.
-async fn release(storage: &StorageSqlx, t: &str) -> Verdict {
+pub(super) async fn release(storage: &StorageSqlx, t: &str) -> Verdict {
     let (services, tick) = (MockWalletServices::new(), TickOptions::default());
     let v = verifier(REJECTED_WORD, NO_RECORD).await;
     let r = releaser(storage, &services, &v, &tick)
@@ -108,7 +113,7 @@ async fn assert_released(storage: &StorageSqlx, t: &str) {
 /// columns, every transaction's and request's words and history; with
 /// `tables`, the store's tables too (the dry run creates none; an execute's
 /// close step may create the tracker's own, which hold no coin).
-async fn snapshot(storage: &StorageSqlx, tables: bool) -> String {
+pub(super) async fn snapshot(storage: &StorageSqlx, tables: bool) -> String {
     let mut out = String::new();
     for sql in [
         "SELECT txid, opened_at, road, reason, held_inputs, held_satoshis, \
@@ -168,8 +173,14 @@ async fn release_held_dry_run_writes_nothing_and_prints_the_sentence() {
         "{}",
         got[0].text
     );
-    let close = format!("{RELEASE_WARNING}\n{RELEASE_FINAL}");
+    let close = format!("{RELEASE_WARNING}\n{RELEASE_ASKING}\n{RELEASE_FINAL}");
     assert!(got[0].text.ends_with(&close), "{}", got[0].text);
+    assert_eq!(
+        RELEASE_ASKING,
+        "After a release the wallet goes on asking for this payment's proof only while \
+         `bsv-wallet daemon` runs; under `serve` nothing asks."
+    );
+    assert_eq!(got[0].json["asking"], RELEASE_ASKING);
     assert_eq!(
         RELEASE_FINAL,
         "A release cannot be undone: the payment is failed by it, and its one way back is \

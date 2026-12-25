@@ -1,6 +1,7 @@
 //! #174: served witnesses for the ten misses of nightly 40290596569.
 
 use super::super::*;
+use crate::server::post_word::answers::Answer;
 use crate::test_support::coins::{mined_coin_with_lock, storage_for};
 use crate::test_support::{mock_services, response_answer, serve_router};
 use axum::{
@@ -34,6 +35,27 @@ pub(super) enum Presence {
     Unknown,
 }
 
+/// How the mock broadcaster answers a post, and the door's
+/// `REFUSED_PAYMENT_COINS`. The two other broadcasters every post goes to
+/// (`Bitails`, `WhatsOnChain`) have no base to point at the mock and the
+/// network is sealed: each faults.
+#[derive(Clone, Copy)]
+pub(super) struct Door {
+    /// The mock answers a definitive refusal (ARC's 465) and not a fault.
+    refuses: bool,
+    /// The setting the door runs under.
+    coins: crate::config::RefusedPaymentCoins,
+}
+
+impl Default for Door {
+    fn default() -> Self {
+        Self {
+            refuses: false,
+            coins: crate::config::DEFAULT_REFUSED_PAYMENT_COINS,
+        }
+    }
+}
+
 pub(super) struct World {
     pub(super) wallet: WalletState,
     router: Router,
@@ -55,6 +77,11 @@ impl World {
 
     /// The same world, its caller `seed`-listed or (none) asked per power.
     pub(super) async fn serving(presence: Presence, keep: bool, seed: Option<String>) -> Self {
+        Self::at(presence, keep, seed, Door::default()).await
+    }
+
+    /// The world whose broadcaster and setting are `door`'s.
+    async fn at(presence: Presence, keep: bool, seed: Option<String>, door: Door) -> Self {
         let key = PrivateKey::from_hex(&"01".repeat(32)).unwrap();
         let (storage, user, basket) = storage_for(&key.public_key().to_hex()).await;
         let (funding, _) =
@@ -71,7 +98,7 @@ impl World {
             storage.clone(),
             funding.clone(),
             calls.clone(),
-            presence,
+            (presence, door.refuses),
             keep,
         );
         let (url, mock) = serve_router(app).await;
@@ -86,7 +113,13 @@ impl World {
             .route("/getPublicKey", post(get_public_key))
             .layer(Extension(Arc::new(tokio::sync::Mutex::new(()))))
             .layer(Extension(verifier))
-            .layer(Extension(crate::spend_gate::GateOptions::default()))
+            .layer(Extension(crate::spend_gate::GateOptions {
+                tracker: crate::tracker_host::TickOptions {
+                    refused_coins: door.coins,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }))
             .layer(Extension(crate::spend_gate::send_with::Deferred::default()))
             // The gate's word on the caller, as `ALLOWED_ORIGINS` would seed
             // it: these handlers are served without the gate (#414 L5b).
@@ -153,13 +186,14 @@ impl World {
     }
 }
 
-/// The post is refused, but the independent presence probe can see the tx.
+/// The post draws no accepting word (a fault, or with `refuses` ARC's
+/// definitive 465), but the independent presence probe can see the tx.
 /// `keep` models an acceptance arriving while an absence probe is in flight.
 fn mock_router(
     storage: StorageSqlx,
     funding: String,
     calls: Arc<Calls>,
-    presence: Presence,
+    (presence, refuses): (Presence, bool),
     keep: bool,
 ) -> Router {
     Router::new().fallback(move |method: axum::http::Method, uri: axum::http::Uri| {
@@ -167,9 +201,14 @@ fn mock_router(
         async move {
             if method == axum::http::Method::POST {
                 calls.posts.fetch_add(1, Ordering::SeqCst);
+                let (code, detail) = if refuses {
+                    (465, "fee too low")
+                } else {
+                    (503, "unavailable")
+                };
                 return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({"status": 503, "detail": "unavailable"})),
+                    StatusCode::from_u16(code).unwrap(),
+                    Json(json!({"status": code, "detail": detail})),
                 )
                     .into_response();
             }
@@ -267,6 +306,8 @@ async fn retired_broadcast() -> World {
     let (status, answer) = w.create(json!({})).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
     assert_eq!(answer["code"], "BROADCAST_REJECTED");
+    // Ended by another road: nothing of it is held.
+    assert!(holds_of(&w).await.is_empty());
     let failed: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM transactions WHERE status = 'failed'")
             .fetch_one(w.wallet.storage().pool())
@@ -277,56 +318,123 @@ async fn retired_broadcast() -> World {
     w
 }
 
-/// A refused broadcast the probe found absent while two status sources
-/// (WhatsOnChain and Bitails, sealed here) could not answer: nothing is
-/// retired on that. The door answers 200 with the payment `built`, its
-/// transaction stays `sending` and its input locked. Answers the world and
-/// the txid.
-async fn kept_while_a_source_is_down() -> (World, String) {
-    let w = World::new(Presence::Absent, false).await;
+/// A post that drew no accepting word, its payment found absent, under
+/// `door`: the door answers 200 with the payment `built`, its transaction
+/// `sending` and its input locked by it. Answers the world, the txid and
+/// the answer.
+async fn absent_at(door: Door) -> (World, String, Value) {
+    let seed = Some("handler.test".into());
+    let w = World::at(Presence::Absent, false, seed, door).await;
     let (status, answer) = w.create(json!({})).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["broadcast"]["word"], "built", "{answer}");
     assert_eq!(answer["broadcast"]["inputs"], "locked", "{answer}");
     let txid = answer["txid"].as_str().unwrap().to_string();
     assert_eq!(word_of(&w, &txid).await.as_deref(), Some("sending"));
+    let locked: (i64, Option<i64>) =
+        sqlx::query_as("SELECT spendable, spent_by FROM outputs WHERE txid = ? AND vout = 0")
+            .bind(&w.funding)
+            .fetch_one(w.wallet.storage().pool())
+            .await
+            .unwrap();
+    assert!(
+        matches!(locked, (0, Some(_))),
+        "the input freed: {locked:?}"
+    );
     assert!(w.calls.probes.load(Ordering::SeqCst) >= 2);
-    (w, txid)
+    (w, txid, answer)
 }
 
 async fn word_of(w: &World, txid: &str) -> Option<String> {
     super::super::super::broadcast_follow_up::tx_status(w.wallet.storage(), txid).await
 }
 
-#[tokio::test]
-async fn a_refused_broadcast_is_kept_while_a_status_source_is_down() {
-    kept_while_a_source_is_down().await;
+/// The open holds' `(txid, road, reason)`.
+async fn holds_of(w: &World) -> Vec<(String, String, String)> {
+    let holds = crate::refusal_hold::open_holds(w.wallet.storage().pool()).await;
+    let each = holds.unwrap().into_iter();
+    each.map(|h| (h.txid, h.road, h.reason)).collect()
 }
 
-/// T16 (c) of the hold default: the served follow-up's inline retire is
-/// the one road where no answer carried the bytes, so the hold does not
-/// govern it. Under the default (`hold`), once every status source answers
-/// (the toolbox's mock), the payment is retired and no hold is opened.
+/// What each broadcaster answered to the payment's last post, as this
+/// wallet reads the record the library wrote of it.
+async fn answers_of(w: &World, txid: &str) -> Vec<(String, Answer)> {
+    let pool = w.wallet.storage().pool();
+    let (history, _) = crate::store::request_history(pool, txid)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut posts = crate::server::post_word::answers::posts(&history, txid);
+    posts.pop().expect("the post is on the record").answers
+}
+
+const RELEASE: Door = Door {
+    refuses: false,
+    coins: crate::config::RefusedPaymentCoins::Release,
+};
+
+/// Under `release` the follow-up retires as before. Here two status sources
+/// (`WhatsOnChain` and `Bitails`, sealed) cannot answer the library's retire, so
+/// nothing is retired on that: the payment is kept, and no hold is opened.
 #[tokio::test]
-async fn the_served_follow_up_retires_inline_under_hold_and_opens_no_hold() {
+async fn a_refused_broadcast_is_kept_while_a_status_source_is_down() {
+    for refuses in [false, true] {
+        let (w, _, answer) = absent_at(Door { refuses, ..RELEASE }).await;
+        assert!(answer["broadcast"].get("held").is_none(), "{answer}");
+        assert!(holds_of(&w).await.is_empty(), "release opens no hold");
+    }
+}
+
+/// Issue 746, box 3, at the served door with the library's own record: the
+/// mock broadcaster refuses the payment by a definitive word and the two
+/// others fault. The probe finds it absent. Under the default (`hold`) it is
+/// held, not retired: no coin is freed, and the caller is answered that it
+/// is held (`broadcast.held`), not failed.
+#[tokio::test]
+async fn a_refusal_beside_a_fault_is_held_and_the_caller_is_told() {
     assert_eq!(
         crate::config::DEFAULT_REFUSED_PAYMENT_COINS,
         crate::config::RefusedPaymentCoins::Hold
     );
-    let (w, failed) = kept_while_a_source_is_down().await;
-    crate::server::broadcast_follow_up::retire_rejected_broadcast(
-        w.wallet.storage(),
-        &bsv_wallet_toolbox::services::mock::MockWalletServices::new(),
-        &failed,
-    )
-    .await;
-    assert_eq!(word_of(&w, &failed).await.as_deref(), Some("failed"));
-    let pool = w.wallet.storage().pool();
-    assert!(!crate::refusal_hold::is_held(pool, &failed).await.unwrap());
-    assert!(crate::refusal_hold::open_holds(pool)
-        .await
-        .unwrap()
-        .is_empty());
+    let door = Door {
+        refuses: true,
+        ..Door::default()
+    };
+    let (w, txid, answer) = absent_at(door).await;
+    // The record the library wrote reads as it is: one definitive refusal,
+    // two broadcasters with no written answer.
+    let answers = answers_of(&w, &txid).await;
+    let said = |a: Answer| answers.iter().filter(|(_, x)| *x == a).count();
+    assert_eq!(
+        (said(Answer::Refused), said(Answer::Silent), answers.len()),
+        (1, 2, 3),
+        "{answers:?}"
+    );
+    let road = crate::refusal_hold::Road::CreateAction.as_str();
+    let reason = crate::refusal_hold::UNANSWERED_REASON;
+    assert_eq!(
+        holds_of(&w).await,
+        vec![(txid.clone(), road.to_string(), reason.to_string())]
+    );
+    let held = &answer["broadcast"]["held"];
+    assert_eq!(held["road"], road, "{answer}");
+    assert_eq!(held["reason"], reason, "{answer}");
+    assert!(held["since"].as_i64().is_some_and(|at| at > 0), "{answer}");
+    assert_eq!(answer["sendWithResults"][0]["status"], "sending");
+}
+
+/// The same with no refusal at all: every broadcaster faulted, so none has
+/// said it keeps nothing. Held under the default.
+#[tokio::test]
+async fn a_post_no_broadcaster_answered_is_held_under_the_default() {
+    let (w, txid, answer) = absent_at(Door::default()).await;
+    let answers = answers_of(&w, &txid).await;
+    assert!(
+        answers.len() == 3 && answers.iter().all(|(_, a)| *a == Answer::Silent),
+        "{answers:?}"
+    );
+    assert_eq!(holds_of(&w).await.len(), 1);
+    assert_eq!(answer["broadcast"]["held"]["road"], "createAction");
 }
 
 #[tokio::test]

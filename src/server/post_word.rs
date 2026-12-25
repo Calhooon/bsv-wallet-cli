@@ -21,6 +21,8 @@ use bsv_sdk::wallet::ReviewActionResultStatus;
 use bsv_wallet_toolbox::StorageSqlx;
 use serde::Serialize;
 
+pub mod answers;
+
 /// The note the receive door writes for each broadcaster its own post of a
 /// presentation drew no take from (`user`, `instance`, `outcome`, `word`).
 /// Another user's presentation of the same transaction writes the same
@@ -50,6 +52,23 @@ pub struct PostWord {
     /// `locked`: until a proof, a competitor's checked proof or this
     /// wallet's retire. A refusal releases nothing.
     pub inputs: &'static str,
+    /// The payment's open hold, when it has one ([`crate::refusal_hold`]):
+    /// it is held, not failed, and its coins stay spent by it until its
+    /// proof, a competitor's checked proof or `bsv-wallet release-held`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<HeldWord>,
+}
+
+/// An open hold as an answer carries it, the three fields `GET /tx/{txid}`
+/// gives under `held`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeldWord {
+    /// When the hold was opened (unix seconds).
+    pub since: i64,
+    /// The road that opened it.
+    pub road: String,
+    /// The words for why it is held.
+    pub reason: String,
 }
 
 /// The last note of `history` (the toolbox's `{"notes": [...]}`) whose
@@ -105,11 +124,23 @@ pub async fn post_word(storage: &StorageSqlx, identity: &str, txid: &str) -> Opt
     {
         return None;
     }
+    // A hold that could not be read is not served as "no hold" silently:
+    // the answer goes without the field and the fault is logged.
+    let held = crate::store::refusal_hold::open_hold_of(storage.pool(), txid).await;
+    let held = held.unwrap_or_else(|fault| {
+        tracing::warn!(%txid, %fault, "the payment's hold was not read for its answer");
+        None
+    });
     Some(PostWord {
         word: "built",
         request,
         hint: last_post_note(&history, user),
         inputs: INPUTS_LOCKED,
+        held: held.map(|(since, road, reason)| HeldWord {
+            since,
+            road,
+            reason,
+        }),
     })
 }
 
