@@ -108,6 +108,14 @@ impl<S: WalletServices + Send + Sync + 'static> WalletContext<S> {
         services_env::require_chain_tracker_to_receive(command, has_tracker)
     }
 
+    /// What a spending command does before its gate reads
+    /// ([`crate::spend_gate::heal_before_spend`]).
+    pub async fn heal_before_spend(&self) {
+        let tick = crate::tracker_host::TickOptions::from_config(&self.config);
+        let (storage, services) = (self.wallet.storage(), self.wallet.services());
+        crate::spend_gate::heal_before_spend(storage, services, &tick).await;
+    }
+
     /// The spend gate's settings, from the configuration.
     pub fn gate(&self) -> crate::spend_gate::GateOptions {
         crate::spend_gate::GateOptions::from_config(&self.config)

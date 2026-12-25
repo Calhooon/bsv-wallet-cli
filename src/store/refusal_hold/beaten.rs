@@ -14,7 +14,7 @@ use anyhow::Result;
 use bsv_wallet_toolbox::StorageSqlx;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::{ensure_schema, readable, SCHEMA, TABLES};
+use super::{ensure_schema, readable, TABLES};
 use crate::store::competitors::{inputs_of, queued};
 
 /// The road's word.
@@ -67,10 +67,8 @@ pub async fn mark_first_open(storage: &StorageSqlx, now: i64) -> Result<bool> {
     {
         return Ok(false);
     }
+    ensure_schema(storage).await?;
     let mut tx = storage.write_tx().await?;
-    for statement in SCHEMA {
-        sqlx::query(statement).execute(&mut *tx).await?;
-    }
     let made = sqlx::query("INSERT OR IGNORE INTO refusal_hold_meta (key, value) VALUES (?, ?)")
         .bind(FIRST_OPEN)
         .bind(now.to_string())

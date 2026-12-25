@@ -167,8 +167,7 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
 
     // The holds a 0.15 process left are healed first, when there are any, and
     // a beaten payment's hold is looked at once more.
-    let tick = crate::tracker_host::TickOptions::from_config(&ctx.config);
-    crate::spend_gate::heal_before_spend(ctx.wallet.storage(), ctx.wallet.services(), &tick).await;
+    ctx.heal_before_spend().await;
     // A coin whose transaction drew no accepting word is not selected.
     crate::spend_gate::busy_as_json(
         crate::spend_guard::run(ctx.wallet.storage()).await,
