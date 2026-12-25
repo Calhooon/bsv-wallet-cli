@@ -2,7 +2,7 @@
 //! services: a header service stood in by the mock, nothing on the network.
 
 use super::*;
-use crate::test_support::coins::{coin, mined_coin, mined_coin_with_lock, storage_for};
+use crate::test_support::coins::{coin, mined_coin, mined_coin_with_lock, storage_for, Hand};
 use crate::test_support::fixture_txid;
 use crate::tracker_host::tests::{header, header_with_hash};
 use bsv_sdk::primitives::PrivateKey;
@@ -10,6 +10,7 @@ use bsv_sdk::wallet::{CreateActionOptions, CreateActionOutput, WalletInterface};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::wallet::trim_ecmascript;
 use bsv_wallet_toolbox::WalletStorageWriter;
+use bsv_wallet_toolbox::WriteOne;
 use chrono::Utc;
 
 /// The toolbox's opt-in label as a listing reads it back: since toolbox
@@ -272,7 +273,7 @@ async fn the_refusal_lists_every_coin_held_back_with_its_reason() {
     sqlx::query("UPDATE outputs SET created_at = ? WHERE output_id = ?")
         .bind(Utc::now() - chrono::Duration::seconds(4 * 60 + 30))
         .bind(received_row)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     coin(&storage, (user, basket), &made, true, None, 6_000, 2).await;
@@ -346,7 +347,7 @@ async fn a_consumed_coin_is_listed_as_spent_by_its_spender() {
     sqlx::query("UPDATE outputs SET spent_by = ?, spendable = 0 WHERE output_id = ?")
         .bind(spender_tx)
         .bind(id)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let held = locked(UserCoins::new(&storage, user)).await.unwrap();
@@ -383,21 +384,20 @@ async fn the_heal_at_start_restores_the_holds_a_015_process_left() {
         1,
     )
     .await;
-    let w = storage.writer();
     // A 0.15 table, as 0.15 made it, with one hold a crashed call left.
     sqlx::query(
         "CREATE TABLE spend_gate_holds (output_id INTEGER PRIMARY KEY, holder TEXT NOT NULL, held_at INTEGER NOT NULL)",
     )
-    .execute(w)
+    .write_on(&storage)
     .await
     .unwrap();
     sqlx::query("UPDATE outputs SET change = 0")
-        .execute(w)
+        .write_on(&storage)
         .await
         .unwrap();
     sqlx::query("INSERT INTO spend_gate_holds VALUES (?, '4242:7', 0)")
         .bind(held)
-        .execute(w)
+        .write_on(&storage)
         .await
         .unwrap();
 
@@ -424,20 +424,19 @@ async fn the_heal_at_start_restores_the_holds_a_015_process_left() {
 /// A 0.15 hold table with one hold on `held` and every coin `change = 0`,
 /// as a crashed 0.15 call left it.
 async fn a_015_hold(storage: &StorageSqlx, held: i64) {
-    let w = storage.writer();
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS spend_gate_holds (output_id INTEGER PRIMARY KEY, holder TEXT NOT NULL, held_at INTEGER NOT NULL)",
     )
-    .execute(w)
+    .write_on(storage)
     .await
     .unwrap();
     sqlx::query("UPDATE outputs SET change = 0")
-        .execute(w)
+        .write_on(storage)
         .await
         .unwrap();
     sqlx::query("INSERT INTO spend_gate_holds VALUES (?, '4242:7', 0)")
         .bind(held)
-        .execute(w)
+        .write_on(storage)
         .await
         .unwrap();
 }
@@ -482,7 +481,7 @@ async fn the_commands_heal_reads_first_and_heals_only_a_hold() {
     sqlx::query(
         "CREATE TABLE spend_gate_holds (output_id INTEGER PRIMARY KEY, holder TEXT NOT NULL, held_at INTEGER NOT NULL)",
     )
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap();
 
@@ -536,7 +535,7 @@ async fn a_served_request_retries_the_heal_a_failed_start_owed() {
         "CREATE TRIGGER fault_heal BEFORE UPDATE ON outputs \
          BEGIN SELECT RAISE(ABORT, 'injected heal fault'); END",
     )
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap();
     let services = bsv_wallet_toolbox::Services::with_options(
@@ -569,7 +568,7 @@ async fn a_served_request_retries_the_heal_a_failed_start_owed() {
     assert_eq!(change_of(wallet.storage(), held).await, 0);
 
     sqlx::query("DROP TRIGGER fault_heal")
-        .execute(wallet.storage().writer())
+        .write_on(wallet.storage())
         .await
         .unwrap();
     let response = app.clone().oneshot(request()).await.unwrap();
@@ -658,13 +657,13 @@ async fn a_015_rule_table(storage: &StorageSqlx) {
         "CREATE TABLE spend_gate_actions (txid TEXT PRIMARY KEY, rule TEXT NOT NULL, \
          recorded_at INTEGER NOT NULL, reference TEXT)",
     )
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
     sqlx::query(
         "CREATE UNIQUE INDEX spend_gate_actions_reference ON spend_gate_actions (reference)",
     )
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
 }
@@ -694,7 +693,7 @@ async fn a_015_record_of_the_word_keeps_answering() {
     sqlx::query("INSERT INTO spend_gate_actions (txid, rule, recorded_at) VALUES (?, ?, 0)")
         .bind(&under)
         .bind(RECEIVED_PENDING)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let rules = action_rules(&storage, user).await.unwrap();
@@ -810,7 +809,7 @@ async fn lost_coins() -> LostCoins {
     let holder_row = coin(&storage, (user, basket), &spender, true, None, 1, 1).await;
     sqlx::query("UPDATE outputs SET spendable = 0 WHERE output_id = ?")
         .bind(lost_id)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     sqlx::query(
@@ -819,7 +818,7 @@ async fn lost_coins() -> LostCoins {
     )
     .bind(holder_row)
     .bind(consumed_id)
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap();
     // Each creator's root carried at its height: only the coin's record can
@@ -959,12 +958,9 @@ async fn label_in(
 }
 
 /// Marks a coin lost: the store's `spendable = 0`, no spender.
-async fn lose(storage: &StorageSqlx, id: i64) {
-    sqlx::query("UPDATE outputs SET spendable = 0 WHERE output_id = ?")
-        .bind(id)
-        .execute(storage.writer())
-        .await
-        .unwrap();
+async fn lose(storage: &impl Hand, id: i64) {
+    let lost = sqlx::query("UPDATE outputs SET spendable = 0 WHERE output_id = ?").bind(id);
+    storage.write(lost).await;
 }
 
 /// A received coin whose transaction the toolbox marks failed, through its
@@ -976,13 +972,11 @@ async fn fail(storage: &StorageSqlx, txid: &str) {
 }
 
 /// A transaction's stored status.
-async fn set_status(storage: &StorageSqlx, txid: &str, status: &str) {
-    sqlx::query("UPDATE transactions SET status = ? WHERE txid = ?")
+async fn set_status(storage: &impl Hand, txid: &str, status: &str) {
+    let set = sqlx::query("UPDATE transactions SET status = ? WHERE txid = ?")
         .bind(status)
-        .bind(txid)
-        .execute(storage.writer())
-        .await
-        .unwrap();
+        .bind(txid);
+    storage.write(set).await;
 }
 
 /// The coin's `spent_by`.
@@ -1411,7 +1405,7 @@ async fn an_unspendable_coin_in_the_lazy_offer_falls_through_to_every_coin() {
     let (parent, parent_id) = mined_coin(&storage, (user, basket), 0xe0, 40_000, 800).await;
     sqlx::query("UPDATE outputs SET spendable = 0, change = 0 WHERE output_id = ?")
         .bind(parent_id)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let mut ids = Vec::new();
@@ -1442,7 +1436,7 @@ async fn an_unspendable_coin_in_the_lazy_offer_falls_through_to_every_coin() {
         sqlx::query("UPDATE transactions SET raw_tx = ? WHERE txid = ?")
             .bind(creator.to_binary())
             .bind(creator.id())
-            .execute(storage.writer())
+            .write_on(&storage)
             .await
             .unwrap();
         ids.push(id);
@@ -1727,7 +1721,7 @@ async fn a_template_under_the_word_carries_its_label_and_keeps_it_aborted() {
         )))
         .bind(parent.to_binary())
         .bind(&parent_id)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     }
@@ -1750,13 +1744,13 @@ async fn a_template_under_the_word_carries_its_label_and_keeps_it_aborted() {
     .bind(&parent_id)
     .bind(&parent_id)
     .bind(&received)
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap();
     sqlx::query("UPDATE transactions SET raw_tx = ? WHERE txid = ?")
         .bind(creator.to_binary())
         .bind(&received)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let services = headers_with(&parent_id, 800, 900);
@@ -1936,7 +1930,6 @@ async fn a_015_template_record_answers_before_and_after_its_signing() {
     let (storage, user, _) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
     a_015_rule_table(&storage).await;
     let read = || action_rules(&storage, user);
-    let pool = storage.writer();
     let template = |reference: &'static str| {
         sqlx::query(
             "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, created_at, updated_at) \
@@ -1954,8 +1947,8 @@ async fn a_015_template_record_answers_before_and_after_its_signing() {
         .bind(RECEIVED_PENDING)
         .bind(reference)
     };
-    template("tmpl-ref").execute(pool).await.unwrap();
-    record("tmpl-ref").execute(pool).await.unwrap();
+    template("tmpl-ref").write_on(&storage).await.unwrap();
+    record("tmpl-ref").write_on(&storage).await.unwrap();
     let zero = "00".repeat(32);
     let before = serde_json::json!({"totalActions": 1, "actions": [
         {"txid": zero, "status": "unsigned", "description": "pay someone", "satoshis": -1000},
@@ -1971,7 +1964,7 @@ async fn a_015_template_record_answers_before_and_after_its_signing() {
         "UPDATE transactions SET txid = ?, status = 'unproven' WHERE reference = 'tmpl-ref'",
     )
     .bind(signed.to_ascii_uppercase())
-    .execute(pool)
+    .write_on(&storage)
     .await
     .unwrap();
     let row: (Option<String>, Option<String>) =
@@ -1996,9 +1989,9 @@ async fn a_015_template_record_answers_before_and_after_its_signing() {
 
     // Two unsigned templates of one shape, one under the word: neither is
     // named, the listing cannot tell them apart.
-    template("tmpl-a").execute(pool).await.unwrap();
-    template("tmpl-b").execute(pool).await.unwrap();
-    record("tmpl-a").execute(pool).await.unwrap();
+    template("tmpl-a").write_on(&storage).await.unwrap();
+    template("tmpl-b").write_on(&storage).await.unwrap();
+    record("tmpl-a").write_on(&storage).await.unwrap();
     let rules = read().await.unwrap();
     assert_eq!(
         listed(before.clone(), &rules),
@@ -2012,10 +2005,11 @@ async fn a_015_template_record_answers_before_and_after_its_signing() {
                 .fetch_one(storage.pool())
                 .await
                 .unwrap();
-        let mut conn = storage.writer().acquire().await.unwrap();
-        label_in(&mut conn, user, id, RECEIVED_PENDING)
+        let mut write = storage.write_tx().await.unwrap();
+        label_in(&mut write, user, id, RECEIVED_PENDING)
             .await
             .unwrap();
+        write.commit().await.unwrap();
     }
     let rules = read().await.unwrap();
     assert_eq!(
@@ -2034,7 +2028,9 @@ async fn count_writes(
         std::sync::atomic::AtomicU64::new(0),
         std::sync::atomic::AtomicU64::new(0),
     ));
-    let mut conn = storage.writer().acquire().await.unwrap();
+    // The writer is reached through a write of the store, rolled back: a
+    // rollback is no commit and changes no row, so both counts start at none.
+    let mut conn = storage.write_tx().await.unwrap();
     let mut handle = conn.lock_handle().await.unwrap();
     let changes = counts.clone();
     handle.set_update_hook(move |_| {
@@ -2045,6 +2041,8 @@ async fn count_writes(
         commits.1.fetch_add(1, Ordering::SeqCst);
         true
     });
+    drop(handle);
+    conn.rollback().await.unwrap();
     counts
 }
 
@@ -2312,7 +2310,7 @@ async fn create_action_beside_a_monitor_shaped_writer_answers_no_store_error() {
         )))
         .bind(parent.to_binary())
         .bind(&parent_id)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     }
@@ -2461,7 +2459,7 @@ async fn the_daemons_monitor_and_its_served_create_action_share_one_writer() {
         )))
         .bind(parent.to_binary())
         .bind(&parent_id)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     }
@@ -2474,14 +2472,22 @@ async fn the_daemons_monitor_and_its_served_create_action_share_one_writer() {
     );
 
     {
-        let held = monitor_store.writer().acquire().await.unwrap();
-        assert_eq!(wallet.storage().writer().size(), 1);
-        assert_eq!(
-            wallet.storage().writer().num_idle(),
-            0,
-            "the writer the monitor's handle holds is the served wallet's writer"
+        // A write open on the monitor's handle holds the store's one writer:
+        // the served wallet's write waits for that same connection and is
+        // refused at the store's ceiling as the writer not acquired. Two
+        // stores on one file would meet in SQLite instead (its busy code).
+        let held = monitor_store.write_tx().await.unwrap();
+        let waited = wallet.storage().write_tx().await.map(drop);
+        assert!(
+            matches!(
+                waited,
+                Err(bsv_wallet_toolbox::Error::StoreBusy {
+                    reason: bsv_wallet_toolbox::StoreBusyReason::WriterNotAcquired
+                })
+            ),
+            "the writer the monitor's handle holds is the served wallet's writer: {waited:?}"
         );
-        drop(held);
+        held.rollback().await.unwrap();
     }
 
     for round in 1..=ROUNDS {
@@ -2513,7 +2519,6 @@ async fn the_daemons_monitor_and_its_served_create_action_share_one_writer() {
             .await
             .unwrap_or_else(|e| panic!("round {round}: abortAction: {e}"));
     }
-    assert_eq!(wallet.storage().writer().size(), 1, "one writer connection");
 }
 
 /// What a store holds that an action could change: every output's state,
@@ -2585,7 +2590,7 @@ async fn a_busy_before_the_door_answers_503_with_nothing_posted_and_the_coins_un
     // The ceiling at once: the lock is held until the end, so SQLite's
     // 5,000 ms wait never succeeds and its busy is the same (#506).
     crate::test_support::no_busy_wait(wallet.storage().pool()).await;
-    crate::test_support::no_busy_wait(wallet.storage().writer()).await;
+    crate::test_support::no_busy_wait_on_writer(wallet.storage()).await;
 
     // Another process on the file holds the write lock.
     let mut other = sqlx::sqlite::SqliteConnectOptions::new()
@@ -2825,7 +2830,7 @@ async fn scope_table(storage: &StorageSqlx, owner: (i64, i64)) -> [String; 17] {
     for txid in [spent, failed_spent, spent_lost, spent_frozen] {
         sqlx::query("UPDATE outputs SET spent_by = transaction_id WHERE txid = ?")
             .bind(txid)
-            .execute(storage.writer())
+            .write_on(storage)
             .await
             .unwrap();
     }
@@ -2848,14 +2853,14 @@ async fn in_other_basket(storage: &StorageSqlx, txid: &str, basket: i64) {
          FROM output_baskets WHERE basket_id = ?",
     )
     .bind(basket)
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap()
     .last_insert_rowid();
     sqlx::query("UPDATE outputs SET basket_id = ? WHERE txid = ?")
         .bind(other)
         .bind(txid)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
 }
@@ -3107,7 +3112,7 @@ async fn a_failed_named_input_is_held_on_its_status_under_every_word() {
         sqlx::query("UPDATE outputs SET spendable = ? WHERE txid = ?")
             .bind(flag)
             .bind(txid)
-            .execute(wallet.storage().writer())
+            .write_on(wallet.storage())
             .await
             .unwrap();
         assert_status_door(
@@ -3176,7 +3181,7 @@ async fn unspendable_live_statuses_at_the_named_door_are_held_under_every_word()
         if i != 10 {
             sqlx::query("UPDATE outputs SET spendable = 0 WHERE txid = ?")
                 .bind(txid)
-                .execute(wallet.storage().writer())
+                .write_on(wallet.storage())
                 .await
                 .unwrap();
         }
@@ -3308,7 +3313,7 @@ async fn wallet_with_signable_funding() -> Wallet<StorageSqlx, MockWalletService
     .bind(prefix)
     .bind(suffix)
     .bind(id)
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap();
     let services = headers_with(&funding, 900, 900);
@@ -3566,7 +3571,7 @@ async fn faulted_creator_keeps_the_stored_mined_word() {
     .bind(&txid)
     .bind(crate::tracker_host::tests::path_of(&txid, 900))
     .bind(header_with_hash(900, &txid, 0).hash)
-    .execute(wallet.storage().writer())
+    .write_on(wallet.storage())
     .await
     .unwrap();
     assert_faulted_hold(

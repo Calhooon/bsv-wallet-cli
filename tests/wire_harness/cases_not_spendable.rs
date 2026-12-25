@@ -10,6 +10,7 @@
 //! What a served request cannot show (the store after the refusal, the
 //! monitor's send pass, the action posted at once, a coin the spend guard
 //! holds) is `src/spend_gate/tests/not_spendable.rs`.
+use bsv_wallet_toolbox::WriteOne;
 use std::collections::HashMap;
 
 use bsv_sdk::primitives::PrivateKey;
@@ -38,7 +39,7 @@ pub(crate) async fn world(
     let marked =
         sqlx::query("UPDATE outputs SET spendable = 0 WHERE txid = ? AND spent_by IS NULL")
             .bind(&txid)
-            .execute(&rows.pool)
+            .write_on(&rows.store)
             .await
             .unwrap()
             .rows_affected();

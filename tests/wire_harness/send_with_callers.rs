@@ -14,6 +14,7 @@ use axum::Router;
 use bsv_wallet_cli::server::{self, ServerConfig};
 use bsv_wallet_cli::spend_gate::{self, GateOptions};
 use bsv_wallet_cli::store::origin_grants::{self as grants, Answer, Granting, Power, Reach, Reply};
+use bsv_wallet_toolbox::WriteOne;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -286,7 +287,7 @@ fn a_page_sends_what_was_granted_once_and_nothing_once_revoked() {
 /// Undo `freeze_the_coin_of`.
 async fn thaw(world: &World) {
     sqlx::query("DELETE FROM frozen_outpoints")
-        .execute(world.wallet.storage().writer())
+        .write_on(world.wallet.storage())
         .await
         .unwrap();
 }
@@ -303,7 +304,7 @@ fn a_payment_whose_request_ended_is_not_sent() {
             sqlx::query("UPDATE proven_tx_reqs SET status = ? WHERE txid = ?")
                 .bind(ended)
                 .bind(&txid)
-                .execute(world.wallet.storage().writer())
+                .write_on(world.wallet.storage())
                 .await
                 .unwrap();
             for body in [submit(&txid), beside(&txid)] {

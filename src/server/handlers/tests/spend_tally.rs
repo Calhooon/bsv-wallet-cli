@@ -5,6 +5,7 @@
 use super::mutants::{Presence, World};
 use crate::store::origin_grants::{self as grants, Granting, Power};
 use axum::http::StatusCode;
+use bsv_wallet_toolbox::WriteOne;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -120,7 +121,7 @@ async fn a_payment_retired_by_a_later_road_leaves_the_month_and_its_proof_brings
 
     sqlx::query("UPDATE transactions SET status = 'completed' WHERE txid = ?")
         .bind(&txid)
-        .execute(w.wallet.storage().writer())
+        .write_on(w.wallet.storage())
         .await
         .unwrap();
     assert_eq!(tally(&w).await, 3000, "its own proof: it counts again");

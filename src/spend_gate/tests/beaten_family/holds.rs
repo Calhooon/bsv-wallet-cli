@@ -5,6 +5,7 @@
 //! first opened the store is left as it is.
 
 use bsv_wallet_toolbox::services::mock::{MockErrorKind, MockResponse, MockWalletServices};
+use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{MonitorStorage, StorageSqlx, WalletStorageProvider};
 
 use super::{write, Family, Shape, BEATEN_AT};
@@ -32,7 +33,7 @@ impl Family {
         for (_, id) in self.coins_owed() {
             sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE output_id = ?")
                 .bind(id)
-                .execute(self.storage.writer())
+                .write_on(&self.storage)
                 .await
                 .unwrap();
         }

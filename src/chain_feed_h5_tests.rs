@@ -5,6 +5,7 @@
 //! loopback, any other request a stray that fails the test; #637), and it
 //! counts the requests it is asked (`reads`).
 
+use bsv_wallet_toolbox::WriteOne;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -424,7 +425,7 @@ pub(super) async fn coin_at_900() -> (StorageSqlx, i64, MockWalletServices, Stri
         )))
         .bind(&raw)
         .bind(&txid)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     }

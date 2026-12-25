@@ -44,7 +44,7 @@ async fn dead_row(storage: &StorageSqlx, txid: &str, word: &str) -> TrackedRow {
     if word == "abandoned" {
         sqlx::query("UPDATE tracker_states SET word = 'abandoned' WHERE txid = ?")
             .bind(txid)
-            .execute(storage.writer())
+            .write_on(storage)
             .await
             .unwrap();
     }
@@ -416,11 +416,11 @@ async fn dead_rows_without_toolbox_proofs_are_never_loaded() {
         before.push((txid.clone(), stored_bytes(&storage, &txid).await));
     }
     sqlx::query("UPDATE transactions SET proven_tx_id = NULL")
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     sqlx::query("DELETE FROM proven_txs")
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let report = pass(&storage, &services, 100).await;
@@ -476,7 +476,7 @@ async fn toolbox_path(storage: &StorageSqlx, txid: &str, path: &[u8]) {
     sqlx::query("UPDATE proven_txs SET merkle_path = ? WHERE txid = ?")
         .bind(path)
         .bind(txid)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
 }
@@ -496,7 +496,7 @@ async fn a_dead_row_already_holding_a_bump_is_not_readopted() {
     sqlx::query("UPDATE tracker_states SET bump = ? WHERE txid = ?")
         .bind(path_of(&txid, 900))
         .bind(&txid)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let before = stored_bytes(&storage, &txid).await;
@@ -684,7 +684,7 @@ async fn a_made_creator_tracked_without_its_path_reads_built_with_its_door_and_r
     proven_coin(&storage, user, &txid, 900, 1_000).await;
     sqlx::query("UPDATE transactions SET is_outgoing = 1 WHERE txid = ?")
         .bind(&txid)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     unparseable(&storage, &txid).await;
@@ -775,7 +775,7 @@ async fn a_marked_row_is_checked_again_after_its_pause_and_reads_a_new_toolbox_p
                 .unwrap(),
         )
         .bind(&txid)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     services.set_tip_header(super::tests::header_with_hash(901, &"aa".repeat(32), 0));

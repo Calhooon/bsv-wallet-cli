@@ -91,7 +91,7 @@ async fn built(storage: &StorageSqlx, user: i64, seed: u8, received: bool) -> St
     if received {
         sqlx::query("UPDATE transactions SET is_outgoing = 0 WHERE txid = ?")
             .bind(&txid)
-            .execute(storage.writer())
+            .write_on(storage)
             .await
             .unwrap();
     }

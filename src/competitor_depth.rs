@@ -654,6 +654,7 @@ mod tests {
     use crate::tracker_host::tests as host;
     use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
     use bsv_wallet_toolbox::services::GetRawTxResult;
+    use bsv_wallet_toolbox::WriteOne;
 
     /// The asking for one competitor was over (sixteen asks, none answered),
     /// and a chain index names another: that one is asked for, so the payment
@@ -675,7 +676,7 @@ mod tests {
         .bind(user)
         .bind(&payment)
         .bind(&ours)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
         let services = MockWalletServices::builder()

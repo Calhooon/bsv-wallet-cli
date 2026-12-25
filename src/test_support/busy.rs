@@ -19,3 +19,14 @@ pub async fn no_busy_wait(pool: &sqlx::SqlitePool) {
         idle.push(connection);
     }
 }
+
+/// No busy wait on the one writer connection of `store`, which is reached
+/// only through a write of the store: so before the lock is held, never
+/// under it.
+pub async fn no_busy_wait_on_writer(store: &bsv_wallet_toolbox::StorageSqlx) {
+    use bsv_wallet_toolbox::WriteOne;
+    sqlx::query("PRAGMA busy_timeout = 0")
+        .write_on(store)
+        .await
+        .unwrap();
+}

@@ -12,8 +12,15 @@
 //! second user and every row of its are written by SQL, as that program
 //! would, after the wallet is built; none of them is read or written for
 //! the wallet's own user.
+//!
+//! That program writes on a connection of its own to the store's file
+//! ([`AnotherProgram`]), so the store is a file. Every write of this
+//! wallet's reads the one-wallet rule as it begins and is refused once the
+//! second user stands (#767): a test writes the wallet's own rows first,
+//! and what it changes afterwards is the other program's to write.
 
 use super::*;
+use crate::test_support::coins::{storage_at, Statement};
 use crate::test_support::fixture_txid;
 use axum::response::IntoResponse;
 
@@ -27,6 +34,38 @@ struct TwoUsers {
     owner: (i64, i64),
     txid: String,
     output: i64,
+    /// The other program, for what it writes later.
+    program: AnotherProgram,
+    /// The store's folder.
+    _dir: tempfile::TempDir,
+}
+
+/// The wallet alone on its store's file, before another program writes to
+/// it: the wallet, its user and default basket, and the store's folder.
+struct Alone {
+    wallet: Wallet<StorageSqlx, MockWalletServices>,
+    me: (i64, i64),
+    dir: tempfile::TempDir,
+}
+
+/// The store's file in its folder.
+const FILE: &str = "wallet.db";
+
+/// Another program on the store's file: a connection of its own.
+struct AnotherProgram(sqlx::SqlitePool);
+
+impl AnotherProgram {
+    async fn on(dir: &tempfile::TempDir) -> Self {
+        let file = sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join(FILE));
+        let own = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1);
+        Self(own.connect_with(file).await.unwrap())
+    }
+}
+
+impl Hand for AnotherProgram {
+    async fn write(&self, statement: Statement<'_>) -> sqlx::sqlite::SqliteQueryResult {
+        statement.execute(&self.0).await.unwrap()
+    }
 }
 
 impl TwoUsers {
@@ -44,20 +83,20 @@ impl TwoUsers {
 
 /// A second user and its default basket, written by SQL as another program
 /// on the file writes them: (user, basket).
-async fn another_programs_user(storage: &StorageSqlx) -> (i64, i64) {
+async fn another_programs_user(program: &AnotherProgram) -> (i64, i64) {
     let identity = PrivateKey::random().public_key().to_hex();
     let user: i64 = sqlx::query_scalar(
         "INSERT INTO users (identity_key, active_storage) VALUES (?, '') RETURNING user_id",
     )
     .bind(identity)
-    .fetch_one(storage.writer())
+    .fetch_one(&program.0)
     .await
     .unwrap();
     let basket: i64 = sqlx::query_scalar(
         "INSERT INTO output_baskets (user_id, name) VALUES (?, 'default') RETURNING basket_id",
     )
     .bind(user)
-    .fetch_one(storage.writer())
+    .fetch_one(&program.0)
     .await
     .unwrap();
     (user, basket)
@@ -69,36 +108,42 @@ fn theirs() -> String {
 }
 
 async fn two_users() -> TwoUsers {
-    let (wallet, me) = one_wallet().await;
-    another_program_writes(wallet, me).await
+    another_program_writes(one_wallet().await).await
 }
 
-/// The wallet alone on its store, before another program writes to it:
-/// the wallet, and its user and default basket.
-async fn one_wallet() -> (Wallet<StorageSqlx, MockWalletServices>, (i64, i64)) {
+async fn one_wallet() -> Alone {
     let root = PrivateKey::random();
-    let (storage, me, basket) = storage_for(&root.public_key().to_hex()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (storage, me, basket) =
+        storage_at(&dir.path().join(FILE), &root.public_key().to_hex()).await;
+    // This wallet's own tables, as a store it has served on holds them: a
+    // read that finds one missing makes it, and that is a write.
+    crate::tracker_host::ensure_tables(&storage).await.unwrap();
+    crate::tracker_host::frozen_count(&storage).await.unwrap();
     let headers = headers_with(&"0c".repeat(32), 900, 900);
     match Wallet::new(Some(root), storage, headers).await {
-        Ok(wallet) => (wallet, (me, basket)),
+        Ok(wallet) => Alone {
+            wallet,
+            me: (me, basket),
+            dir,
+        },
         Err(refused) => panic!("the store's own wallet: {refused}"),
     }
 }
 
-async fn another_program_writes(
-    wallet: Wallet<StorageSqlx, MockWalletServices>,
-    (me, basket): (i64, i64),
-) -> TwoUsers {
-    let storage = wallet.storage().clone();
-    let owner = another_programs_user(&storage).await;
+async fn another_program_writes(alone: Alone) -> TwoUsers {
+    let program = AnotherProgram::on(&alone.dir).await;
+    let owner = another_programs_user(&program).await;
     let txid = theirs();
-    let output = coin(&storage, owner, &txid, false, None, 8_000, 5).await;
+    let output = coin(&program, owner, &txid, false, None, 8_000, 5).await;
     TwoUsers {
-        wallet,
-        me: (me, basket),
+        wallet: alone.wallet,
+        me: alone.me,
         owner,
         txid,
         output,
+        program,
+        _dir: alone.dir,
     }
 }
 
@@ -108,8 +153,8 @@ async fn another_program_writes(
 /// subject was two wallets served by one store.
 #[tokio::test]
 async fn a_second_identity_on_a_store_is_refused() {
-    let (wallet, _) = one_wallet().await;
-    let storage = wallet.storage().clone();
+    let alone = one_wallet().await;
+    let storage = alone.wallet.storage().clone();
     let second = Wallet::new(
         Some(PrivateKey::random()),
         storage.clone(),
@@ -232,11 +277,10 @@ async fn only_the_owner_holds_and_is_offered_the_coin() {
 #[tokio::test]
 async fn another_users_lost_and_spent_coins_never_enter_a_refusal() {
     let w = two_users().await;
-    let storage = w.wallet.storage();
     let caller = UserCoins::from_wallet(&w.wallet).await.unwrap();
     let owner = w.owners();
     let gate = opts(1, true).with_allow_received(true);
-    lose(storage, w.output).await;
+    lose(&w.program, w.output).await;
     assert_eq!(
         assess(owner, w.wallet.services(), &gate, None)
             .await
@@ -250,11 +294,9 @@ async fn another_users_lost_and_spent_coins_never_enter_a_refusal() {
         .unwrap()
         .held
         .is_empty());
-    sqlx::query("UPDATE outputs SET spent_by = transaction_id WHERE output_id = ?")
-        .bind(w.output)
-        .execute(storage.writer())
-        .await
-        .unwrap();
+    let spent = sqlx::query("UPDATE outputs SET spent_by = transaction_id WHERE output_id = ?")
+        .bind(w.output);
+    w.program.write(spent).await;
     assert_eq!(locked(owner).await.unwrap().len(), 1);
     assert!(locked(caller).await.unwrap().is_empty());
     let error = bsv_sdk::Error::WalletRefusal {
@@ -271,9 +313,10 @@ async fn another_users_lost_and_spent_coins_never_enter_a_refusal() {
 /// The harness with a coin of this user's at `txid`, made or received:
 /// (the harness, this user's id, the other user's id).
 async fn with_my_coin(txid: &str, made: bool) -> (TwoUsers, i64, i64) {
-    let w = two_users().await;
+    let alone = one_wallet().await;
+    coin(alone.wallet.storage(), alone.me, txid, made, None, 6_000, 3).await;
+    let w = another_program_writes(alone).await;
     let (me, owner) = w.ids();
-    coin(w.wallet.storage(), w.me, txid, made, None, 6_000, 3).await;
     (w, me, owner)
 }
 
@@ -298,17 +341,15 @@ async fn another_users_failed_transaction_leaves_our_child_offered() {
     // library writes one: the transaction `failed`, its outputs not
     // spendable, no spender (`fail` is the library's own write, which a
     // store another program added a user to refuses).
-    set_status(storage, &w.txid, "failed").await;
-    lose(storage, w.output).await;
-    sqlx::query(
+    set_status(&w.program, &w.txid, "failed").await;
+    lose(&w.program, w.output).await;
+    let spent = sqlx::query(
         "UPDATE outputs SET spent_by = (SELECT transaction_id FROM transactions WHERE txid = ?) \
          WHERE output_id = ?",
     )
     .bind(&child)
-    .bind(w.output)
-    .execute(storage.writer())
-    .await
-    .unwrap();
+    .bind(w.output);
+    w.program.write(spent).await;
     let gate = opts(1, true);
     let a = my_assessment(&w, me, &gate).await;
     assert_eq!(reason_of(&a, &child), None, "{:?}", a.held);
@@ -336,10 +377,10 @@ async fn another_users_label_never_reaches_our_rules() {
     .bind(&shared)
     .bind(Utc::now())
     .bind(Utc::now())
-    .fetch_one(storage.writer())
+    .fetch_one(&w.program.0)
     .await
     .unwrap();
-    let mut conn = storage.writer().acquire().await.unwrap();
+    let mut conn = w.program.0.acquire().await.unwrap();
     label_in(&mut conn, owner, theirs, RECEIVED_PENDING)
         .await
         .unwrap();
@@ -357,11 +398,8 @@ async fn another_users_label_never_reaches_our_rules() {
 /// cannot make this user's labelled template ambiguous in their listing.
 #[tokio::test]
 async fn another_users_template_never_hides_our_rule() {
-    let w = two_users().await;
-    let (me, owner) = w.ids();
-    let storage = w.wallet.storage();
-    for (user, reference) in [(me, "our-template"), (owner, "their-template")] {
-        let id: i64 = sqlx::query_scalar(
+    let template = |user: i64, reference: &'static str| {
+        sqlx::query_scalar::<_, i64>(
             "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, created_at, updated_at) \
              VALUES (?, 'unsigned', ?, 1, -1000, 1, 0, 'pay someone', ?, ?) RETURNING transaction_id",
         )
@@ -369,14 +407,22 @@ async fn another_users_template_never_hides_our_rule() {
         .bind(reference)
         .bind(Utc::now())
         .bind(Utc::now())
-        .fetch_one(storage.writer())
+    };
+    // Ours and its label while the wallet is alone, in one write; theirs
+    // by the other program.
+    let alone = one_wallet().await;
+    let mut ours = alone.wallet.storage().write_tx().await.unwrap();
+    let id = template(alone.me.0, "our-template");
+    let id = id.fetch_one(&mut *ours).await.unwrap();
+    label_in(&mut ours, alone.me.0, id, RECEIVED_PENDING)
         .await
         .unwrap();
-        if user == me {
-            let mut conn = storage.writer().acquire().await.unwrap();
-            label_in(&mut conn, me, id, RECEIVED_PENDING).await.unwrap();
-        }
-    }
+    ours.commit().await.unwrap();
+    let w = another_program_writes(alone).await;
+    let (me, owner) = w.ids();
+    let storage = w.wallet.storage();
+    let theirs = template(owner, "their-template");
+    theirs.fetch_one(&w.program.0).await.unwrap();
     let list = w
         .wallet
         .list_actions(list_args(), Some("gate.local"))
@@ -393,25 +439,25 @@ async fn another_users_template_never_hides_our_rule() {
 /// reference, answers for that owner only and never enters our action rules.
 #[tokio::test]
 async fn another_users_015_records_never_reach_our_rules() {
-    let w = two_users().await;
+    // The 0.15 table is on the store before the other program writes.
+    let alone = one_wallet().await;
+    a_015_rule_table(alone.wallet.storage()).await;
+    let w = another_program_writes(alone).await;
     let (me, owner) = w.ids();
     let storage = w.wallet.storage();
     let by_reference = fixture_txid(0xc4);
-    coin(storage, w.owner, &by_reference, true, None, 1_000, 1).await;
-    a_015_rule_table(storage).await;
+    coin(&w.program, w.owner, &by_reference, true, None, 1_000, 1).await;
     for (txid, reference) in [
         (Some(w.txid.to_ascii_uppercase()), None),
         (None, Some(format!("ref-{}", &by_reference[..8]))),
     ] {
-        sqlx::query(
+        let record = sqlx::query(
             "INSERT INTO spend_gate_actions (txid, rule, recorded_at, reference) VALUES (?, ?, 0, ?)",
         )
         .bind(txid)
         .bind(RECEIVED_PENDING)
-        .bind(reference)
-        .execute(storage.writer())
-        .await
-        .unwrap();
+        .bind(reference);
+        w.program.write(record).await;
     }
     let theirs = action_rules(storage, owner).await.unwrap();
     assert_eq!(
@@ -435,13 +481,22 @@ async fn another_users_015_records_never_reach_our_rules() {
 #[tokio::test]
 async fn another_users_frozen_coin_is_not_in_our_frozen_set() {
     let mine = fixture_txid(0xc3);
-    let (wallet, my) = one_wallet().await;
-    freeze(wallet.storage(), &theirs(), 7).await;
-    freeze(wallet.storage(), &mine, 8).await;
-    let w = another_program_writes(wallet, my).await;
+    let alone = one_wallet().await;
+    freeze(alone.wallet.storage(), &theirs(), 7).await;
+    freeze(alone.wallet.storage(), &mine, 8).await;
+    coin(
+        alone.wallet.storage(),
+        alone.me,
+        &mine,
+        false,
+        None,
+        6_000,
+        3,
+    )
+    .await;
+    let w = another_program_writes(alone).await;
     let (me, owner) = w.ids();
     let storage = w.wallet.storage();
-    coin(storage, w.me, &mine, false, None, 6_000, 3).await;
     let frozen = |user| crate::tracker_host::frozen_outpoints(storage, user);
     let set = |txid: &str| std::collections::HashSet::from([(txid.to_string(), 0)]);
     assert_eq!(frozen(me).await.unwrap(), set(&mine));

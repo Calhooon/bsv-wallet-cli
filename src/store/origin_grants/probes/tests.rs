@@ -5,6 +5,7 @@
 use super::super::tests::{wallet_db, NOW};
 use super::super::{ensure, grant, listing, revoke, Granting, Power, Reach, OBJECTS};
 use super::*;
+use bsv_wallet_toolbox::WriteOne;
 
 fn probe(originator: &str, door: &str, power: Option<&str>, at: i64) -> Probe {
     Probe {
@@ -153,7 +154,7 @@ async fn ensure_makes_the_table_and_the_grants_never_touch_it() {
     ensure(&storage).await.unwrap();
     // The table dropped takes its index with it.
     let dropped = sqlx::query("DROP TABLE origin_probes");
-    dropped.execute(storage.writer()).await.unwrap();
+    dropped.write_on(&storage).await.unwrap();
     assert!(
         ensure(&storage).await.unwrap(),
         "the missing table was not seen"

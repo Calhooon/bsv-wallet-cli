@@ -5,6 +5,7 @@
 //! headers and proofs. The pass-by-pass tests of the pull are
 //! `chain_feed_pull_tests.rs`.
 
+use bsv_wallet_toolbox::WriteOne;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,7 +35,7 @@ async fn read_status_preserves_query_fault_type() {
         "DROP TABLE tracker_meta",
         "CREATE TABLE tracker_meta (value TEXT NOT NULL)",
     ] {
-        sqlx::query(sql).execute(storage.writer()).await.unwrap();
+        sqlx::query(sql).write_on(&storage).await.unwrap();
     }
     let fault = read_status(&storage).await.unwrap_err();
     assert!(matches!(
@@ -602,7 +603,7 @@ async fn with_whole_bytes(storage: &StorageSqlx, txid: &str) {
     sqlx::query("UPDATE transactions SET raw_tx = ? WHERE txid = ?")
         .bind(raw)
         .bind(txid)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
 }
@@ -812,7 +813,7 @@ async fn in_the_daemon_a_stale_episode_is_followed_up_once_by_the_monitor_not_tw
     .bind(&anchor.block_hash)
     .bind(&anchor.merkle_root)
     .bind(crate::test_support::fixture_raw(&anchor.txid))
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap();
 

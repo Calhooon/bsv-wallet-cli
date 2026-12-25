@@ -12,6 +12,7 @@
 //! The storage posts through [`Remembering`] and asks it everything else, the
 //! wallet and the gate ask the toolbox's mock: nothing reaches the network.
 
+use bsv_wallet_toolbox::WriteOne;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -68,7 +69,7 @@ async fn send_pass(storage: &StorageSqlx) {
     let aged = chrono::Utc::now() - chrono::Duration::days(1);
     sqlx::query("UPDATE proven_tx_reqs SET created_at = ?1, updated_at = ?1")
         .bind(aged)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
     storage
@@ -99,7 +100,7 @@ async fn reopened(storage: &StorageSqlx, txid: &str) {
         "UPDATE proven_tx_reqs SET status = 'unsent', history = '{}' WHERE txid = ?",
         "UPDATE outputs SET spendable = 1 WHERE txid = ?",
     ] {
-        let written = sqlx::query(sql).bind(txid).execute(storage.writer()).await;
+        let written = sqlx::query(sql).bind(txid).write_on(storage).await;
         assert_eq!(written.unwrap().rows_affected(), 1, "{sql}");
     }
 }

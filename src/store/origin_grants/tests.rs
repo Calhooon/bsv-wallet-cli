@@ -4,6 +4,7 @@
 
 use super::*;
 use bsv_wallet_toolbox::WalletStorageWriter;
+use bsv_wallet_toolbox::WriteOne;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -34,7 +35,9 @@ pub(super) async fn wallet_db() -> (tempfile::TempDir, StorageSqlx) {
 pub(super) async fn commits_on(storage: &StorageSqlx) -> Arc<AtomicU64> {
     let seen = Arc::new(AtomicU64::new(0));
     let hook = Arc::clone(&seen);
-    let mut writer = storage.writer().acquire().await.unwrap();
+    // The writer is reached through a write of the store, rolled back: a
+    // rollback is no commit, so the count starts at none.
+    let mut writer = storage.write_tx().await.unwrap();
     writer
         .lock_handle()
         .await
@@ -43,6 +46,7 @@ pub(super) async fn commits_on(storage: &StorageSqlx) -> Arc<AtomicU64> {
             hook.fetch_add(1, Ordering::SeqCst);
             true
         });
+    writer.rollback().await.unwrap();
     seen
 }
 
@@ -289,7 +293,7 @@ async fn a_store_missing_an_index_gains_it_and_keeps_its_rows() {
     let (_dir, storage) = wallet_db().await;
     granted(&storage, "app.example", &basket("todo items")).await;
     sqlx::query("DROP INDEX origin_pending_open")
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
 
@@ -447,7 +451,7 @@ async fn open_or_join_joins_per_originator_kind_and_key() {
         "INSERT INTO origin_pending (originator, raw_originator, kind, key, call, first_seen) \
          VALUES ('new.example', 'new.example', 'basket', '[\"other basket\"]', '/x', 0)",
     )
-    .execute(storage.writer())
+    .write_on(&storage)
     .await;
     assert!(dup.is_err());
 

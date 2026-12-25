@@ -3,6 +3,7 @@
 //! `MockWalletServices`, so nothing reaches the network.
 
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{StorageSqlx, WalletStorageWriter};
 use sqlx::{ConnectOptions, Connection};
 
@@ -81,7 +82,7 @@ async fn coin(storage: &StorageSqlx, source: &str, vout: i64, sats: i64, spender
         Some(spender) => Some(row_of(storage, spender).await),
         None => None,
     })
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
 }
@@ -111,7 +112,7 @@ async fn set_req(storage: &StorageSqlx, txid: &str, status: &str) {
     )
     .bind(txid)
     .bind(status)
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
 }
@@ -121,7 +122,7 @@ async fn set_tx(storage: &StorageSqlx, txid: &str, word: &str) {
     let changed = sqlx::query("UPDATE transactions SET status = ? WHERE txid = ?")
         .bind(word)
         .bind(txid)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap()
         .rows_affected();
@@ -197,7 +198,7 @@ async fn a_later_hold_of_an_outpoint_an_ended_hold_listed_is_recorded() {
     sqlx::query("UPDATE outputs SET spent_by = ? WHERE txid = ? AND vout = 0")
         .bind(row_of(&storage, &later).await)
         .bind(&source)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let opened = held(&storage, &later).await;

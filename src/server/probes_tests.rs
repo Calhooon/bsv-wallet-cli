@@ -4,6 +4,7 @@
 //! log's, never the page's), never a grant or a pending row, and none for
 //! the seed.
 
+use bsv_wallet_toolbox::WriteOne;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -110,7 +111,7 @@ async fn no_call_waits_on_the_record_and_a_failed_write_is_logged_not_served() {
         "CREATE TRIGGER refuse_probes BEFORE UPDATE ON origin_probes \
          BEGIN SELECT RAISE(ABORT, 'refused'); END",
     )
-    .execute(wallet.storage().writer())
+    .write_on(wallet.storage())
     .await
     .unwrap();
     assert_eq!(call(&router, PAGE, "/getNetwork", None).await, 200);

@@ -7,6 +7,7 @@
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::wallet::AbortActionArgs;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{StorageSqlx, Wallet};
 
 use crate::test_support::coins::storage_for;
@@ -38,7 +39,7 @@ async fn refused(identity: &str, seed: u8, held: bool) -> (StorageSqlx, String, 
     .bind(basket)
     .bind(&source)
     .bind(payment)
-    .execute(storage.writer())
+    .write_on(&storage)
     .await
     .unwrap()
     .last_insert_rowid();
@@ -176,7 +177,7 @@ async fn tx_word_carries_held_only_on_an_open_hold() {
             .unwrap();
         sqlx::query("INSERT INTO tracker_states (txid, word) VALUES (?, 'built')")
             .bind(&txid)
-            .execute(storage.writer())
+            .write_on(&storage)
             .await
             .unwrap();
         let reads = super::StoreReads { storage: &storage };
@@ -262,7 +263,7 @@ async fn held_beside(storage: &StorageSqlx, (user, basket): (i64, i64)) {
     sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
         .bind(row)
         .bind(id)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
     crate::test_support::coins::coin(

@@ -27,7 +27,7 @@ async fn held(storage: &StorageSqlx, txid: &str, record: Option<&[u8]>, reannoun
         .bind(txid)
         .bind(on_accept)
         .bind(reannounce)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
 }

@@ -56,7 +56,7 @@ async fn unproven(storage: &StorageSqlx, user: i64, txid: &str, raw: Option<&[u8
     .bind(raw)
     .bind(Utc::now())
     .bind(Utc::now())
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
     storage

@@ -8,6 +8,7 @@ use crate::test_support::{
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::transaction::MerklePath;
 use bsv_wallet_toolbox::MonitorStorage;
+use bsv_wallet_toolbox::WriteOne;
 use sqlx::{ConnectOptions, Connection};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -65,7 +66,7 @@ async fn seed_request(storage: &StorageSqlx) {
          VALUES (?, 'unsent', 0, '{}', 0, '{}', X'01000000', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
     )
     .bind(TXID)
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
 }
@@ -79,10 +80,13 @@ async fn arc_callback_under_a_busy_store_is_503_store_busy() {
     let wallet = wallet(StorageSqlx::open(file.to_str().unwrap()).await.unwrap()).await;
     let storage = wallet.storage();
     seed_request(storage).await;
+    // The writer's own wait, read on it: inside a write, rolled back.
+    let mut on_writer = storage.write_tx().await.unwrap();
     let wait_ms: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
-        .fetch_one(storage.writer())
+        .fetch_one(&mut *on_writer)
         .await
         .unwrap();
+    on_writer.rollback().await.unwrap();
     let wait = Duration::from_millis(wait_ms.try_into().unwrap());
     assert_eq!(wait, Duration::from_secs(5));
     let mut holder = sqlx::sqlite::SqliteConnectOptions::new()
@@ -435,7 +439,7 @@ async fn retry_is_idempotent(status: &str, deadline: Duration) {
     )
     .await;
     set_read_lock(&mut case.holder, false).await;
-    // arc_rows reads on the writer, draining the cancelled statement.
+    // arc_rows waits for the writer, draining the cancelled statement.
     let partial = arc_rows(storage, txid).await;
     eprintln!("{status}: after {deadline:?} cancellation: {partial}");
     assert_eq!(partial, before, "cancelled {status}");
@@ -529,7 +533,8 @@ async fn arc_callback_deadline_write_landed_retries_converge() {
 async fn arc_callback_writer_not_acquired_is_503_store_busy() {
     let wallet = wallet(StorageSqlx::in_memory().await.unwrap()).await;
     seed_request(wallet.storage()).await;
-    let held = wallet.storage().writer().acquire().await.unwrap();
+    // An open write of the store holds its one writer.
+    let held = wallet.storage().write_tx().await.unwrap();
     let response = router(wallet.clone())
         .oneshot(request(&competitor_hint()))
         .await
@@ -545,7 +550,7 @@ async fn arc_callback_writer_not_acquired_is_503_store_busy() {
             json!({"code": "STORE_BUSY", "message": format!("apply_event: {busy}")}),
         ),
     );
-    drop(held);
+    held.rollback().await.unwrap();
 }
 
 #[tokio::test]
@@ -606,7 +611,7 @@ async fn arc_callback_non_busy_write_keeps_its_message() {
         "CREATE TRIGGER refuse_history BEFORE UPDATE OF history ON proven_tx_reqs \
          BEGIN SELECT RAISE(ABORT, 'Store busy: database is locked (code: 517)'); END",
     )
-    .execute(wallet.storage().writer())
+    .write_on(wallet.storage())
     .await
     .unwrap();
     let response = router(wallet)

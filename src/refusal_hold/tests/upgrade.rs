@@ -3,6 +3,7 @@
 //! services: the pass reads the store alone.
 
 use bsv_wallet_toolbox::StorageSqlx;
+use bsv_wallet_toolbox::WriteOne;
 
 use super::held_outpoints;
 use super::{insert_tx, locked_input, payment, schema, set_req, user_of, NOW};
@@ -23,7 +24,7 @@ async fn retired(storage: &StorageSqlx, seed: u8, sats: i64, hinted: bool) -> St
     sqlx::query("UPDATE proven_tx_reqs SET history = ? WHERE txid = ?")
         .bind(history)
         .bind(&txid)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
     txid
@@ -78,7 +79,7 @@ async fn the_upgrade_pass_skips_descendants_unhinted_rows_and_spent_inputs() {
     sqlx::query("UPDATE proven_tx_reqs SET history = ? WHERE txid = ?")
         .bind(r#"{"notes":[{"what":"immediateBroadcastHint"}]}"#)
         .bind(&below)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     locked_input(&storage, &parent, 0, 500, &below).await;
@@ -93,7 +94,7 @@ async fn the_upgrade_pass_skips_descendants_unhinted_rows_and_spent_inputs() {
         .unwrap();
     sqlx::query("INSERT INTO locked_input_checks (output_id, attempts, last_verdict) VALUES (?, 1, 'spent-proven')")
         .bind(spent)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let report = upgrade(&storage, NOW).await.expect("the pass ran");

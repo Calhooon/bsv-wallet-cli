@@ -4,6 +4,7 @@
 
 use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::services::GetRawTxResult;
+use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{GetMerklePathResult, StorageSqlx};
 
 /// Our refused payment `txid` under `reference`: `sending`, its request
@@ -22,7 +23,7 @@ pub(crate) async fn refused_payment(
     .bind(user)
     .bind(reference)
     .bind(txid)
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap()
     .last_insert_rowid();
@@ -31,7 +32,7 @@ pub(crate) async fn refused_payment(
          VALUES (?, 'unsent', 1, '{}', 0, '{}', X'01000000', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
     )
     .bind(txid)
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
     row
@@ -80,7 +81,7 @@ pub(crate) async fn beaten(
     .bind("bb".repeat(32))
     .bind(path.to_binary().unwrap())
     .bind(&theirs)
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
     let history = serde_json::json!({ "competitorsQueued": [competitor] }).to_string();
@@ -90,13 +91,13 @@ pub(crate) async fn beaten(
     .bind(history)
     .bind(super::raw_tx(inputs, &out(900)))
     .bind(payment)
-    .execute(storage.writer())
+    .write_on(storage)
     .await
     .unwrap();
     assert_eq!(written.rows_affected(), 1, "{payment} has a request");
     sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
         .bind(payment)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
     competitor

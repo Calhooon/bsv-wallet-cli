@@ -436,6 +436,7 @@ pub async fn retire_rejected_broadcast(
 mod tests {
     use super::*;
     use bsv_sdk::wallet::{SendWithResult, SignableTransaction};
+    use bsv_wallet_toolbox::WriteOne;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -704,7 +705,7 @@ mod tests {
         .bind(&parent_txid)
         .bind(now)
         .bind(now)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap()
         .last_insert_rowid();
@@ -717,7 +718,7 @@ mod tests {
         .bind(TXID_HEX)
         .bind(now)
         .bind(now)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap()
         .last_insert_rowid();
@@ -733,7 +734,7 @@ mod tests {
         .bind(tx_id)
         .bind(now)
         .bind(now)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap()
         .last_insert_rowid();
@@ -748,7 +749,7 @@ mod tests {
         .bind(TXID_HEX)
         .bind(now)
         .bind(now)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap()
         .last_insert_rowid();
@@ -760,7 +761,7 @@ mod tests {
         .bind(req_status)
         .bind(now)
         .bind(now)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
         (storage, input_id, own_id)
@@ -912,7 +913,7 @@ mod tests {
         // A req the presence report would lift, so its write is attempted.
         sqlx::query("UPDATE proven_tx_reqs SET status = 'sending' WHERE txid = ?")
             .bind(TXID_HEX)
-            .execute(storage.writer())
+            .write_on(&storage)
             .await
             .unwrap();
         for table in [
@@ -926,7 +927,7 @@ mod tests {
                     "CREATE TRIGGER fault_{op}_{table} BEFORE {op} ON {table} \
                      BEGIN SELECT RAISE(ABORT, 'injected follow-up fault'); END"
                 )))
-                .execute(storage.writer())
+                .write_on(&storage)
                 .await
                 .unwrap();
             }

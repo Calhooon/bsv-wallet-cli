@@ -8,6 +8,7 @@
 //! while a hold is open, so no row before them moves. Recorded last, in a
 //! world of its own.
 
+use bsv_wallet_toolbox::WriteOne;
 use std::collections::HashMap;
 
 use bsv_sdk::primitives::PrivateKey;
@@ -46,7 +47,7 @@ pub(crate) async fn world(
     )
     .bind(rows.user)
     .bind(HELD)
-    .execute(&rows.pool)
+    .write_on(&rows.store)
     .await
     .unwrap()
     .last_insert_rowid();
@@ -55,13 +56,13 @@ pub(crate) async fn world(
          VALUES (?, 'unsent', 1, '{}', 0, '{}', X'01000000', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
     )
     .bind(HELD)
-    .execute(&rows.pool)
+    .write_on(&rows.store)
     .await
     .unwrap();
     let spent = sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE txid = ?")
         .bind(payment)
         .bind(&txid)
-        .execute(&rows.pool)
+        .write_on(&rows.store)
         .await
         .unwrap()
         .rows_affected();
@@ -72,7 +73,7 @@ pub(crate) async fn world(
     assert!(opened.unwrap().is_some(), "the hold opened");
     sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE txid = ?")
         .bind(&txid)
-        .execute(&rows.pool)
+        .write_on(&rows.store)
         .await
         .unwrap();
     bsv_wallet_cli::tracker_host::stored_word(storage, HELD)
@@ -80,7 +81,7 @@ pub(crate) async fn world(
         .unwrap();
     sqlx::query("INSERT INTO tracker_states (txid, word) VALUES (?, 'built')")
         .bind(HELD)
-        .execute(&rows.pool)
+        .write_on(&rows.store)
         .await
         .unwrap();
     HashMap::from([(height, txid)])
@@ -112,7 +113,7 @@ pub(crate) async fn broken_holds(storage: &StorageSqlx) {
         "CREATE TABLE refusal_holds (txid TEXT PRIMARY KEY)",
         "CREATE TABLE refusal_hold_inputs (txid TEXT NOT NULL)",
     ] {
-        sqlx::query(sql).execute(storage.writer()).await.unwrap();
+        sqlx::query(sql).write_on(storage).await.unwrap();
     }
 }
 

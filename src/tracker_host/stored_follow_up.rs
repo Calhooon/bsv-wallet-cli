@@ -105,7 +105,7 @@ mod tests {
         sqlx::query("UPDATE tracker_states SET on_accept = ? WHERE txid = ?")
             .bind(&planted)
             .bind(txid)
-            .execute(wallet.storage().writer())
+            .write_on(wallet.storage())
             .await
             .unwrap();
         let services = MockWalletServices::builder()

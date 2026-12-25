@@ -8,6 +8,7 @@
 
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::StorageSqlx;
+use bsv_wallet_toolbox::WriteOne;
 
 use super::cleanup_depth::{header, proof_of, BEATEN_AT};
 use crate::broadcast_reconcile::{retire_never_announced, run_sweep, Guarded, RetireAct};
@@ -98,7 +99,7 @@ impl Beaten {
             "UPDATE proven_tx_reqs SET raw_tx = ?1 WHERE txid = ?2",
         ] {
             let write = sqlx::query(sql).bind(raw).bind(&txid);
-            write.execute(storage.writer()).await.unwrap();
+            write.write_on(storage).await.unwrap();
         }
         for id in spends {
             sqlx::query(
@@ -107,7 +108,7 @@ impl Beaten {
             )
             .bind(&txid)
             .bind(id)
-            .execute(storage.writer())
+            .write_on(storage)
             .await
             .unwrap();
         }
