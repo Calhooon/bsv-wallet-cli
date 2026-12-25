@@ -44,7 +44,7 @@ type ProofRequest = (String, Option<i64>, String);
 
 /// Whether the wallet holds proof evidence for `txid`: the request's proof
 /// link, its `unfail` word, or a stored proof. A proof wins over every request
-/// word (the keeper's rule, #244), including at the respend door (#247).
+/// word (the keeper's rule, #244).
 ///
 /// # Errors
 ///

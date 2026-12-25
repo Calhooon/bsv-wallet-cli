@@ -18,11 +18,6 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         1,
         "the last byte of a non-empty push",
     ),
-    (
-        "src/respend.rs",
-        1,
-        "the history object checked one line above",
-    ),
 ];
 
 const RULE: Rule = Rule {

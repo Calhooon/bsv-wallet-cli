@@ -701,8 +701,7 @@ pub fn internalize_args(req: McInternalizeActionReq) -> InternalizeActionArgs {
         seek_permission: None,
     };
     // The rule's label is the gate's to write, never a caller's (F4 of the
-    // #44 CLI review): a forged one would read as underRule and grant a
-    // respend the received rule.
+    // #44 CLI review): a forged one would read as underRule.
     crate::spend_gate::strip_rule_label(&mut args.labels);
     args
 }

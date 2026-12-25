@@ -106,26 +106,16 @@ pub enum Commands {
         #[arg(long, value_name = "TXID:VOUT")]
         from: Vec<String>,
     },
-    /// Cancel a payment: sign a spend of its inputs back to this wallet.
+    /// Refused in this version: a payment is not cancelled by a second spend.
     ///
-    /// Needs the word `--cancel`; without it nothing is read, built or posted.
-    /// If the cancel is mined the payment never is, and its payee receives
-    /// nothing from it. From a payment a broadcaster took (`announced`) every
-    /// status source must answer and none may hold it. Refused from a payment
-    /// no broadcaster has answered for (`built`: its bytes may be queued or
-    /// held by a broadcaster that did not answer; a prepared action never
-    /// sent is freed by `abort-action`. `abort-action` is only for an action
-    /// that was never handed to any broadcaster. A post that ended in a fault
-    /// may have been received, so the inputs of such a payment are not safe to
-    /// free), once the network has seen the payment
-    /// (its word `seen`, or this wallet ever recorded it held), from `stale`,
-    /// and while a proof stands for it. The cancel, the payment's word
-    /// then and the second the word was said are recorded; the payment's
-    /// inputs stay reserved until a proof decides between the two.
+    /// Nothing is opened, read or changed, and the refusal says what to do
+    /// instead: `abort-action` for a payment no broadcaster took; nothing by
+    /// hand for one a broadcaster took, which the daemon offers again until it
+    /// is mined or a competing spend is proven.
     Respend {
         /// The payment's transaction id (hex)
         txid: String,
-        /// The word that says the cancel (required)
+        /// The word an older version asked; read and ignored
         #[arg(long)]
         cancel: bool,
     },
