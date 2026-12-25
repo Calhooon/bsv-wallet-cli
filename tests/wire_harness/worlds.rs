@@ -639,7 +639,9 @@ impl World {
             "received" => seed(storage, &identity, false, false).await,
             "headers-down" => seed(storage, &identity, false, true).await,
             "funded" | "spending" => return seed_funded(storage, &identity, key).await,
-            "internalize" => return seed_internalize(storage, &identity, key).await,
+            "internalize" | "internalize-untaken" => {
+                return seed_internalize(storage, &identity, key).await
+            }
             "received-rule" | "not-spendable" | "refusal-held" | "internalize-held" => {
                 return world_named(name, storage, &identity, key).await
             }

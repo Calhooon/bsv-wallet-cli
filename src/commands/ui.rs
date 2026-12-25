@@ -333,10 +333,13 @@ struct WalletStats {
     db_size: String,
 }
 
-/// Common WHERE clause for spendable outputs with valid transaction status.
+/// Common WHERE clause for spendable outputs with valid transaction status. A
+/// received payment no broadcaster has taken (`sending`, not ours) is held:
+/// `balance` leaves it out, and so does every sum here.
 const SPENDABLE_WHERE: &str = r"
     o.spendable = 1
     AND t.status IN ('completed', 'unproven', 'nosend', 'sending')
+    AND NOT (t.status = 'sending' AND t.is_outgoing = 0)
 ";
 
 async fn stats(State(state): State<Arc<AppState>>) -> Json<WalletStats> {

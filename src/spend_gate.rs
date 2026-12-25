@@ -1385,6 +1385,40 @@ const REFUSAL_HELD: &str = "held";
 /// hold is on record.
 type RefusalHeld = HashMap<(String, i64), (String, bool)>;
 
+/// The coins this wallet keeps back whatever their columns read: the inputs
+/// of the open refusal holds, and those of a payment beaten by a competitor
+/// short of the spend depth ([`crate::competitor_depth`]).
+struct Withheld {
+    refusals: RefusalHeld,
+    beaten: HashMap<(String, i64), String>,
+}
+
+impl Withheld {
+    async fn read<V: WalletServices + ?Sized>(
+        storage: &StorageSqlx,
+        services: &V,
+        tick: &TickOptions,
+    ) -> Result<Self> {
+        Ok(Self {
+            refusals: crate::store::refusal_hold::held_inputs(storage.pool()).await?,
+            beaten: crate::competitor_depth::withheld(storage, services, tick).await?,
+        })
+    }
+
+    /// Why the coin at `txid`.`vout` is kept back, if it is.
+    fn reason(&self, txid: &str, vout: i64) -> Option<String> {
+        let at = (txid.to_string(), vout);
+        self.refusals.get(&at).map(refusal_held_reason).or_else(|| {
+            self.beaten.get(&at).map(|payment| {
+                format!(
+                    "held: an input of payment {payment}, which another transaction beat; that \
+                     one is not at this wallet's spend depth yet (SPEND_DEPTH)"
+                )
+            })
+        })
+    }
+}
+
 /// The named record of a failed transaction, whatever its spendable flag.
 const FAILED: &str = "its transaction is failed: never offered";
 
@@ -1469,11 +1503,10 @@ async fn assess_inner<V: WalletServices + ?Sized>(
     let storage = coins.storage;
     opts.pull_feed_at_use().await;
     let all = candidates(coins).await?;
-    let refusal_held: RefusalHeld = crate::store::refusal_hold::held_inputs(storage.pool()).await?;
-    let judged = |c: &&Candidate| {
-        c.record_hold().is_none() && !refusal_held.contains_key(&(c.txid.clone(), c.vout))
-    };
     let tick = opts.tick();
+    let withheld = Withheld::read(storage, services, &tick).await?;
+    let judged =
+        |c: &&Candidate| c.record_hold().is_none() && withheld.reason(&c.txid, c.vout).is_none();
     let lineage = lineage_of(
         coins,
         all.iter().filter(judged).any(|c| c.origin == Origin::Made),
@@ -1519,11 +1552,7 @@ async fn assess_inner<V: WalletServices + ?Sized>(
         let record = c
             .record_hold()
             .map(|(w, r)| (w, r.to_string()))
-            .or_else(|| {
-                refusal_held
-                    .get(&(c.txid.clone(), c.vout))
-                    .map(|holder| (REFUSAL_HELD, refusal_held_reason(holder)))
-            });
+            .or_else(|| Some((REFUSAL_HELD, withheld.reason(&c.txid, c.vout)?)));
         if let Some((word, reason)) = record {
             out.held.push(HeldCoin {
                 outpoint: format!("{}.{}", c.txid, c.vout),
@@ -1704,14 +1733,14 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
             }
         }
     }
-    let refusal_held: RefusalHeld = crate::store::refusal_hold::held_inputs(storage.pool())
+    let withheld = Withheld::read(storage, services, &opts.tick())
         .await
         .map_err(GateError::Gate)?;
     let record_hold = |txid: &str, vout: u32, r: &SqliteRow| {
         named_record_hold(r, frozen.contains(&(txid.to_string(), i64::from(vout)))).or_else(|| {
-            refusal_held
-                .get(&(txid.to_string(), i64::from(vout)))
-                .map(|holder| (REFUSAL_HELD.to_string(), refusal_held_reason(holder)))
+            withheld
+                .reason(txid, i64::from(vout))
+                .map(|reason| (REFUSAL_HELD.to_string(), reason))
         })
     };
     // Only an eligible coin whose record does not hold it needs its creator read.

@@ -46,7 +46,7 @@
 - **`compact` operates on one BEEF only**: It finds the single largest completed BEEF blob (>50KB), upgrades unproven txids using merkle paths from `proven_txs`, trims proven ancestors, and writes back if smaller. This is a debug/diagnostic tool, not the batch compaction run by the monitor.
 - **`ui` query safety (#440)**: Every read, the custom SQL endpoint's among them, runs on a pool opened read-only (`SqliteConnectOptions::read_only`, `SQLITE_OPEN_READONLY`), so SQLite refuses any write whatever the SQL's text (a `;` and a second statement, a CTE before an `INSERT`, a `PRAGMA` that writes). The open flag and not `PRAGMA query_only = ON`, which one query's text can turn off. The `SELECT`/`WITH`/`PRAGMA`/`EXPLAIN` prefix check stays as a courtesy message, never the guard. Blob columns are displayed as truncated hex. Filter searches cast all columns to text and use `LIKE`.
 - **`ui` origins view (#414)**: `/origins` and `GET /api/origins`, `POST /api/origins/answer`, `POST /api/origins/revoke` (`ui/origins.rs`) write through `store::origin_grants` on the inspector's own store handle. The writes admit only the inspector's own `Origin` (`http://` and the `Host` asked), never a listed or granted one: a granted page must not write a grant.
-- **`ui` stats query**: The `SPENDABLE_WHERE` constant filters for `spendable=1 AND status IN ('completed','unproven','nosend','sending')`, matching the SDK's definition of spendable outputs. Balance is shown per-basket.
+- **`ui` stats query**: The `SPENDABLE_WHERE` constant filters for `spendable=1 AND status IN ('completed','unproven','nosend','sending')`, less a received payment no broadcaster has taken (`sending`, not ours: held), matching what `balance` counts. Balance is shown per-basket.
 
 ## Related
 

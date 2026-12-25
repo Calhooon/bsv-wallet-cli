@@ -60,7 +60,7 @@ const HOST_ROUTES: [&str; 10] = [
 /// status; each must be answered at least once. With [`UNPRODUCED`] they
 /// are every code the source writes ([`app_codes_in_source`]): a code added
 /// there without a fixture fails `every_app_error_code_is_judged`.
-pub(crate) const APP_CODES: [(u16, &str); 17] = [
+pub(crate) const APP_CODES: [(u16, &str); 18] = [
     (400, "5"),
     (400, "VALIDATION_ERROR"),
     (400, "ERROR"),
@@ -73,6 +73,7 @@ pub(crate) const APP_CODES: [(u16, &str); 17] = [
     (501, "PRIVILEGED_NOT_SUPPORTED"),
     (501, "SEND_WITH_NOT_SUPPORTED"),
     (502, "SERVICE_ERROR"),
+    (502, "PAYMENT_HELD"),
     (503, "STORE_BUSY"),
     (503, "HEADERS_UNAVAILABLE"),
     (429, "ERR_PERMISSION_PENDING_LIMIT"),

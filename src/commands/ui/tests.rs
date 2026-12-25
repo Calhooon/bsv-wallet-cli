@@ -5,6 +5,7 @@
 use super::*;
 use axum::body::Body;
 use bsv_wallet_cli::store::origin_grants::{self as grants, Asking, Granting, Power};
+use bsv_wallet_toolbox::WalletStorageWriter;
 use std::fmt::Write as _;
 use tower::ServiceExt;
 
@@ -407,5 +408,59 @@ async fn the_inspector_refuses_a_store_of_the_other_chain() {
             asked: other.as_str(),
         };
         assert_eq!(e.to_string(), expected.to_string());
+    }
+}
+
+/// B3: a received payment no broadcaster has taken (`sending`, not ours) is
+/// in no sum of the inspector, as `balance` leaves it out; once taken
+/// (`unproven`) it is in each.
+#[tokio::test]
+async fn a_held_received_payment_is_in_no_sum() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("sums.db").to_str().unwrap().to_string();
+    let store = StorageSqlx::open(&path).await.unwrap();
+    let identity = "02".to_string() + &"cd".repeat(32);
+    store.migrate("ui-sums", &identity).await.unwrap();
+    store.make_available().await.unwrap();
+    let user = store.find_or_insert_user(&identity).await.unwrap().0;
+    let basket = store
+        .find_or_create_default_basket(user.user_id)
+        .await
+        .unwrap();
+    let txid = "ab".repeat(32);
+    let tx = sqlx::query(
+        "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx, created_at, updated_at) \
+         VALUES (?, 'sending', 'received', 0, 0, 1, 0, 'd', ?, X'00', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+    )
+    .bind(user.user_id)
+    .bind(&txid)
+    .execute(store.writer())
+    .await
+    .unwrap()
+    .last_insert_rowid();
+    sqlx::query(
+        "INSERT INTO outputs (user_id, transaction_id, basket_id, vout, satoshis, locking_script, txid, type, spendable, change, provided_by, purpose, output_description, created_at, updated_at) \
+         VALUES (?, ?, ?, 0, 7000, X'51', ?, 'P2PKH', 1, 1, 'you', 'change', 'c', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+    )
+    .bind(user.user_id)
+    .bind(tx)
+    .bind(basket.basket_id)
+    .bind(&txid)
+    .execute(store.writer())
+    .await
+    .unwrap();
+    let state = Arc::new(open(&path, bsv_wallet_toolbox::Chain::Main).await.unwrap());
+    for (word, sats, coins) in [("sending", 0, 0), ("unproven", 7_000, 1)] {
+        sqlx::query("UPDATE transactions SET status = ?")
+            .bind(word)
+            .execute(store.writer())
+            .await
+            .unwrap();
+        let read = stats(State(Arc::clone(&state))).await.0;
+        assert_eq!(
+            (read.balance, read.total_balance, read.utxo_count),
+            (sats, sats, coins),
+            "{word}"
+        );
     }
 }

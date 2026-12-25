@@ -307,10 +307,10 @@ async fn two_users(
 }
 
 /// Two users in one store: the sender's `noSend` action pays the second
-/// user, who takes it in (its request already exists, `nosend`: no post);
-/// then the sender merges its action back (the request advanced to
-/// `unmined`: no post). No broadcaster was asked at either door, so
-/// neither reads `announced`.
+/// user, who takes it in: a payment presented to a receiver is posted
+/// whatever its sender held it back for, so the receiver's door posts it
+/// (it did not before the 0.14 line) and the take reads `announced` to
+/// both. Then the sender merges its action back: nothing more is posted.
 #[tokio::test]
 async fn the_merge_of_a_no_send_action_with_two_users() {
     seal_network();
@@ -339,18 +339,17 @@ async fn the_merge_of_a_no_send_action_with_two_users() {
     let door = internalize(&receiver_app, &tx, paid).await;
     let read = readings(receiver.storage(), &receiver_app, door, &posts, &txid).await;
     assert_eq!(read.door.0, 200, "{read:?}");
-    read.no_take_without_a_post();
-    assert_eq!(read.posts, 1, "the funding's post alone: {read:?}");
+    assert_eq!(read.posts, 2, "the funding's and the receiver's: {read:?}");
+    assert_eq!(read.served.1, "announced", "{read:?}");
 
     let outputs = own_change_back(&sender, &sender_root, &txid, change).await;
     let door = internalize(&sender_app, &tx, outputs).await;
     let read = readings(sender.storage(), &sender_app, door, &posts, &txid).await;
     assert_eq!(read.door.0, 200, "{read:?}");
     assert_eq!(read.request.as_deref(), Some("unmined"), "{read:?}");
-    assert_eq!(read.posts, 1, "the funding's post alone: {read:?}");
-    read.no_take_without_a_post();
+    assert_eq!(read.posts, 2, "the merge posts nothing: {read:?}");
     let (_, word) = get_from(&receiver_app, &format!("/tx/{txid}")).await;
-    assert_ne!(word["word"], "announced", "{word}");
+    assert_eq!(word["word"], "announced", "{word}");
     // One row for the transaction, both users': the word is about it.
     let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracker_states WHERE txid = ?")
         .bind(&txid)

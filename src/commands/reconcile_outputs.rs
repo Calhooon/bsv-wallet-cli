@@ -248,6 +248,7 @@ where
             InputSpend::SpentBy {
                 confirmed: false, ..
             }
+            | InputSpend::SpentBelowDepth { .. }
             | InputSpend::Unknown => {
                 report.unknown_count += 1;
                 report.unknown.push(format!("{}.{}", c.source_txid, c.vout));
@@ -363,7 +364,8 @@ mod tests {
         sqlx::query(
             "CREATE TABLE transactions (
                 transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                txid TEXT NOT NULL, status TEXT NOT NULL, raw_tx BLOB, created_at TEXT)",
+                txid TEXT NOT NULL, status TEXT NOT NULL, raw_tx BLOB, created_at TEXT,
+                is_outgoing INTEGER NOT NULL DEFAULT 1)",
         )
         .execute(&pool)
         .await

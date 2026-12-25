@@ -22,6 +22,10 @@ pub enum InputSpend {
     /// as an input; `confirmed` = we hold a merkle proof of that spend
     /// whose root the header service checked.
     SpentBy { txid: String, confirmed: bool },
+    /// The outpoint is spent by `txid`, mined and proven, but not at this
+    /// wallet's spend depth yet ([`bsv_wallet_cli::competitor_depth`]): its block can
+    /// still be replaced, so nothing is freed and nothing retired on it.
+    SpentBelowDepth { txid: String },
     /// Cannot say: could not look, no spender named while the explorers
     /// do not list the outpoint as unspent (a phantom parent reads this
     /// way), or one explorer's answer (unspent or not listed) no second
@@ -81,6 +85,9 @@ pub struct ReconcileReport {
     /// phantom-parent outputs counted as balance behind one "held" tx).
     /// Abandoned like the absent set.
     pub conflicted: Vec<String>,
+    /// txids an input of which is spent by a mined transaction that is not
+    /// at `SPEND_DEPTH` yet: kept, nothing freed, asked again next pass.
+    pub conflict_below_depth: Vec<String>,
     /// Proof requests still polled for transactions this wallet already
     /// failed (after the min-age filter): inspected.
     pub stale_reqs_checked: usize,
@@ -111,8 +118,9 @@ pub struct ReconcileReport {
     /// RELINQUISHED (unspendable, unlocked): they are gone, never balance.
     pub relinquished_count: u64,
     pub relinquished_sats: u64,
-    /// Inputs of abandoned txs the chain could not vouch for — kept LOCKED
-    /// (an unknown never releases money; an operator can revisit).
+    /// Inputs of abandoned txs the chain could not vouch for, or that another
+    /// standing payment of this store spends: kept LOCKED (an unknown never
+    /// releases money; an operator can revisit).
     pub kept_locked_count: u64,
     /// Phantom outputs of abandoned txs invalidated (spendable=0).
     pub phantom_count: u64,
@@ -212,12 +220,12 @@ pub async fn reconcile<V: WalletServices>(
 ) -> Result<ReconcileReport> {
     let verifier = BroadcastVerifier::single_pass(chain, config);
     let pool = storage.pool();
-    let tick = crate::tracker_host::TickOptions::from_config(config);
+    let tick = &crate::tracker_host::TickOptions::from_config(config);
     reconcile_with(
         storage,
         crate::refusal_hold::HoldingAt(
             crate::refusal_hold::Holding::new(config.host.refused_payment_coins, road),
-            Some((services as &dyn WalletServices, &tick)),
+            Some((services as &dyn WalletServices, tick)),
         ),
         min_age_secs,
         config.reconcile.absence_minutes,
@@ -228,10 +236,39 @@ pub async fn reconcile<V: WalletServices>(
         },
         |src: String, vout: u32| async move {
             let script = stored_locking_script(pool, &src, vout).await;
-            probe_input_spend(services, &src, vout, script.as_deref()).await
+            let answer = probe_input_spend(services, &src, vout, script.as_deref()).await;
+            at_the_depth(storage, services, tick, answer).await
         },
     )
     .await
+}
+
+/// `answer` with a confirmed spender judged at the spend depth: one short of
+/// it, or whose depth could not be read, frees nothing.
+async fn at_the_depth<V: WalletServices>(
+    storage: &StorageSqlx,
+    services: &V,
+    tick: &crate::tracker_host::TickOptions,
+    answer: InputSpend,
+) -> InputSpend {
+    let InputSpend::SpentBy {
+        txid,
+        confirmed: true,
+    } = answer
+    else {
+        return answer;
+    };
+    match bsv_wallet_cli::competitor_depth::spender_at_depth(storage, services, tick, &txid).await {
+        Ok(true) => InputSpend::SpentBy {
+            txid,
+            confirmed: true,
+        },
+        Ok(false) => InputSpend::SpentBelowDepth { txid },
+        Err(e) => {
+            tracing::warn!(spender = %txid, error = %e, "how deep a competitor is could not be read: it frees nothing");
+            InputSpend::SpentBelowDepth { txid }
+        }
+    }
 }
 
 /// The locking script of one of our own outpoints, from our own rows: the
@@ -387,6 +424,9 @@ pub enum Verdict {
     AbsentPastThreshold,
     /// An input is chain-spent by a DIFFERENT, CONFIRMED tx.
     DeadConflict,
+    /// An input is spent by a different mined tx short of the spend depth:
+    /// kept until the depth, whatever its presence reads.
+    ConflictBelowDepth,
 }
 
 impl Verdict {
@@ -440,6 +480,9 @@ pub fn verdict_for(
     if has_conflict(our_txid, inputs) {
         return Verdict::DeadConflict;
     }
+    if has_shallow_conflict(our_txid, inputs) {
+        return Verdict::ConflictBelowDepth;
+    }
     presence_verdict(presence, age_minutes, absence_minutes)
 }
 
@@ -447,6 +490,12 @@ fn has_conflict(our_txid: &str, inputs: &[InputSpend]) -> bool {
     inputs.iter().any(|i| {
         matches!(i, InputSpend::SpentBy { txid, confirmed: true }
                      if !txid.eq_ignore_ascii_case(our_txid))
+    })
+}
+
+fn has_shallow_conflict(our_txid: &str, inputs: &[InputSpend]) -> bool {
+    inputs.iter().any(|i| {
+        matches!(i, InputSpend::SpentBelowDepth { txid } if !txid.eq_ignore_ascii_case(our_txid))
     })
 }
 
@@ -503,7 +552,8 @@ where
         let held = crate::refusal_hold::is_held(pool, &txid).await?;
         // The conflict question is decided from the inputs alone; the
         // presence probe is only asked when no input says "dead".
-        let presence = if held || has_conflict(&txid, &spends) {
+        let decided = has_conflict(&txid, &spends) || has_shallow_conflict(&txid, &spends);
+        let presence = if held || decided {
             PresenceReport::from_verification(BroadcastVerification::Inconclusive)
         } else {
             probe(txid.clone()).await
@@ -547,6 +597,7 @@ where
                 .absent_past_threshold
                 .push((txid.clone(), age_minutes)),
             Verdict::DeadConflict => report.conflicted.push(txid.clone()),
+            Verdict::ConflictBelowDepth => report.conflict_below_depth.push(txid.clone()),
         }
         if verdict.is_dead() {
             dead.push((tx_id, txid, answers));
@@ -580,6 +631,7 @@ where
         for (tx_id, our_txid, answers) in &dead {
             for (input, answer) in answers {
                 match release_of(our_txid, answer) {
+                    Release::Restore if standing_spend(pool, *tx_id, input).await? => {}
                     Release::Restore if !input.spendable => {
                         tally(&mut report.turned_on, &input.basket, input.satoshis)
                     }
@@ -605,6 +657,12 @@ where
         for (tx_id, our_txid, answers) in &dead {
             for (input, answer) in answers {
                 match release_of(our_txid, answer) {
+                    // Asked in the write that would free it: a coin another
+                    // payment of this store spends stays locked, whatever a
+                    // chain index lists.
+                    Release::Restore if standing_spend(&mut *tx, *tx_id, input).await? => {
+                        report.kept_locked_count += 1;
+                    }
                     Release::Restore => {
                         // Turned on only if it was off: the guarded UPDATE says.
                         let on = sqlx::query(
@@ -753,6 +811,15 @@ fn release_of(our_txid: &str, answer: &InputSpend) -> Release {
     }
 }
 
+/// Whether another standing payment of this store spends `input`
+/// ([`crate::store::competitors::standing_spend`]).
+async fn standing_spend<'e, E>(executor: E, tx_id: i64, input: &TrackedInput) -> Result<bool>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    crate::store::competitors::standing_spend(executor, tx_id, &input.source_txid, input.vout).await
+}
+
 /// An abandoned tx's own outputs that still read spendable (its phantoms):
 /// `(output_id, satoshis, basket)`.
 async fn phantom_rows<'e, E>(executor: E, tx_id: i64) -> Result<Vec<(i64, i64, String)>>
@@ -773,7 +840,10 @@ where
 const AGE_MINUTES_SQL: &str =
     "CAST((julianday('now') - julianday(datetime(created_at))) * 1440 AS INTEGER)";
 
-/// `unproven` transactions at least `min_age_secs` old, with their age.
+/// `unproven` transactions of ours at least `min_age_secs` old, with their
+/// age. A received payment is never abandoned here: it spends no coin of
+/// ours, one no broadcaster has taken is held and still being sent, and the
+/// wallet library ends it itself, days later or on a competitor's proof.
 ///
 /// `created_at` is written by the toolbox as ISO-8601 (`…T…+00:00`) but by
 /// this module's own UPDATEs as `CURRENT_TIMESTAMP` (space-separated), and a
@@ -800,9 +870,10 @@ async fn select_stale_unproven(
     // verdict either way.
     Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT transaction_id, txid, {AGE_MINUTES_SQL} AS age_minutes FROM transactions \
-         WHERE (status='unproven' AND datetime(created_at) <= datetime('now', ?)) \
+         WHERE is_outgoing <> 0 \
+           AND ((status='unproven' AND datetime(created_at) <= datetime('now', ?)) \
             OR (status='sending' AND datetime(created_at) <= datetime('now', ?) \
-                AND datetime(created_at) <= datetime('now', '-600 seconds'))"
+                AND datetime(created_at) <= datetime('now', '-600 seconds')))"
     )))
     .bind(&age_modifier)
     .bind(&age_modifier)
@@ -825,10 +896,12 @@ async fn select_stale_reqs(
 ) -> Result<Vec<sqlx::sqlite::SqliteRow>> {
     let age_modifier = format!("-{} seconds", min_age_secs.max(0));
     let age = AGE_MINUTES_SQL.replace("created_at", "t.created_at");
+    let standing = crate::store::competitors::standing_row("r");
     Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT r.proven_tx_req_id, r.txid, r.status AS req_status, {age} AS age_minutes \
          FROM proven_tx_reqs r JOIN transactions t ON t.txid = r.txid \
          WHERE t.status = 'failed' AND r.status IN ({POLLED_REQ_STATUSES}) \
+           AND NOT {standing} \
            AND datetime(t.created_at) <= datetime('now', ?) \
          ORDER BY r.proven_tx_req_id ASC"
     )))
@@ -915,6 +988,12 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
             txid
         );
     }
+    for txid in &report.conflict_below_depth {
+        println!(
+            "    keep (an input is spent by another mined tx that is not at SPEND_DEPTH yet: nothing is freed before it is): {}",
+            txid
+        );
+    }
     for line in held_lines(&report) {
         println!("{line}");
     }
@@ -969,6 +1048,13 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
                 println!(
                     "    the unproven descendants of {} are kept: a broadcaster took {}",
                     txid, taken
+                );
+                continue;
+            }
+            crate::broadcast_reconcile::Guarded::Unanswered(why) => {
+                println!(
+                    "    the unproven descendants of {} are kept, asked again next time: {}",
+                    txid, why
                 );
                 continue;
             }
@@ -1039,7 +1125,7 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
         report.restored_count, report.restored_sats
     );
     println!(
-        "  Inputs relinquished (chain-spent by another tx): {} ({} sats)    Inputs kept locked (unknown): {}",
+        "  Inputs relinquished (chain-spent by another tx): {} ({} sats)    Inputs kept locked (unknown, or spent by a standing payment): {}",
         report.relinquished_count, report.relinquished_sats, report.kept_locked_count
     );
     println!(
@@ -1102,17 +1188,21 @@ async fn remove_phantom_outputs(
 /// Fail the transactions and retire their proof requests: `(transactions
 /// failed, reqs retired)`. The req goes to `invalid` (the toolbox's status
 /// for a phantom) so the monitor's proof pass stops asking every provider
-/// about it every minute; the unfail canary still re-verifies `invalid`
+/// about it every minute, unless another user's row of the same transaction
+/// still stands on it (a payment one user sent and the other received, held);
+/// the unfail canary still re-verifies `invalid`
 /// reqs of failed transactions against the chain with backoff, so a wrong
 /// verdict here is recoverable.
 async fn mark_failed(storage: &StorageSqlx, targets: &[(i64, String)]) -> Result<(u64, u64)> {
     let mut tx = storage.write_tx().await?;
     let mut failed = 0u64;
     let mut reqs = 0u64;
+    let standing = crate::store::competitors::standing_row("proven_tx_reqs");
     for (id, txid) in targets {
         let res = sqlx::query(
             "UPDATE transactions SET status = 'failed', \
-             updated_at = CURRENT_TIMESTAMP WHERE transaction_id = ? AND status IN ('unproven', 'sending')",
+             updated_at = CURRENT_TIMESTAMP WHERE transaction_id = ? \
+             AND is_outgoing <> 0 AND status IN ('unproven', 'sending')",
         )
         .bind(id)
         .execute(&mut *tx)
@@ -1120,7 +1210,8 @@ async fn mark_failed(storage: &StorageSqlx, targets: &[(i64, String)]) -> Result
         failed += res.rows_affected();
         let res = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE proven_tx_reqs SET status = 'invalid', attempts = attempts + 1, \
-             updated_at = CURRENT_TIMESTAMP WHERE txid = ? AND status IN ({POLLED_REQ_STATUSES})"
+             updated_at = CURRENT_TIMESTAMP WHERE txid = ? AND status IN ({POLLED_REQ_STATUSES}) \
+             AND NOT {standing}"
         )))
         .bind(txid)
         .execute(&mut *tx)
@@ -1175,7 +1266,7 @@ mod tests {
             "CREATE TABLE transactions (
                 transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 txid TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL,
-                updated_at TEXT)",
+                updated_at TEXT, is_outgoing INTEGER NOT NULL DEFAULT 1, raw_tx BLOB)",
         )
         .execute(&pool)
         .await
@@ -1185,7 +1276,9 @@ mod tests {
                 output_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 transaction_id INTEGER NOT NULL, spendable INTEGER NOT NULL DEFAULT 0,
                 spent_by INTEGER, satoshis INTEGER NOT NULL DEFAULT 0, vout INTEGER NOT NULL DEFAULT 0,
-                basket_id INTEGER, updated_at TEXT)",
+                basket_id INTEGER, updated_at TEXT);
+             CREATE TABLE proven_txs (txid TEXT, raw_tx BLOB, height INTEGER,
+                merkle_root TEXT, merkle_path BLOB)",
         )
         .execute(&pool)
         .await
@@ -1766,6 +1859,118 @@ mod tests {
         assert_eq!(lock(&pool, 2).await.0, 0, "phantom change dead");
         assert_eq!(tx_state(&pool, 1).await.0, "failed");
         assert_eq!(req_state(&pool, &"ab".repeat(32)).await.0, "invalid");
+    }
+
+    /// A conflicting spender mined but short of `SPEND_DEPTH`: the payment is
+    /// kept, no input is relinquished or freed, nothing dies, and the report
+    /// names it. At the depth the test above is the answer.
+    #[tokio::test]
+    async fn a_competitor_short_of_the_spend_depth_frees_nothing() {
+        let store = rule_fixture_built().await;
+        let pool = store.writer().clone();
+        let report = reconcile_with(
+            &store,
+            RELEASE,
+            0,
+            30,
+            true,
+            |_txid| async { absent_everywhere() },
+            |_src, _vout| async {
+                InputSpend::SpentBelowDepth {
+                    txid: "98".repeat(32),
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.conflict_below_depth, ["ab".repeat(32)]);
+        assert!(report.conflicted.is_empty() && report.abandoned.is_empty());
+        assert_eq!(lock(&pool, 1).await, (0, Some(1)), "the input stays locked");
+        assert_eq!(lock(&pool, 2).await.0, 1, "its own output is untouched");
+        assert_eq!(tx_state(&pool, 1).await.0, "sending");
+    }
+
+    /// B4: a received payment is never this sweep's: held (`sending`) or taken
+    /// (`unproven`), old and absent everywhere, it is not selected, keeps its
+    /// words, and its request keeps being sent.
+    #[tokio::test]
+    async fn a_received_payment_is_never_abandoned() {
+        for built in [true, false] {
+            let store = match built {
+                true => rule_fixture_built().await,
+                false => rule_fixture().await,
+            };
+            let pool = store.writer().clone();
+            sqlx::query("UPDATE transactions SET is_outgoing = 0 WHERE transaction_id = 1")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let before = (
+                tx_state(&pool, 1).await.0,
+                req_state(&pool, &"ab".repeat(32)).await,
+            );
+            let report = reconcile_with(
+                &store,
+                RELEASE,
+                0,
+                30,
+                true,
+                |_txid| async { absent_everywhere() },
+                |_src, _vout| async { InputSpend::Unspent },
+            )
+            .await
+            .unwrap();
+            assert!(report.abandoned.is_empty(), "built {built}");
+            assert_eq!(lock(&pool, 2).await.0, 1, "its coin stays on record");
+            let after = (
+                tx_state(&pool, 1).await.0,
+                req_state(&pool, &"ab".repeat(32)).await,
+            );
+            assert_eq!(after, before);
+        }
+    }
+
+    /// B11: an abandoned payment's input that another standing payment of this
+    /// store spends stays locked, though a chain index lists it unspent; the
+    /// same input is freed when that payment is `failed`.
+    #[tokio::test]
+    async fn an_input_a_standing_payment_spends_is_never_freed() {
+        for (word, freed) in [("sending", 0), ("failed", 1)] {
+            let store = rule_fixture_built().await;
+            let pool = store.writer().clone();
+            let other = crate::test_support::raw_tx(
+                &[(&"cd".repeat(32), 0)],
+                &[(4_500, crate::test_support::p2pkh([0x11; 20]))],
+            );
+            sqlx::query(
+                "INSERT INTO transactions (transaction_id, txid, status, created_at, raw_tx) \
+                 VALUES (50, ?, ?, strftime('%Y-%m-%dT%H:%M:%f+00:00','now'), ?)",
+            )
+            .bind(crate::test_support::txid_of(&other))
+            .bind(word)
+            .bind(&other)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let report = reconcile_with(
+                &store,
+                RELEASE,
+                300,
+                30,
+                true,
+                |_txid| async { absent_everywhere() },
+                |_src, _vout| async { InputSpend::Unspent },
+            )
+            .await
+            .unwrap();
+            assert_eq!(report.abandoned.len(), 1, "{word}");
+            assert_eq!(
+                (report.restored_count, report.kept_locked_count),
+                (freed, 1 - freed),
+                "{word}"
+            );
+            assert_eq!(lock(&pool, 1).await.0, freed as i64, "{word}");
+        }
     }
 
     /// An UNCONFIRMED competitor is not a verdict (a mempool race can still

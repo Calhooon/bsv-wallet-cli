@@ -18,6 +18,7 @@ use sqlx::SqlitePool;
 
 pub mod chain;
 pub use chain::{require_chain, ChainMismatch};
+pub mod competitors;
 pub mod origin_grants;
 pub mod refusal_hold;
 pub mod respend;
@@ -64,6 +65,26 @@ pub async fn held_unproven(reader: &SqlitePool, txid: &str) -> Result<bool> {
     .fetch_optional(reader)
     .await?;
     Ok(held.is_some())
+}
+
+/// A received payment's two words, `(transaction, request)`, `None` when no
+/// received row holds `txid`.
+///
+/// # Errors
+///
+/// Propagates a failed read.
+pub async fn received_words(
+    reader: &SqlitePool,
+    txid: &str,
+) -> Result<Option<(String, Option<String>)>> {
+    Ok(sqlx::query_as(
+        "SELECT t.status, r.status FROM transactions t \
+         LEFT JOIN proven_tx_reqs r ON r.txid = t.txid \
+         WHERE t.txid = ? AND t.is_outgoing = 0 ORDER BY t.transaction_id DESC LIMIT 1",
+    )
+    .bind(txid)
+    .fetch_optional(reader)
+    .await?)
 }
 
 /// A transaction's stored bytes and BEEF, `(raw_tx, input_beef)`, if the

@@ -7,9 +7,12 @@ use bsv_wallet_toolbox::{StorageSqlx, WalletStorageWriter};
 use sqlx::{ConnectOptions, Connection};
 
 use super::{close_ended, end, held_outpoints, is_held, open, open_holds, EndedBy, Road};
-use crate::test_support::{fixture_txid, Markers};
-use crate::tracker_host::tests::{header, insert_tx, mined_at_900, opts, wallet_storage};
+use crate::test_support::{fixture_txid, holds, Markers};
+use crate::tracker_host::tests::{
+    header, header_with_hash, insert_tx, mined_at_900, opts, wallet_storage,
+};
 
+mod received;
 mod released;
 mod upgrade;
 
@@ -397,8 +400,28 @@ async fn a_held_payment_mined_under_serve_ends_its_hold() {
     assert!(is_held(storage.pool(), &other).await.unwrap());
 }
 
+/// The close step at `SPEND_DEPTH` 2 with the competitor's block at 900 and
+/// the tip at `tip`.
+async fn close_at_tip(storage: &StorageSqlx, competitor: &str, tip: u32) -> super::CloseReport {
+    let services = silent();
+    services.set_header_for_height(header(900, competitor, 0));
+    let root = match tip {
+        900 => competitor.to_string(),
+        _ => "0c".repeat(32),
+    };
+    services.set_tip_header(header_with_hash(tip, &root, 0));
+    let two = crate::tracker_host::TickOptions {
+        spend_depth: 2,
+        ..opts()
+    };
+    close_ended(storage, &services, &two, NOW).await.unwrap()
+}
+
 /// T7: the transaction `failed` with its request `doubleSpend` (the
-/// competitor door's word) ends the hold `competitor`.
+/// competitor door's word) ends the hold `competitor` once the competitor's
+/// proof is at the spend depth. One block short of it the hold stays open
+/// and its inputs stay held: that block can still be replaced (bsv-tracker
+/// issue 84). With the competitor not proven on record it stays open too.
 #[tokio::test]
 async fn a_hold_ends_on_a_competitors_checked_proof() {
     let (storage, _) = wallet_storage().await;
@@ -409,6 +432,18 @@ async fn a_hold_ends_on_a_competitors_checked_proof() {
     let report = close_ended(&storage, &silent(), &opts(), NOW)
         .await
         .unwrap();
+    assert!(report.ended.is_empty(), "no competitor proven: {report:?}");
+    let source = fixture_txid(0x71 + 100);
+    let competitor = holds::beaten(&storage, &txid, &[(&source, 0)], 900).await;
+    let report = close_at_tip(&storage, &competitor, 900).await;
+    assert!(report.ended.is_empty(), "one block, depth 2: {report:?}");
+    assert_eq!(ended(&storage, &txid).await, (None, None));
+    assert_eq!(
+        held_outpoints(storage.pool()).await.unwrap(),
+        [(source, 0)],
+        "short of the depth the input stays held"
+    );
+    let report = close_at_tip(&storage, &competitor, 901).await;
     assert_eq!(report.ended, [(txid.clone(), EndedBy::Competitor)]);
     assert!(report.breaches.is_empty());
     assert_eq!(
@@ -588,7 +623,7 @@ async fn the_dry_run_says_what_execute_would_do_and_writes_nothing() {
 /// Row (7): a held payment retired as a member of a dead root. Its root of
 /// ours died by a competitor's checked proof (`failed`, its request
 /// `doubleSpend`), the chain followed up through a failed parent of ours:
-/// the member's hold ends `competitor`, its end line names the root, and no
+/// at the spend depth of that competitor, and not a block sooner, the member's hold ends `competitor`, its end line names the root, and no
 /// breach is logged. Beside T8, whose other road stays a breach.
 #[tokio::test]
 async fn a_held_member_of_a_root_a_competitors_proof_killed_ends_competitor() {
@@ -597,15 +632,17 @@ async fn a_held_member_of_a_root_a_competitors_proof_killed_ends_competitor() {
     let root = fixture_txid(0xb1);
     insert_tx(&storage, user, &root, "failed").await;
     set_req(&storage, &root, "doubleSpend").await;
+    let contested = fixture_txid(0xb8);
+    let competitor = holds::beaten(&storage, &root, &[(&contested, 0)], 900).await;
     let middle = fixture_txid(0xb2);
     insert_tx(&storage, user, &middle, "failed").await;
     set_req(&storage, &middle, "invalid").await;
     locked_input(&storage, &root, 0, 3_000, &middle).await;
     let member = held_member(&storage, user, &middle, 0xb3).await;
     let (markers, _guard) = Markers::capture();
-    let report = close_ended(&storage, &silent(), &opts(), NOW)
-        .await
-        .unwrap();
+    let early = close_at_tip(&storage, &competitor, 900).await;
+    assert!(early.ended.is_empty(), "one block, depth 2: {early:?}");
+    let report = close_at_tip(&storage, &competitor, 901).await;
     assert_eq!(report.ended, [(member.clone(), EndedBy::Competitor)]);
     assert!(report.breaches.is_empty(), "{report:?}");
     assert!(markers.named("refusal_hold_breach").is_empty());
@@ -744,29 +781,4 @@ async fn a_dry_run_over_a_hold_ended_on_a_proof_creates_no_table() {
         before,
         "the dry run created no table"
     );
-}
-
-/// R12: the walk's root must be a transaction of ours. A held payment whose
-/// listed input came from a received transaction that reads `failed` with
-/// its request `doubleSpend` is not ended `competitor` by that row: the
-/// payment `failed` by another road stays a breach, its hold open.
-#[tokio::test]
-async fn a_held_payment_below_a_received_root_is_a_breach_not_a_competitor() {
-    let (storage, _) = wallet_storage().await;
-    let user = user_of(&storage).await;
-    let received = fixture_txid(0xb5);
-    insert_tx(&storage, user, &received, "failed").await;
-    set_req(&storage, &received, "doubleSpend").await;
-    sqlx::query("UPDATE transactions SET is_outgoing = 0 WHERE txid = ?")
-        .bind(&received)
-        .execute(storage.writer())
-        .await
-        .unwrap();
-    let member = held_member(&storage, user, &received, 0xb6).await;
-    let report = close_ended(&storage, &silent(), &opts(), NOW + 1)
-        .await
-        .unwrap();
-    assert!(report.ended.is_empty(), "{report:?}");
-    assert_eq!(report.breaches, std::slice::from_ref(&member));
-    assert!(is_held(storage.pool(), &member).await.unwrap());
 }

@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use bsv_sdk::transaction::{Beef, MerklePath, Transaction};
 use bsv_sdk::Txid;
+use bsv_wallet_cli::receive_door::TakenIn;
 use bsv_wallet_toolbox::services::GetBeefResult;
 use bsv_wallet_toolbox::WalletServices;
 use std::future::Future;
@@ -18,31 +19,26 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
     // With no chain tracker every internalizeAction is refused at the
     // toolbox's door (#509): refuse by name before any courier is asked.
     ctx.require_chain_tracker_to_receive("receive").await?;
-    let (resolved_vout, accepted) = receive_txid(ctx, txid, vout).await?;
+    let (resolved_vout, taken) = receive_txid(ctx, txid, vout).await?;
 
     if ctx.json_output {
-        println!(
-            "{}",
-            serde_json::json!({
-                "txid": txid,
-                "vout": resolved_vout,
-                "accepted": accepted,
-            })
-        );
-    } else if accepted {
+        let mut answer = fund::taken_json(&taken);
+        answer["txid"] = serde_json::Value::from(txid);
+        answer["vout"] = serde_json::Value::from(resolved_vout);
+        println!("{answer}");
+    } else if taken.accepted() {
         println!("Received tx {} vout {}", txid, resolved_vout);
     } else {
-        println!("Transaction was not accepted");
+        println!("{}", fund::taken_line(&taken));
     }
-
-    Ok(())
+    fund::held_exit("receive", &taken)
 }
 
 pub(crate) async fn receive_txid<S: WalletServices + Send + Sync + 'static>(
     ctx: &WalletContext<S>,
     txid: &str,
     vout: Option<u32>,
-) -> Result<(u32, bool)> {
+) -> Result<(u32, TakenIn)> {
     let explorers = Explorers::for_settings(ctx.chain, &ctx.config.services);
     receive_txid_from(ctx, &explorers, ctx.wallet.services(), txid, vout).await
 }
@@ -56,7 +52,7 @@ pub(crate) async fn receive_txid_from<S, V>(
     services: &V,
     txid: &str,
     vout: Option<u32>,
-) -> Result<(u32, bool)>
+) -> Result<(u32, TakenIn)>
 where
     S: WalletServices + Send + Sync + 'static,
     V: WalletServices,
@@ -69,16 +65,16 @@ where
         })
         .await?;
 
-    let accepted = fund::internalize_beef(ctx, &beef_bytes, resolved_vout)
+    let taken = fund::internalize_beef(ctx, &beef_bytes, resolved_vout)
         .await
         .map_err(|e| anyhow!("refused tx {txid} from {courier}: {e:#}"))?;
     // A courier's sighting (#645): a courier that handed over the bytes
     // with no proof of the subject holds the transaction unmined, and the
     // tracker hears it as mempool presence.
-    if accepted && subject_unproven(&beef_bytes, txid) {
+    if taken.recorded() && subject_unproven(&beef_bytes, txid) {
         bsv_wallet_cli::tracker_host::door_sighted(ctx.wallet.storage(), txid, Some(courier)).await;
     }
-    Ok((resolved_vout, accepted))
+    Ok((resolved_vout, taken))
 }
 
 /// Does the BEEF carry `txid` with no merkle path of its own? Bytes that do
@@ -256,6 +252,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::test_support::{p2pkh, raw_tx, txid_of, Fixture, TestChainTracker};
     use bsv_sdk::transaction::{Beef, MerklePath};
+    use bsv_wallet_cli::receive_door::HELD;
     use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
     use bsv_wallet_toolbox::services::GetMerklePathResult;
     use bsv_wallet_toolbox::Chain;
@@ -740,11 +737,10 @@ pub(crate) mod tests {
         let explorer = Fixture::start(&[(&route, 200, &beef.to_hex().unwrap())], 500).await;
 
         let woc = woc_only(&explorer.base);
-        let (vout, accepted) =
-            receive_txid_from(&ctx, &woc, &MockWalletServices::new(), &txid, None)
-                .await
-                .expect("received");
-        assert_eq!((vout, accepted), (0, true));
+        let (vout, taken) = receive_txid_from(&ctx, &woc, &MockWalletServices::new(), &txid, None)
+            .await
+            .expect("received");
+        assert_eq!((vout, taken.held_words()), (0, Some(HELD)));
         assert_eq!(refusing.call_count("post_beef"), 1, "the door posted once");
         let (word, _, _) = crate::tracker_host::stored_word(ctx.wallet.storage(), &txid)
             .await
