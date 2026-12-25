@@ -31,7 +31,11 @@ const PARENT_HEIGHT: u32 = 620_639;
 /// output locked by `OP_1` so the toolbox's spend verifier passes the
 /// payment's input (an empty unlocking script), and the payment itself
 /// unproven. (BEEF, txid, the sender's key.)
-fn received_payment(root: &PrivateKey, seed: u8, satoshis: u64) -> (Vec<u8>, String, String) {
+pub(super) fn received_payment(
+    root: &PrivateKey,
+    seed: u8,
+    satoshis: u64,
+) -> (Vec<u8>, String, String) {
     use crate::test_support::{p2pkh, raw_tx, txid_of};
     use bsv_sdk::wallet::{Counterparty, KeyDeriver, Protocol, SecurityLevel};
     let sender = PrivateKey::random().public_key();
@@ -69,7 +73,7 @@ fn received_payment(root: &PrivateKey, seed: u8, satoshis: u64) -> (Vec<u8>, Str
 
 /// `internalizeAction`'s arguments for the wallet payment `beef` from
 /// `sender`, output 0 under the received payments' derivation.
-fn paid_to_us(beef: Vec<u8>, sender: String) -> bsv_sdk::wallet::InternalizeActionArgs {
+pub(super) fn paid_to_us(beef: Vec<u8>, sender: String) -> bsv_sdk::wallet::InternalizeActionArgs {
     use bsv_sdk::wallet::{InternalizeActionArgs, InternalizeOutput, WalletPayment};
     InternalizeActionArgs {
         tx: beef,
@@ -279,10 +283,10 @@ async fn spend(
 }
 
 /// The gate's options with no word, and under the plain word.
-fn no_word() -> super::GateOptions {
+pub(super) fn no_word() -> super::GateOptions {
     opts(1, true)
 }
-fn word() -> super::GateOptions {
+pub(super) fn word() -> super::GateOptions {
     opts(1, true).with_allow_received(true)
 }
 
