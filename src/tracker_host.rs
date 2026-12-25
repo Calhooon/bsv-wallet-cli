@@ -157,6 +157,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::convert::Infallible;
 
 use crate::proof_length::{self, SubjectRefusal};
+use crate::receive_door::{take_in, TakenIn, HELD};
 use anyhow::Result;
 use bsv_sdk::transaction::{Beef, MerklePath};
 use bsv_sdk::wallet::{InternalizeActionArgs, WalletInterface};
@@ -2896,20 +2897,24 @@ pub async fn record_made(storage: &StorageSqlx, txid: &str) -> Result<()> {
     crate::store::drop_owed_record(&mut writer, &txid.to_ascii_lowercase()).await
 }
 
-/// Hand one stored record to the wallet's door; why not, when it is not
-/// made.
+/// Hand one stored record to the wallet's door: whether it is made for good
+/// (its row may go), and what to say. A record the door holds is on the
+/// store and not in the balance, so its row stays until the pass that sees
+/// the transaction mined hands it over once more.
 async fn make_record<W: WalletInterface>(
+    storage: &StorageSqlx,
     wallet: &W,
     txid: &str,
     stored: &str,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<Option<String>, String> {
     const KEPT: &str = "its record is kept, and a pass makes it once it is mined";
     let args = stored_follow_up::read(stored)
         .map_err(|e| format!("{txid}: not recorded in the wallet (stored arguments: {e})"))?;
     // Not screened (proof_length::screen_beef): a bundle this wallet built after its own post.
-    match wallet.internalize_action(args, Some("bsv-wallet-cli")).await {
-        Ok(result) if result.accepted => Ok(()),
-        Ok(_) => Err(format!(
+    match take_in(wallet, storage, args, "bsv-wallet-cli").await {
+        Ok(TakenIn::Accepted) => Ok(None),
+        Ok(TakenIn::Held(_)) => Ok(Some(format!("{txid}: recorded in the wallet; {HELD}"))),
+        Ok(TakenIn::Declined) => Err(format!(
             "{txid}: the wallet did not accept its own transaction; {KEPT}"
         )),
         Err(e) => Err(format!(
@@ -2931,8 +2936,9 @@ pub async fn record_accepted<W: WalletInterface>(
     report: &mut TickReport,
 ) {
     for (txid, args) in std::mem::take(&mut report.on_accept) {
-        let line = match make_record(wallet, &txid, &args).await {
-            Ok(()) => {
+        let line = match make_record(storage, wallet, &txid, &args).await {
+            Ok(Some(held)) => held,
+            Ok(None) => {
                 // A row that could not be written keeps the record; the
                 // pass that hands it over again changes nothing.
                 if let Err(e) = record_made(storage, &txid).await {

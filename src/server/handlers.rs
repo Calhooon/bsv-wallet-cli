@@ -74,6 +74,7 @@ use super::error::Kind;
 use super::page_bounds::check_page_bounds;
 use super::powers::{Ask, Asker};
 use super::types::*;
+use crate::receive_door::TakenIn;
 use json_body::Json;
 
 pub mod json_body;
@@ -616,31 +617,31 @@ pub async fn internalize_action(
 
     let output_count = args.outputs.len();
     let subject = super::post_word::atomic_subject(&args.tx);
-    let result = wallet
-        .internalize_action(args, Some(&originator))
-        .await
-        .map_err(AppError::from)?;
+    let taken =
+        crate::receive_door::take_in(wallet.as_ref(), wallet.storage(), args, &originator).await?;
 
     tracing::info!(
         originator = %originator,
         outputs = output_count,
-        accepted = result.accepted,
+        recorded = taken.recorded(),
+        held = taken.held_words().is_some(),
         "internalizeAction"
     );
-    // The door's word (#645): a body taken in with no proof gets its
-    // tracker row here, `built` by the crate's reducer.
-    if let Some(txid) = &subject {
-        crate::tracker_host::door_word(wallet.storage(), txid).await;
-    }
-    // From the toolbox 0.7.4 a refusal of the internalized transaction's
-    // post is a hint and the answer is `accepted`; the word says so.
+    // What stands of the post, where no broadcaster took it.
     let broadcast = match subject {
-        Some(txid) => super::post_word::post_word(wallet.storage(), &txid).await,
+        Some(txid) => {
+            super::post_word::post_word(wallet.storage(), wallet.identity_key(), &txid).await
+        }
         None => None,
     };
 
+    let accepted = match taken {
+        TakenIn::Accepted => true,
+        TakenIn::Declined => false,
+        TakenIn::Held(review) => return Err(AppError::payment_held(review, broadcast)),
+    };
     Ok(Json(McInternalizeActionRes {
-        accepted: result.accepted,
+        accepted,
         broadcast,
     }))
 }
@@ -1243,7 +1244,8 @@ async fn post_word_of(
 ) -> Option<super::post_word::PostWord> {
     match txid {
         Some(t) if super::broadcast_follow_up::sending(sent, t) => {
-            super::post_word::post_word(wallet.storage(), &t.to_string()).await
+            super::post_word::post_word(wallet.storage(), wallet.identity_key(), &t.to_string())
+                .await
         }
         _ => None,
     }

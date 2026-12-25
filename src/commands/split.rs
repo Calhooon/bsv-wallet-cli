@@ -7,6 +7,7 @@ use bsv_sdk::wallet::{
     WalletPayment,
 };
 use bsv_sdk::Txid;
+use bsv_wallet_cli::receive_door::{take_in, TakenIn};
 
 use crate::context::WalletContext;
 
@@ -244,18 +245,17 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
     // Self-internalize each split output with wallet payment protocol
     // so the wallet stores proper derivation info and can sign for them.
     // The split is posted: a fault here is logged, never the command's error.
-    let self_internalized = self_internalize(
+    let taken = self_internalize(
         &ctx.wallet,
+        ctx.wallet.storage(),
         &txid_hex,
         result.beef.as_deref(),
         count,
         &sender_identity_key,
     )
     .await;
-    // The door's word (#645), as at every road a body is taken in by.
-    if self_internalized {
-        bsv_wallet_cli::tracker_host::door_word(ctx.wallet.storage(), &txid_hex).await;
-    }
+    let self_internalized = taken.is_some();
+    let held = taken.as_ref().and_then(TakenIn::held_words);
 
     // The coins left unspent for this reason, when the split chose its
     // coins (`--from` names them).
@@ -266,6 +266,9 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
     };
     if ctx.json_output {
         let mut answer = split_json(&txid_hex, count, per_output, self_internalized);
+        if let Some(words) = held {
+            answer["held"] = serde_json::Value::from(words);
+        }
         if !not_spent.is_empty() {
             answer["notSpent"] = serde_json::Value::Array(
                 not_spent
@@ -287,6 +290,9 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
         println!("View: https://whatsonchain.com/tx/{}", txid_hex);
         if !self_internalized {
             println!("Warning: the split outputs were not self-internalized (see the log)");
+        }
+        if let Some(words) = held {
+            println!("The split outputs are recorded; {words}");
         }
         for held in not_spent {
             println!(
@@ -333,14 +339,16 @@ fn split_json(
 /// Internalize the split's `count` outputs as wallet payments to ourselves,
 /// after the broadcast. Every failure is logged with the marker
 /// `post_broadcast_split_internalize_failed` (the txid, the error) and
-/// answers `false`: the split is posted, its txid is still the answer.
+/// answers none: the split is posted, its txid is still the answer. Taken in
+/// or held ([`TakenIn`]), the outputs are recorded.
 async fn self_internalize<W: WalletInterface + ?Sized>(
     wallet: &W,
+    storage: &bsv_wallet_toolbox::StorageSqlx,
     txid_hex: &str,
     beef: Option<&[u8]>,
     count: u32,
     sender_identity_key: &str,
-) -> bool {
+) -> Option<TakenIn> {
     let atomic = match beef.map(|b| {
         Beef::from_binary(b).and_then(|mut beef| beef.to_binary_atomic(Txid::from_hex(txid_hex)?))
     }) {
@@ -352,7 +360,7 @@ async fn self_internalize<W: WalletInterface + ?Sized>(
                 error = %e,
                 "split posted; its BEEF could not be made atomic, the outputs are not self-internalized"
             );
-            return false;
+            return None;
         }
         None => {
             tracing::error!(
@@ -361,7 +369,7 @@ async fn self_internalize<W: WalletInterface + ?Sized>(
                 error = "no BEEF in the createAction result",
                 "split posted; the outputs are not self-internalized"
             );
-            return false;
+            return None;
         }
     };
     let outputs: Vec<InternalizeOutput> = (0..count)
@@ -377,20 +385,15 @@ async fn self_internalize<W: WalletInterface + ?Sized>(
         })
         .collect();
     // Not screened (proof_length::screen_beef): a bundle this wallet built after its own post.
-    match wallet
-        .internalize_action(
-            InternalizeActionArgs {
-                tx: atomic,
-                outputs,
-                description: "Self-internalize split outputs".to_string(),
-                labels: Some(vec!["split".to_string()]),
-                seek_permission: None,
-            },
-            Some("bsv-wallet-cli"),
-        )
-        .await
-    {
-        Ok(_) => true,
+    let args = InternalizeActionArgs {
+        tx: atomic,
+        outputs,
+        description: "Self-internalize split outputs".to_string(),
+        labels: Some(vec!["split".to_string()]),
+        seek_permission: None,
+    };
+    match take_in(wallet, storage, args, "bsv-wallet-cli").await {
+        Ok(taken) => Some(taken),
         Err(e) => {
             tracing::error!(
                 marker = "post_broadcast_split_internalize_failed",
@@ -398,7 +401,7 @@ async fn self_internalize<W: WalletInterface + ?Sized>(
                 error = %e,
                 "split posted; self-internalizing its outputs failed"
             );
-            false
+            None
         }
     }
 }
@@ -441,7 +444,8 @@ mod tests {
         let anyone = KeyDeriver::anyone_key().1.to_hex();
 
         for beef in [Some(beef_bytes.as_slice()), Some(&[1u8, 2, 3][..]), None] {
-            assert!(!self_internalize(&wallet, &txid, beef, 1, &anyone).await);
+            let taken = self_internalize(&wallet, wallet.storage(), &txid, beef, 1, &anyone);
+            assert!(taken.await.is_none());
         }
         let failed = markers.named("post_broadcast_split_internalize_failed");
         assert_eq!(failed.len(), 3, "{:?}", markers.all());

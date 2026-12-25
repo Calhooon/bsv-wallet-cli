@@ -11,7 +11,8 @@
 //! a refused payment's coins) with its upgrade pass's rows
 //! `src/store/refusal_hold/upgrade.rs` and its release's rows
 //! `src/store/refusal_hold/released.rs`, and its module `src/store/respend.rs` (the
-//! respend's record, #660), and the toolbox itself; every other file that holds an `sqlx` query call (by
+//! respend's record, #660), and its module `src/store/competitors.rs` (what
+//! the store records of a payment's competitors), and the toolbox itself; every other file that holds an `sqlx` query call (by
 //! path, `sqlx::query(`, or bare after a `use sqlx::query`, and that `use`
 //! itself) or an SQL statement in a string literal is listed with its
 //! count, and #89 moves them behind the boundary.
@@ -34,6 +35,7 @@ const BOUNDARY: &[&str] = &[
     "src/store/refusal_hold/upgrade.rs",
     "src/store/refusal_hold/released.rs",
     "src/store/respend.rs",
+    "src/store/competitors.rs",
 ];
 
 /// The words that open an SQL statement, as they appear in a literal.

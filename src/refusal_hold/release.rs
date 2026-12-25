@@ -39,7 +39,7 @@ use anyhow::Result;
 use bsv_wallet_toolbox::{PoisonOutcome, StorageSqlx, WalletServices};
 
 use super::{EndedBy, OpenHold, Road};
-use crate::broadcast_reconcile::{classify, retire_never_announced, Guarded, Probe};
+use crate::broadcast_reconcile::{classify, retire_never_announced, unanswered, Guarded, Probe};
 use crate::broadcast_verify::{
     BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
@@ -76,6 +76,9 @@ pub enum Refusal {
     Seen(String),
     /// Not absent everywhere at this moment: the verifier's words.
     NotAbsent(String),
+    /// A status source did not answer for it (or holds it as an orphan):
+    /// which, in words. The library retires nothing until every one answers.
+    Unanswered(String),
 }
 
 impl Refusal {
@@ -88,6 +91,7 @@ impl Refusal {
             Self::Taken(_) => "taken",
             Self::Seen(_) => "seen",
             Self::NotAbsent(_) => "not_absent",
+            Self::Unanswered(_) => "not_answered",
         }
     }
 
@@ -119,6 +123,11 @@ impl Refusal {
                 "release-held refused: {txid} is not absent everywhere at this moment ({words}). \
                  Its hold stays; run release-held again when the broadcaster's own negative and \
                  every voting chain index's clean 404 meet"
+            ),
+            Self::Unanswered(words) => format!(
+                "release-held refused: whether {txid} is still on the network could not be read \
+                 from every status source ({words}). Its hold stays; run release-held again when \
+                 each one answers"
             ),
         }
     }
@@ -292,6 +301,7 @@ impl Releaser<'_> {
         let dry = retire_never_announced(storage, services, txid, false, self.absence_minutes);
         match dry.await? {
             Guarded::Kept { taken, .. } => return Ok(Some(taken_in_the_set(&taken))),
+            Guarded::Unanswered(why) => return Ok(Some(Refusal::Unanswered(why))),
             Guarded::Ran(poison) if poison.outcome != PoisonOutcome::Retired => {
                 return Ok(Some(not_retired(&poison.outcome)));
             }
@@ -324,12 +334,16 @@ impl Releaser<'_> {
     /// faults, or retires nothing, gives the request its word back.
     async fn retire_claimed(&self, txid: &str, prior: Option<String>) -> Result<Option<Refusal>> {
         let storage = self.storage;
+        let since = chrono::Utc::now();
         let poison = match self.library_retire(txid).await {
             Ok(poison) => poison,
             Err(e) => {
                 let back = prior.as_deref().unwrap_or("as it was");
                 if let Some(prior) = &prior {
                     crate::store::refusal_hold::unclaim_request(storage, txid, prior).await?;
+                }
+                if let Some(why) = unanswered(self.services, since, &e) {
+                    return Ok(Some(Refusal::Unanswered(why)));
                 }
                 return Err(e.context(format!(
                     "release-held: the retire of {txid} failed and nothing was released: its \
@@ -386,7 +400,8 @@ async fn claim(storage: &StorageSqlx, txid: &str) -> Result<Result<Option<String
 }
 
 /// The payment read again in one read: `None` when it is retired (its
-/// transaction `failed`, its request `invalid` or absent); otherwise a post
+/// transaction `failed`, its request `invalid`, `doubleSpend` (a competitor
+/// beat it, short of the spend depth) or absent); otherwise a post
 /// took it up while the release ran, refused `sending` with the two words,
 /// its hold standing. In test builds the seam's writes of a post land just
 /// before the read ([`crate::store::refusal_hold::seam`]).
@@ -400,7 +415,9 @@ async fn still_retired(storage: &StorageSqlx, txid: &str) -> Result<Option<Refus
     let words = crate::store::refusal_hold::payment_words(storage.pool(), txid).await?;
     Ok(match words {
         (Some(tx), None) if tx == "failed" => None,
-        (Some(tx), Some(req)) if tx == "failed" && req == "invalid" => None,
+        (Some(tx), Some(req)) if tx == "failed" && (req == "invalid" || req == "doubleSpend") => {
+            None
+        }
         (tx, req) => Some(Refusal::PostedWhileReleasing(
             tx.unwrap_or_else(|| "none".to_string()),
             req.unwrap_or_else(|| "none".to_string()),

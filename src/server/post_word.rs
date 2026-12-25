@@ -20,6 +20,12 @@
 use bsv_wallet_toolbox::StorageSqlx;
 use serde::Serialize;
 
+/// The note the receive door writes for each broadcaster its own post of a
+/// presentation drew no take from (`user`, `instance`, `outcome`, `word`).
+/// Another user's presentation of the same transaction writes the same
+/// request's history, so a reader reads its own user's notes alone.
+pub const DOOR_POST: &str = "doorPost";
+
 /// The note the toolbox 0.7.4 appends to a request's history when the
 /// immediate post drew no accepting word.
 pub const IMMEDIATE_HINT: &str = "immediateBroadcastHint";
@@ -35,8 +41,9 @@ pub struct PostWord {
     pub word: &'static str,
     /// The proof request's status (`unsent` for the re-ask on the cadence).
     pub request: String,
-    /// The last immediate-post hint on the request's history, as the toolbox
-    /// wrote it (`outcome`, `words`, `attempts`, `nextReaskMinutes`).
+    /// The last note of a post on the request's history, as the toolbox wrote
+    /// it: the immediate post's hint (`outcome`, `words`, `attempts`,
+    /// `nextReaskMinutes`) or the receive door's note for this user.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<serde_json::Value>,
     /// `locked`: until a proof, a competitor's checked proof or this
@@ -56,17 +63,38 @@ pub fn last_note(history: &str, what: &str) -> Option<serde_json::Value> {
         .cloned()
 }
 
-/// The word for `txid` when its immediate post drew no accepting word and
-/// no broadcaster took it since; `None` otherwise (no request, a request
+/// The last note of `history` that records a post of `user`'s: the immediate
+/// post's hint, or the receive door's note where it names `user`.
+fn last_post_note(history: &str, user: Option<i64>) -> Option<serde_json::Value> {
+    let h: serde_json::Value = serde_json::from_str(history).ok()?;
+    h.get("notes")?
+        .as_array()?
+        .iter()
+        .rev()
+        .find(|n| match n.get("what").and_then(|w| w.as_str()) {
+            Some(IMMEDIATE_HINT) => true,
+            Some(DOOR_POST) => {
+                user.is_some() && n.get("user").and_then(serde_json::Value::as_i64) == user
+            }
+            _ => false,
+        })
+        .cloned()
+}
+
+/// The word for `txid`, as the user `identity` reads it, when its immediate
+/// post drew no accepting word and no broadcaster took it since; `None` otherwise (no request, a request
 /// past the post, a word a broadcaster gave, a read that failed).
-pub async fn post_word(storage: &StorageSqlx, txid: &str) -> Option<PostWord> {
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT status, history FROM proven_tx_reqs WHERE txid = ? LIMIT 1")
-            .bind(txid)
-            .fetch_optional(storage.pool())
-            .await
-            .ok()?;
-    let (request, history) = row?;
+pub async fn post_word(storage: &StorageSqlx, identity: &str, txid: &str) -> Option<PostWord> {
+    let row: Option<(String, String, Option<i64>)> = sqlx::query_as(
+        "SELECT r.status, r.history, u.user_id FROM proven_tx_reqs r \
+         LEFT JOIN users u ON u.identity_key = ? WHERE r.txid = ? LIMIT 1",
+    )
+    .bind(identity)
+    .bind(txid)
+    .fetch_optional(storage.pool())
+    .await
+    .ok()?;
+    let (request, history, user) = row?;
     if !matches!(request.as_str(), "unsent" | "sending" | "unprocessed") {
         return None;
     }
@@ -79,7 +107,7 @@ pub async fn post_word(storage: &StorageSqlx, txid: &str) -> Option<PostWord> {
     Some(PostWord {
         word: "built",
         request,
-        hint: last_note(&history, IMMEDIATE_HINT),
+        hint: last_post_note(&history, user),
         inputs: INPUTS_LOCKED,
     })
 }
@@ -106,6 +134,21 @@ mod tests {
         assert_eq!(n["outcome"], "invalidTx");
         assert!(last_note("{}", IMMEDIATE_HINT).is_none());
         assert!(last_note("not json", IMMEDIATE_HINT).is_none());
+    }
+
+    /// The receive door's note is read beside the older one, the last wins,
+    /// and another user's presentation of the same transaction is never
+    /// served as this user's.
+    #[test]
+    fn the_doors_note_is_read_for_its_own_user_alone() {
+        let h = r#"{"notes":[{"what":"immediateBroadcastHint","outcome":"invalidTx"},{"what":"doorPost","user":1,"outcome":"serviceError"},{"what":"doorPost","user":2,"outcome":"theirs"}]}"#;
+        assert_eq!(
+            last_post_note(h, Some(1)).unwrap()["outcome"],
+            "serviceError"
+        );
+        assert_eq!(last_post_note(h, Some(2)).unwrap()["outcome"], "theirs");
+        assert_eq!(last_post_note(h, Some(3)).unwrap()["outcome"], "invalidTx");
+        assert_eq!(last_post_note(h, None).unwrap()["outcome"], "invalidTx");
     }
 
     #[test]

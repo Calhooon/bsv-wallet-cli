@@ -61,6 +61,13 @@ impl TxReads for FaultReads {
     fn held(&self, _: &str) -> impl Future<Output = Result<Option<HeldRow>>> + Send {
         ready(self.read("held", None))
     }
+
+    fn received(
+        &self,
+        _: &str,
+    ) -> impl Future<Output = Result<Option<(&'static str, &'static str)>>> + Send {
+        ready(self.read("received", None))
+    }
 }
 
 /// The host body under test, with its read order and plain-fault code.
@@ -77,7 +84,7 @@ impl Route {
     fn positions(self) -> &'static [&'static str] {
         match self {
             Self::ChainFeed => &["status", "cursor", "frozen"],
-            Self::Transaction => &["word", "proof", "tier", "held"],
+            Self::Transaction => &["word", "proof", "tier", "held", "received"],
         }
     }
 
@@ -106,6 +113,7 @@ async fn helper_fault(reads: &StoreReads<'_>, position: &str) -> anyhow::Error {
         "proof" => reads.proof(TXID).await.map(|_| ()),
         "tier" => reads.tier(TXID).await.map(|_| ()),
         "held" => reads.held(TXID).await.map(|_| ()),
+        "received" => reads.received(TXID).await.map(|_| ()),
         "cursor" => reads.cursor().await.map(|_| ()),
         "frozen" => reads.frozen().await.map(|_| ()),
         _ => panic!("unknown store read: {position}"),

@@ -485,7 +485,9 @@ pub async fn end(storage: &StorageSqlx, txid: &str, ended_by: &str, now: i64) ->
 /// `bsv-wallet balance` counts, which the error line at the share reads
 /// beside the held sum ([`crate::refusal_hold::alarm_at_share`]). The toolbox's `list_outputs` (0.12.0) lists an output when
 /// `spendable = 1` and its creating transaction is `completed`, `unproven`,
-/// `nosend` or `sending`, in the named basket (`is_deleted = 0`); it asks
+/// `nosend` or `sending`, in the named basket (`is_deleted = 0`), but leaves
+/// out a received payment no broadcaster has taken (`sending`, not ours),
+/// which is held; it asks
 /// nothing of `spent_by`, so neither does this. The repair passes read it
 /// before and after they write, so the line they print is the balance's
 /// own move, never a sum of the rows they touched (#53).
@@ -500,6 +502,7 @@ pub async fn default_basket_sats(pool: &SqlitePool) -> Result<u64> {
          JOIN output_baskets b ON b.basket_id = o.basket_id \
          WHERE o.spendable = 1 \
            AND t.status IN ('completed', 'unproven', 'nosend', 'sending') \
+           AND NOT (t.status = 'sending' AND t.is_outgoing = 0) \
            AND b.name = 'default' AND b.is_deleted = 0",
     )
     .fetch_one(pool)
@@ -609,6 +612,7 @@ pub async fn basket_beside_holds(reader: &SqlitePool) -> Result<u64> {
          JOIN output_baskets b ON b.basket_id = o.basket_id \
          WHERE o.spendable = 1 \
            AND t.status IN ('completed', 'unproven', 'nosend', 'sending') \
+           AND NOT (t.status = 'sending' AND t.is_outgoing = 0) \
            AND b.name = 'default' AND b.is_deleted = 0 \
            AND NOT EXISTS (SELECT 1 FROM refusal_hold_inputs i \
              JOIN refusal_holds h ON h.txid = i.txid AND h.ended_at IS NULL \
@@ -690,7 +694,9 @@ fn with_note(history: &str, now: i64, retire_already_made: bool) -> String {
 }
 
 /// The broadcast memory's row that says a broadcaster took `txid`, `(the
-/// provider, its word)`: an accepting word (`accepted`, `seen`, `mined`).
+/// provider, its word)`: an accepting word (`accepted`, `seen`, `mined`), or `handed`,
+/// which an older version's `accepted` row is renamed to
+/// ([`crate::retire_guard`]).
 /// `None` without one, or without the memory's table.
 ///
 /// # Errors
@@ -702,7 +708,7 @@ pub async fn memory_taker(reader: &SqlitePool, txid: &str) -> Result<Option<(Str
     }
     Ok(sqlx::query_as(
         "SELECT provider, status FROM broadcast_seen \
-         WHERE txid = ? AND status IN ('accepted', 'seen', 'mined') ORDER BY provider LIMIT 1",
+         WHERE txid = ? AND status IN ('accepted', 'handed', 'seen', 'mined') ORDER BY provider LIMIT 1",
     )
     .bind(txid)
     .fetch_optional(reader)

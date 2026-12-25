@@ -79,7 +79,7 @@ fn internalize_action(c: &mut Criterion) {
                     let subject = atomic_subject(&args.tx);
                     let result = wallet.internalize_action(args, Some("bench.local")).await;
                     if let Some(txid) = subject {
-                        post_word(wallet.storage(), &txid).await;
+                        post_word(wallet.storage(), wallet.identity_key(), &txid).await;
                     }
                     result
                 })

@@ -1,5 +1,6 @@
-use anyhow::Result;
-use bsv_sdk::wallet::{InternalizeActionArgs, InternalizeOutput, WalletInterface, WalletPayment};
+use anyhow::{bail, Result};
+use bsv_sdk::wallet::{InternalizeActionArgs, InternalizeOutput, WalletPayment};
+use bsv_wallet_cli::receive_door::{take_in, TakenIn, HELD};
 
 use crate::atomic_beef;
 use crate::brc29;
@@ -14,17 +15,47 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
     // toolbox's door (#509): say so by name before anything is read.
     ctx.require_chain_tracker_to_receive("fund").await?;
     let beef_bytes = hex::decode(beef_hex)?;
-    let accepted = internalize_beef(ctx, &beef_bytes, vout).await?;
+    let taken = internalize_beef(ctx, &beef_bytes, vout).await?;
 
     if ctx.json_output {
-        println!("{}", serde_json::json!({ "accepted": accepted }));
-    } else if accepted {
-        println!("Transaction internalized successfully");
+        println!("{}", taken_json(&taken));
     } else {
-        println!("Transaction was not accepted");
+        println!("{}", taken_line(&taken));
     }
+    held_exit("fund", &taken)
+}
 
+/// A held payment is recorded and not yet one to act on: the command says
+/// so on stdout and exits non-zero, so a script that ships on success waits.
+///
+/// # Errors
+///
+/// A held payment.
+pub(crate) fn held_exit(command: &str, taken: &TakenIn) -> Result<()> {
+    if taken.held_words().is_some() {
+        bail!("{command}: the payment is recorded and held; it is not in the balance yet");
+    }
     Ok(())
+}
+
+/// The door's answer in one line for a person.
+pub(crate) fn taken_line(taken: &TakenIn) -> &'static str {
+    match taken {
+        TakenIn::Accepted => "Transaction internalized successfully",
+        TakenIn::Declined => "Transaction was not accepted",
+        TakenIn::Held(_) => HELD,
+    }
+}
+
+/// The door's answer under `--json`: `accepted`, and for a held payment
+/// `held` and what to tell the payer.
+pub(crate) fn taken_json(taken: &TakenIn) -> serde_json::Value {
+    let mut answer = serde_json::json!({ "accepted": taken.accepted() });
+    if let Some(words) = taken.held_words() {
+        answer["held"] = serde_json::Value::Bool(true);
+        answer["message"] = serde_json::Value::from(words);
+    }
+    answer
 }
 
 pub(crate) async fn internalize_beef<
@@ -33,7 +64,7 @@ pub(crate) async fn internalize_beef<
     ctx: &WalletContext<S>,
     beef_bytes: &[u8],
     vout: u32,
-) -> Result<bool> {
+) -> Result<TakenIn> {
     let atomic_bytes = atomic_beef::ensure_atomic(beef_bytes)?;
     // BRC-237, ahead of the door (`fund`, `receive`'s couriers, `sync`): a
     // proven entry of exactly 64 bytes is refused by name, nothing stored.
@@ -59,15 +90,5 @@ pub(crate) async fn internalize_beef<
         seek_permission: None,
     };
 
-    let subject = bsv_wallet_cli::server::post_word::atomic_subject(&args.tx);
-    let result = ctx
-        .wallet
-        .internalize_action(args, Some("bsv-wallet-cli"))
-        .await?;
-    // The door's word (#645): `fund`, `receive` and `sync` take a body in
-    // here, and a body with no proof gets its tracker row, `built`.
-    if let Some(txid) = &subject {
-        bsv_wallet_cli::tracker_host::door_word(ctx.wallet.storage(), txid).await;
-    }
-    Ok(result.accepted)
+    Ok(take_in(&ctx.wallet, ctx.wallet.storage(), args, "bsv-wallet-cli").await?)
 }

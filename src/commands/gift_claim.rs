@@ -15,10 +15,10 @@
 use anyhow::{anyhow, Result};
 use bsv_sdk::primitives::bsv::sighash::parse_transaction;
 use bsv_sdk::transaction::{Beef, BeefTx};
-use bsv_sdk::wallet::WalletInterface;
 use bsv_sdk::Txid;
 use bsv_wallet_cli::gift::claim::build_claim_tx;
 use bsv_wallet_cli::gift::covenant::parse_locking_script;
+use bsv_wallet_cli::receive_door::{take_in, TakenIn, HELD};
 
 use crate::commands::gift_chain;
 use crate::context::WalletContext;
@@ -34,6 +34,10 @@ pub(crate) enum Recorded {
     /// balance yet; the tracker's row keeps the record, and the pass makes
     /// it once the claim is mined (#638).
     NotYet { said: String },
+    /// The claim is posted and recorded, and no broadcaster has taken what the
+    /// door sent: its coin joins the balance when one does, or when the claim
+    /// is mined. The tracker's row keeps the record until then.
+    Held,
     /// Held as not final: no broadcaster took the claim, so nothing is
     /// recorded before one does. The row keeps the record with the claim.
     WhenTaken,
@@ -89,6 +93,9 @@ impl ClaimReport {
                 "the claim is posted and its coin is not in your balance yet: {} ({said}); the wallet keeps the claim's record and makes it once the claim is mined: `daemon` and `serve` do that in their tracker pass, and with neither running `bsv-wallet tracker-tick` does; by hand, once the claim is mined, run `{by_hand}`",
                 self.why_not_yet()
             )),
+            Recorded::Held => Some(format!(
+                "the claim is posted and recorded; {HELD}; its coin joins your balance when a broadcaster takes the claim or it is mined; if the claim is mined and still not in your balance, run `{by_hand}`"
+            )),
             Recorded::WhenTaken => Some(format!(
                 "the claim is held as not final and nothing is recorded before a broadcaster takes it; the wallet keeps the claim's record and makes it then, in the tracker pass of `daemon` and `serve` or by `bsv-wallet tracker-tick`; if the claim is mined and still not in your balance, run `{by_hand}`"
             )),
@@ -109,7 +116,7 @@ impl ClaimReport {
 
     /// The `--json` output.
     pub(crate) fn json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut answer = serde_json::json!({
             "claimTxid": self.claim_txid,
             "depositTxid": self.deposit_txid,
             "amount": self.amount,
@@ -121,7 +128,7 @@ impl ClaimReport {
             "reask": self.outcome.reask,
             "heldUntil": self.outcome.held_until,
             "notFinal": self.outcome.not_final,
-            "recorded": self.recorded == Recorded::Yes,
+            "recorded": matches!(self.recorded, Recorded::Yes | Recorded::Held),
             "recordError": match &self.recorded {
                 Recorded::NotYet { said } => Some(said.clone()),
                 _ => None,
@@ -132,7 +139,11 @@ impl ClaimReport {
                 Recorded::Yes => vec![],
                 _ => self.receive_commands(),
             },
-        })
+        });
+        if self.recorded == Recorded::Held {
+            answer["held"] = serde_json::Value::Bool(true);
+        }
+        answer
     }
 
     /// The text output.
@@ -169,6 +180,9 @@ impl ClaimReport {
                         .map(|command| format!("                 {command}")),
                 );
             }
+            Recorded::Held => lines.push(format!(
+                "   wallet:     recorded, not in your balance yet; {HELD}"
+            )),
             Recorded::WhenTaken => {
                 lines
                     .push("   wallet:     recorded when a broadcaster takes the claim".to_string());
@@ -312,38 +326,31 @@ pub(crate) async fn claim<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 
         Some(Err(refused)) => Recorded::NotYet {
             said: refused.to_string(),
         },
-        Some(Ok(record)) => match ctx
-            .wallet
-            .internalize_action(record, Some("bsv-wallet-cli"))
-            .await
-        {
-            Ok(result) if result.accepted => {
-                // The door's word (#645): the claim's row was written when it
-                // was announced (`tracker_host::heard`), so this reads it and
-                // writes nothing. Written whenever the door returned Ok,
-                // accepted or not, and never on its error.
-                crate::tracker_host::door_word(ctx.wallet.storage(), &plan.claim_txid).await;
-                // The record is made: it leaves the tracker's row. A row
-                // that could not be written keeps it, and the pass that
-                // hands it over again changes nothing.
-                if let Err(e) =
-                    crate::tracker_host::record_made(ctx.wallet.storage(), &plan.claim_txid).await
-                {
-                    tracing::warn!(marker = "owed_record_not_cleared", txid = %plan.claim_txid, error = %e, "the claim is recorded and its row still holds the record");
+        // The door's word (#645) is written there too: the claim's row was
+        // written when it was announced, so this reads it and writes nothing.
+        Some(Ok(record)) => {
+            match take_in(&ctx.wallet, ctx.wallet.storage(), record, "bsv-wallet-cli").await {
+                Ok(TakenIn::Accepted) => {
+                    // The record is made: it leaves the tracker's row. A row
+                    // that could not be written keeps it, and the pass that
+                    // hands it over again changes nothing.
+                    if let Err(e) =
+                        crate::tracker_host::record_made(ctx.wallet.storage(), &plan.claim_txid)
+                            .await
+                    {
+                        tracing::warn!(marker = "owed_record_not_cleared", txid = %plan.claim_txid, error = %e, "the claim is recorded and its row still holds the record");
+                    }
+                    Recorded::Yes
                 }
-                Recorded::Yes
-            }
-            Ok(_) => {
-                // The door's word (#645), as in the arm above.
-                crate::tracker_host::door_word(ctx.wallet.storage(), &plan.claim_txid).await;
-                Recorded::NotYet {
+                Ok(TakenIn::Held(_)) => Recorded::Held,
+                Ok(TakenIn::Declined) => Recorded::NotYet {
                     said: "the wallet did not accept its own claim".to_string(),
-                }
+                },
+                Err(e) => Recorded::NotYet {
+                    said: e.to_string(),
+                },
             }
-            Err(e) => Recorded::NotYet {
-                said: e.to_string(),
-            },
-        },
+        }
         None => Recorded::WhenTaken,
     };
 

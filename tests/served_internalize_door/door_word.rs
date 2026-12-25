@@ -41,7 +41,7 @@ use bsv_wallet_toolbox::services::mock::{
     error_post_beef_result, MockErrorKind, MockResponse, MockWalletServices,
 };
 use bsv_wallet_toolbox::services::BlockHeader;
-use bsv_wallet_toolbox::WalletServices;
+use bsv_wallet_toolbox::{MonitorStorage, WalletServices};
 use serde_json::{json, Value};
 
 /// The header service's tip in every read here.
@@ -212,12 +212,13 @@ async fn a_payment_a_broadcaster_took_reads_announced() {
     );
 }
 
-/// The door's post taken with no record of the take (the toolbox's plain
-/// mock keeps no broadcast memory): the toolbox's request reads `unmined`,
-/// and that status alone is not a take (it reads the same with no post at
-/// all, `door_take.rs`), so the creator stays `built`.
+/// The door's post taken over a service that keeps no broadcast memory of
+/// its own (the toolbox's plain mock): the door writes the acceptance it
+/// heard itself, so the take is on record and the creator reads
+/// `announced`. Until the 0.14 line the record was the service's alone, and
+/// this case read `built`.
 #[tokio::test]
-async fn a_post_taken_with_no_record_of_the_take_reads_built() {
+async fn a_post_taken_over_a_service_with_no_memory_reads_announced() {
     let paid = Paid::new();
     let (wallet, app, posts) = paid.served().await;
     taken_in(&app, &paid.tx, &paid).await;
@@ -226,8 +227,11 @@ async fn a_post_taken_with_no_record_of_the_take_reads_built() {
         request(&wallet, &paid.txid).await.as_deref(),
         Some("unmined")
     );
-    assert_eq!(memory(&wallet, &paid.txid).await, vec![]);
-    reads(&wallet, &app, &paid.txid, "built").await;
+    assert_eq!(
+        memory(&wallet, &paid.txid).await,
+        vec![("arc".to_string(), "accepted".to_string())]
+    );
+    reads(&wallet, &app, &paid.txid, "announced").await;
 }
 
 /// The mock's answer for a post every broadcaster refused.
@@ -238,16 +242,57 @@ fn refusing() -> Arc<Remembering> {
     )]))
 }
 
+/// `POST /internalizeAction` of `paid`'s own body where no broadcaster takes
+/// it: 502 `PAYMENT_HELD`, the ruled sentence, the library's typed results
+/// (`sending`, `serviceError`) and the `broadcast` word `built`. The answer.
+async fn held(app: &axum::Router, paid: &Paid) -> Value {
+    let (status, body) = internalize(app, &paid.tx, paid.payment()).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(body["code"], "PAYMENT_HELD", "{body}");
+    assert_eq!(
+        body["message"],
+        "held: this payment is valid and no broadcaster has taken it yet; the wallet goes on \
+         sending it; do not ask the payer for a new payment"
+    );
+    assert_eq!(body["txid"], paid.txid, "{body}");
+    assert_eq!(body["sendWithResults"][0]["status"], "sending", "{body}");
+    assert_eq!(
+        body["reviewActionResults"][0]["status"], "serviceError",
+        "{body}"
+    );
+    assert_eq!(body["broadcast"]["word"], "built", "{body}");
+    body
+}
+
+/// The payment's two words in the store: the transaction's, the request's.
+async fn store_words(wallet: &WalletState, txid: &str) -> (String, String) {
+    sqlx::query_as(
+        "SELECT t.status, r.status FROM transactions t JOIN proven_tx_reqs r ON r.txid = t.txid \
+         WHERE t.txid = ?",
+    )
+    .bind(txid)
+    .fetch_one(wallet.storage().pool())
+    .await
+    .unwrap()
+}
+
 /// A payment taken in over `posts`, whose broadcasters did not take it: the
-/// answer is `accepted` with the `broadcast` word `built`, the door posted
-/// once, and the creator reads `built`, served and at the gate, its row
-/// built by the host with no hint.
-async fn untaken_reads_built(posts: Arc<Remembering>) {
+/// answer is [`held`], the payment is on the store (`sending`, its request
+/// `unsent`), the door posted once, and the creator reads `built`, served
+/// and at the gate, its row built by the host with no hint. The served word
+/// says it is held. The answer carries the post's note (`doorPost`) when a
+/// broadcaster was `asked`; with none configured nothing was posted, so there
+/// is no note to carry.
+async fn untaken_reads_built(posts: Arc<Remembering>, asked: bool) {
     let paid = Paid::new();
     let (wallet, app) = served_with(&paid.root, Some(&paid.parent), posts.clone()).await;
-    let body = taken_in(&app, &paid.tx, &paid).await;
-    assert_eq!(body["accepted"], true, "{body}");
-    assert_eq!(body["broadcast"]["word"], "built", "{body}");
+    let body = held(&app, &paid).await;
+    let note = body["broadcast"]["hint"]["what"].as_str();
+    assert_eq!(note, asked.then_some("doorPost"), "{body}");
+    assert_eq!(
+        store_words(&wallet, &paid.txid).await,
+        ("sending".to_string(), "unsent".to_string())
+    );
     assert_eq!(posts.call_count("post_beef"), 1, "the door posted once");
 
     reads(&wallet, &app, &paid.txid, "built").await;
@@ -256,21 +301,27 @@ async fn untaken_reads_built(posts: Arc<Remembering>) {
         Some((1, json!([]), "built".to_string()))
     );
     assert_eq!(memory(&wallet, &paid.txid).await, vec![]);
+    let (_, word) = served_word(&app, &paid.txid).await;
+    assert_eq!(word["received"]["state"], "held", "{word}");
+    assert_eq!(word["received"]["message"], body["message"], "{word}");
 }
 
 /// Every broadcaster refuses the door's post: `built`.
 #[tokio::test]
 async fn a_payment_every_broadcaster_refused_reads_built() {
-    untaken_reads_built(refusing()).await;
+    untaken_reads_built(refusing(), true).await;
 }
 
 /// The door's post faults (no broadcaster reached): `built`, as a refusal.
 #[tokio::test]
 async fn a_payment_whose_post_faulted_reads_built() {
-    untaken_reads_built(posting(MockResponse::Error(
-        MockErrorKind::NetworkError,
-        "connection refused".to_string(),
-    )))
+    untaken_reads_built(
+        posting(MockResponse::Error(
+            MockErrorKind::NetworkError,
+            "connection refused".to_string(),
+        )),
+        true,
+    )
     .await;
 }
 
@@ -278,7 +329,74 @@ async fn a_payment_whose_post_faulted_reads_built() {
 /// result, as a wallet with no broadcaster configured gives): `built`.
 #[tokio::test]
 async fn a_payment_with_no_broadcaster_reads_built() {
-    untaken_reads_built(posting(MockResponse::Success(vec![]))).await;
+    untaken_reads_built(posting(MockResponse::Success(vec![])), false).await;
+}
+
+/// A held payment presented again while it is held is held still: the wallet
+/// library merges it into its row and says `accepted`, but no broadcaster has
+/// taken it, so the door answers as it did the first time (a payer's retry
+/// never reads as paid) and nothing is posted twice. Once a broadcaster has
+/// taken it, the same presentation is accepted.
+#[tokio::test]
+async fn a_held_payment_presented_again_is_held_until_a_broadcaster_takes_it() {
+    let paid = Paid::new();
+    let posts = refusing();
+    let (wallet, app) = served_with(&paid.root, Some(&paid.parent), posts.clone()).await;
+    held(&app, &paid).await;
+    held(&app, &paid).await;
+    assert_eq!(posts.call_count("post_beef"), 1, "nothing posted again");
+    wallet
+        .storage()
+        .mark_transaction_seen_on_network_by(&paid.txid, "arcade")
+        .await
+        .unwrap();
+    admitted(&app, &paid.tx, paid.payment()).await;
+}
+
+/// A payment presented again after its hold ended. The owner ruled that this
+/// is a NEW presentation, with one round of posts, and the wallet library
+/// builds that in a later commit; until it does, its door refuses the merge
+/// into the ended row, and this wallet passes that on: 400
+/// `VALIDATION_ERROR`, nothing posted, the row as it was. This pins TODAY'S
+/// answer, not the ruled one: when the library's commit lands it turns red,
+/// and the ruled answer takes its place. The served word already says what
+/// to ask of the payer.
+///
+/// The end is written here as the library leaves it (transaction `failed`,
+/// request `invalid`): its own road takes days of offers.
+#[tokio::test]
+async fn a_payment_presented_again_after_its_hold_ended_is_refused_today() {
+    let paid = Paid::new();
+    let posts = refusing();
+    let (wallet, app) = served_with(&paid.root, Some(&paid.parent), posts.clone()).await;
+    held(&app, &paid).await;
+    for sql in [
+        "UPDATE transactions SET status = 'failed' WHERE txid = ?",
+        "UPDATE proven_tx_reqs SET status = 'invalid' WHERE txid = ?",
+    ] {
+        sqlx::query(sql)
+            .bind(&paid.txid)
+            .execute(wallet.storage().writer())
+            .await
+            .unwrap();
+    }
+    let (_, word) = served_word(&app, &paid.txid).await;
+    assert_eq!(word["received"]["state"], "ended", "{word}");
+    assert_eq!(
+        word["received"]["message"],
+        "ended: no broadcaster took it; ask the payer to send this same payment again, which is \
+         taken up anew; a different payment in its place could pay you twice"
+    );
+
+    let (status, body) = internalize(&app, &paid.tx, paid.payment()).await;
+    println!("presented again: {status} {body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "VALIDATION_ERROR", "{body}");
+    assert_eq!(posts.call_count("post_beef"), 1, "nothing posted again");
+    assert_eq!(
+        store_words(&wallet, &paid.txid).await,
+        ("failed".to_string(), "invalid".to_string())
+    );
 }
 
 /// The same body a second time: one row, the same word, the hint heard
@@ -358,7 +476,11 @@ async fn a_pass_gives_a_received_payment_with_no_row_its_word() {
         let paid = Paid::new();
         let posts = if taken { taking() } else { refusing() };
         let (wallet, app) = served_with(&paid.root, Some(&paid.parent), posts).await;
-        admitted(&app, &paid.tx, paid.payment()).await;
+        if taken {
+            admitted(&app, &paid.tx, paid.payment()).await;
+        } else {
+            held(&app, &paid).await;
+        }
         // The store as an earlier release left it: no row.
         tracker_host::stored_word(wallet.storage(), &paid.txid)
             .await
@@ -409,7 +531,7 @@ async fn a_pass_gives_a_received_payment_with_no_row_its_word() {
 async fn a_couriers_sighting_moves_a_built_payment_to_announced() {
     let paid = Paid::new();
     let (wallet, app) = served_with(&paid.root, Some(&paid.parent), refusing()).await;
-    admitted(&app, &paid.tx, paid.payment()).await;
+    held(&app, &paid).await;
     reads(&wallet, &app, &paid.txid, "built").await;
 
     for _ in 0..2 {
