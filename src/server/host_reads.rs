@@ -11,6 +11,7 @@ use bsv_wallet_toolbox::StorageSqlx;
 use serde_json::{json, Value};
 
 use crate::chain_feed::{FeedPauses, FeedStatus};
+use crate::receive_door::Standing;
 
 /// The stored tracker word, mined height and pending re-ask.
 type StoredWord = (String, Option<bsv_tracker::Height>, Option<String>);
@@ -39,10 +40,7 @@ pub(super) trait TxReads: Sync {
     fn held(&self, txid: &str) -> impl Future<Output = Result<Option<HeldRow>>> + Send;
     /// Where a received payment no broadcaster took stands
     /// ([`crate::receive_door::standing`]).
-    fn received(
-        &self,
-        txid: &str,
-    ) -> impl Future<Output = Result<Option<(&'static str, &'static str)>>> + Send;
+    fn received(&self, txid: &str) -> impl Future<Output = Result<Option<Standing>>> + Send;
 }
 
 /// An open refusal hold: when it was opened (unix seconds), its road and
@@ -86,7 +84,7 @@ impl TxReads for StoreReads<'_> {
         crate::store::refusal_hold::open_hold_of(self.storage.pool(), txid).await
     }
 
-    async fn received(&self, txid: &str) -> Result<Option<(&'static str, &'static str)>> {
+    async fn received(&self, txid: &str) -> Result<Option<Standing>> {
         crate::receive_door::standing(self.storage, txid).await
     }
 }
@@ -148,8 +146,8 @@ async fn read_word(reads: &impl TxReads, txid: &str) -> Result<Option<Value>> {
     if let Some((since, road, reason)) = reads.held(txid).await? {
         body["held"] = json!({ "since": since, "road": road, "reason": reason });
     }
-    if let Some((state, message)) = reads.received(txid).await? {
-        body["received"] = json!({ "state": state, "message": message });
+    if let Some(stands) = reads.received(txid).await? {
+        body["received"] = json!({ "state": stands.state(), "message": stands.message() });
     }
     Ok(Some(body))
 }

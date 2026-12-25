@@ -389,7 +389,7 @@ fn reconcile_step(answer: &InputSpend) -> ReconcileStep {
         InputSpend::SpentBy {
             confirmed: false, ..
         } => ReconcileStep::LeaveUnproven,
-        InputSpend::SpentBelowDepth { .. } | InputSpend::Unknown => ReconcileStep::LeaveUnknown,
+        InputSpend::Unknown => ReconcileStep::LeaveUnknown,
     }
 }
 
@@ -719,6 +719,80 @@ mod tests {
         assert_eq!(woc.hits(), vec![beef_route]);
         let known = known_outpoints(&ctx).await.unwrap();
         assert_eq!(known, HashSet::from([format!("{txid}.0")]));
+    }
+
+    /// The coin of a payment this wallet turned off because a mined stranger
+    /// spent it, after that stranger's block is replaced and the explorers
+    /// list the coin again. One `sync --reconcile-spent` left comes back at
+    /// the next `sync`; one `reconcile-outputs` turned off is brought back by
+    /// nothing: not `sync`, not the sweep, not `reconcile-outputs`.
+    #[tokio::test]
+    async fn what_brings_back_a_coin_whose_spenders_block_was_replaced() {
+        use crate::commands::reconcile_outputs::reconcile_outputs_with;
+        for by_sync in [true, false] {
+            let ctx = headed_context().await;
+            let (raw, txid) = payment(&ctx, 0x3a, 2100);
+            let services = proved_by(MockWalletServices::builder(), &txid)
+                .is_utxo_response(MockResponse::Success(true))
+                .get_utxo_status_response(MockResponse::Success(GetUtxoStatusResult {
+                    name: "WhatsOnChain".to_string(),
+                    status: "success".to_string(),
+                    is_utxo: Some(true),
+                    details: vec![bsv_wallet_toolbox::UtxoDetail {
+                        txid: txid.clone(),
+                        index: 0,
+                        satoshis: 2100,
+                        height: Some(900_000),
+                    }],
+                    error: None,
+                }))
+                .build();
+            let woc = Fixture::start(&[], 404).await;
+            let hex_route = format!("/tx/{txid}/hex");
+            let bb = Fixture::start(&[(&hex_route, 200, &hex::encode(&raw))], 404).await;
+            let explorers = Explorers::at(Some(&woc.base), Some(&bb.base), None);
+            run_from(&ctx, false, &explorers, &services).await.unwrap();
+            let coin = HashSet::from([format!("{txid}.0")]);
+            assert_eq!(known_outpoints(&ctx).await.unwrap(), coin);
+
+            let storage = ctx.wallet.storage();
+            if by_sync {
+                let output = bsv_sdk::wallet::Outpoint::from_string(&format!("{txid}.0")).unwrap();
+                let args = bsv_sdk::wallet::RelinquishOutputArgs {
+                    basket: "default".to_string(),
+                    output,
+                };
+                ctx.wallet
+                    .relinquish_output(args, Some("bsv-wallet-cli"))
+                    .await
+                    .unwrap();
+            } else {
+                let spent = |_src, _vout| async {
+                    InputSpend::SpentBy {
+                        txid: "98".repeat(32),
+                        confirmed: true,
+                    }
+                };
+                let report = reconcile_outputs_with(storage.writer(), true, 10, spent)
+                    .await
+                    .unwrap();
+                assert_eq!(report.relinquished_count, 1);
+            }
+            assert!(known_outpoints(&ctx).await.unwrap().is_empty());
+
+            run_from(&ctx, false, &explorers, &services).await.unwrap();
+            let tick = bsv_wallet_cli::tracker_host::TickOptions::default();
+            crate::broadcast_reconcile::run_sweep(storage, &services, true, 30, &tick)
+                .await
+                .unwrap();
+            let unspent = |_src, _vout| async { InputSpend::Unspent };
+            reconcile_outputs_with(storage.writer(), true, 10, unspent)
+                .await
+                .unwrap();
+            let back = known_outpoints(&ctx).await.unwrap();
+            let expected = if by_sync { coin } else { HashSet::new() };
+            assert_eq!(back, expected, "turned off by sync: {by_sync}");
+        }
     }
 
     /// `--json`'s `unspent_partial` names each explorer whose list was cut

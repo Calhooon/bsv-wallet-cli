@@ -4,8 +4,9 @@
 //! inputs and is mined. One block is not the end of it: that block can still
 //! be replaced, and our payment can still be mined in the next. So whatever
 //! frees a coin because a competitor won (the hold's close step,
-//! `cleanup-abandoned`, the spend gate's offer of a coin the wallet library
-//! opened again) first asks here whether the competitor's own proof, checked
+//! `cleanup-abandoned`, the sweep's retire and its re-check of locked inputs,
+//! the spend gate's offer of a coin the wallet library opened again) first
+//! asks here whether the competitor's own proof, checked
 //! against the headers of the moment, is `SPEND_DEPTH` deep. A tip or a
 //! header that could not be read is not a yes.
 
@@ -16,7 +17,7 @@ use bsv_sdk::transaction::MerklePath;
 use bsv_tracker::Headers;
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
-use crate::store::competitors::Contested;
+use crate::store::competitors::{self, Contested, Family};
 use crate::tracker_host::{
     open_split_floor, read_creators, HeaderSnapshot, TickOptions, DEFAULT_SPEND_DEPTH,
 };
@@ -54,7 +55,7 @@ pub async fn beaten_at_depth<V: WalletServices + ?Sized>(
     opts: &TickOptions,
     txid: &str,
 ) -> Result<bool> {
-    let Some(contested) = crate::store::competitors::of(storage.pool(), txid).await? else {
+    let Some(contested) = competitors::of(storage.pool(), txid).await? else {
         return Ok(false);
     };
     let readings = deep(storage, services, opts, &contested.competitors).await?;
@@ -112,42 +113,81 @@ pub async fn spender_at_depth<V: WalletServices + ?Sized>(
     Ok(stands && depth >= u64::from(opts.spend_depth.max(DEFAULT_SPEND_DEPTH)))
 }
 
-/// The coins of payments beaten by a competitor that is not at the spend
-/// depth yet, by outpoint, with the payment's txid. The wallet library opens
-/// such a payment's other inputs again as soon as the chain indexes list
-/// them unspent; the spend gate does not offer them before the depth.
+/// The payments beaten by a competitor that is not at the spend depth, with
+/// everything built on them. Until it is, that competitor's block can be
+/// replaced and all of them mined, so none of their coins is offered, opened
+/// or freed, and none of them is retired.
+#[derive(Debug, Clone, Default)]
+pub struct Shallow {
+    /// Each outpoint such a payment or a descendant of it spends, with the
+    /// beaten payment's txid.
+    pub coins: HashMap<(String, i64), String>,
+    /// Each such payment and descendant, with the beaten payment's txid.
+    pub members: HashMap<String, String>,
+}
+
+impl Shallow {
+    /// The beaten payment that `origin` or one of `members` is, or is built
+    /// on, if any.
+    #[must_use]
+    pub fn beaten_among(&self, origin: &str, members: &[String]) -> Option<String> {
+        std::iter::once(origin)
+            .chain(members.iter().map(String::as_str))
+            .find_map(|txid| self.members.get(txid))
+            .cloned()
+    }
+}
+
+/// Every [`Shallow`] payment of the store, its competitor judged now by its
+/// own checked proof against our tip and header, below no open split. A
+/// competitor whose proof is gone from the store is not at any depth. The
+/// headers are read only where something is left to free.
 ///
 /// # Errors
 ///
 /// A failed read of the store.
-pub async fn withheld<V: WalletServices + ?Sized>(
+pub async fn shallow<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
     opts: &TickOptions,
-) -> Result<HashMap<(String, i64), String>> {
-    let contested: Vec<Contested> =
-        crate::store::competitors::near_the_tip(storage.pool(), opts.spend_depth).await?;
+) -> Result<Shallow> {
+    let pool = storage.pool();
+    let mut open: Vec<(Contested, Family)> = Vec::new();
     let mut asked: Vec<(String, Option<Vec<u8>>)> = Vec::new();
-    for (txid, path) in contested.iter().flat_map(|c| &c.competitors) {
-        if !asked.iter().any(|(t, _)| t == txid) {
-            asked.push((txid.clone(), path.clone()));
+    for payment in competitors::beaten(pool).await? {
+        if payment.competitors.is_empty() && !payment.proof_gone {
+            continue;
         }
+        let mut family = competitors::family(pool, &payment.txid).await?;
+        family.coins.extend(payment.inputs.iter().cloned());
+        if !competitors::unsettled(pool, &family).await? {
+            continue;
+        }
+        for (txid, path) in &payment.competitors {
+            if !asked.iter().any(|(t, _)| t == txid) {
+                asked.push((txid.clone(), path.clone()));
+            }
+        }
+        open.push((payment, family));
     }
     let readings = deep(storage, services, opts, &asked).await?;
-    let mut held = HashMap::new();
-    for payment in contested {
+    let mut found = Shallow::default();
+    for (payment, family) in open {
         let beaten = payment
             .competitors
             .iter()
             .any(|(t, _)| readings.get(t) == Some(&true));
-        if payment.competitors.is_empty() || beaten {
+        if beaten {
             continue;
         }
-        for at in payment.inputs {
-            held.insert(at, payment.txid.clone());
+        for at in family.coins {
+            found.coins.insert(at, payment.txid.clone());
+        }
+        for txid in family.members {
+            found.members.insert(txid, payment.txid.clone());
         }
     }
-    Ok(held)
+    Ok(found)
 }
 
 #[cfg(test)]

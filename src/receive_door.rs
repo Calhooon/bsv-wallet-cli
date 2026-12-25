@@ -24,6 +24,59 @@ pub const HELD: &str = "held: this payment is valid and no broadcaster has taken
 pub const ENDED: &str = "ended: no broadcaster took it; ask the payer to send this same payment \
      again, which is taken up anew; a different payment in its place could pay you twice";
 
+/// Where a received payment no broadcaster took stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// The wallet goes on sending it.
+    Held,
+    /// The wallet stopped sending it, and nobody took it.
+    Ended,
+    /// It was built on a payment another transaction beat, so it fell with
+    /// that one: beaten, not unanswered.
+    Beaten {
+        /// The beaten payment it was built on.
+        payment: String,
+        /// The transaction that beat it, where this store holds its proof.
+        competitor: Option<String>,
+    },
+}
+
+impl Standing {
+    /// The state's one word, as `GET /tx/{txid}` serves it.
+    #[must_use]
+    pub const fn state(&self) -> &'static str {
+        match self {
+            Self::Held => "held",
+            Self::Ended => "ended",
+            Self::Beaten { .. } => "beaten",
+        }
+    }
+
+    /// What a person is told of it.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::Held => HELD.to_string(),
+            Self::Ended => ENDED.to_string(),
+            Self::Beaten {
+                payment,
+                competitor,
+            } => {
+                let by = competitor.as_ref().map_or_else(
+                    || "another transaction".to_string(),
+                    |txid| format!("another transaction, {txid},"),
+                );
+                format!(
+                    "beaten: this payment is built on payment {payment}, and {by} spent a coin \
+                     that {payment} spends; this payment was beaten with it, not left \
+                     unanswered. None of this wallet's coins went into it: nothing of yours is \
+                     owed or freed"
+                )
+            }
+        }
+    }
+}
+
 /// What the wallet did with a payment handed to it.
 #[derive(Debug)]
 pub enum TakenIn {
@@ -60,28 +113,37 @@ impl TakenIn {
 }
 
 /// Where a received payment no broadcaster took stands, by the store's own
-/// words: `held` while the wallet goes on sending it, `ended` once it has
+/// words: held while the wallet goes on sending it, ended once it has
 /// stopped (the transaction failed, its request ended, and no record of a
-/// take). `None` for any other transaction.
+/// take), or beaten when it fell with a payment it was built on. `None` for
+/// any other transaction.
 ///
 /// # Errors
 ///
 /// A failed read.
-pub async fn standing(
-    storage: &StorageSqlx,
-    txid: &str,
-) -> anyhow::Result<Option<(&'static str, &'static str)>> {
+pub async fn standing(storage: &StorageSqlx, txid: &str) -> anyhow::Result<Option<Standing>> {
     let pool = storage.pool();
     let Some((status, request)) = crate::store::received_words(pool, txid).await? else {
         return Ok(None);
     };
-    let found = match (status.as_str(), request.as_deref()) {
-        ("sending", _) => ("held", HELD),
-        ("failed", Some("invalid")) => ("ended", ENDED),
+    let ended = match (status.as_str(), request.as_deref()) {
+        ("sending", _) => false,
+        ("failed", Some("invalid")) => true,
         _ => return Ok(None),
     };
-    let taken = crate::retire_guard::broadcaster_took(pool, txid).await?;
-    Ok((!taken).then_some(found))
+    if crate::retire_guard::broadcaster_took(pool, txid).await? {
+        return Ok(None);
+    }
+    if !ended {
+        return Ok(Some(Standing::Held));
+    }
+    let beaten = crate::store::competitors::beaten_ancestor(pool, txid).await?;
+    Ok(Some(beaten.map_or(Standing::Ended, |ancestor| {
+        Standing::Beaten {
+            competitor: ancestor.competitors.first().map(|(txid, _)| txid.clone()),
+            payment: ancestor.txid,
+        }
+    })))
 }
 
 /// Does the receive door's review say the payment is held? It is refuted
@@ -116,27 +178,30 @@ pub fn reads_held(review: &ReviewActionsRefusal) -> bool {
 /// The answer for a payment the library's door accepted. Presented a second
 /// time while it is held, a payment merges into the row on the store and the
 /// library says `accepted`, though no broadcaster has taken it since: it is
-/// held still, and a payer's retry must not read as paid. A store that could
-/// not be read leaves the library's answer.
+/// held still, and a payer's retry must not read as paid. The review says
+/// what the store holds of the post ([`crate::server::post_word::door_status`]),
+/// as the first answer did. A store that could not be read leaves the
+/// library's answer.
 async fn still_held(storage: &StorageSqlx, subject: Option<&str>) -> TakenIn {
     let Some(txid) = subject else {
         return TakenIn::Accepted;
     };
     match standing(storage, txid).await {
-        Ok(Some((_, words))) if words == HELD => {}
+        Ok(Some(Standing::Held)) => {}
         Ok(_) => return TakenIn::Accepted,
         Err(e) => {
             tracing::warn!(txid, error = %e, "whether an accepted payment is held could not be read");
             return TakenIn::Accepted;
         }
     }
+    let status = crate::server::post_word::door_status(storage, txid).await;
     let Ok(txid) = txid.parse::<Txid>() else {
         return TakenIn::Accepted;
     };
     let mut review = ReviewActionsRefusal::with_members(
         vec![ReviewActionResult {
             txid: Some(txid),
-            status: ReviewActionResultStatus::ServiceError,
+            status,
             competing_txs: None,
             competing_beef: None,
         }],
