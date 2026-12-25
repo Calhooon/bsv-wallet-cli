@@ -1,5 +1,6 @@
-# THE BETA-LINE SEED. Byte for byte template/deny.toml but for this line and for
-# allow-git and required-git-spec under [sources]. Stamped as [deny_beta] in stack.toml.
+# THE BETA-LINE SEED. Byte for byte template/deny.toml but for this line, for
+# allow-git and required-git-spec under [sources], and for allow-wildcard-paths
+# under [bans]. Stamped as [deny_beta] in stack.toml.
 # Paved-road seed. Adopt byte for byte in the repository's migration lane.
 # cargo-deny 0.20.2; all four checks run, including development dependencies.
 
@@ -43,6 +44,16 @@ ignore = [
 multiple-versions = "warn"
 # wildcards: require an explicit version requirement.
 wildcards = "deny"
+# allow-wildcard-paths: a beta line names a crate of the estate by its git address
+# and `branch = "beta"` with no `version` (DECISIONS 31.15), which this check reads
+# as a wildcard. The exemption admits a git or path edge with no version ONLY in a
+# crate marked `publish = false`; a registry wildcard is refused as before. So a
+# crate on a beta line that names a git edge carries `publish = false` there, which
+# is true of it (it cannot be published with such an edge) and leaves with the git
+# edges at the cut. Run 2026-12-25 on cargo-deny 0.19.0, a scratch crate with one git
+# edge by branch: refused as this file stood; refused with the exemption in a public
+# crate; passes with the exemption in a private one.
+allow-wildcard-paths = true
 # deny/name/wrappers: bsv-rs and immediate parents inside its dependency graph.
 # No repository outside bsv-rs is ever a wrapper, save by the owner's ruling recorded by pointer
 # (the pool's prover, its tracker #106 (a), relayed 2026-10-19). Wrappers are immediate parents,
