@@ -23,18 +23,40 @@
 //!
 //! # Endpoints
 //!
-//! | Route | Auth | Behavior |
+//! Every door judges its caller before it reads what the caller sent. The
+//! token is read from the request's headers (`/pull`: its query) and judged,
+//! against the `tokens` table where the door asks one; a caller it refuses
+//! is answered from that alone. The relay does not ask for such a caller's
+//! body: it is not buffered and not parsed, whatever it holds and however
+//! long it is, and its answer is the token's refusal, never a word about
+//! the body. A refused caller that has not sent its body yet is answered at
+//! once, and its connection closed.
+//!
+//! | Route | The caller's token, judged first | Then, for a caller accepted |
 //! |-------|------|----------|
 //! | `GET /health` | none | `{"healthy":true}` |
-//! | `POST /arc-callback` | callback token (Bearer or `X-CallbackToken`) | queue payload for that token |
-//! | `GET /pull?token=&after=&ack=` | token in query | return payloads with `id > after` (max 100); delete `id <= ack` first |
-//! | `POST /register` | `RELAY_ADMIN_TOKEN` bearer | register `{"token": "..."}` |
+//! | `POST /arc-callback` | the callback token (Bearer or `X-CallbackToken`): none is 401 `NO_TOKEN`, one not registered is 401 `UNKNOWN_TOKEN` | the body is read, 2,097,152 bytes at most, parsed as JSON and queued for that token (1,000,000 bytes at most as stored) |
+//! | `GET /pull?token=&after=&ack=` | the token in the query (registered at its first pull unless `RELAY_REQUIRE_REGISTER`) | delete `id <= ack`, then return the payloads with `id > after` (max 100) |
+//! | `POST /register` | the `RELAY_ADMIN_TOKEN` bearer: 404 `REGISTER_DISABLED` when none is set, 401 `UNAUTHORIZED` when the caller's is not it | the body is read, 2,097,152 bytes at most, and its `{"token": "..."}` registered |
+//!
+//! # The body's bound
+//!
+//! `BODY_LIMIT`, 2,097,152 bytes (2 MiB), is the most either `POST` door
+//! reads of an accepted caller's body; a longer one is refused 413. It is
+//! the default of the framework's buffering extractors (axum's
+//! `DefaultBodyLimit`), the bound the relay read under before the number
+//! was written here; written here, it is the relay's own and a framework
+//! upgrade does not move it. It was never sized to a callback: an event
+//! with one transaction's merkle path at BRC-74's limit of 64 levels is
+//! about 6,000 bytes.
 
-use axum::extract::{Query, State};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, FromRequest, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -93,6 +115,12 @@ pub async fn open_relay_db(path: &str) -> anyhow::Result<SqlitePool> {
     Ok(pool)
 }
 
+/// The most bytes of an accepted caller's body a `POST` door reads: the
+/// framework's default for a buffered body (axum's `DefaultBodyLimit`, 2
+/// MiB), the bound the relay read under before the number was written here
+/// (the module's "The body's bound").
+const BODY_LIMIT: usize = 2_097_152;
+
 /// Build the relay router.
 pub fn make_relay_router(state: RelayState) -> Router {
     Router::new()
@@ -100,7 +128,21 @@ pub fn make_relay_router(state: RelayState) -> Router {
         .route("/arc-callback", post(arc_callback))
         .route("/pull", get(pull))
         .route("/register", post(register))
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .with_state(state)
+}
+
+/// The body of a caller already accepted, read under [`BODY_LIMIT`] and
+/// parsed as JSON by the framework's own extractor, so its refusals (a
+/// content type that is not JSON, a body over the bound, one that does not
+/// parse) are the ones the relay gave before the order changed. A door
+/// calls it only after it has judged the caller's token: nothing before
+/// this call asks the request for a byte of its body, and a handler that
+/// named an extractor of the body among its arguments would read it first.
+async fn accepted_body<T: DeserializeOwned>(request: Request) -> Result<T, JsonRejection> {
+    Json::<T>::from_request(request, &())
+        .await
+        .map(|Json(body)| body)
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -146,13 +188,12 @@ fn err(status: StatusCode, code: &str, msg: &str) -> Response {
     (status, Json(json!({"code": code, "message": msg}))).into_response()
 }
 
-/// `POST /arc-callback` — queue a callback payload for its token.
-async fn arc_callback(
-    State(state): State<RelayState>,
-    headers: HeaderMap,
-    Json(payload): Json<serde_json::Value>,
-) -> Response {
-    let Some(token) = extract_callback_token(&headers) else {
+/// `POST /arc-callback` — queue a callback payload for its token. In this
+/// order: the token is judged, from the headers and the `tokens` table; the
+/// body is read, only for a caller whose token is registered; the payload
+/// is queued.
+async fn arc_callback(State(state): State<RelayState>, request: Request) -> Response {
+    let Some(token) = extract_callback_token(request.headers()) else {
         return err(
             StatusCode::UNAUTHORIZED,
             "NO_TOKEN",
@@ -180,6 +221,15 @@ async fn arc_callback(
         }
     }
 
+    let payload: serde_json::Value = match accepted_body(request).await {
+        Ok(payload) => payload,
+        Err(refusal) => return refusal.into_response(),
+    };
+    queue(&state.pool, &token, &payload).await
+}
+
+/// Queue an accepted caller's payload for its token.
+async fn queue(pool: &SqlitePool, token: &str, payload: &serde_json::Value) -> Response {
     let body = payload.to_string();
     if body.len() > 1_000_000 {
         return err(
@@ -190,10 +240,10 @@ async fn arc_callback(
     }
 
     match sqlx::query("INSERT INTO payloads (token, received_at, body) VALUES (?, ?, ?)")
-        .bind(&token)
+        .bind(token)
         .bind(chrono::Utc::now().to_rfc3339())
         .bind(&body)
-        .execute(&state.pool)
+        .execute(pool)
         .await
     {
         Ok(_) => {
@@ -315,12 +365,9 @@ struct RegisterBody {
     token: String,
 }
 
-/// `POST /register {"token": "..."}` with the admin bearer.
-async fn register(
-    State(state): State<RelayState>,
-    headers: HeaderMap,
-    Json(body): Json<RegisterBody>,
-) -> Response {
+/// `POST /register {"token": "..."}` with the admin bearer. The bearer is
+/// judged first, from the headers; the body is read only for the admin.
+async fn register(State(state): State<RelayState>, request: Request) -> Response {
     let Some(admin) = state.admin_token.as_ref() else {
         return err(
             StatusCode::NOT_FOUND,
@@ -329,13 +376,19 @@ async fn register(
         );
     };
 
-    let provided = headers
+    let provided = request
+        .headers()
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
     if provided != Some(admin.as_str()) {
         return err(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "bad admin token");
     }
+
+    let body: RegisterBody = match accepted_body(request).await {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
 
     if body.token.len() < 16 {
         return err(
@@ -381,15 +434,31 @@ mod tests {
         )
     }
 
-    async fn send(router: &Router, req: Request<Body>) -> (StatusCode, serde_json::Value) {
+    /// The whole answer a caller reads: its status, its content type and
+    /// its body, byte for byte.
+    type Answer = (StatusCode, &'static str, String);
+
+    const JSON: &str = "application/json";
+    const TEXT: &str = "text/plain; charset=utf-8";
+
+    async fn answer(router: &Router, req: Request<Body>) -> Answer {
         use tower::ServiceExt;
         let resp = router.clone().oneshot(req).await.unwrap();
         let status = resp.status();
+        let kind = match resp.headers().get("content-type") {
+            Some(kind) if kind == JSON => JSON,
+            Some(kind) if kind == TEXT => TEXT,
+            other => panic!("an answer of content type {other:?}"),
+        };
         let bytes = axum::body::to_bytes(resp.into_body(), 1_000_000)
             .await
             .unwrap();
-        let value: serde_json::Value =
-            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, kind, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    async fn send(router: &Router, req: Request<Body>) -> (StatusCode, serde_json::Value) {
+        let (status, _, body) = answer(router, req).await;
+        let value = serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
         (status, value)
     }
 
@@ -583,5 +652,263 @@ mod tests {
             .unwrap();
         let (status, _) = send(&router, req).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    /// The token refusals, as this relay has always written them.
+    const NO_TOKEN: &str = r#"{"code":"NO_TOKEN","message":"missing callback token"}"#;
+    const UNKNOWN_TOKEN: &str = r#"{"code":"UNKNOWN_TOKEN","message":"token not registered"}"#;
+    const BAD_ADMIN: &str = r#"{"code":"UNAUTHORIZED","message":"bad admin token"}"#;
+    const REGISTER_DISABLED: &str =
+        r#"{"code":"REGISTER_DISABLED","message":"set RELAY_ADMIN_TOKEN to enable /register"}"#;
+
+    /// A `POST` to `uri` carrying `auth`'s headers, `kind` as its content
+    /// type when it has one, and `body`.
+    fn post(uri: &str, auth: &[(&str, &str)], kind: Option<&str>, body: Vec<u8>) -> Request<Body> {
+        let mut req = Request::builder().method("POST").uri(uri);
+        for (name, value) in auth
+            .iter()
+            .copied()
+            .chain(kind.map(|k| ("content-type", k)))
+        {
+            req = req.header(name, value);
+        }
+        req.body(Body::from(body)).unwrap()
+    }
+
+    /// Bodies whose reading shows in the answer, each with the content type
+    /// it is sent under: one that is not JSON (read and parsed, it is the
+    /// parser's 400), one a byte longer than the bound (read, it is the
+    /// bound's 413) and one sent as no JSON (handed to the body's extractor,
+    /// it is a 415).
+    fn telltale_bodies() -> [(&'static str, Option<&'static str>, Vec<u8>); 3] {
+        [
+            ("that is not JSON", Some(JSON), b"not json".to_vec()),
+            (
+                "longer than the bound",
+                Some(JSON),
+                vec![b' '; BODY_LIMIT + 1],
+            ),
+            ("of no JSON content type", None, b"{}".to_vec()),
+        ]
+    }
+
+    /// The caller `auth` describes is refused at `uri` with `refusal`: the
+    /// answer a well-formed body gets, which reached the token's judgment
+    /// before the order changed too, and the same answer, byte for byte, for
+    /// every telltale body. The answer alone shows that the body was not
+    /// read: had it been, the answer would be the body's 400, 413 or 415.
+    /// Returns every answer that differs, so one failure names them all.
+    async fn answers_that_are_not(
+        router: &Router,
+        uri: &str,
+        auth: &[(&str, &str)],
+        refusal: (StatusCode, &str),
+    ) -> Vec<String> {
+        let refusal = (refusal.0, JSON, refusal.1.to_string());
+        let well_formed = br#"{"token":"0123456789abcdef"}"#.to_vec();
+        let mut bodies = vec![("that is well formed", Some(JSON), well_formed)];
+        bodies.extend(telltale_bodies());
+        let mut differing = Vec::new();
+        for (what, kind, body) in bodies {
+            let got = answer(router, post(uri, auth, kind, body)).await;
+            if got != refusal {
+                differing.push(format!("{uri} {auth:?}, a body {what}: {got:?}"));
+            }
+        }
+        differing
+    }
+
+    #[tokio::test]
+    async fn a_callback_is_refused_by_its_token_before_its_body_is_read() {
+        let (state, _dir) = test_state(false, None).await;
+        let pool = state.pool.clone();
+        let router = make_relay_router(state);
+
+        let no_token = (StatusCode::UNAUTHORIZED, NO_TOKEN);
+        let unknown = (StatusCode::UNAUTHORIZED, UNKNOWN_TOKEN);
+        let callers: [(&[(&str, &str)], _); 4] = [
+            (&[], no_token),
+            (&[("authorization", "Bearer ")], no_token),
+            (&[("authorization", "Bearer never-registered")], unknown),
+            (&[("x-callbacktoken", "never-registered")], unknown),
+        ];
+        let mut differing = Vec::new();
+        for (auth, refusal) in callers {
+            differing.extend(answers_that_are_not(&router, "/arc-callback", auth, refusal).await);
+        }
+        assert!(differing.is_empty(), "{differing:#?}");
+
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payloads")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0, "a refused caller stores nothing");
+    }
+
+    #[tokio::test]
+    async fn a_register_is_refused_by_its_bearer_before_its_body_is_read() {
+        let (state, _dir) = test_state(true, Some("admin-secret")).await;
+        let pool = state.pool.clone();
+        let router = make_relay_router(state);
+        // With no admin token the door is closed to every caller, whatever
+        // bearer it sends.
+        let (closed, _closed_dir) = test_state(false, None).await;
+        let closed = make_relay_router(closed);
+
+        let bad_admin = (StatusCode::UNAUTHORIZED, BAD_ADMIN);
+        let disabled = (StatusCode::NOT_FOUND, REGISTER_DISABLED);
+        let callers: [(&Router, &[(&str, &str)], _); 3] = [
+            (&router, &[], bad_admin),
+            (&router, &[("authorization", "Bearer wrong")], bad_admin),
+            (
+                &closed,
+                &[("authorization", "Bearer admin-secret")],
+                disabled,
+            ),
+        ];
+        let mut differing = Vec::new();
+        for (router, auth, refusal) in callers {
+            differing.extend(answers_that_are_not(router, "/register", auth, refusal).await);
+        }
+        assert!(differing.is_empty(), "{differing:#?}");
+
+        let registered: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tokens")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(registered, 0, "a refused caller registers nothing");
+    }
+
+    /// An accepted caller's body is refused as it was before the order
+    /// changed, byte for byte: these answers are the framework's extractor's,
+    /// which the doors still call, now after the token. Green before the
+    /// change and after it: what it pins is that nothing moved.
+    #[tokio::test]
+    async fn an_accepted_callers_body_is_refused_as_before() {
+        let (state, _dir) = test_state(false, Some("admin-secret")).await;
+        let router = make_relay_router(state);
+        let tok = "0123456789abcdef0123456789abcdef";
+        let _ = send(&router, pull_req(tok, 0, None)).await;
+        let callback = [("authorization", "Bearer 0123456789abcdef0123456789abcdef")];
+        let admin = [("authorization", "Bearer admin-secret")];
+
+        let refusals = [
+            (
+                StatusCode::BAD_REQUEST,
+                "Failed to parse the request body as JSON: expected ident at line 1 column 2",
+            ),
+            (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Failed to buffer the request body: length limit exceeded",
+            ),
+            (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Expected request with `Content-Type: application/json`",
+            ),
+        ];
+        for (uri, auth) in [("/arc-callback", callback), ("/register", admin)] {
+            for ((what, kind, body), (status, text)) in telltale_bodies().into_iter().zip(refusals)
+            {
+                let got = answer(&router, post(uri, &auth, kind, body)).await;
+                assert_eq!(
+                    got,
+                    (status, TEXT, text.to_string()),
+                    "{uri}: a body {what}"
+                );
+            }
+        }
+
+        // The bound, from below: a body of exactly `BODY_LIMIT` bytes is
+        // read whole and parsed, and refused only by what it would store.
+        let mut at_the_bound = vec![b'a'; BODY_LIMIT];
+        at_the_bound[0] = b'"';
+        at_the_bound[BODY_LIMIT - 1] = b'"';
+        let got = answer(
+            &router,
+            post("/arc-callback", &callback, Some(JSON), at_the_bound),
+        )
+        .await;
+        let too_large = r#"{"code":"TOO_LARGE","message":"payload too large"}"#;
+        assert_eq!(
+            got,
+            (StatusCode::PAYLOAD_TOO_LARGE, JSON, too_large.to_string())
+        );
+
+        // `/register`: JSON that is no registration.
+        let got = answer(
+            &router,
+            post("/register", &admin, Some(JSON), b"{}".to_vec()),
+        )
+        .await;
+        let text = "Failed to deserialize the JSON body into the target type: \
+                    missing field `token` at line 1 column 2";
+        assert_eq!(
+            got,
+            (StatusCode::UNPROCESSABLE_ENTITY, TEXT, text.to_string())
+        );
+    }
+
+    /// What a caller reads to its connection's end after it has sent a
+    /// request's head announcing a body of 4,096 bytes and no byte of that
+    /// body; `None` when the relay has not answered and closed in ten
+    /// seconds.
+    async fn read_with_the_body_unsent(
+        relay: std::net::SocketAddr,
+        door: &str,
+        auth: &str,
+    ) -> Option<String> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let head = format!(
+            "POST {door} HTTP/1.1\r\nhost: relay\r\n{auth}\
+             content-type: application/json\r\ncontent-length: 4096\r\n\r\n"
+        );
+        let mut caller = tokio::net::TcpStream::connect(relay).await.unwrap();
+        caller.write_all(head.as_bytes()).await.unwrap();
+        let mut read = Vec::new();
+        let wait = std::time::Duration::from_secs(10);
+        tokio::time::timeout(wait, caller.read_to_end(&mut read))
+            .await
+            .ok()?
+            .unwrap();
+        Some(String::from_utf8(read).unwrap())
+    }
+
+    /// On the served socket: a refused caller that announces a body and
+    /// sends none of it is answered, and its connection closed, while the
+    /// body is unsent. The answer did not wait for a byte of it.
+    #[tokio::test]
+    async fn a_refused_caller_is_answered_while_its_body_is_unsent() {
+        let (state, _dir) = test_state(true, Some("admin-secret")).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = listener.local_addr().unwrap();
+        let server =
+            tokio::spawn(async move { axum::serve(listener, make_relay_router(state)).await });
+
+        let callers = [
+            ("/arc-callback", "", NO_TOKEN),
+            (
+                "/arc-callback",
+                "authorization: Bearer never-registered\r\n",
+                UNKNOWN_TOKEN,
+            ),
+            ("/register", "authorization: Bearer wrong\r\n", BAD_ADMIN),
+        ];
+        let asked = callers.map(|(door, auth, refusal)| {
+            let read = tokio::spawn(read_with_the_body_unsent(relay, door, auth));
+            (door, auth, refusal, read)
+        });
+        let mut unanswered = Vec::new();
+        for (door, auth, refusal, read) in asked {
+            let read = read.await.unwrap();
+            let refused = read.as_deref().is_some_and(|text| {
+                text.starts_with("HTTP/1.1 401 Unauthorized\r\n") && text.ends_with(refusal)
+            });
+            if !refused {
+                unanswered.push((door, auth, read));
+            }
+        }
+        server.abort();
+        assert!(unanswered.is_empty(), "{unanswered:#?}");
     }
 }
