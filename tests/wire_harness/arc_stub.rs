@@ -4,7 +4,7 @@
 use axum::extract::State;
 use axum::routing::{get, post};
 use axum::Router;
-use bsv_sdk::transaction::{Beef, BeefTx, Transaction};
+use bsv_sdk::transaction::{Beef, Transaction};
 
 use crate::wire_support::serve_local;
 
