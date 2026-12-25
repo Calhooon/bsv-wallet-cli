@@ -3992,6 +3992,9 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
 pub(crate) mod beaten;
 
 #[cfg(test)]
+mod beaten_word_tests;
+
+#[cfg(test)]
 mod dead_proof_tests;
 
 #[cfg(test)]
