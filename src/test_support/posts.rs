@@ -80,40 +80,57 @@ pub(crate) async fn posted(storage: &StorageSqlx, txid: &str, at: i64, said: &[(
 
 /// A later offer of `txid` at `at`, each broadcaster's answer in `said`:
 /// the library's `sendWaitingHint` note, its words in the form its pass
-/// writes them (`provider`, `status`, `error`, `txids`).
+/// writes them (`provider`, `status`, `error`, `txids`). The pass lists every
+/// result a broadcaster gave and keeps no txid on any, so a result about
+/// another transaction stands there as one about the payment does.
 pub(crate) async fn offered_again(
     storage: &StorageSqlx,
     txid: &str,
     at: i64,
     said: &[(&str, Said)],
 ) {
+    append(storage, txid, offer(txid, at, said, false)).await;
+}
+
+/// [`offered_again`] with the txid each result is about kept on its entry
+/// (`txid`): the form a later offer's word about the payment is read from.
+pub(crate) async fn offered_again_naming(
+    storage: &StorageSqlx,
+    txid: &str,
+    at: i64,
+    said: &[(&str, Said)],
+) {
+    append(storage, txid, offer(txid, at, said, true)).await;
+}
+
+/// The `sendWaitingHint` note of an offer, its entries with the txid they
+/// are about when `naming`.
+fn offer(txid: &str, at: i64, said: &[(&str, Said)], naming: bool) -> Value {
     let words: Vec<Value> = said
         .iter()
         .map(|(name, said)| {
             let result = result(name, txid, *said);
-            let txids: Vec<Value> = match said {
-                // The pass's form keeps no txid: a result about another
-                // transaction is one it does not list.
-                Said::Silent => Vec::new(),
-                _ => result
-                    .txid_results
-                    .iter()
-                    .map(|one| {
-                        json!({"status": one.status, "data": one.data,
-                            "serviceError": one.service_error,
-                            "orphanMempool": one.orphan_mempool,
-                            "doubleSpend": one.double_spend,
-                            "competingTxs": one.competing_txs})
-                    })
-                    .collect(),
-            };
+            let txids: Vec<Value> = result
+                .txid_results
+                .iter()
+                .map(|one| {
+                    let mut entry = json!({"status": one.status, "data": one.data,
+                        "serviceError": one.service_error,
+                        "orphanMempool": one.orphan_mempool,
+                        "doubleSpend": one.double_spend,
+                        "competingTxs": one.competing_txs});
+                    if naming {
+                        entry["txid"] = json!(one.txid);
+                    }
+                    entry
+                })
+                .collect();
             json!({"provider": result.name, "status": result.status, "error": result.error,
                 "txids": txids})
         })
         .collect();
-    let note = json!({"when": when(at), "what": "sendWaitingHint", "attempts": 2,
-        "words": words, "nextReaskMinutes": 2});
-    append(storage, txid, note).await;
+    json!({"when": when(at), "what": "sendWaitingHint", "attempts": 2,
+        "words": words, "nextReaskMinutes": 2})
 }
 
 /// `at` as the library writes a note's time.

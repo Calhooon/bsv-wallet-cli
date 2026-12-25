@@ -71,6 +71,9 @@ async fn release_over(
 async fn a_hold(seed: u8) -> (StorageSqlx, String, (String, i64)) {
     let (storage, _) = wallet_storage().await;
     let t = payment(&storage, seed, "sending", "unsent", 5_000).await;
+    // Its one post, before the hold, refused by the broadcaster it went to.
+    let refused = [("ArcadeV2", crate::test_support::posts::Said::Refused)];
+    crate::test_support::posts::posted(&storage, &t, NOW - 1_200, &refused).await;
     held(&storage, &t).await;
     (storage, t, (fixture_txid(seed.wrapping_add(100)), 0))
 }

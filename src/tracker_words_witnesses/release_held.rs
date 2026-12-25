@@ -29,9 +29,22 @@ pub(super) const NOW: i64 = 1_800_000_000;
 /// A hold row (or an input row padded to its shape) as the snapshot reads it.
 type HoldRow = (String, i64, String, String, i64, i64, i64, String);
 
-/// T (`t_status`, its request `req_status`) spending G's coin, with its hold
-/// open by `road`: (storage, G's coin, T's row).
+/// T (`t_status`, its request `req_status`) spending G's coin, its one post
+/// refused by every broadcaster, with its hold open by `road`: (storage, G's
+/// coin, T's row).
 pub(super) async fn held(
+    t: &str,
+    t_status: &str,
+    req_status: &str,
+    road: Road,
+) -> (StorageSqlx, i64, i64) {
+    let fixture = held_unposted(t, t_status, req_status, road).await;
+    super::unanswered_post::refused_by_all(&fixture.0, t).await;
+    fixture
+}
+
+/// [`held`] with no post on the request's history.
+pub(super) async fn held_unposted(
     t: &str,
     t_status: &str,
     req_status: &str,
@@ -593,6 +606,7 @@ async fn second_hold(storage: &StorageSqlx, t: &str, seed: &str, req: &str) -> (
     let b = seed.repeat(32);
     let b_row = super::insert_tx(storage, user, &b, "sending").await;
     super::insert_req(storage, &b, req, "{}").await;
+    super::unanswered_post::refused_by_all(storage, &b).await;
     let source = format!("{seed}{seed}").replace(|c: char| c.is_ascii_digit(), "e");
     let g = super::insert_tx(storage, user, &source.repeat(16), "completed").await;
     let basket: i64 = sqlx::query_scalar("SELECT basket_id FROM output_baskets LIMIT 1")

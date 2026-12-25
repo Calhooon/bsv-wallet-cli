@@ -179,7 +179,7 @@ pub async fn answers_each(
             // A read of the payment's own post record; the dry run writes
             // nothing and creates no table.
             let silent = match one {
-                Ok(hold) => unanswered_post(releaser.storage, &hold.txid).await?,
+                Ok(hold) => unanswered_post(releaser.storage, hold).await?,
                 Err(_) => Vec::new(),
             };
             each(dry_answer(one, &silent, now));
