@@ -196,16 +196,36 @@ impl AppError {
         self
     }
 
-    /// A store busy by its type, preserving its Display at the host routes
-    /// and the abort pre-check. Any other fault keeps the caller's mapping.
-    pub(crate) fn store_busy(e: &anyhow::Error) -> Option<Self> {
-        crate::store::is_store_busy(e).then(|| Self::new(Kind::StoreBusy, e.to_string()))
+    /// A store's refusal by its type, at the host routes, the abort
+    /// pre-check and every door that reads the store itself: the store busy
+    /// (503 `STORE_BUSY`, its Display preserved), or a store another
+    /// program added a wallet to while this one had it open
+    /// ([`Self::shared_store`]). Any other fault keeps the caller's mapping.
+    pub(crate) fn of_store(e: &anyhow::Error) -> Option<Self> {
+        if crate::store::is_store_busy(e) {
+            return Some(Self::new(Kind::StoreBusy, e.to_string()));
+        }
+        Self::shared_store(e)
+    }
+
+    /// The library's refusal of a shared store, met outside the library's
+    /// doors: 409 `CONFLICT` in the library's words, as its own doors
+    /// answer it. Read by type, or from the raw error of the store the
+    /// library ended by the library's own conversion
+    /// ([`crate::store::shared::refusal_in`]).
+    fn shared_store(e: &anyhow::Error) -> Option<Self> {
+        crate::store::shared::refusal_in(e).map(|refusal| Self::from_toolbox(&refusal))
     }
 
     /// A pre-door fault of the spend gate or the spend guard: the store
     /// busy by its type ([`crate::store::is_store_busy`]: SQLite's busy or
-    /// the writer's acquire ceiling), else a 500 in the gate's words.
+    /// the writer's acquire ceiling), a shared store's refusal as every
+    /// door answers it ([`Self::shared_store`]), else a 500 in the gate's
+    /// words.
     pub(crate) fn from_pre_door(e: anyhow::Error, words: &str) -> Self {
+        if let Some(shared) = Self::shared_store(&e) {
+            return shared;
+        }
         let kind = if crate::store::is_store_busy(&e) {
             Kind::StoreBusy
         } else {
@@ -436,6 +456,9 @@ impl From<bsv_wallet_toolbox::Error> for AppError {
 /// unclassified.
 impl From<anyhow::Error> for AppError {
     fn from(e: anyhow::Error) -> Self {
+        if let Some(shared) = Self::shared_store(&e) {
+            return shared;
+        }
         let mut error = if let Some(sdk) = e.downcast_ref::<bsv_sdk::Error>() {
             Self::from_sdk(sdk)
         } else if let Some(toolbox) = e.downcast_ref::<bsv_wallet_toolbox::Error>() {

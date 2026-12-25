@@ -291,7 +291,7 @@ fn answered_open(admitted: &Admitted, probes: &Probes, door: &str, power: Option
 /// power the client's denial, any other refusal of the module the caller's
 /// 400, else the store's fault.
 fn refused(e: &anyhow::Error) -> AppError {
-    if let Some(busy) = AppError::store_busy(e) {
+    if let Some(busy) = AppError::of_store(e) {
         return busy;
     }
     match e.downcast_ref::<Refused>() {

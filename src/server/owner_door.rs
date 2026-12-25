@@ -283,7 +283,7 @@ pub fn now() -> Result<i64> {
 /// other refusal of the module 400 `VALIDATION_ERROR` in its words, else
 /// 500.
 fn refused(e: &anyhow::Error) -> Response {
-    if let Some(busy) = AppError::store_busy(e) {
+    if let Some(busy) = AppError::of_store(e) {
         return busy.into_response();
     }
     let kind = match e.downcast_ref::<Refused>() {

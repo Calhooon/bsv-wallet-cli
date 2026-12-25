@@ -244,6 +244,33 @@ async fn a_pre_door_fault_is_503_only_when_it_is_the_store_busy() {
     );
 }
 
+/// A pre-door fault that is the library's refusal of a shared store (#764):
+/// 409 `CONFLICT` in the library's words, as the library's own doors answer
+/// it, whatever this wallet's read wrapped it in; never the gate's 500. The
+/// raw error of a store the library ended is driven through the served
+/// doors in `tests/served_shared_store.rs`.
+#[tokio::test]
+async fn a_pre_door_fault_that_is_a_shared_store_is_409_in_the_librarys_words() {
+    use crate::spend_gate::GateError;
+    let shared = || bsv_wallet_toolbox::Error::SharedStore {
+        store: "\"a store\" (02ab)".to_string(),
+    };
+    let words = shared().to_string();
+    for e in [
+        AppError::from_gate_error(GateError::Gate(anyhow::Error::new(shared()))),
+        AppError::from_pre_door(
+            anyhow::Error::new(shared()).context("a read"),
+            "spend guard",
+        ),
+        AppError::from(anyhow::Error::new(shared()).context("origin grants")),
+    ] {
+        let (status, retry, body) = answer(e).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body, json!({ "code": "CONFLICT", "message": words }));
+        assert!(retry.is_none());
+    }
+}
+
 /// A managed coin with incomplete ancestry carries InvalidOperation.
 /// The reference has no separate unspendable code or typed coin member.
 #[tokio::test]

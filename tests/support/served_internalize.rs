@@ -130,7 +130,16 @@ pub(crate) async fn served_rooted(
     roots: Option<&[(u32, &str)]>,
     posts: Arc<dyn WalletServices>,
 ) -> (WalletState, axum::Router) {
-    let storage = rooted_store(root, roots).await;
+    served_on(root, rooted_store(root, roots).await, posts).await
+}
+
+/// The served router over a wallet of `root` on `storage`, as
+/// [`served_rooted`] builds it.
+pub(crate) async fn served_on(
+    root: &PrivateKey,
+    storage: StorageSqlx,
+    posts: Arc<dyn WalletServices>,
+) -> (WalletState, axum::Router) {
     let services =
         Services::with_options(Chain::Main, ServicesOptions::mainnet()).expect("services");
     assert!(services.chaintracks.is_none(), "no header service");
@@ -148,6 +157,15 @@ pub(crate) async fn served_rooted(
 /// (when `roots` is given) carrying each named root at its height.
 pub(crate) async fn rooted_store(root: &PrivateKey, roots: Option<&[(u32, &str)]>) -> StorageSqlx {
     let storage = StorageSqlx::in_memory().await.expect("in-memory storage");
+    rooted(storage, root, roots).await
+}
+
+/// `storage`, just opened, as [`rooted_store`] prepares one.
+pub(crate) async fn rooted(
+    storage: StorageSqlx,
+    root: &PrivateKey,
+    roots: Option<&[(u32, &str)]>,
+) -> StorageSqlx {
     storage
         .migrate("served-internalize-door", &root.public_key().to_hex())
         .await
