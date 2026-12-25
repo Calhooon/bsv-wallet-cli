@@ -186,8 +186,7 @@ fn a_store_of_two_users_is_not_opened_and_the_person_is_told_what_to_do() {
     let dir = a_store_of(&["5e", "6f"]);
     let before = kept(&dir);
 
-    let keyless: [&[&str]; 2] = [&["ui"], &["repair-chain"]];
-    for command in OPENERS.into_iter().chain(keyless) {
+    for command in OPENERS.into_iter().chain(KEYLESS) {
         let said = refused_at(&dir, command);
         for words in [
             "holds more than one wallet",
@@ -215,41 +214,176 @@ const ANOTHER: [&str; 5] = [
     "Shared store: ",
 ];
 
+/// A store an earlier version made, holding one user, another wallet's:
+/// the marker of this version's first open is taken off the file, and so
+/// is an index the library's make-available restores
+/// (`idx_transactions_updated_at`). A command that made the store
+/// available, or wrote the marker, before it judged the key shows in the
+/// file's bytes.
+fn another_wallets_older_store() -> TempDir {
+    let dir = a_store_of(&["5e"]);
+    on_the_file(&dir, Some("DELETE FROM refusal_hold_meta"));
+    on_the_file(&dir, Some("DROP INDEX idx_transactions_updated_at"));
+    dir
+}
+
+/// The index make-available restores is on the file (1) or not (0).
+fn restored_index(dir: &TempDir) -> i64 {
+    let db = dir.path().join("wallet.db");
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async {
+            use sqlx::{ConnectOptions, Connection};
+            let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&db)
+                .read_only(true)
+                .connect()
+                .await
+                .expect("open");
+            let n = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_transactions_updated_at'",
+            )
+            .fetch_one(&mut conn)
+            .await
+            .expect("count");
+            conn.close().await.expect("close");
+            n
+        })
+}
+
+/// The commands that open a wallet's context, beside [`OPENERS`]'s: each
+/// with the arguments that reach its open and no further.
+const CONTEXTS: [&[&str]; 19] = [
+    &["tracker-tick"],
+    &["reconcile-broadcasts", "--execute"],
+    &["cleanup-abandoned", "--execute"],
+    &["send", "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2", "1000"],
+    &["split"],
+    &["drain", "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"],
+    &[
+        "gift-send",
+        "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2",
+        "1000",
+        "--unlock",
+        "word",
+    ],
+    &["gift-claim", TXID],
+    &["fund", "00"],
+    &["receive", TXID],
+    &["sync"],
+    &["abort-action", TXID],
+    &["release-held", "--all"],
+    &["release-held", "--all", "--execute"],
+    &["reconcile-outputs", "--execute"],
+    &["reproof", "--all", "--execute"],
+    &["compact"],
+    &["export-beefs", "--to", "beefs-out"],
+    &["outputs"],
+];
+
+/// A transaction id no store holds.
+const TXID: &str = "00000000000000000000000000000000000000000000000000000000000000aa";
+
+/// The two commands that need no root key and build no wallet. Under a
+/// configured key (the folder's `.env`) they judge it as the others do.
+const KEYLESS: [&[&str]; 3] = [
+    &["ui"],
+    &["repair-chain"],
+    &["repair-chain", "--execute", "--unchecked"],
+];
+
 /// A root key that is not the store's (the store holds one user, another
 /// wallet's): before, the store took the second identity in; now every
 /// command that names a root key is refused before it writes anything or
 /// starts anything. `daemon` and a tenant of `serve-fleet --daemon` opened
 /// the store, ran the holds' upgrade pass and started the monitor before
 /// the wallet was built and refused; `tick` builds no wallet and ran its
-/// pass on the other wallet's store. Each exits non-zero within the bound
-/// (no task left running), says which two settings to check, and leaves
-/// the file, its journal, its settings row and `.env` byte for byte as
-/// they were. The marker of this version's first open is taken off the
-/// file first, as on a store an earlier version made: a command that wrote
-/// it before it judged the key would show here.
+/// pass on the other wallet's store; `ui` and `repair-chain` read no key
+/// and were never refused: both made the store available, `repair-chain
+/// --execute` then wrote its chain word and `ui` an origin's grant. Each
+/// exits non-zero within the bound (no task left running), says which two
+/// settings to check, and leaves the file, its journal, its settings row
+/// and `.env` byte for byte as they were. The store is one make-available
+/// would change ([`another_wallets_older_store`]): the one read taken out
+/// of any of these roads shows here as changed bytes.
 #[test]
 fn another_root_key_on_a_store_is_refused_with_nothing_written_or_started() {
-    let dir = a_store_of(&["5e"]);
-    on_the_file(&dir, Some("DELETE FROM refusal_hold_meta"));
+    let dir = another_wallets_older_store();
     let before = kept(&dir);
 
-    let writers: [&[&str]; 4] = [
-        &["tracker-tick"],
-        &["reconcile-broadcasts", "--execute"],
-        &["cleanup-abandoned", "--execute"],
-        &["send", "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2", "1000"],
-    ];
-    for command in OPENERS.into_iter().chain(writers) {
+    for command in OPENERS.into_iter().chain(CONTEXTS).chain(KEYLESS) {
         let said = refused_at(&dir, command);
         for words in ANOTHER {
             assert!(said.contains(words), "{command:?}: {words:?} in: {said}");
         }
-        for started in ["listening on", "Monitor started"] {
+        for started in ["listening on", "Monitor started", "Inspector"] {
             assert!(!said.contains(started), "{command:?}: {said}");
         }
         assert_eq!(kept(&dir), before, "{command:?}: nothing was written");
     }
     assert_eq!(on_the_file(&dir, None), 1, "no second user");
+    assert_eq!(restored_index(&dir), 0, "never made available");
+}
+
+/// With no root key configured, `ui` and `repair-chain` are as they were:
+/// neither asks whose wallet the store holds, and `repair-chain` reads the
+/// other wallet's store and reports on it.
+#[test]
+fn without_a_root_key_repair_chain_reads_the_store_as_before() {
+    let dir = another_wallets_older_store();
+    std::fs::remove_file(dir.path().join(".env")).expect("take .env away");
+    let out = wallet(&dir)
+        .args(["--db", "wallet.db", "repair-chain"])
+        .output()
+        .expect("run repair-chain");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!said.contains("holds another wallet"), "{said}");
+    assert_eq!(restored_index(&dir), 1, "made available, as before");
+}
+
+/// `serve-fleet` judges every tenant's key before it writes to any
+/// tenant's store or starts anything on it. Two tenants, the first's key
+/// its store's and the second's not: before, the first tenant's store got
+/// this version's marker and the holds' upgrade pass, and under `--daemon`
+/// its monitor was started, before the second was refused and the process
+/// exited. Now both stores are byte for byte as they were, with and
+/// without `--daemon`, and nothing is started.
+#[test]
+fn a_fleet_judges_every_tenants_key_before_it_writes_to_any_tenants_store() {
+    // The first tenant: its own key's store (no wallet in it yet), as an
+    // earlier version left it. The second: another wallet's.
+    let first = a_store_of(&[]);
+    on_the_file(&first, Some("DELETE FROM refusal_hold_meta"));
+    on_the_file(&first, Some("DROP INDEX idx_transactions_updated_at"));
+    let second = another_wallets_older_store();
+    let before = (kept(&first), kept(&second));
+
+    let seat = |dir: &TempDir, port: u16| format!("{}:{port}", dir.path().display());
+    for daemon in [false, true] {
+        let mut cmd = wallet(&first);
+        cmd.args(["--db", "wallet.db", "serve-fleet"]);
+        if daemon {
+            cmd.arg("--daemon");
+        }
+        cmd.args(["--wallet", &seat(&first, 3997)]);
+        cmd.args(["--wallet", &seat(&second, 3998)]);
+        let said = refused(&mut cmd);
+        for words in ANOTHER {
+            assert!(
+                said.contains(words),
+                "daemon {daemon}: {words:?} in: {said}"
+            );
+        }
+        assert_eq!(
+            (kept(&first), kept(&second)),
+            before,
+            "daemon {daemon}: neither tenant's store was written"
+        );
+        for started in ["listening on", "Monitor started", "→ port"] {
+            assert!(!said.contains(started), "daemon {daemon}: {said}");
+        }
+    }
+    assert_eq!(restored_index(&first), 0, "the first tenant never opened");
 }
 
 /// `init` on a store that holds another key's wallet. `init` adds no user,
