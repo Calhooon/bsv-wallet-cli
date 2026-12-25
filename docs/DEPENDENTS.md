@@ -97,6 +97,16 @@ was 501 `NOT_IMPLEMENTED`; and an `allowPending` value other than
 `"received"` or the scoped object is 400 `VALIDATION_ERROR` where it was
 quietly off (the MCP's string parameter reaches the same door; the CLI's
 flag never took another word).
+The move to bsv-rs 0.11 and the wallet library's and the tracker's new
+lines changes exactly two consumer fixtures:
+`low-fleet/09-createAction.allowPending.json` and
+`low-fleet/10-createAction.scoped.json` answer 409 `CONFLICT` where they
+answered 400 `ERROR`. The world's coin has a stored ancestry that is not
+whole; the wallet library now names that coin (`Unspendable coin: ...`)
+where it answered a BEEF read fault. 409 is this host's class for a
+well-formed request the wallet's own state refuses (`src/server/error.rs`,
+`UnspendableCoin`). Their requests and the other consumer fixtures are
+byte-identical.
 External consumers stay on their recorded
 versions until their captains move them.
 
