@@ -15,7 +15,9 @@
 //! `src/store/refusal_hold/released.rs`, and its module `src/store/respend.rs` (the
 //! respend's record, #660), and its module `src/store/competitors.rs` (what
 //! the store records of a payment's competitors), and its module
-//! `src/store/send_with.rs` (the payments a `sendWith` names, #147), and the toolbox itself; every other file that holds an `sqlx` query call (by
+//! `src/store/send_with.rs` (the payments a `sendWith` names, #147), and its
+//! module `src/store/back_on.rs` (the coins that read off with nothing
+//! keeping them off, #755), and the toolbox itself; every other file that holds an `sqlx` query call (by
 //! path, `sqlx::query(`, or bare after a `use sqlx::query`, and that `use`
 //! itself) or an SQL statement in a string literal is listed with its
 //! count, and #89 moves them behind the boundary.
@@ -27,6 +29,7 @@ use arch_support::{calls, count, imports, Line, Rule};
 /// The storage boundary.
 const BOUNDARY: &[&str] = &[
     "src/store.rs",
+    "src/store/back_on.rs",
     "src/store/origin_grants.rs",
     "src/store/origin_grants/probes.rs",
     "src/store/origin_grants/spends.rs",
@@ -91,7 +94,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     ("src/commands/balance.rs", 1, "the balance's direct sums"),
     ("src/commands/cleanup_abandoned.rs", 28, "a repair pass"),
-    ("src/commands/reconcile_outputs.rs", 14, "a repair pass"),
+    ("src/commands/reconcile_outputs.rs", 12, "a repair pass"),
     (
         "src/commands/ui.rs",
         29,

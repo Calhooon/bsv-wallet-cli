@@ -1048,6 +1048,31 @@ off: N rows, S sats`. A dry run prints the balance once and the `Would turn
 off` lines. The passes write the store under a running daemon; restart it to
 refresh its in-memory view.
 
+`reconcile-outputs` turns a coin off when a mined transaction that is not this
+wallet's spends it, at that transaction's first block. If that block is later
+replaced and the spend is gone, run `reconcile-outputs --execute` again: its
+phase (c) asks the chain about every coin of a basket that reads off with no
+spender and that nothing on record keeps off, and offers it again
+(`Turned on: N rows, S sats in <basket>`) when two providers each answer that
+it is unspent. One provider's answer, a provider that could not look, or a
+spender leaves it off, and so does a record that keeps it off on purpose (the
+spend guard's hold, an open hold of a refused or beaten payment, a beaten
+payment's hold that a competitor's proof ended while that competitor's block
+can still be replaced, a frozen coin, the wallet library's own re-check, a
+transaction of this wallet's that spends it): each coin left off is named
+with why (`left off: <txid>.<vout>: <why>`). An output with no basket, one the wallet let go or made for somebody
+else, is never turned on. `--max-chain-checks` bounds each phase by itself:
+phase (c) asks about that many coins that read off at most, the most recently
+changed first, phase (b) about that many spendable ones, and each says how
+many it left unasked. With `--execute` the command first looks once at the
+holds of beaten payments, as `send` does before it spends, so a hold whose
+competitor's block was replaced is open again before its coins are asked
+about. Without `--execute` it prints what it would turn on, writes nothing and
+takes no such look, and says so: a run with `--execute` may keep off a coin
+the dry run named.
+The served pass does not do this: it would cost explorer requests a served
+wallet does not make today.
+
 ## The chain word's repair
 
 A store's `chain` setting is the chain its wallet runs on, and a store whose

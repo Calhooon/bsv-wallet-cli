@@ -6,9 +6,9 @@ use anyhow::Result;
 use bsv_wallet_toolbox::StorageSqlx;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::{open_in, Member, FAMILIES};
+use super::{open_in, verdicts_kept, Member, FAMILIES};
 use crate::store::competitors::inputs_of;
-use crate::store::refusal_hold::tables_present;
+use crate::store::refusal_hold::{tables_present, tables_present_on, TABLES};
 
 /// What the chain replaced: every block from a height, or the block of a hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +85,16 @@ async fn hold_again(
     Ok(())
 }
 
+/// What makes a hold `h` one that is still watched, its payment's tracker
+/// row `s`: of the road, listing a coin, ended by a competitor's checked
+/// proof, and that proof's block not yet found standing past the reach of a
+/// reorganisation ([`crate::competitor_depth::watch`]).
+const STILL_WATCHED: &str =
+    "h.road = 'beaten' AND h.held_inputs > 0 AND h.ended_by = 'competitor' \
+     AND CASE WHEN json_valid(s.verdict) THEN s.verdict ->> '$.kind' = 'beaten' \
+           AND s.verdict -> '$.proof' <> 'null' \
+           AND COALESCE(s.verdict ->> '$.settled', 0) = 0 ELSE 0 END";
+
 /// The payments whose hold of the road a competitor's checked proof ended and
 /// whose competitor's block is still watched: a reorganisation can reach it
 /// ([`crate::competitor_depth::watch`]). None on a store without the tables.
@@ -96,16 +106,39 @@ pub async fn watched(reader: &SqlitePool) -> Result<Vec<String>> {
     if tables_present(reader, &["refusal_holds", "tracker_states"]).await? < 2 {
         return Ok(Vec::new());
     }
-    Ok(sqlx::query_scalar(
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT h.txid FROM refusal_holds h JOIN tracker_states s ON s.txid = h.txid \
-         WHERE h.road = 'beaten' AND h.held_inputs > 0 AND h.ended_by = 'competitor' \
-           AND CASE WHEN json_valid(s.verdict) THEN s.verdict ->> '$.kind' = 'beaten' \
-                 AND s.verdict -> '$.proof' <> 'null' \
-                 AND COALESCE(s.verdict ->> '$.settled', 0) = 0 ELSE 0 END \
-         ORDER BY h.txid",
-    )
+         WHERE {STILL_WATCHED} ORDER BY h.txid"
+    )))
     .fetch_all(reader)
     .await?)
+}
+
+/// Whether a hold that is still watched ([`watched`]) lists the coin at
+/// `txid`.`vout`, read on `conn`. Such a hold is ended, so no open hold keeps
+/// the coin; but the block that ended it can still be replaced, and until the
+/// watch says it stands the chain's word that the coin is unspent may be the
+/// word of the moment between that block and the competitor's next one. A
+/// write that would offer the coin asks inside its own transaction. None on a
+/// store without the tables, or whose tracker rows keep no verdict.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn watched_lists(conn: &mut SqliteConnection, txid: &str, vout: u32) -> Result<bool> {
+    if tables_present_on(conn, &TABLES[..2]).await? < 2 || !verdicts_kept(conn).await? {
+        return Ok(false);
+    }
+    let listed: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT 1 FROM refusal_hold_inputs i JOIN refusal_holds h ON h.txid = i.txid \
+           JOIN tracker_states s ON s.txid = h.txid \
+         WHERE lower(i.source_txid) = lower(?1) AND i.vout = ?2 AND {STILL_WATCHED} LIMIT 1"
+    )))
+    .bind(txid)
+    .bind(i64::from(vout))
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(listed.is_some())
 }
 
 /// Open again the hold of `payment`, which a competitor ended, and look at it

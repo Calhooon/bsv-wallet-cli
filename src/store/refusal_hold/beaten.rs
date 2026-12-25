@@ -23,7 +23,7 @@ use crate::store::competitors::{inputs_of, queued};
 mod replaced;
 
 pub(super) use replaced::lock_the_failed;
-pub use replaced::{open_again_on, open_replaced, watched, Replaced};
+pub use replaced::{open_again_on, open_replaced, watched, watched_lists, Replaced};
 
 /// The road's word.
 pub const BEATEN: &str = "beaten";
@@ -196,15 +196,35 @@ pub(super) async fn open_needed(storage: &StorageSqlx, now: i64) -> Result<Vec<B
 /// holds' coins, writing nothing. None on a store whose first open is not on
 /// record: what is beaten there was beaten before it.
 pub(super) async fn due(reader: &SqlitePool) -> Result<Vec<Coin>> {
-    if super::tables_present(reader, &TABLES).await? < TABLES.len() {
+    due_on(&mut *reader.acquire().await?).await
+}
+
+/// [`due`] on `conn`.
+async fn due_on(conn: &mut SqliteConnection) -> Result<Vec<Coin>> {
+    if super::tables_present_on(conn, &TABLES).await? < TABLES.len() {
         return Ok(Vec::new());
     }
-    let needed: Vec<(i64, String)> = sqlx::query_as(NEED_A_HOLD).fetch_all(reader).await?;
+    let needed: Vec<(i64, String)> = sqlx::query_as(NEED_A_HOLD).fetch_all(&mut *conn).await?;
     if needed.is_empty() || needed.iter().any(|(unmarked, _)| *unmarked == 1) {
         return Ok(Vec::new());
     }
     let txids: Vec<String> = needed.into_iter().map(|(_, txid)| txid).collect();
-    coins_of(&mut *reader.acquire().await?, &txids).await
+    coins_of(conn, &txids).await
+}
+
+/// Whether a beaten payment whose hold no writer has opened yet lists the
+/// coin at `txid`.`vout`, read on `conn`: a write that would offer the coin
+/// asks inside its own transaction, so a payment recorded beaten since the
+/// caller's read keeps it.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn due_lists(conn: &mut SqliteConnection, txid: &str, vout: u32) -> Result<bool> {
+    let coins = due_on(conn).await?;
+    Ok(coins
+        .iter()
+        .any(|(_, source, at, _)| source.eq_ignore_ascii_case(txid) && *at == i64::from(vout)))
 }
 
 /// Open the hold of `payment`, whose coins `spent` a competitor took while
@@ -462,6 +482,17 @@ async fn taken_by_the_proven(
         .collect())
 }
 
+/// Whether the tracker's rows keep a verdict: the table is there, with the
+/// column a competitor's proof is kept in.
+async fn verdicts_kept(conn: &mut SqliteConnection) -> Result<bool> {
+    let kept: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM pragma_table_info('tracker_states') WHERE name = 'verdict'",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(kept.is_some())
+}
+
 /// The outpoints the tracker's rows of `txids` say their competitors take: by
 /// the bytes of the one whose proof the row keeps, else as a chain index named
 /// them. None on a store without the rows.
@@ -469,12 +500,7 @@ async fn taken_on_the_rows(
     conn: &mut SqliteConnection,
     txids: &[String],
 ) -> Result<HashSet<(String, i64)>> {
-    let kept: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM pragma_table_info('tracker_states') WHERE name = 'verdict'",
-    )
-    .fetch_optional(&mut *conn)
-    .await?;
-    if kept.is_none() {
+    if !verdicts_kept(conn).await? {
         return Ok(HashSet::new());
     }
     let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(

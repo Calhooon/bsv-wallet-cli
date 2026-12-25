@@ -57,7 +57,7 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 | consumers' fixtures | 48 over 7 consumers |  | `tests/wire_consumers/` |
 | architecture rules | 10 |  | `tests/arch_*.rs` |
 | arch rule A1 allowlist | 0 files, 0 sites |  | `tests/arch_env_reads.rs` ALLOWED |
-| arch rule A2 allowlist | 13 files, 209 sites |  | `tests/arch_sql_sites.rs` ALLOWED |
+| arch rule A2 allowlist | 13 files, 207 sites |  | `tests/arch_sql_sites.rs` ALLOWED |
 | arch rule A3 allowlist | 6 files, 48 sites |  | `tests/arch_explorer_sites.rs` ALLOWED |
 | arch rule A4 allowlist | 3 files, 3 sites |  | `tests/arch_no_unwrap.rs` ALLOWED |
 | arch rule A5 allowlist | 5 files, 11 sites |  | `tests/arch_no_prefix_errors.rs` ALLOWED |

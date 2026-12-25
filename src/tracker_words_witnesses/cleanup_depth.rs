@@ -23,7 +23,7 @@ use crate::refusal_hold::{Holding, Road};
 /// The competitor's block.
 pub(super) const BEATEN_AT: u32 = 950;
 
-pub(super) fn header(height: u32, merkle_root: &str) -> BlockHeader {
+pub(crate) fn header(height: u32, merkle_root: &str) -> BlockHeader {
     BlockHeader {
         version: 1,
         previous_hash: "00".repeat(32),

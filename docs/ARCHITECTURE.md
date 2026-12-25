@@ -747,7 +747,7 @@ files of this pinned map.
 | `src/commands/tick.rs` | 95 | One run of the toolbox's monitor tasks; refused with no header service | tracker host |
 | `src/commands/tracker_tick.rs` | 51 | One pass of the tracker host | tracker host |
 | `src/commands/reconcile_broadcasts.rs` | 271 | The by-hand broadcast reconcile (`run_pass`), dry by default | repair |
-| `src/commands/reconcile_outputs.rs` | 710 | Inputs of live transactions the store shows unspent: re-link, then the spend probe per outpoint | repair, explorers (C7) |
+| `src/commands/reconcile_outputs.rs` | 710 | Inputs of live transactions the store shows unspent: re-link, then the spend probe per outpoint: a coin that reads off with nothing keeping it off is offered again on two clean "unspent" answers (#755), a spendable one a mined stranger spent is turned off | repair, explorers (C7) |
 | `src/commands/cleanup_abandoned.rs` | 2893 | The abandoned-transaction reconcile: the spend probe, the two-question verdict, the retire through the guard, the measured report | repair, explorers (C5, C7) |
 | `src/commands/reproof.rs` | 805 | Stored proofs whose root the active header no longer carries, re-proved on demand | repair, tracker host |
 | `src/commands/compact.rs` | 18 | One pass of the toolbox's BEEF compaction | wallet host |

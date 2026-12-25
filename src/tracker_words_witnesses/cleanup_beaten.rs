@@ -27,11 +27,11 @@ const COINS_AT: [u32; 3] = [901, 902, 903];
 
 /// A payment P over two coins of ours, a payment C built on P that spends a
 /// third, and the transaction that takes P's first coin, or both.
-struct Beaten {
-    storage: StorageSqlx,
+pub(super) struct Beaten {
+    pub(super) storage: StorageSqlx,
     user: i64,
     /// Our three coins: the one the competitor takes, P's other, C's.
-    coins: Vec<(String, i64)>,
+    pub(super) coins: Vec<(String, i64)>,
     parent: String,
     child: String,
     competitor: String,
@@ -39,7 +39,7 @@ struct Beaten {
 }
 
 /// `SPEND_DEPTH` 2.
-fn tick() -> TickOptions {
+pub(super) fn tick() -> TickOptions {
     TickOptions {
         spend_depth: 2,
         ..TickOptions::default()
@@ -49,7 +49,7 @@ fn tick() -> TickOptions {
 impl Beaten {
     /// P and C signed and taken by no broadcaster, the competitor known to
     /// nobody yet; `held`, P is held as refused.
-    async fn new(held: bool) -> Self {
+    pub(super) async fn new(held: bool) -> Self {
         Self::over(held, 1).await
     }
 
@@ -118,7 +118,7 @@ impl Beaten {
     /// The chain with its tip at `tip` and the competitor in block 950, or,
     /// `replaced`, another block at that height and above; and the
     /// competitor's bytes and proof.
-    fn services(&self, tip: u32, replaced: bool) -> MockWalletServices {
+    pub(super) fn services(&self, tip: u32, replaced: bool) -> MockWalletServices {
         let path = proof_of(&self.competitor);
         let services = competitor_known(&self.competitor, &self.competitor_raw, path);
         for ((txid, _), height) in self.coins.iter().zip(COINS_AT) {
@@ -139,7 +139,11 @@ impl Beaten {
     /// The command's pass at `SPEND_DEPTH` 2: a chain index names the
     /// competitor as the mined spender of P's first coin and lists every
     /// other one unspent.
-    async fn cleanup(&self, services: &MockWalletServices, execute: bool) -> ReconcileReport {
+    pub(super) async fn cleanup(
+        &self,
+        services: &MockWalletServices,
+        execute: bool,
+    ) -> ReconcileReport {
         let holding = Holding::new(RefusedPaymentCoins::Hold, Road::CleanupAbandoned);
         let tick = tick();
         reconcile_with(
@@ -168,7 +172,7 @@ impl Beaten {
     }
 
     /// `(road, how it ended)` of P's hold.
-    async fn hold(&self) -> Option<(String, Option<String>)> {
+    pub(super) async fn hold(&self) -> Option<(String, Option<String>)> {
         sqlx::query_as("SELECT road, ended_by FROM refusal_holds WHERE txid = ?")
             .bind(&self.parent)
             .fetch_optional(self.storage.pool())
@@ -190,7 +194,7 @@ impl Beaten {
     }
 }
 
-fn beaten_hold(ended_by: Option<&str>) -> (String, Option<String>) {
+pub(super) fn beaten_hold(ended_by: Option<&str>) -> (String, Option<String>) {
     ("beaten".to_string(), ended_by.map(str::to_string))
 }
 
