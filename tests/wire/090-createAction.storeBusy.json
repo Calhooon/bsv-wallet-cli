@@ -29,7 +29,7 @@
     },
     "json": {
       "code": "STORE_BUSY",
-      "message": "Storage error: spend guard: error returned from database: (code: 5) database is locked"
+      "message": "Storage error: spend guard: Store busy: sqlite code 5"
     }
   }
 }
