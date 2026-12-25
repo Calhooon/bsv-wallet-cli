@@ -53,9 +53,12 @@ pub async fn start(
 
     // One store over the file (`store::open_shared`): the wallet's handle
     // and the monitor's share one writer pool and one reservation set.
-    // `open_shared` refuses a store whose settings' chain is not `chain`'s.
+    // `open_shared` refuses a store whose settings' chain is not `chain`'s,
+    // and one that holds another wallet than this root key's before
+    // anything is written to it or started on it.
     let (storage, storage_arc) = crate::store::open_shared(
         db,
+        &root_key.public_key().to_hex(),
         bsv_wallet_toolbox::storage::sqlx::StorageSqlxOptions {
             chain,
             ..config.wallet.storage_options()

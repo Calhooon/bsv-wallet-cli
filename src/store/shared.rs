@@ -8,8 +8,17 @@
 //! store that holds another's ([`another_wallets`]: the root key given is
 //! not the store's). This wallet counts nothing itself: the refusal is the
 //! library's, read by its type, and its own words follow as the cause.
+//!
+//! Two more places meet it. A command that names a root key asks the store
+//! whose wallet it holds as soon as it is open and before anything is
+//! written to it ([`require_wallet_of`]): `init`, `daemon`, each tenant of
+//! `serve-fleet --daemon`, `tick` and every command that opens a context.
+//! And where another program adds a wallet to a store this one has open,
+//! the library ends the store at its next write; a read of this crate's own
+//! after that meets the refusal typed, or as the raw error of the ended
+//! readers, which the library's own conversion reads ([`refusal_in`]).
 
-use bsv_wallet_toolbox::Error;
+use bsv_wallet_toolbox::{Error, StorageSqlx};
 
 /// What was found at the open, that this version will not open it, and what
 /// to do.
@@ -45,6 +54,51 @@ pub fn not_opened(db: &str) -> impl FnOnce(Error) -> anyhow::Error + '_ {
 /// its cause; any other error as it is.
 pub fn another_wallets(db: &str) -> impl FnOnce(Error) -> anyhow::Error + '_ {
     move |e| worded(e, || another(db))
+}
+
+/// Asks the store at `db`, just opened and with nothing yet written to it
+/// by this command, whether the wallet it holds is `identity_key`'s: a
+/// store with no wallet yet answers none and the command goes on; one that
+/// holds another's is refused in [`another`]'s words. One read (the
+/// library's `find_user`), no write.
+///
+/// # Errors
+///
+/// The library's refusal, worded; or the store's fault.
+pub async fn require_wallet_of(
+    storage: &StorageSqlx,
+    db: &str,
+    identity_key: &str,
+) -> anyhow::Result<()> {
+    storage
+        .find_user(identity_key)
+        .await
+        .map(drop)
+        .map_err(another_wallets(db))
+}
+
+/// The library's refusal of a shared store that `e` carries: typed, or the
+/// raw `sqlx` error of a store the library has ended. The library ends the
+/// readers of a store another program added a wallet to by naming a file
+/// system that does not exist, the refusal as its name, and reads that
+/// error back as the refusal where it converts a `sqlx` error
+/// (`From<sqlx::Error>`, its `one_wallet` module). That conversion is the
+/// only one it offers and it takes the error by value, where a chain lends
+/// it: the library is handed the error's own words in a `sqlx` error made
+/// for it, and the reading of them is the library's. Nothing here tests a
+/// text.
+#[must_use]
+pub fn refusal_in(e: &anyhow::Error) -> Option<Error> {
+    e.chain().find_map(|cause| {
+        if let Some(Error::SharedStore { store }) = cause.downcast_ref::<Error>() {
+            return Some(Error::SharedStore {
+                store: store.clone(),
+            });
+        }
+        let raw = cause.downcast_ref::<sqlx::Error>()?;
+        let read = Error::from(sqlx::Error::Protocol(raw.to_string()));
+        matches!(read, Error::SharedStore { .. }).then_some(read)
+    })
 }
 
 fn worded(e: Error, words: impl FnOnce() -> String) -> anyhow::Error {

@@ -289,9 +289,14 @@ type LineageTuple = (
 /// `StorageSqlx` clone shares the reader, the one-connection writer, the
 /// in-flight reservations and every other piece of state (toolbox 0.11.0),
 /// so every writer in the process queues on the one fair writer pool, never
-/// on SQLite's busy handler between two pools.
+/// on SQLite's busy handler between two pools. A store that holds another
+/// wallet than `identity_key`'s is refused as soon as it is open
+/// ([`shared::require_wallet_of`]): before it is made available, before
+/// this version's first-open marker, and before anything its caller starts
+/// on it (the holds' upgrade pass, the monitor, the feed).
 pub async fn open_shared(
     db: &str,
+    identity_key: &str,
     options: bsv_wallet_toolbox::storage::sqlx::StorageSqlxOptions,
 ) -> Result<(
     bsv_wallet_toolbox::StorageSqlx,
@@ -302,6 +307,7 @@ pub async fn open_shared(
     let store = bsv_wallet_toolbox::StorageSqlx::open_with_options(db, options)
         .await
         .map_err(shared::not_opened(db))?;
+    shared::require_wallet_of(&store, db, identity_key).await?;
     store.make_available().await?;
     require_chain(&store, db, chain)?;
     first_open(&store).await?;

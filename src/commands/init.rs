@@ -18,11 +18,15 @@ const TRUST_SETTINGS_NOTE: &str = "\
 /// The store at `db_path` for `identity_key`, migrated and made available
 /// on the configuration's chain. An existing store of the other chain is
 /// refused by the chain word's check before anything is written (#682);
-/// one of its own chain is migrated as before.
+/// one of its own chain is migrated as before. A store that holds another
+/// key's wallet is refused first, before anything is written to it
+/// ([`crate::store::shared::require_wallet_of`]): `init` adds no wallet to
+/// a store, so the library's own refusal of a second one is never met here.
 ///
 /// # Errors
 ///
-/// [`crate::store::ChainMismatch`], or the store's fault.
+/// The shared store's refusal, [`crate::store::ChainMismatch`], or the
+/// store's fault.
 pub async fn store_for(
     db_path: &str,
     identity_key: &str,
@@ -31,6 +35,7 @@ pub async fn store_for(
     let storage = StorageSqlx::open_with_options(db_path, config.wallet.storage_options())
         .await
         .map_err(crate::store::shared::not_opened(db_path))?;
+    crate::store::shared::require_wallet_of(&storage, db_path, identity_key).await?;
     crate::store::chain::require_chain_if_made(&storage, db_path, config.chain()).await?;
     storage.migrate("bsv-wallet-cli", identity_key).await?;
     storage.make_available().await?;
