@@ -387,7 +387,7 @@
     }
   },
   "response": {
-    "status": 502,
+    "status": 400,
     "headers": {
       "access-control-allow-credentials": "true",
       "access-control-allow-origin": "http://wire.test",
@@ -410,7 +410,8 @@
         "request": "unsent",
         "word": "built"
       },
-      "code": "PAYMENT_HELD",
+      "code": 5,
+      "isError": true,
       "message": "held: this payment is valid and no broadcaster has taken it yet; the wallet goes on sending it; do not ask the payer for a new payment",
       "reviewActionResults": [
         {

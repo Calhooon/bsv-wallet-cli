@@ -1,6 +1,6 @@
 //! A received payment no broadcaster has taken, served: it is held (recorded,
-//! still being sent) and the door says so, 502 `PAYMENT_HELD`, where it used
-//! to be refused. The `internalize-untaken` world is `internalize`'s rows
+//! still being sent) and the door says so, the reference's review-actions error
+//! (400, code 5, `sending`), where it used to read as accepted. The `internalize-untaken` world is `internalize`'s rows
 //! with no broadcaster to reach: its ARC is a closed local port, and the
 //! network is sealed. Recorded last, so no file before it moves.
 use serde_json::json;
@@ -23,7 +23,8 @@ pub(crate) async fn record(r: &mut Recorder) {
     let held = r
         .case("internalizeAction.receivedHeld", WORLD, door())
         .await;
-    assert_eq!(held.value("/code"), "PAYMENT_HELD");
+    assert_eq!(held.value("/code"), 5);
+    assert_eq!(held.value("/sendWithResults/0/status"), "sending");
     assert_eq!(held.value("/broadcast/word"), "built");
     let txid = held.value("/txid");
     let txid = txid.as_str().expect("the payment's txid");
@@ -60,17 +61,25 @@ pub(crate) async fn record(r: &mut Recorder) {
     let again = r
         .case("internalizeAction.receivedHeldAgain", WORLD, door())
         .await;
-    assert_eq!(again.value("/code"), "PAYMENT_HELD");
+    assert_eq!(again.value("/code"), 5);
+    assert_eq!(
+        again.value("/reviewActionResults"),
+        held.value("/reviewActionResults")
+    );
+    assert_eq!(
+        again.value("/sendWithResults"),
+        held.value("/sendWithResults")
+    );
 }
 
 /// The manifest's notes of these rows.
 pub(crate) fn notes() -> Vec<(String, String)> {
     [
-        ("312-internalizeAction.receivedHeld.json", "A received payment no broadcaster has taken is held: recorded, its transaction `sending`, and still being sent. 502 PAYMENT_HELD (the broadcasters behind this wallet did not take it; nothing of the caller's is wrong, and the call did not complete the payment), its message what to tell the payer, its members the wallet interface's own `sendWithResults` (`sending`) and `reviewActionResults` (`serviceError`), and `broadcast` the host's word on the post. New; recorded last, so no file before it moves."),
+        ("312-internalizeAction.receivedHeld.json", "A received payment no broadcaster has taken is held: recorded, its transaction `sending`, and still being sent. The answer is the reference's review-actions error (400, `isError`, numeric code 5), which a client of the interface reads as a typed error: its message what to tell the payer, `sendWithResults` `sending`, `reviewActionResults` `serviceError`, and `broadcast` the host's word on the post. New; recorded last, so no file before it moves."),
         ("313-tx.receivedHeld.json", "GET /tx/{txid} of the held payment: the tracker's word `built`, with the added key `received` {state, message}, present only for a received payment that is held or whose hold ended. New."),
         ("314-listActions.receivedHeld.json", "The held payment on the wallet's record: its action is listed `sending`. New."),
         ("315-listOutputs.receivedHeld.json", "The held payment's coin is not listed in `default`: it is no balance until a broadcaster takes the payment. New."),
-        ("316-internalizeAction.receivedHeldAgain.json", "The held payment presented again while it is held: 502 PAYMENT_HELD as before (the wallet library merges it into its row and says accepted; no broadcaster has taken it, so a payer's retry does not read as paid). New."),
+        ("316-internalizeAction.receivedHeldAgain.json", "The held payment presented again while it is held: the same review-actions error as before (the wallet library merges it into its row and says accepted; no broadcaster has taken it, so a payer's retry does not read as paid). New."),
     ]
     .map(|(file, why)| (file.to_string(), why.to_string()))
     .to_vec()

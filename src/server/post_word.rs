@@ -17,6 +17,7 @@
 //! broadcaster took carries no `broadcast` field: `sendWithResults` already
 //! says `unproven`.
 
+use bsv_sdk::wallet::ReviewActionResultStatus;
 use bsv_wallet_toolbox::StorageSqlx;
 use serde::Serialize;
 
@@ -110,6 +111,18 @@ pub async fn post_word(storage: &StorageSqlx, identity: &str, txid: &str) -> Opt
         hint: last_post_note(&history, user),
         inputs: INPUTS_LOCKED,
     })
+}
+
+/// What the broadcasters said to the last post of the payment `txid`, as its
+/// request's history keeps it for the user whose payment it is.
+/// `ServiceError`, no word about the payment, when no note says otherwise.
+pub(crate) async fn door_status(storage: &StorageSqlx, txid: &str) -> ReviewActionResultStatus {
+    let kept = crate::store::request_history(storage.pool(), txid).await;
+    kept.ok()
+        .flatten()
+        .and_then(|(history, user)| last_post_note(&history, Some(user)))
+        .and_then(|note| serde_json::from_value(note.get("outcome")?.clone()).ok())
+        .unwrap_or(ReviewActionResultStatus::ServiceError)
 }
 
 /// The subject txid of an Atomic BEEF (BRC-95: the prefix `0x01010101`,

@@ -58,13 +58,6 @@ pub enum Kind {
     /// No broadcaster took the transaction and the chain index says it is
     /// absent; this wallet retired it.
     BroadcastRejected,
-    /// A payment handed to the wallet is valid and recorded, no broadcaster
-    /// has taken it, and the wallet goes on sending it
-    /// ([`crate::receive_door`]). The broadcasters' silence is upstream of
-    /// this wallet (502): nothing of the caller's is wrong (never a 4xx),
-    /// the payment is not yet one to ship on (never a 2xx), and asking again
-    /// is not what completes it (no `Retry-After`, so never a 503).
-    PaymentHeld,
     /// The store busy (#44), by its type: nothing was written, built,
     /// locked or posted.
     StoreBusy,
@@ -106,7 +99,6 @@ impl Kind {
             Kind::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
             Kind::Service => (StatusCode::BAD_GATEWAY, "SERVICE_ERROR"),
             Kind::BroadcastRejected => (StatusCode::BAD_GATEWAY, "BROADCAST_REJECTED"),
-            Kind::PaymentHeld => (StatusCode::BAD_GATEWAY, "PAYMENT_HELD"),
             Kind::StoreBusy => (StatusCode::SERVICE_UNAVAILABLE, "STORE_BUSY"),
             Kind::HeadersUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "HEADERS_UNAVAILABLE"),
             Kind::PrivilegedNotSupported => {
@@ -288,13 +280,15 @@ impl AppError {
         )
     }
 
-    /// A received payment held: the ruled sentence, the library's typed
-    /// results and what stands of the post.
+    /// A received payment held ([`crate::receive_door`]): the reference's
+    /// review-actions error, which every client of the interface reads, with
+    /// the held sentence as its message and what stands of the post beside it.
     pub(crate) fn payment_held(
-        review: Box<bsv_sdk::wallet::ReviewActionsRefusal>,
+        mut review: Box<bsv_sdk::wallet::ReviewActionsRefusal>,
         broadcast: Option<super::post_word::PostWord>,
     ) -> Self {
-        let mut error = Self::new(Kind::PaymentHeld, crate::receive_door::HELD);
+        review.message = crate::receive_door::HELD.to_string();
+        let mut error = Self::new(Kind::ReviewActions, crate::receive_door::HELD);
         error.review = Some(review);
         error.broadcast = broadcast.map(Box::new);
         error
@@ -470,18 +464,7 @@ impl AppError {
     pub fn to_json(&self) -> serde_json::Value {
         let mut body = json!({"code": self.kind.code(), "message": self.served_message()});
         if let Some(review) = &self.review {
-            let reviewed = review_body(review);
-            if self.kind == Kind::PaymentHeld {
-                // This wallet's own refusal, not the reference's code 5: the
-                // typed results stand beside its code and sentence.
-                for member in ["txid", "sendWithResults", "reviewActionResults"] {
-                    if let Some(value) = reviewed.get(member) {
-                        body[member] = value.clone();
-                    }
-                }
-            } else {
-                body = reviewed;
-            }
+            body = review_body(review);
         }
         if let Some(broadcast) = &self.broadcast {
             body["broadcast"] = json!(broadcast);
