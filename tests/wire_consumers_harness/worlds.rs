@@ -1,5 +1,6 @@
 //! The worlds a consumer's fixtures are served from.
 
+use bsv_wallet_toolbox::WriteOne;
 use std::collections::HashMap;
 
 use bsv_sdk::primitives::PrivateKey;
@@ -47,7 +48,6 @@ async fn seed_pending(storage: &StorageSqlx, identity: &str) {
         .0
         .user_id;
     let basket = storage.find_or_create_default_basket(user).await.unwrap();
-    let pool = storage.writer().clone();
     let when = chrono::DateTime::parse_from_rfc3339("2026-10-23T00:00:00Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
@@ -62,7 +62,7 @@ async fn seed_pending(storage: &StorageSqlx, identity: &str) {
         .bind(txid)
         .bind(when)
         .bind(when)
-        .execute(&pool)
+        .write_on(storage)
         .await
         .unwrap()
         .last_insert_rowid();
@@ -79,7 +79,7 @@ async fn seed_pending(storage: &StorageSqlx, identity: &str) {
         .bind(G)
         .bind(when)
         .bind(when)
-        .execute(&pool)
+        .write_on(storage)
         .await
         .unwrap();
     }

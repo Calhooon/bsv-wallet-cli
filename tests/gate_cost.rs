@@ -7,6 +7,7 @@
 //! A test binary of its own: SQLite's statements are logged on its worker
 //! thread, so they are counted by the process's one subscriber.
 
+use bsv_wallet_toolbox::WriteOne;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -35,7 +36,7 @@ async fn run(storage: &StorageSqlx, sql: &'static str, args: &[i64]) {
     for arg in args {
         query = query.bind(arg);
     }
-    query.execute(storage.writer()).await.expect(sql);
+    query.write_on(storage).await.expect(sql);
 }
 
 /// A store of [`TRANSACTIONS`] completed payments, each with its request,

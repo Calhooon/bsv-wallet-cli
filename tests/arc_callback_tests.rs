@@ -6,6 +6,7 @@
 
 #[path = "../src/test_support/chain_tracker.rs"]
 mod chain_tracker;
+use bsv_wallet_toolbox::WriteOne;
 use chain_tracker::TestChainTracker;
 
 #[path = "../src/test_support/tx.rs"]
@@ -75,7 +76,7 @@ async fn setup_with_callback(
     }
 
     // Keep a pool handle for post-request verification.
-    let pool = storage.writer().clone();
+    let pool = storage.pool().clone();
 
     if let Some((txid, raw_tx, req_status, tx_status)) = seed {
         let (user, _) = storage
@@ -94,7 +95,7 @@ async fn setup_with_callback(
         .bind(raw_tx)
         .bind(now)
         .bind(now)
-        .execute(&pool)
+        .write_on(&storage)
         .await
         .expect("seed req");
         sqlx::query(
@@ -110,7 +111,7 @@ async fn setup_with_callback(
         .bind(raw_tx)
         .bind(now)
         .bind(now)
-        .execute(&pool)
+        .write_on(&storage)
         .await
         .expect("seed tx");
     }
@@ -431,7 +432,7 @@ async fn relay_ingest_without_a_chain_tracker_returns_the_refusal() {
     bsv_wallet_toolbox::MonitorStorage::set_max_acceptable_proof_height(&storage, u32::MAX)
         .await
         .expect("open the proof gate");
-    let pool = storage.writer().clone();
+    let pool = storage.pool().clone();
     let txid = "e".repeat(64);
     let now = chrono::Utc::now();
     sqlx::query(
@@ -441,7 +442,7 @@ async fn relay_ingest_without_a_chain_tracker_returns_the_refusal() {
     .bind(&txid)
     .bind(now)
     .bind(now)
-    .execute(&pool)
+    .write_on(&storage)
     .await
     .expect("seed req");
 
@@ -692,7 +693,7 @@ async fn sse_inline_proof_latches_without_webhook_or_fetch() {
     let mut tracker = TestChainTracker::new(PROBE_HEIGHT + 1);
     tracker.add_root(PROBE_HEIGHT, PROBE_BLOCK_MERKLE_ROOT.to_string());
     storage.set_chain_tracker(Arc::new(tracker)).await;
-    let pool = storage.writer().clone();
+    let pool = storage.pool().clone();
     let (user, _) = storage
         .find_or_insert_user(&identity_key)
         .await
@@ -706,7 +707,7 @@ async fn sse_inline_proof_latches_without_webhook_or_fetch() {
     .bind(probe_raw_tx())
     .bind(now)
     .bind(now)
-    .execute(&pool)
+    .write_on(&storage)
     .await
     .expect("seed req");
     sqlx::query(
@@ -719,7 +720,7 @@ async fn sse_inline_proof_latches_without_webhook_or_fetch() {
     .bind(probe_raw_tx())
     .bind(now)
     .bind(now)
-    .execute(&pool)
+    .write_on(&storage)
     .await
     .expect("seed tx");
 

@@ -10,6 +10,7 @@ use bsv_wallet_cli::spend_gate::Origin;
 use bsv_wallet_cli::tracker_host::{heard, read_creators, Keep, SystemClock, TickOptions};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::services::BlockHeader;
+use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{StorageSqlx, WalletStorageWriter};
 use serde_json::Value;
 
@@ -234,7 +235,7 @@ pub(crate) async fn insert_action(
     .bind(i64::from(ours))
     .bind(txid)
     .bind(raw_of(txid))
-    .execute(built.storage.writer())
+    .write_on(&built.storage)
     .await
     .unwrap()
     .last_insert_rowid()
@@ -340,7 +341,7 @@ pub(crate) async fn insert_proven(built: &Built, path: &MerklePath) {
     .bind(&built.txid)
     .bind(path.to_binary().unwrap())
     .bind(raw_of(&built.txid))
-    .execute(built.storage.writer())
+    .write_on(&built.storage)
     .await
     .unwrap();
 }
@@ -398,7 +399,7 @@ pub(crate) async fn insert_output(
     .bind(txid)
     .bind(i64::from(spendable))
     .bind(spent_by)
-    .execute(built.storage.writer())
+    .write_on(&built.storage)
     .await
     .unwrap()
     .last_insert_rowid()
@@ -418,7 +419,7 @@ pub(crate) async fn dead_parent(built: &Built, creator: &str, tx_row: i64) {
     sqlx::query("INSERT INTO tracker_states (txid, word, verdict) VALUES (?, 'conflicted', ?)")
         .bind(&txid)
         .bind(verdict.to_string())
-        .execute(built.storage.writer())
+        .write_on(&built.storage)
         .await
         .unwrap();
     insert_output(built, parent, (&txid, 0, 1_000), false, Some(tx_row)).await;
@@ -440,7 +441,7 @@ pub(crate) async fn insert_tracked(
     .bind(bump)
     .bind(serde_json::to_string(chain).unwrap())
     .bind(verdict.map(|v| v.to_string()))
-    .execute(built.storage.writer())
+    .write_on(&built.storage)
     .await
     .unwrap();
 }

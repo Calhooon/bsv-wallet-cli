@@ -5,6 +5,7 @@
 //! such row ended every later served pass.
 
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
 use crate::world::{
@@ -47,6 +48,7 @@ async fn state(f: &Fixture, r: &Replacement) -> (String, i64) {
 /// still locks. Its re-check is the proof the sweep went past the old row.
 async fn lock_by_a_dead_action(f: &Fixture) {
     let s = f.wallet.storage();
+    let mut write = s.write_tx().await.unwrap();
     let dead: i64 = sqlx::query_scalar(
         "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, description, txid, created_at, updated_at) \
          SELECT user_id, 'failed', 'dead', 1, 0, 'dead', ?, created_at, updated_at FROM transactions WHERE transaction_id = ? \
@@ -54,13 +56,14 @@ async fn lock_by_a_dead_action(f: &Fixture) {
     )
     .bind("dd".repeat(32))
     .bind(f.phantom_row)
-    .fetch_one(s.writer())
+    .fetch_one(&mut *write)
     .await
     .unwrap();
+    write.commit().await.unwrap();
     sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
         .bind(dead)
         .bind(f.change)
-        .execute(s.writer())
+        .write_on(s)
         .await
         .unwrap();
 }
@@ -107,7 +110,7 @@ async fn an_ended_replacement_reserves_nothing() {
     let free = || async {
         sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE output_id = ?")
             .bind(f.coin)
-            .execute(s.writer())
+            .write_on(s)
             .await
             .unwrap();
         bsv_wallet_cli::spend_guard::run(s).await.unwrap();
@@ -152,7 +155,7 @@ async fn a_posted_replacement_stays_and_unreadable_bytes_end_nothing() {
             "UPDATE {table} SET raw_tx = x'00' WHERE txid = ?"
         )))
         .bind(&old.txid)
-        .execute(s.writer())
+        .write_on(s)
         .await
         .unwrap();
     }
@@ -162,7 +165,7 @@ async fn a_posted_replacement_stays_and_unreadable_bytes_end_nothing() {
     // the coins the replacement spends, so the guard takes it out again.
     sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE output_id = ?")
         .bind(f.coin)
-        .execute(s.writer())
+        .write_on(s)
         .await
         .unwrap();
     bsv_wallet_cli::spend_guard::run(s).await.unwrap();

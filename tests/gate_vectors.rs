@@ -40,6 +40,7 @@
 
 mod gate_vectors_store;
 
+use bsv_wallet_toolbox::WriteOne;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bsv_sdk::primitives::hash::sha256;
@@ -182,7 +183,7 @@ async fn a_named_inputs_status_hold_maps_to_its_record_or_creator_clause() {
         sqlx::query("UPDATE transactions SET status = ? WHERE txid = ?")
             .bind(status)
             .bind(&built.txid)
-            .execute(built.storage.writer())
+            .write_on(&built.storage)
             .await
             .unwrap();
         let held = assess_named(

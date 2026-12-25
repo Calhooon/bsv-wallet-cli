@@ -16,6 +16,7 @@
 //! balance read the store; the toolbox's abort reads its records "without
 //! a header-service or explorer call" (its CHANGELOG).
 
+use bsv_wallet_toolbox::WriteOne;
 use std::process::Command;
 
 use bsv_sdk::primitives::PrivateKey;
@@ -229,7 +230,8 @@ async fn store_proof(storage: &StorageSqlx, txid: &str, raw: &[u8]) -> i64 {
         .to_binary()
         .unwrap();
     let now = chrono::Utc::now();
-    sqlx::query_scalar(
+    let mut write = storage.write_tx().await.unwrap();
+    let row = sqlx::query_scalar(
         "INSERT INTO proven_txs (created_at, updated_at, txid, height, idx, merkle_path, raw_tx, \
          block_hash, merkle_root) VALUES (?1, ?1, ?2, 870800, 0, ?3, ?4, ?5, ?2) \
          RETURNING proven_tx_id",
@@ -239,9 +241,11 @@ async fn store_proof(storage: &StorageSqlx, txid: &str, raw: &[u8]) -> i64 {
     .bind(&proof)
     .bind(raw)
     .bind("cc".repeat(32))
-    .fetch_one(storage.writer())
+    .fetch_one(&mut *write)
     .await
-    .unwrap()
+    .unwrap();
+    write.commit().await.unwrap();
+    row
 }
 
 /// The `n`th mined coin of `COIN` sats, locked to the wallet's change key
@@ -264,8 +268,8 @@ async fn seed_coin(storage: &StorageSqlx, root: &PrivateKey, n: u32) -> String {
     let (script, raw) = coin_bytes(root, n);
     let txid = Transaction::from_binary(&raw).unwrap().id();
     let now = chrono::Utc::now();
-    let pool = storage.writer();
     let proven = store_proof(storage, &txid, &raw).await;
+    let mut write = storage.write_tx().await.unwrap();
     let row: i64 = sqlx::query_scalar(
         "INSERT INTO transactions (created_at, updated_at, user_id, proven_tx_id, status, \
          reference, is_outgoing, satoshis, description, version, lock_time, txid, raw_tx) \
@@ -280,9 +284,10 @@ async fn seed_coin(storage: &StorageSqlx, root: &PrivateKey, n: u32) -> String {
     .bind(n)
     .bind(&txid)
     .bind(&raw)
-    .fetch_one(pool)
+    .fetch_one(&mut *write)
     .await
     .unwrap();
+    write.commit().await.unwrap();
     sqlx::query(
         "INSERT INTO outputs (created_at, updated_at, user_id, transaction_id, basket_id, \
          txid, vout, satoshis, locking_script, type, purpose, provided_by, spendable, change, \
@@ -299,7 +304,7 @@ async fn seed_coin(storage: &StorageSqlx, root: &PrivateKey, n: u32) -> String {
     .bind(&script)
     .bind(PREFIX)
     .bind(SUFFIX)
-    .execute(pool)
+    .write_on(storage)
     .await
     .unwrap();
     txid
@@ -703,10 +708,7 @@ fn abort_action_refuses_a_payment_a_broadcaster_took() {
         let taken =
             "INSERT INTO broadcast_seen (txid, provider, status) VALUES (?, 'arcade', 'accepted')";
         let storage = p.store().await;
-        let wrote = sqlx::query(taken)
-            .bind(&p.txid)
-            .execute(storage.writer())
-            .await;
+        let wrote = sqlx::query(taken).bind(&p.txid).write_on(&storage).await;
         assert!(wrote.is_ok(), "{wrote:?}");
         drop(storage);
         let guard = format!(
@@ -757,7 +759,7 @@ async fn posted(storage: &StorageSqlx, txid: &str) {
     let wrote = sqlx::query("UPDATE proven_tx_reqs SET history = ? WHERE txid = ?")
         .bind(history.to_string())
         .bind(txid)
-        .execute(storage.writer())
+        .write_on(storage)
         .await;
     assert_eq!(wrote.unwrap().rows_affected(), 1, "the payment's request");
 }

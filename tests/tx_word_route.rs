@@ -7,6 +7,7 @@
 use bsv_sdk::primitives::PrivateKey;
 use bsv_wallet_cli::server::{self, ServerConfig};
 use bsv_wallet_cli::tracker_host::{self, SystemClock, TickOptions};
+use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{
     Chain, Services, ServicesOptions, StorageSqlx, Wallet, WalletStorageWriter,
 };
@@ -41,7 +42,6 @@ async fn served() -> (String, Client, TempDir) {
         .await
         .unwrap()
         .basket_id;
-    let pool = storage.writer().clone();
 
     // The tracker's rows (the table made by the first read).
     tracker_host::stored_word(&storage, UNKNOWN).await.unwrap();
@@ -51,7 +51,7 @@ async fn served() -> (String, Client, TempDir) {
             .bind(word)
             .bind(height)
             .bind((word == "seen").then_some("age"))
-            .execute(&pool)
+            .write_on(&storage)
             .await
             .unwrap();
     }
@@ -67,7 +67,7 @@ async fn served() -> (String, Client, TempDir) {
             .to_string(),
         )
         .bind("reorg@900")
-        .execute(&pool)
+        .write_on(&storage)
         .await
         .unwrap();
     let now = chrono::Utc::now();
@@ -80,7 +80,7 @@ async fn served() -> (String, Client, TempDir) {
     .bind(ROOT)
     .bind(now)
     .bind(now)
-    .execute(&pool)
+    .write_on(&storage)
     .await
     .unwrap();
 
@@ -93,7 +93,7 @@ async fn served() -> (String, Client, TempDir) {
     .bind(COIN)
     .bind(now)
     .bind(now)
-    .execute(&pool)
+    .write_on(&storage)
     .await
     .unwrap()
     .last_insert_rowid();
@@ -107,7 +107,7 @@ async fn served() -> (String, Client, TempDir) {
     .bind(COIN)
     .bind(now)
     .bind(now)
-    .execute(&pool)
+    .write_on(&storage)
     .await
     .unwrap();
 

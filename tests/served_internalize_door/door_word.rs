@@ -32,6 +32,7 @@
 
 use crate::remembering::Remembering;
 use crate::support::*;
+use bsv_wallet_toolbox::WriteOne;
 
 use std::sync::Arc;
 
@@ -437,7 +438,7 @@ async fn a_payment_presented_again_after_its_hold_ended_is_refused_today() {
     ] {
         sqlx::query(sql)
             .bind(&paid.txid)
-            .execute(wallet.storage().writer())
+            .write_on(wallet.storage())
             .await
             .unwrap();
     }
@@ -547,7 +548,7 @@ async fn a_pass_gives_a_received_payment_with_no_row_its_word() {
             .await
             .unwrap();
         sqlx::query("DELETE FROM tracker_states")
-            .execute(wallet.storage().writer())
+            .write_on(wallet.storage())
             .await
             .unwrap();
         assert_eq!(tracked(&wallet, &paid.txid).await, None);

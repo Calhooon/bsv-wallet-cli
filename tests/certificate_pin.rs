@@ -2,6 +2,7 @@
 use bsv_sdk::auth::certificates::Certificate;
 use bsv_sdk::primitives::{to_base64, PrivateKey};
 use bsv_sdk::wallet::Outpoint;
+use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{
     services::mock::MockWalletServices, StorageSqlx, Wallet, WalletStorageWriter,
 };
@@ -129,9 +130,9 @@ async fn seed(wallet: &TestWallet, root: &PrivateKey, rows: &[(u8, bool)]) {
             .bind(issuer.public_key().to_hex()).bind(root.public_key().to_hex())
             .bind(format!("{}.0", "00".repeat(32))).bind(signature)
             .bind(now).bind(now).bind(root.public_key().to_hex())
-            .execute(wallet.storage().writer()).await.unwrap().last_insert_rowid();
+            .write_on(wallet.storage()).await.unwrap().last_insert_rowid();
         sqlx::query("INSERT INTO certificate_fields (certificate_id, user_id, field_name, field_value, master_key, created_at, updated_at) SELECT certificate_id, user_id, 'name', 'd2lyZQ==', '', ?, ? FROM certificates WHERE certificate_id = ?")
-            .bind(now).bind(now).bind(id).execute(wallet.storage().writer())
+            .bind(now).bind(now).bind(id).write_on(wallet.storage())
             .await
             .unwrap();
     }

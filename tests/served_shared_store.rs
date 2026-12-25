@@ -24,11 +24,15 @@
 //! as a serving wallet has, so the tables this wallet makes when it first
 //! needs them are there.
 //!
-//! What this does not show: the refusal is the library's, at a write made
-//! in the library's transaction. A write of this wallet's own that goes to
-//! the store's writer directly (the tables it makes at first need, the
-//! served pass's records) is not counted by the library, and can land. Random throwaway keys, a mock broadcaster, the process's network
-//! sealed: nothing is sent.
+//! A write of this wallet's own is refused the same way (#767): each goes
+//! through the library's roads that read the one-wallet rule as the write
+//! begins, none to the store's writer directly. The second test is the
+//! wallet that has served no `createAction` yet: the first one after the
+//! other program's write meets this wallet's own first write, the table the
+//! spend guard makes at first need. It is refused 409 and the table is not
+//! made, where before it landed (an empty `spend_guard_holds`). Random
+//! throwaway keys, a mock broadcaster, the process's network sealed:
+//! nothing is sent.
 
 #[path = "../src/test_support/chain_tracker.rs"]
 mod chain_tracker;
@@ -143,10 +147,15 @@ fn assert_shared(door: &str, (status, body): &(StatusCode, Value)) {
     }
 }
 
-#[tokio::test]
-async fn a_wallet_added_from_outside_is_409_at_every_door_and_nothing_is_written() {
+/// The table the spend guard makes when it first needs it, as
+/// [`every_row`] heads a table.
+const GUARDS_TABLE: &str = "-- spend_guard_holds: ";
+
+/// A wallet served on the file `wallet.db` of `dir`, paid 4,500 sats through
+/// its door, its store whole and one wallet's (a read answers): the router
+/// and the payment.
+async fn a_served_wallet(dir: &tempfile::TempDir) -> (axum::Router, Paid) {
     seal::seal_network();
-    let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("wallet.db");
     let paid = Paid::new();
     let storage = StorageSqlx::open(db.to_str().expect("a path"))
@@ -157,10 +166,17 @@ async fn a_wallet_added_from_outside_is_409_at_every_door_and_nothing_is_written
     let (wallet, app) = served_on(&paid.root, storage, Arc::new(accepting())).await;
     admitted(&app, &paid.tx, paid.payment()).await;
     assert_eq!(balance(&wallet).await, 4_500);
-    // The store is whole and one wallet's: a read answers.
-    let list = json!({ "basket": "default" });
-    let (status, body) = post_to(&app, "/listOutputs", list.clone()).await;
+    let (status, body) = post_to(&app, "/listOutputs", json!({ "basket": "default" })).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    (app, paid)
+}
+
+#[tokio::test]
+async fn a_wallet_added_from_outside_is_409_at_every_door_and_nothing_is_written() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("wallet.db");
+    let (app, paid) = a_served_wallet(&dir).await;
+    let list = json!({ "basket": "default" });
 
     // One `createAction` served before, refused for funds at the gate: the
     // spend guard has made its table.
@@ -171,6 +187,7 @@ async fn a_wallet_added_from_outside_is_409_at_every_door_and_nothing_is_written
 
     another_program_adds_a_wallet(&db).await;
     let before = every_row(&db).await;
+    assert!(before.contains(GUARDS_TABLE), "the guard's table is there");
 
     // The library's write finds the second wallet, writes nothing and ends
     // the store.
@@ -209,5 +226,42 @@ async fn a_wallet_added_from_outside_is_409_at_every_door_and_nothing_is_written
     assert_shared("listOutputs", &post_to(&app, "/listOutputs", list).await);
     assert_shared("GET /health", &get_from(&app, "/health").await);
 
+    assert_eq!(every_row(&db).await, before, "nothing was written");
+}
+
+/// No write of this wallet's own lands after the other program's (#767).
+/// The wallet has served no `createAction`, so its spend guard's table is
+/// not made yet; the first `createAction` after the second wallet stands
+/// would make it, and that write is this wallet's own, ahead of the
+/// library's door. It is refused as the library's own write is, the table
+/// is not made, and the doors after it answer the same.
+#[tokio::test]
+async fn a_wallet_added_from_outside_ends_this_wallets_own_writes_too() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("wallet.db");
+    let (app, _) = a_served_wallet(&dir).await;
+
+    another_program_adds_a_wallet(&db).await;
+    let before = every_row(&db).await;
+    assert!(
+        !before.contains(GUARDS_TABLE),
+        "no table of the guard's yet"
+    );
+
+    assert_shared(
+        "createAction, at the spend guard's own first write",
+        &post_to(&app, "/createAction", create()).await,
+    );
+    let after = every_row(&db).await;
+    assert!(!after.contains(GUARDS_TABLE), "the guard's table was made");
+    assert_eq!(after, before, "nothing was written");
+
+    assert_shared(
+        "createAction, again",
+        &post_to(&app, "/createAction", create()).await,
+    );
+    let list = json!({ "basket": "default" });
+    assert_shared("listOutputs", &post_to(&app, "/listOutputs", list).await);
+    assert_shared("GET /health", &get_from(&app, "/health").await);
     assert_eq!(every_row(&db).await, before, "nothing was written");
 }
