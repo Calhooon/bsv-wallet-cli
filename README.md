@@ -10,9 +10,16 @@ storage, signing, broadcasting and transaction tracking. The release of record
 is the newest `vX.Y.Z` tag on `main`, and crates.io carries the same version;
 its `Cargo.toml` pins **bsv-wallet-toolbox-rs**, **bsv-rs** and **bsv-tracker**
 by exact version, and the repository's Releases page holds a Release per
-tag. **0.18.1 was never published**. This beta branch pins
-**bsv-wallet-toolbox-rs =0.14.0-beta.10**, **bsv-rs =0.9.0-beta.10** and **bsv-tracker =0.9.0-beta.10**;
-[Cargo.lock](Cargo.lock) and [fuzz/Cargo.lock](fuzz/Cargo.lock) carry those versions.
+tag. **0.18.1 was never published**. This beta branch takes
+**bsv-rs 0.11.2** from the registry and **bsv-wallet-toolbox-rs** and
+**bsv-tracker** from their `beta` branches;
+[Cargo.lock](Cargo.lock) and [fuzz/Cargo.lock](fuzz/Cargo.lock) carry the exact
+commits. No release is cut while a lock names a git source.
+
+The move to these lines changes what an operator sees in four ways: `respend`
+is refused ([below](#respend-is-refused)); a store this version has opened is
+not given back to 0.18; the first start after the upgrade takes longer, once;
+and a BEEF that carries a transaction by its txid alone is refused by name.
 
 The beta.10 pin moves the three onto bsv-rs's security prerelease, the fix of
 [GHSA-j4w5-4g84-q3f4](https://github.com/Calhooon/bsv-rs/security/advisories/GHSA-j4w5-4g84-q3f4)
@@ -57,7 +64,7 @@ Install the registry release into an explicit tool directory:
 ```sh
 cargo install bsv-wallet-cli --locked --root ./wallet-tools
 ./wallet-tools/bin/bsv-wallet --help
-./wallet-tools/bin/bsv-wallet respend --help
+./wallet-tools/bin/bsv-wallet abort-action --help
 ```
 
 The package includes `bsv-wallet` and the callback receiver `bsv-wallet-relay`.
@@ -321,8 +328,8 @@ their own beside the daemon's server, ended with it: a read that panics or
 fails ends alone, logged at error once naming the tenant, its status
 `reconnecting`; the server keeps answering, every other tenant of a
 `serve-fleet --daemon` keeps running, and the next due `createAction` begins
-a new read. `send`, `split`, `drain`,
-`gift-send` and `respend` hold no puller: with the pass off they judge on
+a new read. `send`, `split`, `drain`
+and `gift-send` hold no puller: with the pass off they judge on
 what the daemon last pulled into the store.
 
 What a daemon whose pass is off knows of a reorg, and when: nothing while it
@@ -463,7 +470,7 @@ Every creator of a coin we hold gets a row (the stack's wallet charter,
 section 0: "About a transaction it believes only the tracker's word: each
 action hosts one tracker state"). An action the wallet signs has its row from
 its signing, `built` (the served `createAction` and `signAction`, `send`,
-`drain`, `split`, `gift-send`, the respend's replacement; a `noSend` action and
+`drain`, `split`, `gift-send`; a `noSend` action and
 a delayed one stay `built` until sent; #659), and an `unproven` or `sending`
 transaction of the wallet with no row is adopted at `built` by the pass. A `completed` transaction with a stored proof
 (`proven_tx_id` set; the toolbox's monitor proved it before the tracker did) that creates a coin
@@ -566,8 +573,7 @@ only when one of its heirs is an eligible creator of the call (for the
 allocation every eligible creator, later lazy batches included; for the
 named door the eligible named creators), once with the creators judged;
 the allocation's door and
-`createAction`'s named inputs re-read once what faulted; `respend`'s exact
-inputs read once. The dead set is derived after each door's reading
+`createAction`'s named inputs re-read once what faulted. The dead set is derived after each door's reading
 (the owner's lineage ruling of 2026-10-22; `lean/Wallet.lean` `State.skel`
 reads the word the door reads, `lean/Tracker.lean` `onProof_of_rootChecks`
 puts a checked proof above every word; #163); a coin whose transaction is `stale` (its proof's block left the
@@ -580,8 +586,8 @@ of 2026-10-20); a coin whose creator is `mined` at or above the
 written in the delivery's transaction; the scenario
 `tracker-split-observation-writes-no-word.md` column 4), with the reason
 `suspect: a fork or an unresolved split at or below its height`; a frozen coin is never offered, and a coin a live action of ours
-consumed is spent: an input of that action, never a hold that clears. Coins a caller names (`createAction`'s `inputs`,
-`respend`'s exact inputs) pass the same judgment; a named coin the guard would
+consumed is spent: an input of that action, never a hold that clears. Coins a caller names (`createAction`'s `inputs`)
+pass the same judgment; a named coin the guard would
 hold refuses the action, `403 INPUT_NOT_OFFERED` with the same `held` list.
 Every named input is the caller's to sign; an outpoint the wallet does not
 hold reaches the toolbox's BEEF verification only when `inputBEEF` carries
@@ -614,7 +620,7 @@ The test tables `LEAN_SEGMENT_READINGS` and `SCOPED_WORD_DOMAIN_READINGS`
 separate the Lean's segment, where both doors agree, from the scoped word's
 domain (own change, live pre-broadcast statuses and a non-default basket),
 where their readings differ. The allocation's candidate filter and listing
-are unchanged; respend's exact inputs share the named reading.
+are unchanged.
 When no offered coin covers the action, the refusal lists every coin held
 back: its outpoint, the word (the stored tracker word when its creator's
 check faults), the origin (`made` or `received`), its age in
@@ -706,9 +712,7 @@ posted by the call: repeat the same call after `Retry-After`. The other half
 of the rule: once a call has posted its transaction, a store fault after the
 post is never the call's error. The answer is the post's truth with its txid,
 and the fault is logged with a marker: the served `createAction`'s follow-up
-writes (`post_broadcast_follow_up_write_failed`), `respend`'s status write,
-guard and request read (`post_broadcast_status_write_failed`,
-`post_broadcast_guard_failed`, `post_broadcast_request_read_failed`), and
+writes (`post_broadcast_follow_up_write_failed`), and
 `split`'s self-internalize (`post_broadcast_split_internalize_failed`, which
 adds `"selfInternalized": false` under `--json`). The word `STORE_BUSY` is in
 no 4xx body. Under
@@ -764,61 +768,26 @@ does not move any explorer rung or its fault/negative rules.
 | the toolbox's monitor, `check_for_proofs` (`daemon` only) | the monitor's own proof backstop, not the tracker's path: on each new header (and a two-hour fallback) it asks the status providers about every unproven transaction, then a merkle path for each one called mined, from Arcade when configured, then WhatsOnChain, then Bitails; the path is checked against the header service before it is stored. Each proof it stores is logged at info with the provider that served it: marker `proof_backstop_provider`, `provider`, `txid`, `height` ([src/backstop_log.rs](src/backstop_log.rs)); `status-answer` when the status answer carried the proof. No setting turns its explorer providers off (toolbox 0.9.0 `ServicesOptions` has none; `BREAK_GLASS_EXPLORER_HEADERS` governs headers only) |
 | the tracker's re-ask (`Courier`, every served pass) | a merkle path for one named transaction whose re-ask is due, through the same toolbox couriers (Arcade, then WhatsOnChain, then Bitails), checked by the tracker against the header service |
 
-## Deliberate respend
+## Respend is refused
 
-`bsv-wallet respend <txid> --cancel` cancels a payment of this wallet: it
-signs and posts a spend of the payment's exact inputs back to the wallet
-itself. If the cancel is mined the payment never is, and its payee receives
-nothing from it. It does not retire the original transaction or make its
-inputs spendable: the original remains tracked, its inputs reserved, until a
-checked proof decides between the two.
+`bsv-wallet respend <txid>` is refused by name, with `--cancel` or without
+it, and exits non-zero. This version does not cancel a payment by spending
+its coins again. The store is not opened and nothing is changed. What to do
+instead:
 
-The word `--cancel` is required. Without it the command is refused by name
-before the store is opened, so nothing is read from a service, built or
-posted. Each cancel is recorded on its link (`respend_links`): `kind`
-(`cancel`), `word_at` (the payment's tracker word when the word was said) and
-`said_at` (that second, unix seconds). A link an earlier release wrote reads
-`cancel` with no word.
+- **No broadcaster took the payment.** `bsv-wallet abort-action <txid>` ends
+  it and frees its coins; it refuses a payment a broadcaster took. A post that
+  ended in a fault may still have arrived: abort and pay again, and the payee
+  may be paid twice.
+- **A broadcaster took it.** No command ends it in this version. Keep
+  `bsv-wallet daemon` running: it offers the payment again until it is mined
+  or a competing spend is proven. Its coins stay held until then.
 
-What the cancel needs depends on the payment's word
-([src/respend/word.rs](src/respend/word.rs)):
-
-- from `built` (no broadcaster has answered for it), refused by name before
-  any service is asked and before anything is built or posted. Its bytes may
-  be queued to post or held by a broadcaster that did not answer (a payment
-  posted into timeouts, 5xx answers or 429s alone reads `built` too), and
-  this wallet cannot yet tell that payment from one never handed to anyone,
-  so the cancel from `built` is not built yet. A prepared action that was
-  never sent is freed by `bsv-wallet abort-action <txid>`. `abort-action` is
-  only for an action that was never handed to any broadcaster. A post that
-  ended in a fault may have been received, so the inputs of such a payment
-  are not safe to free;
-- from `announced` (a broadcaster took it), the word and the phantom check:
-  every configured and previously accepting status source answers, none holds
-  the payment, and the status ladder answers `unknown`. An unavailable source
-  is not silence; a refusal of the check names the payment's word, and nothing
-  else is open from `announced` yet;
-- from `seen`, and from a payment this wallet ever recorded held by the
-  network (a `seen` hint, a broadcaster's `mined` claim or a stale-block hint
-  on its tracker row, or a `seen` or `mined` row in the broadcast memory),
-  refused by name, though every source is silent now. In its place only a replacement that pays the same payee is
-  open, and this wallet does not build one: not yet;
-- from `stale`, and from `unknown`, `mined`, `rejected`, `conflicted` and
-  `abandoned`, refused by name.
-
-A proof's presence refuses the cancel ahead of every word: the request's
-`proven_tx_id` or `unfail` word, or a `proven_txs` row for its txid, read
-through the retire guard's shared reader (a checked proof wins from every
-word, the keeper's rule, #247). It also refuses missing or invalid ancestry,
-inputs that are not the wallet's reserved P2PKH outputs, changed reservations,
-insufficient fee coverage, and an already tracked replacement. A refused post
-of the replacement is still a retryable hint.
-
-Not yet: the cancel from `built` (it takes the word alone only once the
-hand-over is written ahead of every post), the word `handed` (admitted only
-after one re-announce has gone unanswered, and never while an instance's
-newest hint is `seen`), the cancel's refusal for a payment whose signed bytes
-this wallet returned to its caller, and the same-seller replacement.
+A replacement an earlier version signed is still looked after by every served
+pass. One that was posted keeps its payment's coins with that payment until a
+checked proof decides between the two. One that was never sent is ended, and
+the pass says so (`respend_unsent_replacement_ended`). A row the pass cannot
+read or settle is logged and does not stop the pass.
 
 ## Prepared, unsent actions
 
