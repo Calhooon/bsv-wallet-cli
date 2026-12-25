@@ -15,18 +15,33 @@ use crate::test_support::{fixture_txid, p2pkh, raw_tx, txid_of, TestChainTracker
 use crate::tracker_host::tests::{path_of, proof_answer};
 use bsv_sdk::transaction::MerklePath;
 use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
-use bsv_wallet_toolbox::services::GetRawTxResult;
+use bsv_wallet_toolbox::services::{GetMerklePathResult, GetRawTxResult};
 use bsv_wallet_toolbox::{MonitorStorage, StorageSqlx, WalletStorageProvider};
+
+mod holds;
 
 /// The competitor's block.
 const BEATEN_AT: u32 = 950;
 /// The blocks of the wallet's own coins, one each.
 const COINS_AT: [u32; 3] = [901, 902, 903];
 
+/// Who P is, and whose coin the competitor takes from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// P is ours, and so is the coin.
+    Ours,
+    /// P is ours; the coin is somebody else's, beside one of ours.
+    Foreign,
+    /// P is a received payment: it spends its payer's coins alone.
+    Received,
+}
+
 /// A payment P that a competitor beat, and a payment C built on P's output.
 struct Family {
     storage: StorageSqlx,
     user: i64,
+    /// The competitor's block.
+    beaten_at: u32,
     /// P's second input, a coin of ours; `None` for a received P.
     ours: Option<(String, i64)>,
     /// C's outside input, a coin of ours.
@@ -92,55 +107,86 @@ impl Family {
     /// P and C live, the competitor named on P's request. A `received` P
     /// spends its payer's coins alone.
     async fn live(received: bool) -> Self {
+        let shape = if received {
+            Shape::Received
+        } else {
+            Shape::Ours
+        };
+        Self::of(shape).await
+    }
+
+    /// [`Self::live`] of `shape`, on a store of its own that this version
+    /// opened before P was beaten.
+    async fn of(shape: Shape) -> Self {
         let identity = "02".to_string() + &"ab".repeat(32);
         let (storage, user, basket) = storage_for(&identity).await;
-        let at = (user, basket);
+        crate::store::first_open(&storage).await.unwrap();
+        Self::beside(&storage, (user, basket), shape, (0xa1, 0), BEATEN_AT).await
+    }
+
+    /// [`Self::of`] on `storage`: its coins made from `seed` in the blocks
+    /// [`COINS_AT`] plus `up`, its competitor's block `beaten_at`.
+    async fn beside(
+        storage: &StorageSqlx,
+        at: (i64, i64),
+        shape: Shape,
+        (seed, up): (u8, u32),
+        beaten_at: u32,
+    ) -> Self {
         let mut coins = Vec::new();
         let mut ids = Vec::new();
         for (n, height) in COINS_AT.into_iter().enumerate() {
             let sats = [5_000, 6_000, 7_000][n];
-            let (txid, id) = mined_coin(&storage, at, 0xa1 + n as u8, sats, height).await;
-            coins.push((txid.clone(), height));
+            let (txid, id) = mined_coin(storage, at, seed + n as u8, sats, height + up).await;
+            coins.push((txid.clone(), height + up));
             ids.push((txid, id));
         }
         let outside = ids[2].clone();
-        let (first, second) = if received {
-            (fixture_txid(0xd1), fixture_txid(0xd2))
-        } else {
-            (ids[0].0.clone(), ids[1].0.clone())
+        let strangers = (fixture_txid(seed + 0x30), fixture_txid(seed + 0x31));
+        let (first, second) = match shape {
+            Shape::Received => strangers,
+            Shape::Foreign => (strangers.0, ids[1].0.clone()),
+            Shape::Ours => (ids[0].0.clone(), ids[1].0.clone()),
         };
-        if received {
-            // The payer's coins are not ours: only C's outside input is.
+        // A coin of ours that P does not spend is no coin of this family.
+        let idle: &[usize] = match shape {
+            Shape::Received => &[0, 1],
+            Shape::Foreign => &[0],
+            Shape::Ours => &[],
+        };
+        for n in idle {
             write(
-                &storage,
-                "UPDATE outputs SET spendable = 0 WHERE txid <> ?",
-                &[&outside.0],
+                storage,
+                "UPDATE outputs SET spendable = 0 WHERE txid = ?",
+                &[&ids[*n].0],
             )
             .await;
         }
         let parent_raw = raw_tx(&[(&first, 0), (&second, 0)], &[(900, p2pkh([1; 20]))]);
         let parent = txid_of(&parent_raw);
-        let spends = if received {
-            vec![]
-        } else {
-            vec![ids[0].1, ids[1].1]
+        let spends = match shape {
+            Shape::Received => vec![],
+            Shape::Foreign => vec![ids[1].1],
+            Shape::Ours => vec![ids[0].1, ids[1].1],
         };
-        let change = payment(&storage, at, &parent_raw, !received, &spends).await;
+        let made = shape != Shape::Received;
+        let change = payment(storage, at, &parent_raw, made, &spends).await;
         let child_raw = raw_tx(&[(&parent, 0), (&outside.0, 0)], &[(800, p2pkh([2; 20]))]);
-        payment(&storage, at, &child_raw, true, &[change, outside.1]).await;
+        payment(storage, at, &child_raw, true, &[change, outside.1]).await;
         let competitor_raw = raw_tx(&[(&first, 0)], &[(700, p2pkh([3; 20]))]);
         let competitor = txid_of(&competitor_raw);
         let named = serde_json::json!({ "competitorsQueued": [competitor] }).to_string();
         write(
-            &storage,
+            storage,
             "UPDATE proven_tx_reqs SET history = ? WHERE txid = ?",
             &[&named, &parent],
         )
         .await;
         Self {
-            storage,
-            user,
-            ours: (!received).then(|| ids[1].clone()),
+            storage: storage.clone(),
+            user: at.0,
+            beaten_at,
+            ours: made.then(|| ids[1].clone()),
             outside,
             coins,
             parent,
@@ -154,6 +200,17 @@ impl Family {
     /// (or, `replaced`, another block at its height), an explorer that lists
     /// every coin unspent, and the competitor's bytes and proof.
     fn services(&self, tip: u32, replaced: bool) -> MockWalletServices {
+        let path = path_of(&self.competitor, self.beaten_at);
+        self.services_with(tip, replaced, proof_answer(Some(path)))
+    }
+
+    /// [`Self::services`] with `path` the answer to every ask for a proof.
+    fn services_with(
+        &self,
+        tip: u32,
+        replaced: bool,
+        path: MockResponse<GetMerklePathResult>,
+    ) -> MockWalletServices {
         let services = MockWalletServices::builder()
             .is_utxo_response(MockResponse::Success(true))
             .get_raw_tx_response(MockResponse::Success(GetRawTxResult {
@@ -163,21 +220,30 @@ impl Family {
                 error: None,
                 could_not_look: false,
             }))
-            .get_merkle_path_response(proof_answer(Some(path_of(&self.competitor, BEATEN_AT))))
+            .get_merkle_path_response(path)
             .build();
         for (txid, height) in &self.coins {
             services.set_header_for_height(header(*height, txid, 0));
+        }
+        // Every other block, each the one its own tip answered; what is above
+        // a replaced block is replaced with it.
+        let other = |height: u32| match replaced && height > self.beaten_at {
+            true => "0e".repeat(32),
+            false => "0c".repeat(32),
+        };
+        for height in self.beaten_at.saturating_sub(1)..tip {
+            services.set_header_for_height(header_with_hash(height, &other(height), 0));
         }
         let root = if replaced {
             "0d".repeat(32)
         } else {
             self.competitor.clone()
         };
-        services.set_header_for_height(header(BEATEN_AT, &root, 0));
-        let at_tip = if tip == BEATEN_AT {
+        services.set_header_for_height(header_with_hash(self.beaten_at, &root, 0));
+        let at_tip = if tip == self.beaten_at {
             root
         } else {
-            "0c".repeat(32)
+            other(tip)
         };
         services.set_tip_header(header_with_hash(tip, &at_tip, 0));
         services
@@ -186,15 +252,15 @@ impl Family {
     /// The wallet library's own road: its proof pass asks for the named
     /// competitor's bytes and proof, and ends P and all that is built on it.
     async fn beaten_by_the_library(&self) {
-        let mut tracker = TestChainTracker::new(BEATEN_AT);
-        tracker.add_root(BEATEN_AT, self.competitor.clone());
+        let mut tracker = TestChainTracker::new(self.beaten_at);
+        tracker.add_root(self.beaten_at, self.competitor.clone());
         self.storage.set_chain_tracker(Arc::new(tracker)).await;
         self.storage
             .set_max_acceptable_proof_height(u32::MAX)
             .await
             .unwrap();
         self.storage
-            .set_services(Arc::new(self.services(BEATEN_AT, false)));
+            .set_services(Arc::new(self.services(self.beaten_at, false)));
         self.storage
             .synchronize_transaction_statuses()
             .await
@@ -277,8 +343,16 @@ impl Family {
             &[],
         )
         .await;
+        crate::broadcast_reconcile::run_sweep(&self.storage, services, true, 30)
+            .await
+            .unwrap();
+    }
+
+    /// The holds' close step at `SPEND_DEPTH` 2.
+    async fn close(&self, services: &MockWalletServices) {
+        let now = chrono::Utc::now().timestamp();
         let tick = opts(2, true).tick();
-        crate::broadcast_reconcile::run_sweep(&self.storage, services, true, 30, &tick)
+        crate::refusal_hold::close_ended(&self.storage, services, &tick, now)
             .await
             .unwrap();
     }
@@ -301,18 +375,28 @@ impl Family {
             .collect()
     }
 
-    /// One block short of the depth nothing of the family is freed or
-    /// offered, whatever an explorer lists; at the depth all of it is.
+    /// One block short of the depth nothing of the family is offered or
+    /// counted, whatever an explorer lists and whatever the sweep then writes
+    /// in a coin's column; at the depth all of it is. (The sum may fall: the
+    /// change of a retired child is no coin any more.)
     async fn frees_at_the_depth_alone(&self) {
         let short = self.services(BEATEN_AT, false);
-        self.sweep(&short).await;
-        for (coin, id) in self.coins_owed() {
-            assert!(!self.open(id).await, "{coin} was restored one block short");
+        let counted = || crate::store::refusal_hold::basket_beside_holds(self.storage.pool());
+        self.close(&short).await;
+        let before = counted().await.unwrap();
+        for _ in 0..2 {
+            self.sweep(&short).await;
+            self.close(&short).await;
+            assert_eq!(self.offered(&short).await, Vec::<i64>::new());
+            assert!(
+                counted().await.unwrap() <= before,
+                "counted one block short"
+            );
         }
-        assert_eq!(self.offered(&short).await, Vec::<i64>::new());
 
         let deep = self.services(BEATEN_AT + 1, false);
         self.sweep(&deep).await;
+        self.close(&deep).await;
         let mut owed = Vec::new();
         for (coin, id) in self.coins_owed() {
             assert!(self.open(id).await, "{coin} was not restored at the depth");
@@ -367,6 +451,7 @@ async fn an_opened_coin_of_the_family_is_not_offered_before_the_depth() {
             "received {received}"
         );
         let deep = family.services(BEATEN_AT + 1, false);
+        family.close(&deep).await;
         assert_eq!(family.offered(&deep).await.len(), family.coins_owed().len());
     }
 }
@@ -399,6 +484,8 @@ async fn an_orphaned_higher_proof_does_not_end_the_withholding() {
         .await;
     let short = family.services(BEATEN_AT, false);
     assert_eq!(family.offered(&short).await, Vec::<i64>::new());
+    family.close(&short).await;
+    assert_eq!(family.offered(&short).await, Vec::<i64>::new());
 }
 
 /// The competitor's block was replaced: whether the store still holds the
@@ -414,11 +501,13 @@ async fn a_replaced_block_is_not_the_depth() {
             Vec::<i64>::new(),
             "row kept"
         );
+        family.close(&replaced).await;
         assert!(family
             .storage
             .demote_stale_proof(&family.competitor)
             .await
             .unwrap());
+        family.close(&replaced).await;
         assert_eq!(
             family.offered(&replaced).await,
             Vec::<i64>::new(),

@@ -503,7 +503,8 @@ async fn the_commands_heal_reads_first_and_heals_only_a_hold() {
     other.close().await.unwrap();
 
     a_015_hold(&storage, held).await;
-    heal_before_spend(&storage).await;
+    let services = MockWalletServices::new();
+    heal_before_spend(&storage, &services, &TickOptions::default()).await;
     assert_eq!(change_of(&storage, held).await, 1, "the hold is healed");
     assert_eq!(heal_if_held(&storage).await.unwrap(), 0, "healed once");
 }

@@ -229,8 +229,14 @@ async fn health_names_the_open_holds_and_the_share() {
         .unwrap()
         .basket_id;
     held_beside(&storage, (user.user_id, basket)).await;
+    let since: i64 = sqlx::query_scalar("SELECT opened_at FROM refusal_holds")
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
     let past = serde_json::json!({"healthy": true, "service": "bsv-wallet",
-        "refusalHolds": {"open": 1, "satoshis": 4_000, "basketSatoshis": 16_000, "pastShare": true}});
+        "refusalHolds": {"open": 1, "satoshis": 4_000, "basketSatoshis": 16_000, "pastShare": true,
+            "holds": [{"txid": fixture_txid(0xca), "road": "daemon", "since": since,
+                       "heldSatoshis": 4_000}]}});
     assert_eq!(
         health_of(&storage).await,
         (axum::http::StatusCode::OK, past.clone())

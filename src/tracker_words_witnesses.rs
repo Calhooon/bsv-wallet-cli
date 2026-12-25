@@ -305,15 +305,9 @@ async fn the_served_sweep_keeps_an_announced_transaction_a_broadcaster_refused_l
         .await
         .unwrap();
     let services = MockWalletServices::new();
-    let sweep = run_sweep(
-        &storage,
-        &services,
-        true,
-        DEFAULT_ABSENCE_MINUTES,
-        &crate::tracker_host::TickOptions::default(),
-    )
-    .await
-    .unwrap();
+    let sweep = run_sweep(&storage, &services, true, DEFAULT_ABSENCE_MINUTES)
+        .await
+        .unwrap();
     assert!(
         sweep
             .poison
@@ -1390,15 +1384,9 @@ const NO_RECORD: (StatusCode, &str) = (
 async fn the_served_sweep_retires_nothing_on_one_broadcasters_rejected_row() {
     for (t, status) in [("f1".repeat(32), "unproven"), ("f2".repeat(32), "sending")] {
         let (storage, coin, t_row) = refused_once(&t, status).await;
-        let sweep = run_sweep(
-            &storage,
-            &MockWalletServices::new(),
-            true,
-            30,
-            &crate::tracker_host::TickOptions::default(),
-        )
-        .await
-        .unwrap();
+        let sweep = run_sweep(&storage, &MockWalletServices::new(), true, 30)
+            .await
+            .unwrap();
         let retired = sweep
             .poison
             .iter()

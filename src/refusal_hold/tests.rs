@@ -400,8 +400,9 @@ async fn a_held_payment_mined_under_serve_ends_its_hold() {
     assert!(is_held(storage.pool(), &other).await.unwrap());
 }
 
-/// The close step at `SPEND_DEPTH` 2 with the competitor's block at 900 and
-/// the tip at `tip`.
+/// The close step at `SPEND_DEPTH` 2, eleven minutes after [`NOW`] (past the
+/// pause after an ask nothing answered), with the competitor's block at 900
+/// and the tip at `tip`.
 async fn close_at_tip(storage: &StorageSqlx, competitor: &str, tip: u32) -> super::CloseReport {
     let services = silent();
     services.set_header_for_height(header(900, competitor, 0));
@@ -414,7 +415,9 @@ async fn close_at_tip(storage: &StorageSqlx, competitor: &str, tip: u32) -> supe
         spend_depth: 2,
         ..opts()
     };
-    close_ended(storage, &services, &two, NOW).await.unwrap()
+    close_ended(storage, &services, &two, NOW + 660)
+        .await
+        .unwrap()
 }
 
 /// T7: the transaction `failed` with its request `doubleSpend` (the
@@ -448,7 +451,7 @@ async fn a_hold_ends_on_a_competitors_checked_proof() {
     assert!(report.breaches.is_empty());
     assert_eq!(
         ended(&storage, &txid).await,
-        (Some(NOW), Some("competitor".to_string()))
+        (Some(NOW + 660), Some("competitor".to_string()))
     );
 }
 
@@ -654,7 +657,7 @@ async fn a_held_member_of_a_root_a_competitors_proof_killed_ends_competitor() {
     );
     assert_eq!(
         ended(&storage, &member).await,
-        (Some(NOW), Some("competitor".to_string()))
+        (Some(NOW + 660), Some("competitor".to_string()))
     );
 }
 

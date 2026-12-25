@@ -32,6 +32,7 @@ const BOUNDARY: &[&str] = &[
     "src/store/chain.rs",
     "src/store/subject.rs",
     "src/store/refusal_hold.rs",
+    "src/store/refusal_hold/beaten.rs",
     "src/store/refusal_hold/upgrade.rs",
     "src/store/refusal_hold/released.rs",
     "src/store/respend.rs",

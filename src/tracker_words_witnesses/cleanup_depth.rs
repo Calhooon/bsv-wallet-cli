@@ -107,10 +107,11 @@ async fn cleanup_ends_a_beaten_payment_only_at_the_depth() {
     assert_eq!(tx_status(&storage, &t).await, "failed");
 }
 
-/// A payment built on one found beaten in the same pass is kept with it: its
-/// own absence frees nothing while the competitor is short of the depth.
+/// A payment built on one found beaten in the same pass: its own absence
+/// opens no coin of it while the competitor is short of the depth, for the
+/// beaten payment's hold lists that coin before the pass frees anything.
 #[tokio::test]
-async fn cleanup_keeps_what_is_built_on_a_payment_beaten_below_the_depth() {
+async fn cleanup_holds_what_is_built_on_a_payment_beaten_below_the_depth() {
     let (t, child, source) = ("a8".repeat(32), "a9".repeat(32), "22".repeat(32));
     let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
     let (user, basket): (i64, i64) =
@@ -149,10 +150,26 @@ async fn cleanup_keeps_what_is_built_on_a_payment_beaten_below_the_depth() {
     )
     .await
     .unwrap();
-    let mut kept = report.conflict_below_depth.clone();
-    kept.sort();
-    assert_eq!(kept, [t, child.clone()]);
-    assert!(report.abandoned.is_empty());
-    assert_eq!(output_state(&storage, outside).await, (0, Some(child_row)));
-    assert_eq!(tx_status(&storage, &child).await, "sending");
+    assert_eq!(report.conflict_below_depth, std::slice::from_ref(&t));
+    // Whatever the pass wrote of the child, its outside coin is held.
+    let now = chrono::Utc::now().timestamp();
+    let (kept, _) = crate::store::refusal_hold::kept_now(&storage, now)
+        .await
+        .unwrap();
+    let (holder, road) = &kept[&(source, 0)];
+    assert_eq!((holder.as_str(), road.as_str()), (t.as_str(), "beaten"));
+    assert!(kept.contains_key(&("11".repeat(32), 0)), "{kept:?}");
+    let held: i64 = sqlx::query_scalar("SELECT satoshis FROM outputs WHERE output_id = ?")
+        .bind(outside)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    let sums = crate::store::refusal_hold::beaten::sums(storage.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        sums.beaten,
+        (1, u64::try_from(held).unwrap()),
+        "the taken coin counts nothing"
+    );
 }

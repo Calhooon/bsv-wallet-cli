@@ -32,7 +32,7 @@ pub async fn store_for(
     crate::store::chain::require_chain_if_made(&storage, db_path, config.chain()).await?;
     storage.migrate("bsv-wallet-cli", identity_key).await?;
     storage.make_available().await?;
-    Ok(())
+    crate::store::first_open(&storage).await
 }
 
 pub async fn run(

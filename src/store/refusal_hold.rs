@@ -15,6 +15,7 @@ use anyhow::Result;
 use bsv_wallet_toolbox::StorageSqlx;
 use sqlx::SqlitePool;
 
+pub mod beaten;
 mod released;
 mod upgrade;
 #[cfg(test)]
@@ -96,7 +97,11 @@ async fn tables_present(reader: &SqlitePool, names: &[&str]) -> Result<usize> {
 }
 
 /// Whether the hold and its inputs' tables are there to read.
-async fn readable(reader: &SqlitePool) -> Result<bool> {
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn readable(reader: &SqlitePool) -> Result<bool> {
     Ok(tables_present(reader, &TABLES[..2]).await? == 2)
 }
 
@@ -524,53 +529,49 @@ pub async fn tx_status(reader: &SqlitePool, txid: &str) -> Result<Option<String>
     )
 }
 
-/// Every outpoint an open hold lists, `(source txid lowercased, vout)`, with
-/// the txid of the hold that lists it and whether that hold is of road
-/// `upgrade` (the gate's place 4). A store without the tables answers none.
+/// The coins the open holds keep: each outpoint, `(source txid lowercased,
+/// vout)`, with the txid of the payment that holds it and its hold's road.
+pub type Kept = std::collections::HashMap<(String, i64), (String, String)>;
+
+/// Every coin an open hold keeps (the gate's place 4), after the hold of each
+/// payment found beaten is opened ([`beaten`]): so there is no moment between
+/// the wallet library's word that a payment is beaten and its coins being
+/// withheld. Four reads, however many payments are beaten; a write only when
+/// a hold is opened. A store without the tables answers none.
 ///
 /// # Errors
 ///
-/// A failed read.
-pub async fn held_inputs(
-    reader: &SqlitePool,
-) -> Result<std::collections::HashMap<(String, i64), (String, bool)>> {
+/// A failed read or write.
+pub async fn kept_now(storage: &StorageSqlx, now: i64) -> Result<(Kept, Vec<beaten::Beaten>)> {
+    let reader = storage.pool();
     if !readable(reader).await? {
-        return Ok(std::collections::HashMap::new());
+        return Ok((Kept::new(), Vec::new()));
     }
-    let rows: Vec<(String, i64, String, bool)> = sqlx::query_as(
-        "SELECT i.source_txid, i.vout, h.txid, h.road = 'upgrade' FROM refusal_hold_inputs i \
+    let opened = beaten::open_needed(storage, now).await?;
+    let rows: Vec<(String, i64, String, String)> = sqlx::query_as(
+        "SELECT i.source_txid, i.vout, h.txid, h.road FROM refusal_hold_inputs i \
          JOIN refusal_holds h ON h.txid = i.txid \
          WHERE h.ended_at IS NULL ORDER BY h.opened_at, h.txid",
     )
     .fetch_all(reader)
     .await?;
-    let mut held = std::collections::HashMap::new();
-    for (source, vout, holder, upgrade) in rows {
-        held.entry((source.to_ascii_lowercase(), vout))
-            .or_insert((holder, upgrade));
+    let mut kept = Kept::new();
+    for (source, vout, holder, road) in rows {
+        kept.entry((source.to_ascii_lowercase(), vout))
+            .or_insert((holder, road));
     }
-    Ok(held)
+    Ok((kept, opened))
 }
 
-/// The open holds: how many, and the satoshis they hold. A store without
-/// the tables answers `(0, 0)`.
+/// The open holds: how many, and the satoshis they hold, a coin two holds
+/// list counted once ([`beaten::sums`]). A store without the tables answers
+/// `(0, 0)`.
 ///
 /// # Errors
 ///
 /// A failed read.
 pub async fn open_sum(reader: &SqlitePool) -> Result<(usize, u64)> {
-    if !readable(reader).await? {
-        return Ok((0, 0));
-    }
-    let (count, sats): (i64, i64) = sqlx::query_as(
-        "SELECT COUNT(*), COALESCE(SUM(held_satoshis), 0) FROM refusal_holds WHERE ended_at IS NULL",
-    )
-    .fetch_one(reader)
-    .await?;
-    Ok((
-        usize::try_from(count).unwrap_or(0),
-        u64::try_from(sats).unwrap_or(0),
-    ))
+    Ok(beaten::sums(reader).await?.all())
 }
 
 /// The open hold of `txid`: `(opened_at, road, reason)`. A store without

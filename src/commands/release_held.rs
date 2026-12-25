@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::broadcast_verify::BroadcastVerifier;
 use crate::context::WalletContext;
 use crate::refusal_hold::release::{
-    closed_by, open_hold, Refusal, Releaser, Verdict, DRY_RUN_LINE, RELEASE_FINAL, RELEASE_WARNING,
+    closed_by, open_hold, warning, Refusal, Releaser, Verdict, DRY_RUN_LINE, RELEASE_FINAL,
 };
 use crate::refusal_hold::{open_holds, OpenHold};
 use crate::tracker_host::TickOptions;
@@ -68,13 +68,14 @@ pub fn dry_answer(found: &Result<OpenHold, String>, now: i64) -> Answer {
     match found {
         Ok(hold) => Answer {
             text: format!(
-                "{}\n{RELEASE_WARNING}\n{RELEASE_FINAL}",
-                describe(hold, now)
+                "{}\n{}\n{RELEASE_FINAL}",
+                describe(hold, now),
+                warning(&hold.road)
             ),
             json: json!({
                 "txid": hold.txid, "dryRun": true, "since": hold.opened_at, "road": hold.road,
                 "reason": hold.reason, "heldInputs": hold.held_inputs,
-                "heldSatoshis": hold.held_satoshis, "warning": RELEASE_WARNING,
+                "heldSatoshis": hold.held_satoshis, "warning": warning(&hold.road),
                 "cannotBeUndone": RELEASE_FINAL,
             }),
             refused: false,

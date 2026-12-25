@@ -10,9 +10,11 @@ use super::prepared::{age_seconds, age_words};
 use crate::refusal_hold::{OpenHold, Road};
 
 /// Why the hold stands, as the mark says it: the absence, or for a row of
-/// road `upgrade` the upgrade pass's label.
+/// road `upgrade` the upgrade pass's label, or that it was beaten.
 fn why(hold: &OpenHold) -> &str {
-    if hold.road == Road::Upgrade.as_str() {
+    if hold.road == Road::Beaten.as_str() {
+        "another transaction beat it and is not SPEND_DEPTH blocks deep yet"
+    } else if hold.road == Road::Upgrade.as_str() {
         crate::refusal_hold::UPGRADE_REASON
     } else {
         "refused and absent everywhere"
@@ -32,21 +34,12 @@ pub fn mark(hold: &OpenHold, now: i64) -> String {
     )
 }
 
-/// The holds' sum.
-fn held_sats(holds: &[OpenHold]) -> i64 {
-    holds.iter().map(|h| h.held_satoshis).sum()
-}
-
-/// The total line, when a hold is open: `held: M payment(s), S sats`.
+/// The total line, when a hold is open: `held: M payment(s), S sats`, `sats`
+/// the open holds' sum with a coin two of them list counted once
+/// ([`crate::store::refusal_hold::open_sum`]).
 #[must_use]
-pub fn total(holds: &[OpenHold]) -> Option<String> {
-    (!holds.is_empty()).then(|| {
-        format!(
-            "held: {} payment(s), {} sats",
-            holds.len(),
-            held_sats(holds)
-        )
-    })
+pub fn total(holds: &[OpenHold], sats: u64) -> Option<String> {
+    (!holds.is_empty()).then(|| format!("held: {} payment(s), {sats} sats", holds.len()))
 }
 
 /// A hold's `--json` object.
@@ -64,7 +57,7 @@ fn object(hold: &OpenHold, now: i64) -> Value {
 
 /// `actions --json`'s two ADDED keys, only when a hold is open: `held` on
 /// a held action's object and `heldTotal` beside `actions`.
-pub fn add_to_listing(shown: &mut Value, holds: &[OpenHold], now: i64) {
+pub fn add_to_listing(shown: &mut Value, holds: &[OpenHold], sats: u64, now: i64) {
     if holds.is_empty() {
         return;
     }
@@ -79,20 +72,20 @@ pub fn add_to_listing(shown: &mut Value, holds: &[OpenHold], now: i64) {
         }
     }
     if let Some(o) = shown.as_object_mut() {
-        let total = json!({"payments": holds.len(), "heldSatoshis": held_sats(holds)});
+        let total = json!({"payments": holds.len(), "heldSatoshis": sats});
         o.insert("heldTotal".to_string(), total);
     }
 }
 
 /// `actions --held`: every open hold from the oldest, then the total.
 #[must_use]
-pub fn list(holds: &[OpenHold], now: i64, json_output: bool) -> String {
+pub fn list(holds: &[OpenHold], sats: u64, now: i64, json_output: bool) -> String {
     if json_output {
         let rows: Vec<Value> = holds.iter().map(|h| object(h, now)).collect();
-        let total = json!({"payments": holds.len(), "heldSatoshis": held_sats(holds)});
+        let total = json!({"payments": holds.len(), "heldSatoshis": sats});
         return json!({"held": rows, "heldTotal": total}).to_string();
     }
-    let Some(total) = total(holds) else {
+    let Some(total) = total(holds, sats) else {
         return "No refused payment is held.".to_string();
     };
     let mut lines: Vec<String> = holds

@@ -20,6 +20,14 @@
       "healthy": true,
       "refusalHolds": {
         "basketSatoshis": 40000,
+        "holds": [
+          {
+            "heldSatoshis": 40000,
+            "road": "daemon",
+            "since": 1800000000,
+            "txid": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+          }
+        ],
         "open": 1,
         "pastShare": true,
         "satoshis": 40000

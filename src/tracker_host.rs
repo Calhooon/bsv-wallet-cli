@@ -158,6 +158,7 @@ use std::convert::Infallible;
 
 use crate::proof_length::{self, SubjectRefusal};
 use crate::receive_door::{take_in, TakenIn, HELD};
+use crate::store::refusal_hold::{self, beaten::Replaced};
 use anyhow::Result;
 use bsv_sdk::transaction::{Beef, MerklePath};
 use bsv_sdk::wallet::{InternalizeActionArgs, WalletInterface};
@@ -183,7 +184,7 @@ pub const DEFAULT_MAX_ASKS: usize = 20;
 const MAX_BACKOFF_DOUBLINGS: u32 = 6;
 /// A transaction asked this many times in a row with no proof is not asked
 /// again until a new hint names it (about five days at the default age).
-const MAX_ASKS_PER_TX: u32 = 16;
+pub(crate) const MAX_ASKS_PER_TX: u32 = 16;
 
 /// The fault a pass reports for a claim it holds unannounced because the
 /// wallet could not record it (see `tick`).
@@ -554,8 +555,9 @@ struct TrackedRow {
     subject: Option<proof_length::Subject>,
 }
 
-/// A node's verdict as the row keeps it (read and replayed; this release
-/// writes none). Its map onto the tracker's `NodeVerdict` stays
+/// What ended the payment as the row keeps it: a node's verdict (read and
+/// replayed; this release writes none), or a competitor and its checked proof
+/// ([`beaten`]). The verdicts' map onto the tracker's `NodeVerdict` stays
 /// exhaustive: that enum is not `#[non_exhaustive]` and no ruled row
 /// extends it, so a kind added to it stops this build at a compile error
 /// here, the right place (#612).
@@ -564,24 +566,31 @@ struct TrackedRow {
 enum StoredVerdict {
     Rejected { reason: String },
     Conflicted { competitors: Vec<TxId> },
+    Beaten(beaten::Beaten),
 }
 
 impl StoredVerdict {
-    fn verdict(&self) -> NodeVerdict {
-        match self {
+    /// The evidence the replay feeds; none for a competitor with no proof on
+    /// the row, or one whose stored proof no longer builds.
+    fn evidence(&self) -> Option<Evidence> {
+        Some(Evidence::Verdict(match self {
             Self::Rejected { reason } => NodeVerdict::Rejected {
                 reason: reason.clone(),
             },
             Self::Conflicted { competitors } => NodeVerdict::Conflicted {
                 competitors: competitors.clone(),
             },
-        }
+            Self::Beaten(kept) => {
+                let proof = kept.proof.as_ref()?.proof().ok()?;
+                return Some(Evidence::Competitor(proof));
+            }
+        }))
     }
 }
 
 /// The pause after `asks` re-asks: the age threshold, doubling up to
 /// [`MAX_BACKOFF_DOUBLINGS`] times.
-fn backoff(age_threshold: Timestamp, asks: u32) -> Timestamp {
+pub(crate) fn backoff(age_threshold: Timestamp, asks: u32) -> Timestamp {
     age_threshold.saturating_mul(1 << asks.min(MAX_BACKOFF_DOUBLINGS))
 }
 
@@ -726,12 +735,8 @@ impl TrackedRow {
         for event in self.chain_events() {
             let _ = tracker.apply(&self.txid, &new, Input::Evidence(Evidence::Chain(event)));
         }
-        if let Some(verdict) = &self.verdict {
-            let _ = tracker.apply(
-                &self.txid,
-                &new,
-                Input::Evidence(Evidence::Verdict(verdict.verdict())),
-            );
+        if let Some(evidence) = self.verdict.as_ref().and_then(StoredVerdict::evidence) {
+            let _ = tracker.apply(&self.txid, &new, Input::Evidence(evidence));
         }
     }
 
@@ -773,6 +778,16 @@ impl TrackedRow {
         Some(path.block_height)
     }
 
+    /// The heights the replay reads a header at: the stored path's, and the
+    /// competitor's when the row keeps one.
+    fn heights(&self) -> impl Iterator<Item = Height> {
+        let theirs = match &self.verdict {
+            Some(StoredVerdict::Beaten(kept)) => kept.proof.as_ref().map(|p| p.height),
+            _ => None,
+        };
+        self.proof_height().into_iter().chain(theirs)
+    }
+
     /// Replay the stored inputs. The stored path is checked against
     /// `headers` like any other proof, except at a height a stored event
     /// deactivated, where it is checked against the header it was checked
@@ -800,12 +815,8 @@ impl TrackedRow {
         for event in self.chain_events() {
             let _ = state.step(params, &new, Input::Evidence(Evidence::Chain(event)));
         }
-        if let Some(verdict) = &self.verdict {
-            let _ = state.step(
-                params,
-                &new,
-                Input::Evidence(Evidence::Verdict(verdict.verdict())),
-            );
+        if let Some(evidence) = self.verdict.as_ref().and_then(StoredVerdict::evidence) {
+            let _ = state.step(params, &new, Input::Evidence(evidence));
         }
         (state, fault)
     }
@@ -1583,6 +1594,11 @@ pub struct TickOptions {
     /// pass makes neither. `false` under `serve` and `tracker-tick`, which
     /// run no monitor: the pass's own follow-up runs.
     pub monitor_runs: bool,
+    /// `REFUSED_PAYMENT_COINS`: whether the hold of a beaten payment whose
+    /// competitor was never found waits for a person (`hold`) or ends by
+    /// itself (`release`) once the asking is over
+    /// ([`crate::competitor_depth`]).
+    pub refused_coins: crate::config::RefusedPaymentCoins,
 }
 
 impl Default for TickOptions {
@@ -1595,6 +1611,7 @@ impl Default for TickOptions {
             spend_depth: DEFAULT_SPEND_DEPTH,
             feed_held: false,
             monitor_runs: false,
+            refused_coins: crate::config::RefusedPaymentCoins::Hold,
         }
     }
 }
@@ -1609,6 +1626,7 @@ impl TickOptions {
             age_threshold: host.tracker_age_secs,
             max_asks: host.tracker_max_asks,
             spend_depth: host.spend_depth,
+            refused_coins: host.refused_payment_coins,
             ..Self::default()
         }
         .floored()
@@ -1806,6 +1824,63 @@ async fn moved_since<V: WalletServices + ?Sized>(
     (moved, ring)
 }
 
+/// The lowest height a replaced block may be at, `moved` being the lowest one
+/// the ring saw replaced: a pass may have skipped blocks, so every block above
+/// the last tip of `ring` that still stands (0 with none left). The current
+/// `tip`, just added to the ring, says nothing of the blocks under it.
+fn last_seen_below(ring: &[(Height, String)], moved: Height, tip: Option<Height>) -> Height {
+    let under = tip.map_or(moved, |tip| tip.min(moved));
+    ring.iter()
+        .rev()
+        .find(|(height, _)| *height < under)
+        .map_or(0, |(height, _)| height + 1)
+}
+
+/// Under `serve`, which reads no feed: the ring of tips says a block from
+/// `height` up was replaced, so each hold of a beaten payment that ended on a
+/// competitor mined there is opened again and judged anew
+/// ([`crate::store::refusal_hold::beaten::open_again_on`]).
+async fn held_again(storage: &StorageSqlx, height: Height, now: Timestamp) -> Result<()> {
+    if !refusal_hold::readable(storage.pool()).await? {
+        return Ok(());
+    }
+    let (now, look_at) = look_again(now)?;
+    let mut tx = storage.write_tx().await?;
+    let from = Replaced::From(height);
+    let held = refusal_hold::beaten::open_again_on(&mut tx, &from, now, look_at).await?;
+    tx.commit().await?;
+    crate::competitor_depth::log_held_again(&held);
+    Ok(())
+}
+
+/// `now`, and when a payment whose competitor's block was replaced is looked
+/// at next: ten minutes on, so that a header service behind the others does
+/// not end its hold on the old block.
+fn look_again(now: Timestamp) -> Result<(i64, i64)> {
+    Ok((
+        i64::try_from(now)?,
+        i64::try_from(now.saturating_add(DEFAULT_AGE_SECS))?,
+    ))
+}
+
+/// The blocks an event says are gone, `None` for one that replaces none.
+fn replaced_by(event: &ChainEvent) -> Option<Replaced> {
+    match event {
+        ChainEvent::Fork { height: from, .. }
+        | ChainEvent::Reorg {
+            fork_height: from, ..
+        }
+        | ChainEvent::Split {
+            fork_height: from, ..
+        } => Some(Replaced::From(*from)),
+        ChainEvent::Invalidated { block_hash } => Some(Replaced::Block(block_hash.clone())),
+        ChainEvent::Tip { .. }
+        | ChainEvent::SplitResolved { .. }
+        | ChainEvent::Frozen { .. }
+        | ChainEvent::TipAge { .. } => None,
+    }
+}
+
 /// One pass of the host. See the module docs.
 pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     storage: &StorageSqlx,
@@ -1843,6 +1918,11 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
         (moved_from, Some(ring))
     };
     report.moved_from = moved_from;
+    if let (Some(moved), Some(ring)) = (moved_from, &ring) {
+        // Ahead of the ring's write: a pass that stops here does it again.
+        let from = last_seen_below(ring, moved, snapshot.tip().map(|(tip, _)| tip));
+        held_again(storage, from, now).await?;
+    }
 
     let (mut rows, held_as_stored) = readable(
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1873,7 +1953,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
         row.read_subject(storage).await?;
     }
     snapshot
-        .extend(services, rows.iter().filter_map(TrackedRow::proof_height))
+        .extend(services, rows.iter().flat_map(TrackedRow::heights))
         .await;
     let mut hints = MemoryHints::read(storage, &rows).await?;
 
@@ -2481,10 +2561,7 @@ async fn adopt_proven<V: WalletServices + ?Sized>(
             None => {}
         }
     }
-    let heights: Vec<Height> = rows
-        .iter()
-        .filter_map(|(row, _)| row.proof_height())
-        .collect();
+    let heights: Vec<Height> = rows.iter().flat_map(|(row, _)| row.heights()).collect();
     snapshot.extend(services, heights).await;
     let mut checks = Vec::new();
     for (mut row, record) in rows {
@@ -3067,7 +3144,7 @@ pub async fn spend_guard<V: WalletServices + ?Sized, C: Clock>(
         return Ok(Ok(false));
     };
     let params = opts.params();
-    let snapshot = HeaderSnapshot::take(services, row.proof_height()).await;
+    let snapshot = HeaderSnapshot::take(services, row.heights()).await;
     let (mut state, fault) = row.replay(&params, &snapshot);
     match fault {
         // Could not look (no tip, no header at the height, a path that
@@ -3196,8 +3273,7 @@ pub async fn read_creators<V: WalletServices + ?Sized>(
         row.read_subject(storage).await?;
         rows.push(row);
     }
-    let snapshot =
-        HeaderSnapshot::take(services, rows.iter().filter_map(TrackedRow::proof_height)).await;
+    let snapshot = HeaderSnapshot::take(services, rows.iter().flat_map(TrackedRow::heights)).await;
     let split_floor = open_split_floor(storage).await?;
     for row in rows {
         let (mut state, fault) = row.replay(&params, &snapshot);
@@ -3743,12 +3819,18 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
     if matches!(event, ChainEvent::Frozen { .. }) {
         ensure_frozen(storage).await?;
     }
+    // A hold that ended on a competitor in a block this event replaces is
+    // opened again in the event's own write.
+    let replaced = match replaced_by(&event) {
+        Some(replaced) if refusal_hold::readable(storage.pool()).await? => Some(replaced),
+        _ => None,
+    };
     // The header service is read before the write lock: no write
     // transaction is held across a service await.
     let snapshot = if rows.is_empty() {
         None
     } else {
-        Some(HeaderSnapshot::take(services, rows.iter().filter_map(TrackedRow::proof_height)).await)
+        Some(HeaderSnapshot::take(services, rows.iter().flat_map(TrackedRow::heights)).await)
     };
     let mut tx = storage.write_tx().await?;
     if let ChainEvent::Frozen { outpoint } = &event {
@@ -3869,6 +3951,11 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
         .execute(&mut *tx)
         .await?;
     }
+    let mut held = Vec::new();
+    if let Some(replaced) = &replaced {
+        let (now, look_at) = look_again(now)?;
+        held = refusal_hold::beaten::open_again_on(&mut tx, replaced, now, look_at).await?;
+    }
     sqlx::query(
         "INSERT INTO tracker_meta (key, value) VALUES ('feed_cursor', ?) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -3877,12 +3964,15 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    crate::competitor_depth::log_held_again(&held);
     Ok(ChainDelivery {
         cursor,
         kind,
         moved,
     })
 }
+
+pub(crate) mod beaten;
 
 #[cfg(test)]
 mod dead_proof_tests;
@@ -3925,6 +4015,7 @@ pub(crate) mod tests {
         TickOptions {
             age_threshold: 600,
             max_asks: 20,
+            refused_coins: crate::config::RefusedPaymentCoins::Hold,
             spend_depth: DEFAULT_SPEND_DEPTH,
             feed_held: false,
             monitor_runs: false,

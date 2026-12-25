@@ -18,12 +18,20 @@
 //!    path's root, not suspect, at the spend depth. A `mined` word whose
 //!    path our header does not carry ends nothing. The coins stay spent by
 //!    the payment.
-//! 2. `competitor`: the transaction reads `failed` and its request
-//!    `doubleSpend`, the word the library's competitor door writes when a
-//!    competitor's proof checks against our headers.
+//! 2. `competitor`: another transaction beat the payment, and its checked
+//!    proof is at the spend depth ([`crate::competitor_depth::judge`]).
 //!
-//! A held payment found `failed` by any other road (a request other than
-//! `doubleSpend`), or gone from the store, is an invariant breach: the row
+//! A payment beaten by a competitor (its request `doubleSpend`, the word the
+//! library's competitor door writes) is held by the road `beaten`, whatever
+//! held it before: its hold lists every coin that it and all that is built on
+//! it spend ([`crate::store::refusal_hold::beaten`]). While the competitor is
+//! short of the depth no road opens one of them: the gate, `balance` and the
+//! 402 read the hold and not the coin's column. Where no proof of the
+//! competitor is found the asking stops at its bound and the hold stays open
+//! for the operator (`REFUSED_PAYMENT_COINS=hold`), or ends (`release`).
+//!
+//! A held payment found `failed` by any other road, or gone from the store,
+//! is an invariant breach: the row
 //! stays open and the pass logs `refusal_hold_breach` at error, once a hold
 //! a process and again only when the payment's words change
 //! ([`crate::log_once`]).
@@ -39,6 +47,7 @@ pub use crate::store::refusal_hold::{
 };
 use crate::tracker_host::TickOptions;
 
+pub mod beaten;
 pub mod release;
 mod upgrade;
 pub use upgrade::{
@@ -219,6 +228,8 @@ pub enum Road {
     Daemon,
     /// The upgrade pass, over a row retired before the hold setting.
     Upgrade,
+    /// Another transaction beat the payment.
+    Beaten,
 }
 
 impl Road {
@@ -230,6 +241,7 @@ impl Road {
             Self::CleanupAbandoned => "cleanup-abandoned",
             Self::Daemon => "daemon",
             Self::Upgrade => "upgrade",
+            Self::Beaten => crate::store::refusal_hold::beaten::BEATEN,
         }
     }
 }
@@ -299,10 +311,11 @@ impl CloseReport {
         )
     }
 
-    /// Start the step over `holds`, every one open.
-    fn start(&mut self, holds: &[OpenHold]) {
+    /// Start the step over `holds`, every one open, which keep `sum`
+    /// satoshis.
+    fn start(&mut self, holds: &[OpenHold], sum: i64) {
         self.open = holds.len();
-        self.open_satoshis = holds.iter().map(|h| h.held_satoshis).sum();
+        self.open_satoshis = sum;
         self.read_open = holds.iter().map(|h| h.txid.clone()).collect();
     }
 
@@ -410,6 +423,8 @@ enum Word {
     Live,
     /// It stays open, nothing to say (an upgrade row's `failed`).
     Stays,
+    /// Another transaction beat it: how deep that one is decides.
+    Beaten,
     /// The payment is `failed` by another road, or gone: a breach.
     Breach,
 }
@@ -417,7 +432,7 @@ enum Word {
 fn word_of(hold: &OpenHold) -> Word {
     match (hold.tx_status.as_deref(), hold.req_status.as_deref()) {
         (Some("completed"), _) => Word::Ends(EndedBy::Proof),
-        (Some("failed"), Some("doubleSpend")) => Word::Ends(EndedBy::Competitor),
+        (Some(_), _) if hold.road == Road::Beaten.as_str() => Word::Beaten,
         (Some("failed"), _) if hold.road == Road::Upgrade.as_str() => Word::Stays,
         (Some("failed") | None, _) => Word::Breach,
         (Some(_), _) => Word::Live,
@@ -511,7 +526,8 @@ async fn reopen_posted_after_release(
 /// The close step: read every open hold and end it on evidence alone
 /// (the module's list). The same read names every hold the operator ended,
 /// whenever it ended (the hold's whole life): one whose payment is alive again
-/// is opened again ahead of them ([`reopen_posted_after_release`]). A
+/// is opened again ahead of them ([`reopen_posted_after_release`]), and a
+/// payment found beaten since is held first ([`beaten::open`]). A
 /// store without the record's tables answers an empty report and creates
 /// none; a store with no live hold asks the tracker nothing.
 ///
@@ -542,20 +558,14 @@ pub async fn close_into<V: WalletServices + ?Sized>(
     now: i64,
     report: &mut CloseReport,
 ) -> Result<()> {
+    beaten::open(storage, now).await?;
     let read = crate::store::refusal_hold::holds_to_close(storage.pool());
     let (mut holds, released) = read.await?;
     holds.extend(reopen_posted_after_release(storage, released, now).await?);
-    report.start(&holds);
-    let mut live = Vec::new();
+    report.start(&holds, open_satoshis(storage).await?);
+    let (mut live, mut beaten, mut breached) = (Vec::new(), Vec::new(), Vec::new());
     for hold in holds {
         match word_of(&hold) {
-            // A competitor's proof ends the hold at the spend depth, and not
-            // a block sooner: until then its block can still be replaced.
-            Word::Ends(EndedBy::Competitor)
-                if !crate::competitor_depth::beaten_at_depth(
-                    storage, services, opts, &hold.txid,
-                )
-                .await? => {}
             Word::Ends(by) => {
                 if end(storage, &hold.txid, by, now).await? {
                     report.ended(&hold, by);
@@ -563,25 +573,21 @@ pub async fn close_into<V: WalletServices + ?Sized>(
             }
             Word::Live => live.push(hold),
             Word::Stays => {}
-            Word::Breach => {
-                let root = crate::store::refusal_hold::dead_root_of(storage.pool(), &hold.txid);
-                match root.await? {
-                    Some(root) => {
-                        // As its own competitor: at the depth, not before.
-                        let beaten = crate::competitor_depth::beaten_at_depth(
-                            storage, services, opts, &root,
-                        );
-                        if beaten.await? && end_under_root(storage, &hold.txid, &root, now).await? {
-                            report.ended(&hold, EndedBy::Competitor);
-                        }
-                    }
-                    None => {
-                        log_breach(&hold);
-                        report.breaches.push(hold.txid.clone());
-                    }
+            Word::Beaten => {
+                // Beaten while it was live: its own proof may still come.
+                if hold.tx_status.as_deref() != Some("failed") {
+                    live.push(hold.clone());
                 }
+                beaten.push(hold);
             }
+            Word::Breach => breached.push(hold),
         }
+    }
+    // Ahead of the others: a payment held as refused under a beaten one is
+    // let go only once that one's own hold is.
+    beaten::close(storage, services, opts, now, beaten, report).await?;
+    for hold in breached {
+        close_breached(storage, services, opts, now, &hold, report).await?;
     }
     if !live.is_empty() {
         let pairs: Vec<(String, Option<Vec<u8>>)> = live
@@ -597,6 +603,48 @@ pub async fn close_into<V: WalletServices + ?Sized>(
                 report.ended(&hold, EndedBy::Proof);
             }
         }
+    }
+    if !report.ended.is_empty() {
+        report.open_satoshis = open_satoshis(storage).await?;
+    }
+    Ok(())
+}
+
+/// The satoshis every open hold keeps, a coin two holds list counted once.
+async fn open_satoshis(storage: &StorageSqlx) -> Result<i64> {
+    let (_, sats) = crate::store::refusal_hold::open_sum(storage.pool()).await?;
+    Ok(i64::try_from(sats).unwrap_or(i64::MAX))
+}
+
+/// A held payment `failed` by another road, or gone: when a beaten payment of
+/// ours it is built on took it down, it waits for that one's competitor and
+/// ends with it; anything else is a breach.
+async fn close_breached<V: WalletServices + ?Sized>(
+    storage: &StorageSqlx,
+    services: &V,
+    opts: &TickOptions,
+    now: i64,
+    hold: &OpenHold,
+    report: &mut CloseReport,
+) -> Result<()> {
+    let pool = storage.pool();
+    let Some(root) = crate::store::refusal_hold::dead_root_of(pool, &hold.txid).await? else {
+        log_breach(hold);
+        report.breaches.push(hold.txid.clone());
+        return Ok(());
+    };
+    if is_held(pool, &root).await? {
+        return Ok(());
+    }
+    let at = u64::try_from(now).unwrap_or(0);
+    let asked = [root.clone()];
+    let judged = crate::competitor_depth::judge(storage, services, opts, &asked, at).await?;
+    let lets_go = judged
+        .get(&root)
+        .and_then(|s| beaten::lets_go(*s, opts))
+        .is_some();
+    if lets_go && end_under_root(storage, &hold.txid, &root, now).await? {
+        report.ended(hold, EndedBy::Competitor);
     }
     Ok(())
 }
@@ -654,7 +702,7 @@ pub async fn alarm_at_share(storage: &StorageSqlx, report: &CloseReport, now: i6
                 open = report.open,
                 held_satoshis = held,
                 basket_satoshis = basket,
-                "refused payments hold less than a quarter of the default basket again"
+                "refused and beaten payments hold less than a quarter of the default basket again"
             );
         }
         return Ok(false);
@@ -669,16 +717,16 @@ pub async fn alarm_at_share(storage: &StorageSqlx, report: &CloseReport, now: i6
         held_satoshis = held,
         basket_satoshis = basket,
         share = "1/4",
-        "refused payments hold {held} of {basket} sats of the default basket, a quarter or \
-         more: bsv-wallet actions --held; each stays until its proof, a competitor's checked \
-         proof or bsv-wallet release-held"
+        "refused and beaten payments hold {held} of {basket} sats of the default basket, a \
+         quarter or more: bsv-wallet actions --held; each stays until its proof, a competitor's \
+         checked proof at SPEND_DEPTH or bsv-wallet release-held"
     );
     Ok(true)
 }
 
 /// The start line of `serve` and `daemon`: with any open hold, warn
-/// `refusal_holds_open`, `M refused payment(s) held, S sats: bsv-wallet
-/// actions --held`. Answers the count and sum it logged; with no hold, or
+/// `refusal_holds_open`, `M refused or beaten payment(s) held, S sats:
+/// bsv-wallet actions --held`. Answers the count and sum it logged; with no hold, or
 /// a failed read (logged at warn), none and no line.
 pub async fn log_open_at_start(storage: &StorageSqlx) -> Option<(usize, u64)> {
     match crate::store::refusal_hold::open_sum(storage.pool()).await {
@@ -688,7 +736,7 @@ pub async fn log_open_at_start(storage: &StorageSqlx) -> Option<(usize, u64)> {
                 marker = "refusal_holds_open",
                 open,
                 held_satoshis = sats,
-                "{open} refused payment(s) held, {sats} sats: bsv-wallet actions --held"
+                "{open} refused or beaten payment(s) held, {sats} sats: bsv-wallet actions --held"
             );
             Some((open, sats))
         }

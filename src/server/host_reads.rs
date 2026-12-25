@@ -188,16 +188,25 @@ async fn read_health(storage: &StorageSqlx) -> Result<Value> {
     } else {
         crate::store::refusal_hold::basket_beside_holds(storage.pool()).await? + held
     };
-    Ok(json!({
-        "healthy": true,
-        "service": "bsv-wallet",
-        "refusalHolds": {
-            "open": open,
-            "satoshis": held,
-            "basketSatoshis": basket,
-            "pastShare": crate::refusal_hold::past_share(held, basket),
-        },
-    }))
+    let mut holds = json!({
+        "open": open,
+        "satoshis": held,
+        "basketSatoshis": basket,
+        "pastShare": crate::refusal_hold::past_share(held, basket),
+    });
+    if open > 0 {
+        let rows = crate::refusal_hold::open_holds(storage.pool()).await?;
+        holds["holds"] = rows
+            .iter()
+            .map(|h| {
+                json!({
+                    "txid": h.txid, "road": h.road, "since": h.opened_at,
+                    "heldSatoshis": h.held_satoshis,
+                })
+            })
+            .collect();
+    }
+    Ok(json!({"healthy": true, "service": "bsv-wallet", "refusalHolds": holds}))
 }
 
 /// Answer a health request through the host routes' one store-fault site.
@@ -213,7 +222,9 @@ pub(super) async fn answer_health(storage: &StorageSqlx) -> Response {
 /// GET /health (not BRC-100, beside `/chain-feed` and behind its auth):
 /// the wallet's health and its open refusal holds
 /// (`crate::refusal_hold`): `{healthy, service, refusalHolds: {open,
-/// satoshis, basketSatoshis, pastShare}}`, `refusalHolds` always present.
+/// satoshis, basketSatoshis, pastShare}}`, `refusalHolds` always present. With
+/// a hold open, `refusalHolds.holds` lists each one, `{txid, road, since,
+/// heldSatoshis}`: a refused payment's, or a beaten one's (road `beaten`).
 /// Read on the reader without a write: a write lock held elsewhere leaves
 /// it answering; a store busy for reads is 503 `STORE_BUSY`.
 pub(super) async fn health(
