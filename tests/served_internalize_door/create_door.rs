@@ -281,7 +281,7 @@ async fn through_the_gate(wallet: &Remembered) -> (String, String) {
         2,
         "the payment's and the action's"
     );
-    let txid = hex::encode(made.txid.expect("a txid"));
+    let txid = made.txid.expect("a txid").to_string();
     let read = stored_and_gate(wallet.storage(), wallet.services(), &txid).await;
     println!("{txid}: stored and at the gate {read:?}");
     read

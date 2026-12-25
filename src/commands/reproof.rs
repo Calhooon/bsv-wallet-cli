@@ -518,11 +518,12 @@ mod tests {
             ("broadcast_seen", "seen_at"),
             ("monitor_state", "updated_at"),
         ] {
-            let (count, newest): (i64, Option<String>) =
-                sqlx::query_as(&format!("SELECT COUNT(*), MAX({stamp}) FROM {table}"))
-                    .fetch_one(s.pool())
-                    .await
-                    .unwrap();
+            let (count, newest): (i64, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(
+                format!("SELECT COUNT(*), MAX({stamp}) FROM {table}"),
+            ))
+            .fetch_one(s.pool())
+            .await
+            .unwrap();
             out.push((table.to_string(), count, newest));
         }
         out

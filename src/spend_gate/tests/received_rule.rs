@@ -53,10 +53,17 @@ fn received_payment(root: &PrivateKey, seed: u8, satoshis: u64) -> (Vec<u8>, Str
     );
     let txid = txid_of(&child);
     let mut beef = bsv_sdk::transaction::Beef::new();
-    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&parent_txid, PARENT_HEIGHT));
+    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+        parent_txid.parse().unwrap(),
+        PARENT_HEIGHT,
+    ));
     beef.merge_raw_tx(parent, Some(bump)).unwrap();
     beef.merge_raw_tx(child, None).unwrap();
-    (beef.to_binary_atomic(&txid).unwrap(), txid, sender.to_hex())
+    (
+        beef.to_binary_atomic(txid.parse().unwrap()).unwrap(),
+        txid,
+        sender.to_hex(),
+    )
 }
 
 /// `internalizeAction`'s arguments for the wallet payment `beef` from
@@ -267,7 +274,7 @@ async fn spend(
     let labels = (!labels.is_empty()).then(|| labels.iter().map(ToString::to_string).collect());
     let made = create_action(wallet, pay_signed(1_000, labels), "gate.local", gate).await?;
     assert!(made.tx.is_some(), "the spend signs");
-    Ok(bsv_sdk::primitives::to_hex(&made.txid.expect("signed")))
+    Ok(made.txid.expect("signed").to_string())
 }
 
 /// The gate's options with no word, and under the plain word.
@@ -376,7 +383,7 @@ async fn the_from_door_carries_the_toolbox_label_alone_for_a_coin_read_as_mined(
     )
     .await
     .expect("the named coin is spent");
-    let txid = bsv_sdk::primitives::to_hex(&made.txid.expect("signed"));
+    let txid = made.txid.expect("signed").to_string();
     assert_spent(&wallet, &received, &txid, &["mine", STORED_RECEIVED_LABEL]).await;
 }
 
@@ -520,7 +527,7 @@ async fn a_received_coin_the_toolbox_completed_is_spent_with_no_label() {
         .set_max_acceptable_proof_height(TIP - 1)
         .await
         .unwrap();
-    let path = MerklePath::from_coinbase_txid(&received, TIP - 1);
+    let path = MerklePath::from_coinbase_txid(received.parse().unwrap(), TIP - 1);
     let outcome = storage
         .ingest_merkle_proof(
             &received,

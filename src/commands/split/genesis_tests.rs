@@ -119,14 +119,14 @@ async fn take_in(
         &[(satoshis, script)],
     );
     let txid = crate::test_support::txid_of(&raw);
-    let path = MerklePath::from_coinbase_txid(&txid, height);
+    let path = MerklePath::from_coinbase_txid(txid.parse().unwrap(), height);
     let mut beef = Beef::new();
     let index = beef.merge_bump(path);
     beef.merge_raw_tx(raw, Some(index)).unwrap();
     let accepted = wallet
         .internalize_action(
             InternalizeActionArgs {
-                tx: beef.to_binary_atomic(&txid).unwrap(),
+                tx: beef.to_binary_atomic(txid.parse().unwrap()).unwrap(),
                 outputs: vec![InternalizeOutput {
                     insertion_remittance: None,
                     payment_remittance: Some(WalletPayment {
@@ -393,7 +393,7 @@ async fn a_split_of_the_unmined_change_of_a_send_of_such_a_coin_is_refused_by_na
         crate::spend_gate::create_action(&ctx.wallet, send_args(false), "split.local", &ctx.gate())
             .await
             .expect("the send is posted");
-    let send_txid = to_hex(&sent.txid.expect("signed"));
+    let send_txid = sent.txid.expect("signed").to_string();
     assert_eq!(ctx.wallet.services().call_count("post_beef"), 1);
     let before = ledger(&ctx).await;
 

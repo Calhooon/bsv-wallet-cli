@@ -77,11 +77,19 @@ fn an_unproven_parent_and_a_proven_spend_name_nothing() {
     let parent = spending(&hex::encode([0x36; 32]), 10_000);
     let spend = spending(&parent.id(), 9_000);
     let mut proven = Beef::new();
-    let a = proven.merge_bump(MerklePath::from_coinbase_txid(&parent.id(), 600_000));
+    let a = proven.merge_bump(MerklePath::from_coinbase_txid(
+        parent.id().parse().unwrap(),
+        600_000,
+    ));
     proven.merge_raw_tx(parent.to_binary(), Some(a)).unwrap();
-    let b = proven.merge_bump(MerklePath::from_coinbase_txid(&spend.id(), 900_000));
+    let b = proven.merge_bump(MerklePath::from_coinbase_txid(
+        spend.id().parse().unwrap(),
+        900_000,
+    ));
     proven.merge_raw_tx(spend.to_binary(), Some(b)).unwrap();
-    let bytes = proven.to_binary_atomic(&spend.id()).unwrap();
+    let bytes = proven
+        .to_binary_atomic(spend.id().parse().unwrap())
+        .unwrap();
     assert_eq!(unproven_spend_of_pre_genesis_coin(&bytes, MAIN), None);
     assert_eq!(unproven_spend_of_pre_genesis_coin(&[1, 2, 3], MAIN), None);
 }
@@ -94,11 +102,16 @@ fn an_unproven_ancestor_spending_a_coin_proven_below_genesis_is_named() {
     let parent = spending(&grand.id(), 10_000);
     let payment = spending(&parent.id(), 9_000);
     let mut beef = Beef::new();
-    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&grand.id(), 600_000));
+    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+        grand.id().parse().unwrap(),
+        600_000,
+    ));
     beef.merge_raw_tx(grand.to_binary(), Some(bump)).unwrap();
     beef.merge_raw_tx(parent.to_binary(), None).unwrap();
     beef.merge_raw_tx(payment.to_binary(), None).unwrap();
-    let bytes = beef.to_binary_atomic(&payment.id()).unwrap();
+    let bytes = beef
+        .to_binary_atomic(payment.id().parse().unwrap())
+        .unwrap();
     let named = unproven_spend_of_pre_genesis_coin(&bytes, MAIN).expect("named");
     assert_eq!(named.txid, parent.id());
     assert_eq!(named.source_txid, grand.id());
@@ -289,19 +302,28 @@ async fn funded_wallet(root: &PrivateKey) -> Wallet<StorageSqlx, MockWalletServi
     let anyone = bsv_sdk::wallet::KeyDeriver::anyone_key().1;
     let wallet = mock_wallet(root).await;
     let mut coin = Transaction::new();
-    coin.add_input(TransactionInput::new(hex::encode([0x61; 32]), 0))
-        .unwrap();
+    coin.add_input(TransactionInput::new(
+        hex::encode([0x61; 32]).parse().unwrap(),
+        0,
+    ))
+    .unwrap();
     coin.add_output(TransactionOutput::new(
         20_000,
         p2pkh_of(&brc29_key(root, &anyone, true)),
     ))
     .unwrap();
     let mut beef = Beef::new();
-    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&coin.id(), 899_000));
+    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+        coin.id().parse().unwrap(),
+        899_000,
+    ));
     beef.merge_raw_tx(coin.to_binary(), Some(bump)).unwrap();
     wallet
         .internalize_action(
-            wallet_payment(beef.to_binary_atomic(&coin.id()).unwrap(), &anyone),
+            wallet_payment(
+                beef.to_binary_atomic(coin.id().parse().unwrap()).unwrap(),
+                &anyone,
+            ),
             Some("door.local"),
         )
         .await

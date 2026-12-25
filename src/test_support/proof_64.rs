@@ -26,7 +26,7 @@ pub fn one_in_one_out(source: &str, satoshis: u64, script: &[u8]) -> Vec<u8> {
     let mut tx = Transaction::new();
     tx.set_version(1);
     tx.inputs_mut().push(TransactionInput {
-        source_txid: Some(source.to_string()),
+        source_txid: Some(source.to_string().parse().unwrap()),
         source_output_index: 0,
         sequence: 0xffff_ffff,
         ..Default::default()
@@ -79,7 +79,9 @@ pub struct Planted {
 impl Planted {
     /// The Atomic BEEF of the subject as a proven entry under its path.
     pub fn atomic_beef(&self) -> Vec<u8> {
-        self.beef().to_binary_atomic(&self.txid).expect("atomic")
+        self.beef()
+            .to_binary_atomic(self.txid.parse().unwrap())
+            .expect("atomic")
     }
 
     /// The BEEF holding the subject as a proven entry under its path.
@@ -169,12 +171,16 @@ pub fn sixty_four(height: u32) -> Planted {
     let path = MerklePath::new(
         height,
         vec![vec![
-            MerklePathLeaf::new_txid(0, txid.clone()),
-            MerklePathLeaf::new(1, shown(&sibling)),
+            MerklePathLeaf::new_txid(0, txid.parse().unwrap()),
+            MerklePathLeaf::new(1, shown(&sibling).parse().unwrap()),
         ]],
     )
     .expect("a path of one level");
-    assert_eq!(path.compute_root(Some(&txid)).expect("a root"), root);
+    assert_eq!(
+        path.compute_root(Some(txid.parse().unwrap()))
+            .expect("a root"),
+        root
+    );
     Planted {
         raw,
         txid,
@@ -197,14 +203,18 @@ pub fn ordinary(raw: Vec<u8>, height: u32) -> Planted {
         height,
         vec![
             vec![
-                MerklePathLeaf::new_txid(0, txid.clone()),
-                MerklePathLeaf::new(1, shown(&beside)),
+                MerklePathLeaf::new_txid(0, txid.parse().unwrap()),
+                MerklePathLeaf::new(1, shown(&beside).parse().unwrap()),
             ],
-            vec![MerklePathLeaf::new(1, shown(&sibling))],
+            vec![MerklePathLeaf::new(1, shown(&sibling).parse().unwrap())],
         ],
     )
     .expect("a path of two levels");
-    assert_eq!(path.compute_root(Some(&txid)).expect("a root"), root);
+    assert_eq!(
+        path.compute_root(Some(txid.parse().unwrap()))
+            .expect("a root"),
+        root
+    );
     Planted {
         raw,
         txid,

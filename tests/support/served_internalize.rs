@@ -326,7 +326,7 @@ pub(crate) fn derived(
 }
 
 pub(crate) fn input(txid: &str, vout: u32) -> TransactionInput {
-    let mut input = TransactionInput::new(txid.to_string(), vout);
+    let mut input = TransactionInput::new(txid.to_string().parse().unwrap(), vout);
     input.unlocking_script = Some(UnlockingScript::from_hex("00").unwrap());
     input
 }
@@ -339,13 +339,20 @@ pub(crate) fn beef_paying(lock: &[u8]) -> (Vec<u8>, String, String) {
     let (parent, child) = paying(lock, 5);
     let txid = child.id();
     let mut beef = with_parent_whole(Beef::new(), &parent, &child);
-    (beef.to_binary_atomic(&txid).unwrap(), txid, parent.id())
+    (
+        beef.to_binary_atomic(txid.parse().unwrap()).unwrap(),
+        txid,
+        parent.id(),
+    )
 }
 
 /// `beef` with `parent` merged whole beside the BUMP proving it at
 /// [`PARENT_HEIGHT`], then `child`.
 pub(crate) fn with_parent_whole(mut beef: Beef, parent: &Transaction, child: &Transaction) -> Beef {
-    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&parent.id(), PARENT_HEIGHT));
+    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+        parent.id().parse().unwrap(),
+        PARENT_HEIGHT,
+    ));
     beef.merge_raw_tx(parent.to_binary(), Some(bump)).unwrap();
     beef.merge_raw_tx(child.to_binary(), None).unwrap();
     beef
@@ -568,7 +575,7 @@ pub(crate) async fn create_and_sign(
         .expect("signed");
     (
         signed.tx.expect("the signed AtomicBEEF"),
-        hex::encode(signed.txid.expect("the txid")),
+        signed.txid.expect("the txid").to_string(),
     )
 }
 
@@ -591,7 +598,7 @@ pub(crate) async fn spends_the_coin(wallet: &WalletState, tx: &Transaction, txid
             spent_input.get_source_txid().unwrap(),
             spent_input.source_output_index
         ),
-        (txid.to_string(), vout),
+        (txid.parse().unwrap(), vout),
         "the spend selects the coin"
     );
     let raw = parse_transaction(&tx.to_binary()).unwrap();
@@ -652,7 +659,7 @@ pub(crate) async fn own_change(
         .expect("the change output");
     let mut beef = Beef::from_binary(&funding.tx).expect("the funding's BEEF");
     beef.merge_raw_tx(made.to_binary(), None).unwrap();
-    let atomic = beef.to_binary_atomic(&txid).unwrap();
+    let atomic = beef.to_binary_atomic(txid.parse().unwrap()).unwrap();
     assert_ne!(funding.txid, txid);
     (
         wallet,
@@ -740,9 +747,12 @@ impl Paid {
         let txid = child.id();
         assert_eq!(txid, self.txid);
         let mut beef = Beef::new();
-        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&txid, height));
+        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+            txid.parse().unwrap(),
+            height,
+        ));
         beef.merge_raw_tx(child.to_binary(), Some(bump)).unwrap();
-        beef.to_binary_atomic(&txid).unwrap()
+        beef.to_binary_atomic(txid.parse().unwrap()).unwrap()
     }
 
     /// The wallet payment of output 0 naming `sender` as given.
@@ -775,7 +785,7 @@ pub(crate) const EMPTY_SENDER: &str =
 
 /// Runs `sql` with `txid` bound, on the wallet's writer.
 pub(crate) async fn write(wallet: &WalletState, sql: &str, txid: &str) {
-    sqlx::query(sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
         .bind(txid)
         .execute(wallet.storage().writer())
         .await

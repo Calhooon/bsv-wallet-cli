@@ -72,11 +72,12 @@ pub(super) async fn toolbox_dump(storage: &StorageSqlx) -> Vec<String> {
             .map(|c| format!("quote(\"{c}\")"))
             .collect::<Vec<_>>()
             .join(" || '|' || ");
-        let rows: Vec<String> =
-            sqlx::query_scalar(&format!("SELECT {row} FROM \"{table}\" ORDER BY 1"))
-                .fetch_all(storage.pool())
-                .await
-                .unwrap();
+        let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT {row} FROM \"{table}\" ORDER BY 1"
+        )))
+        .fetch_all(storage.pool())
+        .await
+        .unwrap();
         dump.push(format!("{table}: {rows:?}"));
     }
     dump
@@ -198,7 +199,7 @@ pub(super) fn reply(answer: Answer, amount: Option<i64>) -> Reply {
 }
 
 pub(super) async fn count(storage: &StorageSqlx, table: &str) -> i64 {
-    sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
         .fetch_one(storage.pool())
         .await
         .unwrap()

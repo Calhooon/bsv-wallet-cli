@@ -18,14 +18,14 @@ pub fn check(data: &[u8]) {
     // The toolbox store's step 1 (internalize_action_internal).
     if refuse_invalid_beef_bytes(data).is_ok() {
         if let Ok(mut beef) = Beef::from_binary(data) {
-            if let Some(txid) = beef.atomic_txid.clone() {
+            if let Some(txid) = beef.atomic_txid {
                 assert_eq!(
                     subject.as_deref(),
-                    Some(txid.as_str()),
+                    Some(txid.to_string().as_str()),
                     "the door's subject is not the parse's atomic txid"
                 );
                 if beef.verify_valid(true).valid {
-                    if let Some(tx) = beef.find_txid(&txid).and_then(|b| b.tx()) {
+                    if let Some(tx) = beef.find_txid(txid).and_then(|b| b.tx()) {
                         let _ = tx.outputs().len();
                         let _ = tx.to_binary();
                         for input in tx.inputs() {
@@ -40,9 +40,9 @@ pub fn check(data: &[u8]) {
     // createAction's answer: the toolbox's BEEF to AtomicBEEF on the new
     // txid, and the unproven ancestors the package carried.
     if let Ok(mut beef) = Beef::from_binary(data) {
-        if let Some(last) = beef.txs.last().map(BeefTx::txid) {
-            let _ = beef.to_binary_atomic(&last);
-            let _ = bsv_wallet_toolbox::unproven_ancestors_in_beef(data, &last);
+        if let Some(last) = beef.txs().last().map(BeefTx::txid) {
+            let _ = beef.to_binary_atomic(last);
+            let _ = bsv_wallet_toolbox::unproven_ancestors_in_beef(data, &last.to_string());
         }
     }
     if let Some(subject) = &subject {

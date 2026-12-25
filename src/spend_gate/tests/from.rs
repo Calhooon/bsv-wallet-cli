@@ -69,7 +69,7 @@ async fn funded_receipt() -> (Wallet<StorageSqlx, MockWalletServices>, String, i
         .create_action_offering(args, Some("from.test"), &[source], &[source])
         .await
         .unwrap();
-    let txid = hex::encode(receipt.txid.unwrap());
+    let txid = receipt.txid.unwrap().to_string();
     // A synthetic received payment, with real signed bytes and stored ancestry.
     sqlx::query("UPDATE transactions SET is_outgoing = 0, status = 'unproven' WHERE txid = ?")
         .bind(&txid)
@@ -97,7 +97,7 @@ async fn named_receipt_requires_the_rule_then_is_signed_with_proven_coin_untouch
     let answer = create_action_from(&wallet, args.clone(), "from.test", &ruled, &from)
         .await
         .unwrap();
-    let txid = hex::encode(answer.txid.unwrap());
+    let txid = answer.txid.unwrap().to_string();
     let raw: Vec<u8> = sqlx::query_scalar("SELECT raw_tx FROM transactions WHERE txid = ?")
         .bind(&txid)
         .fetch_one(wallet.storage().pool())
@@ -106,8 +106,8 @@ async fn named_receipt_requires_the_rule_then_is_signed_with_proven_coin_untouch
     let tx = bsv_sdk::transaction::Transaction::from_binary(&raw).unwrap();
     assert_eq!(tx.inputs().len(), 1);
     assert_eq!(
-        tx.inputs()[0].source_txid.as_deref(),
-        Some(receipt.as_str())
+        tx.inputs()[0].source_txid.map(|t| t.to_string()),
+        Some(receipt.clone())
     );
     let spent: Option<i64> = sqlx::query_scalar("SELECT spent_by FROM outputs WHERE output_id = ?")
         .bind(proven_id)

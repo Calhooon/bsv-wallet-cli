@@ -64,7 +64,7 @@ async fn an_accepted_abort_keeps_its_class_and_carries_the_records_hint() {
         (C::InvalidOperation, 409, "CONFLICT"),
     ] {
         let mut record = bsv_sdk::AbortAcceptance::new("ref-aa", class, message);
-        record.txid = Some("aa".into());
+        record.txid = Some("aa".repeat(32).parse().unwrap());
         record.status = Some("unproven".into());
         record.accepting_word = Some("tracker word 'seen'".into());
         let error = bsv_sdk::Error::AbortAccepted(Box::new(record));
@@ -76,9 +76,12 @@ async fn an_accepted_abort_keeps_its_class_and_carries_the_records_hint() {
             }
             .to_string()
         );
-        let hint = "(hint: the wallet holds an accepting word for this transaction \
-                    (transaction aa, status 'unproven', accepting word tracker word 'seen'); it \
-                    stays until a proof, node verdict or competitor's checked proof decides it)";
+        let hint = format!(
+            "(hint: the wallet holds an accepting word for this transaction (transaction {}, \
+             status 'unproven', accepting word tracker word 'seen'); it stays until a proof, node \
+             verdict or competitor's checked proof decides it)",
+            "aa".repeat(32)
+        );
         for (mapped, display) in every_door(&error) {
             let (actual, _, body) = answer(mapped).await;
             assert_eq!(actual.as_u16(), status, "{class:?}");
@@ -159,7 +162,7 @@ async fn a_not_judged_input_is_answered_by_its_cause() {
         ),
     ] {
         let error = bsv_sdk::Error::TransactionNotJudged {
-            txid: "aa".repeat(32),
+            txid: Box::new("aa".repeat(32).parse().unwrap()),
             input_index: 0,
             cause,
         };

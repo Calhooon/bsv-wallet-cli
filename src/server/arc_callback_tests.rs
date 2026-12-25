@@ -328,9 +328,14 @@ async fn seeded_callback(status: &str, root_delay: Option<Duration>) -> Callback
     seed_arc_requests(storage, std::slice::from_ref(&txid)).await;
     seed_arc_transaction(storage, &txid, &raw).await;
     let height = 850_000;
-    let bump = MerklePath::from_coinbase_txid(&txid, height);
+    let bump = MerklePath::from_coinbase_txid(txid.parse().unwrap(), height);
     let mut tracker = TestChainTracker::new(height + 1);
-    tracker.add_root(height, bump.compute_root(Some(&txid)).unwrap());
+    tracker.add_root(
+        height,
+        bump.compute_root(Some(txid.parse().unwrap()))
+            .unwrap()
+            .to_string(),
+    );
     let root_ready = tokio::time::Instant::now() + root_delay.unwrap_or_default();
     let tracker: Arc<dyn bsv_sdk::transaction::ChainTracker> = match root_delay {
         Some(_) => Arc::new(TestChainTracker::from(SlowTracker(tracker, root_ready))),
@@ -488,7 +493,13 @@ async fn arc_callback_deadline_write_landed_retries_converge() {
     let storage = case.wallet.storage();
     let txid = case.txid.as_str();
     let mut tracker = TestChainTracker::new(850_001);
-    tracker.add_root(850_000, case.bump.compute_root(Some(txid)).unwrap());
+    tracker.add_root(
+        850_000,
+        case.bump
+            .compute_root(Some(txid.parse().unwrap()))
+            .unwrap()
+            .to_string(),
+    );
     let second = no_wait_file(&case._dir.path().join("busy.db")).vfs("unix-dotfile");
     let holder = Arc::new(tokio::sync::Mutex::new(second.connect().await.unwrap()));
     storage

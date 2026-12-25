@@ -103,7 +103,7 @@ fn row_time() -> chrono::DateTime<chrono::Utc> {
 pub(crate) fn parent_tx(seed: u8, satoshis: u64, lock: &[u8]) -> bsv_sdk::transaction::Transaction {
     let mut tx = bsv_sdk::transaction::Transaction::new();
     tx.add_input(bsv_sdk::transaction::TransactionInput::new(
-        hex::encode([seed; 32]),
+        hex::encode([seed; 32]).parse().unwrap(),
         0,
     ))
     .unwrap();
@@ -177,11 +177,11 @@ pub(crate) fn legacy_default(i: usize) -> (bsv_sdk::transaction::Transaction, Ve
 pub(crate) fn proven_atomic(tx: &bsv_sdk::transaction::Transaction, height: u32) -> Vec<u8> {
     let mut beef = bsv_sdk::transaction::Beef::new();
     beef.merge_bump(bsv_sdk::transaction::MerklePath::from_coinbase_txid(
-        &tx.id(),
+        tx.id().parse().unwrap(),
         height,
     ));
     beef.merge_transaction(tx.clone());
-    beef.to_binary_atomic(&tx.id()).unwrap()
+    beef.to_binary_atomic(tx.id().parse().unwrap()).unwrap()
 }
 
 /// The `internalize` world: `funded`'s coins, and the [`LEGACY_DEFAULT`]
@@ -224,7 +224,7 @@ async fn seed_puzzle(storage: &StorageSqlx, identity: &str) {
             &txid,
             PUZZLE.1,
             &txid,
-            bsv_sdk::transaction::MerklePath::from_coinbase_txid(&txid, PUZZLE.1)
+            bsv_sdk::transaction::MerklePath::from_coinbase_txid(txid.parse().unwrap(), PUZZLE.1)
                 .to_binary()
                 .unwrap(),
             puzzle.to_binary(),
@@ -355,7 +355,8 @@ impl Rows {
         derivation: Option<&str>,
     ) -> String {
         let txid = parent.id();
-        let one_leaf = bsv_sdk::transaction::MerklePath::from_coinbase_txid(&txid, height);
+        let one_leaf =
+            bsv_sdk::transaction::MerklePath::from_coinbase_txid(txid.parse().unwrap(), height);
         let raw = parent.to_binary();
         let proven = self
             .proven(
@@ -440,7 +441,7 @@ pub(crate) fn puzzle_parent() -> (bsv_sdk::transaction::Transaction, Vec<u8>) {
     let parent = parent_tx(seed, satoshis, &hex::decode(PUZZLE_LOCK).unwrap());
     let mut beef = bsv_sdk::transaction::Beef::new();
     beef.merge_bump(bsv_sdk::transaction::MerklePath::from_coinbase_txid(
-        &parent.id(),
+        parent.id().parse().unwrap(),
         at,
     ));
     beef.merge_transaction(parent.clone());
@@ -488,7 +489,10 @@ pub(crate) async fn seed(storage: &StorageSqlx, identity: &str, frozen: bool, wh
     // transaction's bytes; the received coin's are `received_raw`.
     rows.proven(MINED, MINED_AT, ROOT, vec![0u8], stub.clone())
         .await;
-    let one_leaf = bsv_sdk::transaction::MerklePath::from_coinbase_txid(received_id, MINED_AT);
+    let one_leaf = bsv_sdk::transaction::MerklePath::from_coinbase_txid(
+        received_id.parse().unwrap(),
+        MINED_AT,
+    );
     let received = rows
         .proven(
             received_id,

@@ -50,7 +50,7 @@ pub(crate) async fn record(r: &mut Recorder) {
         .id();
     let mut beef = planted.beef();
     beef.merge_raw_tx(child, None).unwrap();
-    let atomic = beef.to_binary_atomic(&child_txid).unwrap();
+    let atomic = beef.to_binary_atomic(child_txid.parse().unwrap()).unwrap();
     r.case(
         "internalizeAction.proof64.provenAncestor",
         WORLD,

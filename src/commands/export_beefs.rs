@@ -228,7 +228,7 @@ mod tests {
         let raw = raw_tx(&[(&"11".repeat(32), 0)], &[(1000, lock.clone())]);
         let txid = txid_of(&raw);
         // A block of one transaction: the path is the txid, the root is the txid.
-        let path = MerklePath::from_coinbase_txid(&txid, 900_000)
+        let path = MerklePath::from_coinbase_txid(txid.parse().unwrap(), 900_000)
             .to_binary()
             .unwrap();
         let now = chrono::Utc::now();
@@ -305,7 +305,7 @@ mod tests {
         let hex = std::fs::read_to_string(dir.path().join(format!("{txid}.beef.hex"))).unwrap();
         let mut beef = Beef::from_hex(hex.trim()).unwrap();
         assert!(
-            beef.find_txid(&txid).unwrap().has_proof(),
+            beef.find_txid(txid.parse().unwrap()).unwrap().has_proof(),
             "the stored proof"
         );
         assert!(beef.is_valid(false));
@@ -342,11 +342,17 @@ mod tests {
         let stranger_id = txid_of(&stranger);
 
         let mut stored = Beef::new();
-        let bump = stored.merge_bump(MerklePath::from_coinbase_txid(&parent_id, 900_000));
+        let bump = stored.merge_bump(MerklePath::from_coinbase_txid(
+            parent_id.parse().unwrap(),
+            900_000,
+        ));
         // Store order is deliberately child before parent.
         stored.merge_raw_tx(child, None).unwrap();
         stored.merge_raw_tx(parent, Some(bump)).unwrap();
-        let other = stored.merge_bump(MerklePath::from_coinbase_txid(&stranger_id, 900_001));
+        let other = stored.merge_bump(MerklePath::from_coinbase_txid(
+            stranger_id.parse().unwrap(),
+            900_001,
+        ));
         stored.merge_raw_tx(stranger, Some(other)).unwrap();
 
         let mut beef = Beef::from_binary(&beef_of(&stored, &child_id).unwrap()).unwrap();
@@ -355,12 +361,18 @@ mod tests {
             "0.9 judges the exported bytes"
         );
         assert_eq!(
-            beef.txs.iter().map(|t| t.txid()).collect::<Vec<_>>(),
+            beef.txs().iter().map(|t| t.txid()).collect::<Vec<_>>(),
             vec![parent_id.clone(), child_id.clone()]
         );
-        assert!(beef.find_txid(&parent_id).unwrap().has_proof());
-        assert!(!beef.find_txid(&child_id).unwrap().has_proof());
-        assert!(beef.find_txid(&stranger_id).is_none());
+        assert!(beef
+            .find_txid(parent_id.parse().unwrap())
+            .unwrap()
+            .has_proof());
+        assert!(!beef
+            .find_txid(child_id.parse().unwrap())
+            .unwrap()
+            .has_proof());
+        assert!(beef.find_txid(stranger_id.parse().unwrap()).is_none());
     }
 
     /// A transaction storage cannot carry back to a proof is an error

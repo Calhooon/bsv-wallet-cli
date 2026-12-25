@@ -24,7 +24,7 @@ pub(crate) async fn signed_acquisition(
     let (fields, keyring) = MasterCertificate::create_certificate_fields(
         &ProtoWallet::new(Some(issuer.clone())),
         &subject,
-        [("name".into(), "test".into())].into_iter().collect(),
+        [("name".to_string(), "test".to_string())],
         None,
         None,
         None,
@@ -32,7 +32,10 @@ pub(crate) async fn signed_acquisition(
     .await
     .unwrap();
     let mut cert = Certificate::new([6; 32], serial, subject, issuer.public_key())
-        .with_revocation_outpoint(Some(Outpoint::new([0x33; 32], 0)))
+        .with_revocation_outpoint(Some(Outpoint::new(
+            bsv_sdk::Txid::from_display_bytes([0x33; 32]),
+            0,
+        )))
         .with_fields(fields.clone());
     cert.sign(&issuer).unwrap();
     assert!(cert.verify().unwrap());

@@ -64,12 +64,19 @@ pub(crate) fn txid_alone_paying(
     let (parent, child) = paying(lock, inputs);
     let mut beef = Beef::new();
     if bumped {
-        beef.merge_bump(MerklePath::from_coinbase_txid(&parent.id(), PARENT_HEIGHT));
+        beef.merge_bump(MerklePath::from_coinbase_txid(
+            parent.id().parse().unwrap(),
+            PARENT_HEIGHT,
+        ));
     }
-    beef.merge_txid_only(parent.id());
+    beef.merge_txid_only(parent.id().parse().unwrap());
     beef.merge_raw_tx(child.to_binary(), None).unwrap();
     let txid = child.id();
-    (beef.to_binary_atomic(&txid).unwrap(), txid, parent.id())
+    (
+        beef.to_binary_atomic(txid.parse().unwrap()).unwrap(),
+        txid,
+        parent.id(),
+    )
 }
 
 /// The proof rows the store holds for `txid`.
@@ -180,20 +187,23 @@ fn txid_alone_grandparent(paid: &Paid) -> (Vec<u8>, String) {
     let grandparent = parent.inputs()[0].get_source_txid().unwrap();
     let mut beef = Beef::new();
     let height = PARENT_HEIGHT - 1;
-    beef.merge_bump(MerklePath::from_coinbase_txid(&grandparent, height));
+    beef.merge_bump(MerklePath::from_coinbase_txid(grandparent, height));
     beef.merge_txid_only(grandparent.clone());
     let mut beef = with_parent_whole(beef, &parent, &child);
     let mut subject = hex::decode(&paid.txid).unwrap();
     subject.reverse();
     let tx = [&[1, 1, 1, 1][..], &subject, &beef.to_binary().unwrap()].concat();
     let carried = Beef::from_binary(&tx).unwrap();
-    let entry = carried.txs.iter().find(|entry| entry.txid() == grandparent);
+    let entry = carried
+        .txs()
+        .iter()
+        .find(|entry| entry.txid() == grandparent);
     assert!(
         entry.is_some_and(BeefTx::is_txid_only),
         "carried by txid alone"
     );
-    assert_eq!(carried.bumps.len(), 2, "beside the BUMP proving it");
-    (tx, grandparent)
+    assert_eq!(carried.bumps().len(), 2, "beside the BUMP proving it");
+    (tx, grandparent.to_string())
 }
 
 /// [`txid_alone_grandparent`]'s BEEF posted to a served wallet whose

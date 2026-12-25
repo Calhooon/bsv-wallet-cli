@@ -282,7 +282,7 @@ pub(crate) mod tests {
     fn mined_payment(ours: &[u8]) -> (String, Vec<u8>, String) {
         let raw = raw_tx(&[(&"11".repeat(32), 0)], &[(1000, ours.to_vec())]);
         let txid = txid_of(&raw);
-        let path = MerklePath::from_coinbase_txid(&txid, 900_000)
+        let path = MerklePath::from_coinbase_txid(txid.parse().unwrap(), 900_000)
             .to_hex()
             .unwrap();
         (txid, raw, path)
@@ -364,10 +364,12 @@ pub(crate) mod tests {
             .unwrap_err();
             assert_eq!(error.to_string(), expected);
             for table in ["transactions", "outputs"] {
-                let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-                    .fetch_one(ctx.wallet.storage().pool())
-                    .await
-                    .unwrap();
+                let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT COUNT(*) FROM {table}"
+                )))
+                .fetch_one(ctx.wallet.storage().pool())
+                .await
+                .unwrap();
                 assert_eq!(count, 0, "refusal wrote {table}");
             }
         }
@@ -392,7 +394,10 @@ pub(crate) mod tests {
         );
         let txid = txid_of(&raw);
         let mut beef = Beef::new();
-        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&txid, 900_000));
+        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+            txid.parse().unwrap(),
+            900_000,
+        ));
         beef.merge_raw_tx(raw, Some(bump)).unwrap();
         let beef_route = format!("/tx/{txid}/beef");
         let tx_route = format!("/tx/{txid}");
@@ -514,9 +519,9 @@ pub(crate) mod tests {
             assert_eq!(courier, "BananaBlocks", "round {round}");
             assert_eq!(vout, 0);
             let beef = Beef::from_binary(&bytes).unwrap();
-            let held = beef.find_txid(&txid).expect("the payment");
+            let held = beef.find_txid(txid.parse().unwrap()).expect("the payment");
             assert_eq!(held.raw_tx(), Some(raw.as_slice()));
-            assert_eq!(beef.bumps.len(), 1, "the checked proof rides along");
+            assert_eq!(beef.bumps().len(), 1, "the checked proof rides along");
         }
         assert_eq!(woc.count(&beef_route), 1, "the closed rung was asked again");
         assert_eq!(bb.count(&hex_route), 2);
@@ -634,7 +639,10 @@ pub(crate) mod tests {
         h.reverse();
         let txid = hex::encode(h);
         let mut beef = Beef::new();
-        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&txid, 900_000));
+        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+            txid.parse().unwrap(),
+            900_000,
+        ));
         beef.merge_raw_tx(raw.clone(), Some(bump)).unwrap();
         let bytes = beef.to_binary().unwrap();
         let at = bytes.windows(raw.len()).position(|w| w == raw).unwrap();
@@ -666,7 +674,10 @@ pub(crate) mod tests {
         let child = raw_tx(&[(&parent_txid, 0)], &[(1_000, ours)]);
         let txid = txid_of(&child);
         let mut beef = Beef::new();
-        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&parent_txid, 620_639));
+        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+            parent_txid.parse().unwrap(),
+            620_639,
+        ));
         beef.merge_raw_tx(parent, Some(bump)).unwrap();
         beef.merge_raw_tx(child, None).unwrap();
         (txid, beef)

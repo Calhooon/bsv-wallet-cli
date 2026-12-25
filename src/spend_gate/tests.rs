@@ -1263,7 +1263,7 @@ async fn a_named_input_the_callers_beef_carries_is_left_to_the_toolbox() {
     let mut puzzle = bsv_sdk::transaction::Transaction::new();
     puzzle
         .add_input(bsv_sdk::transaction::TransactionInput::new(
-            fixture_txid(0xe4),
+            fixture_txid(0xe4).parse().unwrap(),
             0,
         ))
         .unwrap();
@@ -1276,16 +1276,16 @@ async fn a_named_input_the_callers_beef_carries_is_left_to_the_toolbox() {
     let mut beef = bsv_sdk::transaction::Beef::new();
     let carried_txid = beef.merge_transaction(puzzle).txid();
     let carried = carried_txids(Some(&beef.to_binary().unwrap()));
-    assert_eq!(carried, vec![carried_txid.clone()]);
+    assert_eq!(carried, vec![carried_txid.to_string()]);
     let mut only_txid = bsv_sdk::transaction::Beef::new();
-    only_txid.merge_txid_only(carried_txid.clone());
+    only_txid.merge_txid_only(carried_txid);
     assert!(carried_txids(Some(&only_txid.to_binary().unwrap())).is_empty());
     assert!(carried_txids(Some(&[0, 1, 2])).is_empty());
     let held = assess_named(
         UserCoins::from_wallet(&wallet).await.unwrap(),
         wallet.services(),
         &opts(1, true),
-        &[NamedInput::from(&named_input(&carried_txid))],
+        &[NamedInput::from(&named_input(&carried_txid.to_string()))],
         &carried,
         None,
         false,
@@ -1298,7 +1298,7 @@ async fn a_named_input_the_callers_beef_carries_is_left_to_the_toolbox() {
             UserCoins::from_wallet(&wallet).await.unwrap(),
             wallet.services(),
             &opts(1, true),
-            &[(carried_txid, 0).into()],
+            &[(carried_txid.to_string(), 0).into()],
             &[],
             None,
             false
@@ -1388,7 +1388,10 @@ async fn an_unspendable_coin_in_the_lazy_offer_falls_through_to_every_coin() {
     for (spends, satoshis) in [(fixture_txid(0xe1), 90_000u64), (parent.clone(), 30_000)] {
         let mut creator = bsv_sdk::transaction::Transaction::new();
         creator
-            .add_input(bsv_sdk::transaction::TransactionInput::new(spends, 0))
+            .add_input(bsv_sdk::transaction::TransactionInput::new(
+                spends.parse().unwrap(),
+                0,
+            ))
             .unwrap();
         creator
             .add_output(bsv_sdk::transaction::TransactionOutput::new(
@@ -1670,7 +1673,7 @@ async fn a_template_under_the_word_carries_its_label_and_keeps_it_aborted() {
     let mut parent = bsv_sdk::transaction::Transaction::new();
     parent
         .add_input(bsv_sdk::transaction::TransactionInput::new(
-            fixture_txid(0xaa),
+            fixture_txid(0xaa).parse().unwrap(),
             0,
         ))
         .unwrap();
@@ -1689,17 +1692,19 @@ async fn a_template_under_the_word_carries_its_label_and_keeps_it_aborted() {
     )
     .await;
     for table in ["transactions", "proven_txs"] {
-        sqlx::query(&format!("UPDATE {table} SET raw_tx = ? WHERE txid = ?"))
-            .bind(parent.to_binary())
-            .bind(&parent_id)
-            .execute(storage.writer())
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET raw_tx = ? WHERE txid = ?"
+        )))
+        .bind(parent.to_binary())
+        .bind(&parent_id)
+        .execute(storage.writer())
+        .await
+        .unwrap();
     }
     let mut creator = bsv_sdk::transaction::Transaction::new();
     creator
         .add_input(bsv_sdk::transaction::TransactionInput::new(
-            parent_id.clone(),
+            parent_id.parse().unwrap(),
             0,
         ))
         .unwrap();
@@ -2053,7 +2058,7 @@ async fn refused_before_the_door(
 async fn stored_rows(storage: &StorageSqlx) -> (i64, i64) {
     let mut counts = [0; 2];
     for (n, table) in counts.iter_mut().zip(["transactions", "outputs"]) {
-        *n = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+        *n = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
             .fetch_one(storage.pool())
             .await
             .unwrap();
@@ -2254,7 +2259,7 @@ async fn create_action_beside_a_monitor_shaped_writer_answers_no_store_error() {
     let mut parent = bsv_sdk::transaction::Transaction::new();
     parent
         .add_input(bsv_sdk::transaction::TransactionInput::new(
-            fixture_txid(0xaa),
+            fixture_txid(0xaa).parse().unwrap(),
             0,
         ))
         .unwrap();
@@ -2273,12 +2278,14 @@ async fn create_action_beside_a_monitor_shaped_writer_answers_no_store_error() {
     )
     .await;
     for table in ["transactions", "proven_txs"] {
-        sqlx::query(&format!("UPDATE {table} SET raw_tx = ? WHERE txid = ?"))
-            .bind(parent.to_binary())
-            .bind(&parent_id)
-            .execute(storage.writer())
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET raw_tx = ? WHERE txid = ?"
+        )))
+        .bind(parent.to_binary())
+        .bind(&parent_id)
+        .execute(storage.writer())
+        .await
+        .unwrap();
     }
     let services = headers_with(&parent_id, 800, 900);
     let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
@@ -2398,7 +2405,7 @@ async fn the_daemons_monitor_and_its_served_create_action_share_one_writer() {
     let mut parent = bsv_sdk::transaction::Transaction::new();
     parent
         .add_input(bsv_sdk::transaction::TransactionInput::new(
-            fixture_txid(0xab),
+            fixture_txid(0xab).parse().unwrap(),
             0,
         ))
         .unwrap();
@@ -2417,12 +2424,14 @@ async fn the_daemons_monitor_and_its_served_create_action_share_one_writer() {
     )
     .await;
     for table in ["transactions", "proven_txs"] {
-        sqlx::query(&format!("UPDATE {table} SET raw_tx = ? WHERE txid = ?"))
-            .bind(parent.to_binary())
-            .bind(&parent_id)
-            .execute(storage.writer())
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET raw_tx = ? WHERE txid = ?"
+        )))
+        .bind(parent.to_binary())
+        .bind(&parent_id)
+        .execute(storage.writer())
+        .await
+        .unwrap();
     }
     let wallet = Wallet::new(Some(root), storage, headers_with(&parent_id, 800, 900))
         .await
@@ -2490,10 +2499,11 @@ async fn store_state(storage: &StorageSqlx) -> Vec<String> {
         "tx_labels_map",
         "proven_tx_reqs",
     ] {
-        let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(storage.pool())
-            .await
-            .unwrap();
+        let n: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(storage.pool())
+                .await
+                .unwrap();
         state.push(format!("{table}={n}"));
     }
     state.extend(
@@ -3160,7 +3170,7 @@ async fn a_made_nosend_actions_change_and_user_output_are_held_under_every_word(
     let parent = create_action(&wallet, args, "gate.local", &opts(1, true))
         .await
         .unwrap();
-    let txid = hex::encode(parent.txid.unwrap());
+    let txid = parent.txid.unwrap().to_string();
     let changes = parent.no_send_change.unwrap();
     let status: String = sqlx::query_scalar("SELECT status FROM transactions WHERE txid = ?")
         .bind(&txid)

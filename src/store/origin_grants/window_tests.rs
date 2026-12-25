@@ -156,7 +156,10 @@ async fn a_spending_row_is_deleted_at_the_disconnect_and_never_marked() {
              first_seen, answered_at, answer, abandoned_at) VALUES {values}"
         );
         assert!(
-            sqlx::query(&sql).execute(storage.writer()).await.is_err(),
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(storage.writer())
+                .await
+                .is_err(),
             "{values}"
         );
     }

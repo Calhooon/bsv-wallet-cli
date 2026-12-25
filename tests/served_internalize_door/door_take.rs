@@ -208,7 +208,7 @@ async fn not_sent(wallet: &WalletState, funding: &Paid, lock: &[u8]) -> (Vec<u8>
         .expect("the change output");
     let mut beef = Beef::from_binary(&funding.tx).expect("the funding's BEEF");
     beef.merge_raw_tx(signed.to_binary(), None).unwrap();
-    let tx = beef.to_binary_atomic(&txid).unwrap();
+    let tx = beef.to_binary_atomic(txid.parse().unwrap()).unwrap();
     (tx, txid, u32::try_from(change).unwrap())
 }
 

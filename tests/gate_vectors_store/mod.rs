@@ -46,8 +46,11 @@ pub(crate) fn key_of(row: &Value) -> String {
 pub(crate) fn hash_of(name: &str) -> String {
     let source = hex::encode(sha256(format!("wallet-gate-vectors:{name}").as_bytes()));
     let mut tx = bsv_sdk::transaction::Transaction::new();
-    tx.add_input(bsv_sdk::transaction::TransactionInput::new(source, 0))
-        .unwrap();
+    tx.add_input(bsv_sdk::transaction::TransactionInput::new(
+        source.parse().unwrap(),
+        0,
+    ))
+    .unwrap();
     tx.add_output(bsv_sdk::transaction::TransactionOutput::new(
         1_000,
         bsv_sdk::script::LockingScript::from_binary(&[0x51]).unwrap(),
@@ -269,7 +272,7 @@ pub(crate) async fn evidence(row: &Value, built: &mut Built, made: bool) {
 /// The creator's proof: coinbase-style at the row's proof height.
 pub(crate) fn proof_path(row: &Value, built: &Built) -> MerklePath {
     let h = height(row, "creator_proof_height").expect("the creator carries its proof");
-    MerklePath::from_coinbase_txid(&built.txid, h)
+    MerklePath::from_coinbase_txid(built.txid.parse().unwrap(), h)
 }
 
 /// A broadcaster's hint, stored as `heard` stores it.
