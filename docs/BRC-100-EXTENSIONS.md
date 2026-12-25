@@ -24,7 +24,7 @@ constraints add no JSON key and no extension-table row. Negative
 `listOutputs.offset` values pass unchanged for BRC-100's newest-first paging
 (`wallet/0100.md:911,926`): `-1` starts at the newest output.
 
-## Extensions: 41 rows
+## Extensions: 42 rows
 
 | endpoint | side | field | reason | added |
 |---|---|---|---|---|
@@ -50,14 +50,15 @@ constraints add no JSON key and no extension-table row. Negative
 | `listActions` | response | `actions.underRule` | The rule an action was created under, `received-pending` for an action created under `allowPending` (the gate's label `spend-gate:received-pending`); absent for an action created under no word, the toolbox's `underReceivedRule` alone included (fixture 281, #627). | 0.11.0 (#29) |
 | `listCertificates` | response | `certificates.keyring` | The stored master keyring of a verified direct certificate; its keys form a Record. | #338, toolbox #374 |
 | `listCertificates` | response | `certificates.verifier` | bsv-rs's `CertificateResult` carries the verifier beside the certificate. | the initial release, feb0dd0 |
-| `internalizeAction` | refusal | `txid` | The held payment, on 502 `PAYMENT_HELD`: recorded, no broadcaster has taken it yet, and the wallet goes on sending it. | 0.19.0 (#744) |
+| `internalizeAction` | refusal | `isError` | The typed review envelope marker of a held payment: HTTP 400, numeric code 5, as `createAction`'s. | 0.19.0 (#744) |
+| `internalizeAction` | refusal | `txid` | The held payment, on the review-actions error (HTTP 400, numeric code 5): recorded, no broadcaster has taken it yet, and the wallet goes on sending it. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `sendWithResults` | The wallet library's typed review of the held payment, its send result. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `sendWithResults.txid` | The held payment. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `sendWithResults.status` | `sending`: still being sent. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `reviewActionResults` | The same review's result. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `reviewActionResults.txid` | The held payment. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `reviewActionResults.status` | `serviceError`, `invalidTx` or `doubleSpend`: what the broadcasters said; none of them ends the payment while its send result is `sending`. | 0.19.0 (#744) |
-| `internalizeAction` | refusal | `broadcast` | The host's word on the post, as on a 200, beside 502 `PAYMENT_HELD`. | 0.19.0 (#744) |
+| `internalizeAction` | refusal | `broadcast` | The host's word on the post, as on a 200, beside the review-actions error. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `broadcast.word` | `built`. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `broadcast.request` | The proof request's status. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `broadcast.inputs` | `locked`. | 0.19.0 (#744) |
@@ -70,7 +71,7 @@ constraints add no JSON key and no extension-table row. Negative
 | `internalizeAction` | refusal | `broadcast.hint.outcome` | Its outcome, as `serviceError`. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `broadcast.hint.word` | Its word. | 0.19.0 (#744) |
 
-41 extensions.
+42 extensions.
 
 ## Gaps: 31 rows
 
@@ -158,7 +159,7 @@ The router's own routes beyond BRC-100 (`src/server/mod.rs`), not endpoint exten
 | `/permission-audit` | GET | What a wallet with a human behind it would have prompted for: `count`, `entries` (method, originator, protocol, counterparty, satoshis). This server grants every originator; the audit records, it does not refuse. | d42ee8d (2026-08-14) |
 | `/permission-audit/reset` | POST | Clears the audit: `ok`. | d42ee8d (2026-08-14) |
 | `/chain-feed` | GET | The daemon's chain-event feed: `status`, `cursor`, `frozenCount` (0.11.0); any store fault from those reads is 500 `ERR_CHAIN_FEED` with its message unless busy by type, which is 503 `STORE_BUSY` with `Retry-After: 1` ([#203](https://github.com/Calhooon/bsv-wallet-cli/issues/203), [#227](https://github.com/Calhooon/bsv-wallet-cli/issues/227)). | 0.9.0 (#26) |
-| `/tx/{txid}` | GET | The tracker's stored word for one transaction: `txid`, `word`, `height`, `reask`, `evidence`; 404 for an unknown txid; 500 `ERR_TX_WORD`; 503 `STORE_BUSY` with `Retry-After: 1` when the store is busy (#203). A held refused payment adds `held`: `since`, `road`, `reason` (the hold default). A received payment no broadcaster took adds `received`: `state` (`held`, or `ended` once the wallet stopped sending it) and `message`, what to tell the payer. | 0.11.0 (e891c4b) |
+| `/tx/{txid}` | GET | The tracker's stored word for one transaction: `txid`, `word`, `height`, `reask`, `evidence`; 404 for an unknown txid; 500 `ERR_TX_WORD`; 503 `STORE_BUSY` with `Retry-After: 1` when the store is busy (#203). A held refused payment adds `held`: `since`, `road`, `reason` (the hold default). A received payment no broadcaster took adds `received`: `state` (`held`, or `ended` once the wallet stopped sending it, or `beaten` when it fell with a payment it was built on) and `message`, what to tell the payer. | 0.11.0 (e891c4b) |
 | `/health` | GET | The wallet's health and its open refusal holds: `healthy`, `service`, `refusalHolds` (`open`, `satoshis`, `basketSatoshis`, `pastShare`), always present, zeros with no hold; a store fault is 500 `ERR_HEALTH` unless busy by type, which is 503 `STORE_BUSY` with `Retry-After: 1`. Not the relay's own `/health`. | the hold default |
 | `/origins` | GET | The owner's listing of the per-origin grants (#414): `grants` (every row: `originator`, `rawOriginator`, `kind`, `key`, `state`, `amount`, `spentThisMonth`, `ceilingReached`, `grantedAt`, `expiry`, `revokedAt`; `state` and `ceilingReached` the store's one reading, #533), `pending` (the open requests and the last 50 answered: `pendingId`, `originator`, `rawOriginator`, `kind`, `key`, `usage`, `asked`, `call`, `reason`, `amount`, `renewal`, `firstSeen`, `answeredAt`, `answer`) and `probes` (#539), `bsv-wallet origins --json`'s shape. | #414 (L3) |
 | `/origins/answer` | POST | The owner's answer to a pending request, `{pendingId, answer, expiry?, amount?}` (`answer` one of `grant`, `once`, `deny`): the answered row and a `grant`'s row; a second answer to one request is 409 `CONFLICT` naming the first. | #414 (L3) |
