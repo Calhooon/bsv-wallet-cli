@@ -28,14 +28,19 @@
  *      `release_held_execute_releases_on_a_fresh_definitive_absence` (T30)
  *      until those providers take a base address behind the wall;
  *   5. asked again it is refused the same way, `--json` naming the code;
- *   6. `GET /health` names one open hold, before and after.
+ *   6. `GET /health` names one open hold, before and after;
+ *   7. the other side, a payment handed to C that no broadcaster takes: the
+ *      reference's own client (`@bsv/sdk`'s `HTTPWalletJSON`, the version
+ *      LOW's app uses) calls `internalizeAction` and throws its review-actions
+ *      error with `sending`; the same again while it is held.
  * Hermetic alone: no real broadcaster is told to refuse. Cost: 0 sats (C's
  * coin is the stub's).
  */
 const { execFileSync, spawnSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 const { startWallet, teardownWallet, parseCliJson, BSV } = require('../lib/setup');
-const { ANYONE_KEY, buildP2PKH } = require('../lib/wallet-client');
+const { ANYONE_KEY, E2E_ORIGIN, buildP2PKH } = require('../lib/wallet-client');
 const hermetic = require('../lib/hermetic');
 
 const C_PORT = parseInt(process.env.WALLET_C_PORT || '3372');
@@ -197,6 +202,45 @@ module.exports = {
       // 6. GET /health after.
       const health2 = await walletC.client.get('health');
       assert(health2.refusalHolds.open === 1 && health2.refusalHolds.satoshis === COIN, `GET /health still names the hold: ${JSON.stringify(health2.refusalHolds)}`);
+
+      // 7. A payment to C no broadcaster takes, read by the reference's client.
+      const { HTTPWalletJSON } = require('@bsv/sdk');
+      const sdk = JSON.parse(fs.readFileSync(path.join(__dirname, '../node_modules/@bsv/sdk/package.json'), 'utf-8')).version;
+      assert(sdk === '2.1.4', `the client is the pinned @bsv/sdk 2.1.4: ${sdk}`);
+      const [prefix, suffix] = ['e2e36', 'held'].map(w => Buffer.from(w).toString('base64'));
+      const toC = await walletC.client.getPublicKey([2, '3241645161d8'], `${prefix} ${suffix}`, ANYONE_KEY, true);
+      // Signed by A and never posted by it: C's own post is the first.
+      const handed = await walletA.client.createAction([{
+        lockingScript: buildP2PKH(toC.publicKey), satoshis: PAY, outputDescription: 'E2E.36 handed to C',
+      }], 'E2E.36 a payment handed to C', { noSend: true });
+      const client = new HTTPWalletJSON(E2E_ORIGIN, walletC.client.base);
+      const take = async () => {
+        try {
+          return { answered: await client.internalizeAction({
+            tx: handed.tx,
+            outputs: [{ outputIndex: 0, protocol: 'wallet payment', paymentRemittance: { derivationPrefix: prefix, derivationSuffix: suffix, senderIdentityKey: ANYONE_KEY } }],
+            description: 'E2E.36 a payment no broadcaster takes',
+          }) };
+        } catch (e) { return { thrown: e }; }
+      };
+      await stub('/reject', { count: 5 });
+      for (const time of ['first', 'again']) {
+        const { answered, thrown } = await take();
+        assert(thrown, `${time}: a held payment is not an answer: ${JSON.stringify(answered)}`);
+        console.log(`       @bsv/sdk ${sdk} (${time}): threw ${thrown.name}, code ${thrown.code}: ${thrown.message}`);
+        assert(thrown.name === 'WERR_REVIEW_ACTIONS' && thrown.code === 5, `${time}: the client's review-actions error: ${thrown.name} ${thrown.message}`);
+        assert(thrown.txid === handed.txid, `${time}: it names the payment: ${thrown.txid}`);
+        const [sent] = thrown.sendWithResults;
+        assert(thrown.sendWithResults.length === 1 && sent.txid === handed.txid && sent.status === 'sending',
+          `${time}: sendWithResults say sending: ${JSON.stringify(thrown.sendWithResults)}`);
+        assert(thrown.reviewActionResults.length === 1 && thrown.reviewActionResults[0].txid === handed.txid,
+          `${time}: one review of the payment: ${JSON.stringify(thrown.reviewActionResults)}`);
+      }
+      await stub('/reject', { count: 0 });
+      const stands = await walletC.client.get(`tx/${handed.txid}`);
+      assert(stands.received && stands.received.state === 'held', `GET /tx names it held: ${JSON.stringify(stands)}`);
+      const aborted = run(walletA, ['abort-action', handed.txid]);
+      assert(aborted.status === 0, `A takes its unsent payment back: ${aborted.stdout} ${aborted.stderr}`);
 
       return { txid, held: COIN, released: false, refusedWith: 'not_answered', listedIn402: Boolean(listed), path: 'CLI' };
     } catch (e) {
