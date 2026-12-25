@@ -7,7 +7,7 @@ State as of 2026-12-25 04:20Z. This page is one screen of current state. It is r
 **Where each line stands.**
 
 - **bsv-wallet-cli `main`**: `c76892ea`, 0.18.14, on crates.io since 2026-12-25. It is the lock alone (`serde_json` 1.0.157, `ecdsa` 0.17.1, `pin-project-lite` 0.2.19); advisory GHSA-h287-727p-f2jj. Nothing in flight.
-- **bsv-wallet-cli `beta`**: still pins three published prereleases. Its locks hold `serde_json` 1.0.157 and its manifests carry that floor (#749). The prereleases 0.19.0-beta.1 to beta.10 are named in the advisory and no fixed prerelease is published yet. Drafts parked: 736 (#692) and 690 (#659; it lands with the move).
+- **bsv-wallet-cli `beta`**: still pins three published prereleases. Its locks hold `serde_json` 1.0.157 and its manifests carry that floor (#749). The prereleases 0.19.0-beta.1 to beta.10 are named in the advisory; the fixed prerelease is the first one after the move (one cut from today's tip would ship `respend --cancel` and its store columns one prerelease before the move deletes them). Drafts parked: 736 (#692) and 690 (#659; it lands with the move).
 - **The move**: draft pull request 744, branch `move/0.19`: `bsv-rs` 0.11.2 from the registry, the wallet library and the tracker by `branch = "beta"` with the commit in the lock. Lane 1 (the port; `respend` refused by name) has two clean reads. Lane 2 (the receive door and the money rows) is built; both reads said fix, and the fix round is running. One test is red on purpose and belongs to lane 3 (`sendWith`).
 - **bsv-tracker `beta`**: `78d5d010`. It requires `bsv-rs` `"0.11.2"` and carries the door on a take (`Params::doors`), the rule that a verdict never names its own subject, the pace function, compact version 3, and its release pages. It is not published.
 
@@ -23,7 +23,8 @@ State as of 2026-12-25 04:20Z. This page is one screen of current state. It is r
 
 - #751: the cut of this repository's own rules, on one page.
 - bsv-tracker issue 80: whether a re-offer that drew no answer counts toward the end of a received payment's hold.
-- Still to be filed: a fixed prerelease from `beta` before the move lands (it would carry the hold's upgrade pass, a store change he reserved); and the one merge commit on bsv-tracker's `main` that its cut needs.
+- Still to be filed, when its pull request is green: the one merge commit on bsv-tracker's `main` that its cut needs.
+- Before the next prerelease's tag: the hold's upgrade pass, a store change he reserved, with a count on a copy of a real store.
 
 **What a captain opening this cold must know.**
 
