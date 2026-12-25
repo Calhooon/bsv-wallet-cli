@@ -451,17 +451,16 @@ pub async fn create_action(
         originator = %originator,
         outputs = output_count,
         total_satoshis = total_sats,
-        txid = ?result.txid.as_ref().map(|t| to_hex(t)),
+        txid = ?result.txid.as_ref().map(ToString::to_string),
         "createAction"
     );
 
     // Build AtomicBEEF from result.beef (which has ancestors) + txid.
     // result.tx is raw tx bytes; clients expect AtomicBEEF.
     let atomic_beef = match (result.beef.as_ref(), result.txid.as_ref()) {
-        (Some(beef_bytes), Some(txid_bytes)) => {
-            let txid_hex = to_hex(txid_bytes);
+        (Some(beef_bytes), Some(txid)) => {
             match bsv_sdk::transaction::Beef::from_binary(beef_bytes) {
-                Ok(mut beef) => match beef.to_binary_atomic(&txid_hex) {
+                Ok(mut beef) => match beef.to_binary_atomic(*txid) {
                     Ok(ab) => Some(ab),
                     Err(e) => {
                         tracing::warn!(error = %e, "Failed to build AtomicBEEF, falling back to raw tx");
@@ -492,8 +491,8 @@ pub async fn create_action(
     //   * Not broadcast (noSend / delayed / deferred signing): nothing.
     let disposition =
         super::broadcast_follow_up::disposition(&result, opt_no_send, opt_accept_delayed);
-    if let Some(txid_bytes) = result.txid.as_ref() {
-        let txid_hex = to_hex(txid_bytes);
+    if let Some(txid) = result.txid.as_ref() {
+        let txid_hex = txid.to_string();
         let probe = verifier.clone();
         let report_wallet = wallet.clone();
         // The unproven ancestors the package carried: network presence of
@@ -538,7 +537,7 @@ pub async fn create_action(
     .await;
 
     Ok(Json(McCreateActionRes {
-        txid: result.txid.map(|t| to_hex(&t)),
+        txid: result.txid.map(|t| t.to_string()),
         tx: atomic_beef,
         send_with_results: result
             .send_with_results
@@ -1207,12 +1206,12 @@ pub async fn sign_action(
     // The create door's word (#659): the deferred action is signed, so it
     // is `built` from here, its post's take heard.
     if let Some(txid) = result.txid.as_ref() {
-        crate::tracker_host::signed_word(wallet.storage(), &to_hex(txid)).await;
+        crate::tracker_host::signed_word(wallet.storage(), &txid.to_string()).await;
     }
     // The deferred spend's tally row gains its txid (#414 L6).
     if let Some(txid) = result.txid.as_ref() {
         if let Err(e) =
-            crate::store::origin_grants::signed(wallet.storage(), &reference, &to_hex(txid)).await
+            crate::store::origin_grants::signed(wallet.storage(), &reference, &txid.to_string()).await
         {
             tracing::warn!(reference = %reference, error = %e, "browser gate: the signed spend's txid was not tallied");
         }
@@ -1227,7 +1226,7 @@ pub async fn sign_action(
     // number array — see McSignActionRes for why the toolbox struct cannot be
     // serialized directly.
     Ok(Json(McSignActionRes {
-        txid: result.txid.map(|t| to_hex(&t)),
+        txid: result.txid.map(|t| t.to_string()),
         tx: result.tx,
         send_with_results: result
             .send_with_results
@@ -1240,12 +1239,12 @@ pub async fn sign_action(
 /// the immediate post drew no accepting word (`sending`); else none.
 async fn post_word_of(
     wallet: &WalletState,
-    txid: Option<&[u8; 32]>,
+    txid: Option<&bsv_sdk::Txid>,
     sent: Option<&[bsv_sdk::wallet::SendWithResult]>,
 ) -> Option<super::post_word::PostWord> {
     match txid {
         Some(t) if super::broadcast_follow_up::sending(sent, t) => {
-            super::post_word::post_word(wallet.storage(), &to_hex(t)).await
+            super::post_word::post_word(wallet.storage(), &t.to_string()).await
         }
         _ => None,
     }

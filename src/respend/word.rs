@@ -61,6 +61,8 @@ enum Needs {
     Refused(&'static str),
 }
 
+const HANDED: &str = "its bytes were handed to a broadcaster that has not answered, so a \
+     broadcaster may hold them";
 const STALE: &str = "it was mined in a block that has left the chain, so the network has seen \
      it; its own proof or a competitor's decides it";
 const MINED: &str = "a checked proof stands for it";
@@ -78,6 +80,7 @@ fn needs(word: &Word) -> Needs {
         // never while an instance's newest hint is `seen` (the plan's R2
         // and row H6), with the tracker's next pin and the lanes after it.
         Word::Built => Needs::NotYet,
+        Word::Handed => Needs::Refused(HANDED),
         Word::Announced => Needs::ThePhantomCheck,
         Word::Seen => Needs::Seen,
         Word::Stale => Needs::Refused(STALE),
@@ -96,6 +99,7 @@ fn word_of(label: &str) -> std::result::Result<Word, &'static str> {
     Ok(match label {
         "unknown" => Word::Unknown,
         "built" => Word::Built,
+        "handed" => Word::Handed,
         "announced" => Word::Announced,
         "seen" => Word::Seen,
         "stale" => Word::Stale,

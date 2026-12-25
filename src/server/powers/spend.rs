@@ -150,7 +150,7 @@ impl OpenSpend {
     /// counted, logged at warn by name.
     pub(crate) async fn settle(&self, wallet: &WalletState, action: &CreateActionResult) {
         let Tally { originator, amount } = &self.tally;
-        let txid = action.txid.as_ref().map(|t| to_hex(t));
+        let txid = action.txid.as_ref().map(ToString::to_string);
         let reference = action
             .signable_transaction
             .as_ref()

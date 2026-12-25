@@ -53,13 +53,13 @@ async fn rebuild_pending(conn: &mut SqliteConnection, aside: &str) -> Result<u64
         format!("ALTER TABLE origin_pending RENAME TO {aside}"),
         "DROP INDEX IF EXISTS origin_pending_open".to_string(),
     ] {
-        sqlx::query(&sql).execute(&mut *conn).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *conn).await?;
     }
     create(conn).await?;
-    let carried = sqlx::query(&format!(
+    let carried = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO origin_pending ({CARRIED_COLUMNS}) \
          SELECT {CARRIED_COLUMNS} FROM {aside} ORDER BY pending_id"
-    ))
+    )))
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -84,7 +84,7 @@ async fn rebuild_pending(conn: &mut SqliteConnection, aside: &str) -> Result<u64
                 .await?;
         }
     }
-    sqlx::query(&format!("DROP TABLE {aside}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {aside}")))
         .execute(&mut *conn)
         .await?;
     Ok(carried)

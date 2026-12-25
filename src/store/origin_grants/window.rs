@@ -180,7 +180,7 @@ async fn among(
         "{head} WHERE originator = ? AND pending_id IN ({marks}) AND answered_at IS NULL {tail} \
          RETURNING {PENDING_COLUMNS}"
     );
-    let mut query = sqlx::query_as::<_, PendingTuple>(&sql);
+    let mut query = sqlx::query_as::<_, PendingTuple>(sqlx::AssertSqlSafe(sql));
     if let Some(n) = first {
         query = query.bind(n);
     }

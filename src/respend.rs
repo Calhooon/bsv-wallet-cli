@@ -220,22 +220,22 @@ pub async fn build_and_post(
     // Keep only the original inputs' ancestor closure; the phantom and its
     // outputs must never ride in the replacement's ancestry.
     let mut keep = HashSet::new();
-    let mut pending: Vec<String> = phantom
+    let mut pending: Vec<bsv_sdk::Txid> = phantom
         .inputs()
         .iter()
         .map(|i| i.get_source_txid())
         .collect::<bsv_sdk::Result<_>>()?;
     while let Some(id) = pending.pop() {
-        if !keep.insert(id.clone()) {
+        if !keep.insert(id) {
             continue;
         }
         let tx = beef
-            .find_txid(&id)
+            .find_txid(id)
             .and_then(|t| t.tx())
             .context("respend refused: input ancestry unavailable")?;
         if tx.merkle_path.is_none()
             && beef
-                .find_txid(&id)
+                .find_txid(id)
                 .is_some_and(|t| t.bump_index().is_none())
         {
             for input in tx.inputs() {
@@ -243,7 +243,7 @@ pub async fn build_and_post(
             }
         }
     }
-    beef.txs.retain(|t| keep.contains(&t.txid()));
+    beef.retain_txs(|t| keep.contains(&t.txid()));
     // Stored BEEF can retain child-first order: the 0.8 writer sorted only
     // when marked dirty. The 0.9 judge requires parents before children.
     beef.sort_txs();
@@ -275,7 +275,7 @@ pub async fn build_and_post(
     let named: Vec<crate::spend_gate::NamedInput<'_>> = phantom
         .inputs()
         .iter()
-        .map(|i| Ok((i.get_source_txid()?, i.source_output_index).into()))
+        .map(|i| Ok((i.get_source_txid()?.to_string(), i.source_output_index).into()))
         .collect::<bsv_sdk::Result<_>>()?;
     // A source that is not a coin of this wallet is refused here, before a
     // creator is read (#166): the respend carries no caller's BEEF.
@@ -317,11 +317,11 @@ pub async fn build_and_post(
     for input in phantom.inputs() {
         let source = input.get_source_txid()?;
         ensure!(
-            outpoints.insert((source.clone(), input.source_output_index)),
+            outpoints.insert((source, input.source_output_index)),
             "respend refused: duplicate input"
         );
         let coin = coins
-            .outpoint(&source, input.source_output_index)
+            .outpoint(&source.to_string(), input.source_output_index)
             .await?
             .context("respend refused: an input is not the wallet's")?;
         ensure!(
@@ -348,11 +348,11 @@ pub async fn build_and_post(
             "respend refused: an input is not the wallet's P2PKH key"
         );
         let parent = beef
-            .find_txid(&source)
+            .find_txid(source)
             .and_then(|t| t.tx())
             .context("respend refused: source transaction unavailable")?;
         ensure!(
-            parent.id() == source,
+            parent.id() == source.to_string(),
             "respend refused: source bytes mismatch"
         );
         let output = parent
@@ -575,7 +575,7 @@ pub async fn reserve_inputs(storage: &StorageSqlx) -> Result<()> {
             let tx = Transaction::from_binary(&raw)?;
             tx.inputs()
                 .iter()
-                .map(|i| Ok((i.get_source_txid()?, i.source_output_index)))
+                .map(|i| Ok((i.get_source_txid()?.to_string(), i.source_output_index)))
                 .collect::<bsv_sdk::Result<_>>()?
         };
         for (source, vout) in inputs {
@@ -661,7 +661,7 @@ pub async fn settle_proven(storage: &StorageSqlx, _services: &dyn WalletServices
         let inputs: Vec<(String, u32)> = own
             .inputs()
             .iter()
-            .map(|input| Ok((input.get_source_txid()?, input.source_output_index)))
+            .map(|input| Ok((input.get_source_txid()?.to_string(), input.source_output_index)))
             .collect::<bsv_sdk::Result<_>>()?;
         for (source, vout) in inputs {
             sqlx::query("UPDATE outputs SET spent_by=?,spendable=0 WHERE (spent_by=? OR spent_by IS NULL) AND txid=? AND vout=? AND user_id=(SELECT user_id FROM transactions WHERE transaction_id=?)")
