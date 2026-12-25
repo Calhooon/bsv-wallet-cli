@@ -544,7 +544,7 @@ async fn ingest_arc_before_deadline(
         )
             .into_response(),
         Ok(Err(e)) => {
-            if let Some(busy) = error::AppError::store_busy(&e) {
+            if let Some(busy) = error::AppError::of_store(&e) {
                 return busy.into_response();
             }
             (
@@ -774,7 +774,7 @@ async fn shutdown_signal(fault: tokio::sync::oneshot::Sender<std::io::Error>, he
 /// and require 503 with the shared body and retry header. Helper tests
 /// check that store reads preserve its type, including the proof query.
 fn host_route_fault(e: &anyhow::Error, code: &str) -> Response {
-    if let Some(busy) = error::AppError::store_busy(e) {
+    if let Some(busy) = error::AppError::of_store(e) {
         return busy.into_response();
     }
     (

@@ -1391,7 +1391,7 @@ fn abort_refusal_text(refused: &crate::retire_guard::AbortRefusal, road: Option<
 /// ([`crate::store::is_store_busy`]) is 503 `STORE_BUSY` with
 /// `Retry-After: 1`, as at every door (#168); any other keeps its word.
 fn abort_pre_check_fault(e: anyhow::Error) -> AppError {
-    AppError::store_busy(&e).unwrap_or_else(|| AppError::from(e))
+    AppError::of_store(&e).unwrap_or_else(|| AppError::from(e))
 }
 
 /// POST /listActions
