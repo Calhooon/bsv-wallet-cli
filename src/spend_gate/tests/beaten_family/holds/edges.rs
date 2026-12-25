@@ -234,6 +234,101 @@ async fn a_refused_payment_beaten_before_the_first_open_keeps_its_hold_as_it_was
     assert_eq!(hold_of(&storage, &family.parent).await, ended);
 }
 
+/// A store only a beta build could leave: a
+/// hold the upgrade pass opened (road `upgrade`), its payment recorded beaten
+/// (`failed`, its request `doubleSpend`) before this version first opened
+/// the store, so the first open wrote it down as beaten before and left the
+/// hold as it stood. The family and the store's identity.
+async fn upgrade_hold_beaten_before() -> Family {
+    let identity = "02".to_string() + &"ab".repeat(32);
+    let (storage, user, basket) = storage_for(&identity).await;
+    let family = Family::beside(&storage, (user, basket), Shape::Ours, (0xa1, 0), BEATEN_AT).await;
+    let now = chrono::Utc::now().timestamp();
+    let (road, reason) = (
+        crate::refusal_hold::Road::Upgrade,
+        crate::refusal_hold::UPGRADE_REASON,
+    );
+    let opened = crate::refusal_hold::open(&storage, &family.parent, road, reason, now).await;
+    assert!(opened.unwrap().is_some(), "the upgrade pass's hold");
+    family.beaten_by_the_library().await;
+    family.open_the_columns().await;
+    first_open(&storage).await;
+    let written_down: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM refusal_hold_meta WHERE key = ?")
+            .bind(format!("beaten_before:{}", family.parent))
+            .fetch_one(storage.pool())
+            .await
+            .unwrap();
+    assert_eq!(written_down, 1, "beaten before the first open");
+    let words = family.words(&family.parent).await;
+    assert_eq!(words, ("failed".to_string(), "doubleSpend".to_string()));
+    let open = ("upgrade".to_string(), None);
+    assert_eq!(hold_of(&storage, &family.parent).await, open);
+    family
+}
+
+/// That hold was judged by nothing: `failed` alone says
+/// nothing for the road `upgrade`, so the close step left it, no ask for its
+/// competitor's proof was ever made, and `release-held` answered
+/// `not_answered` for ever. Recorded beaten, it is judged as any other
+/// road's hold: `below_depth` while the competitor's proof stands short of
+/// the depth, and ended `competitor` at the depth.
+#[tokio::test]
+async fn an_upgrade_hold_recorded_beaten_ends_with_its_competitor_at_the_depth() {
+    use crate::refusal_hold::release::{Refusal, Verdict};
+    let family = upgrade_hold_beaten_before().await;
+    let storage = &family.storage;
+    let short = family.services(BEATEN_AT, false);
+    for minutes in 0..3 {
+        family.pass(&short, 2, minutes).await;
+        let open = ("upgrade".to_string(), None);
+        assert_eq!(hold_of(storage, &family.parent).await, open);
+    }
+    let now = chrono::Utc::now().timestamp();
+    let said = release_of(&family, &family.parent, &short, now + 180).await;
+    let below = Refusal::BelowDepth(family.parent.clone());
+    assert_eq!(said, Verdict::Refused(below));
+
+    family
+        .pass(&family.services(BEATEN_AT + 1, false), 2, 4)
+        .await;
+    let ended = ("upgrade".to_string(), Some("competitor".to_string()));
+    assert_eq!(hold_of(storage, &family.parent).await, ended);
+}
+
+/// The same hold where no proof of the competitor is found: an ask is made
+/// for it now, so once one was answered with none the release is the
+/// operator's, and the hold ends `operator`. Its own proof ends it too, as
+/// it ends any hold.
+#[tokio::test]
+async fn an_upgrade_hold_recorded_beaten_ends_by_the_operator_or_by_its_proof() {
+    use crate::refusal_hold::release::Verdict;
+    let family = upgrade_hold_beaten_before().await;
+    family.forget_the_proof().await;
+    let gone = family.services_with(
+        BEATEN_AT + 60,
+        true,
+        crate::tracker_host::tests::proof_answer(None),
+    );
+    let now = chrono::Utc::now().timestamp();
+    let verdict = release_of(&family, &family.parent, &gone, now).await;
+    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+    let ended = ("upgrade".to_string(), Some("operator".to_string()));
+    assert_eq!(hold_of(&family.storage, &family.parent).await, ended);
+
+    let family = upgrade_hold_beaten_before().await;
+    set_words(&family, &family.parent, "completed", "completed").await;
+    family.pass(&gone_of(&family), 2, 0).await;
+    let ended = ("upgrade".to_string(), Some("proof".to_string()));
+    assert_eq!(hold_of(&family.storage, &family.parent).await, ended);
+}
+
+/// Services that find no proof of anything, for `family`'s headers.
+fn gone_of(family: &Family) -> MockWalletServices {
+    let none = crate::tracker_host::tests::proof_answer(None);
+    family.services_with(BEATEN_AT + 60, true, none)
+}
+
 /// A header service that takes the connection and never answers: the round
 /// before a spend gives up after its seconds and the hold stands.
 #[tokio::test]
