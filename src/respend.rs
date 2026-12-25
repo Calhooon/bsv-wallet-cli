@@ -349,7 +349,7 @@ pub async fn build_and_post(
             .and_then(|t| t.tx())
             .context("respend refused: source transaction unavailable")?;
         ensure!(
-            parent.id() == source.to_string(),
+            source == parent.id(),
             "respend refused: source bytes mismatch"
         );
         let output = parent
