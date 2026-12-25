@@ -114,7 +114,9 @@ async fn assessment_from<V: WalletServices + ?Sized>(
     Ok((assessment, ids))
 }
 
-fn reject_held(held: Vec<HeldCoin>) -> std::result::Result<(), GateError> {
+/// Every named coin must be offerable: one held by a rule is the refusal;
+/// held on the header service's fault alone, it is "could not verify now".
+pub(super) fn reject_held(held: Vec<HeldCoin>) -> std::result::Result<(), GateError> {
     if !held.is_empty() {
         let headers_fault = held
             .iter()

@@ -1,0 +1,43 @@
+{
+  "world": "funded",
+  "request": {
+    "method": "POST",
+    "path": "/createAction",
+    "headers": {
+      "origin": "http://wire.test"
+    },
+    "json": {
+      "description": "Submit prepared HTTP payment",
+      "options": {
+        "acceptDelayedBroadcast": false,
+        "sendWith": [
+          "<bound>"
+        ]
+      }
+    },
+    "bind": {
+      "/options/sendWith/0": {
+        "file": "093-createAction.noSend.json",
+        "pointer": "/txid"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-origin": "http://wire.test",
+      "access-control-expose-headers": "retry-after",
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers"
+    },
+    "json": {
+      "sendWithResults": [
+        {
+          "status": "unproven",
+          "txid": "8abe686447938a1c335a1bdb2ada8cb1c56cd552f5f7e4b1f2a1b234623951a9"
+        }
+      ]
+    }
+  }
+}

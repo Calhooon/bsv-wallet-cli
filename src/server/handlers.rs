@@ -75,6 +75,7 @@ use super::page_bounds::check_page_bounds;
 use super::powers::{Ask, Asker};
 use super::types::*;
 use crate::receive_door::TakenIn;
+use crate::spend_gate::send_with;
 use json_body::Json;
 
 pub mod json_body;
@@ -154,49 +155,26 @@ fn refuse_privileged(
     ))
 }
 
-/// `createAction`'s `sendWith` and `noSendChange` (#147): through 0.19.0-beta.10
-/// this door dropped both, so the reference's submitting call (`sendWith`
-/// alone, no inputs or outputs) was served as an empty `createAction`, a
-/// new transaction built from the wallet's coins and posted, the prepared
-/// one never sent. Until the wallet below this host answers the call, a
-/// non-empty list in either is refused by name, before the request is
-/// mapped, asked, locked, built, stored or posted.
-/// Absent, `null` or `[]` is the call as before. The prepared action is
-/// never aborted here: a `noSend` transaction may already be in a
-/// counterparty's hands, and its owner's `abortAction` is the way to free
-/// its coins, at the command line `bsv-wallet abort-action` (#673). The
-/// named txid may be no prepared payment of this wallet: the text says
-/// "if any".
-fn refuse_send_with(options: Option<&McCreateActionOptions>) -> Result<(), AppError> {
-    let named = |v: &Option<serde_json::Value>| {
-        v.as_ref()
-            .is_some_and(|v| !(v.is_null() || v.as_array().is_some_and(Vec::is_empty)))
-    };
-    let Some(options) = options else {
+/// `createAction`'s `noSendChange` (#147), refused by name when it names a
+/// coin, before the request is asked, built, stored or posted: the wallet
+/// library checks its form and does not use it yet, so passing it on would
+/// ignore it silently. Absent, `null` or `[]` is the call as before.
+fn refuse_no_send_change(options: Option<&McCreateActionOptions>) -> Result<(), AppError> {
+    let absent = options
+        .and_then(|o| o.no_send_change.as_ref())
+        .is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty));
+    if absent {
         return Ok(());
-    };
-    let message = if named(&options.send_with) {
-        "createAction: sendWith is not supported: this wallet cannot yet send a prepared \
-         payment. Nothing was built or sent: a prepared (noSend) transaction of this wallet \
-         named in sendWith, if any, was not sent and is still reserved under its txid. \
-         abortAction with its txid as the reference frees its coins; at the wallet's command \
-         line, bsv-wallet actions --prepared lists the prepared payments and bsv-wallet \
-         abort-action <txid> aborts one. Abort only a payment that was not handed over: a \
-         prepared transaction handed to someone else can still be posted by them"
-    } else if named(&options.no_send_change) {
-        "createAction: noSendChange is not supported: this wallet cannot yet spend a \
-         prepared payment's change. Nothing was built or sent: a prepared (noSend) \
-         transaction of this wallet whose change is named, if any, was not sent and is still \
-         reserved under its txid. abortAction with its txid as the reference frees its \
-         coins; at the wallet's command line, bsv-wallet actions --prepared lists the \
-         prepared payments and bsv-wallet abort-action <txid> aborts one. Abort only a \
-         payment that was not handed over: a prepared transaction handed to someone else \
-         can still be posted by them"
-    } else {
-        return Ok(());
-    };
-    tracing::info!("createAction naming sendWith or noSendChange refused");
-    Err(AppError::new(Kind::SendWithNotSupported, message))
+    }
+    tracing::info!("createAction naming noSendChange refused");
+    Err(AppError::new(
+        Kind::SendWithNotSupported,
+        "createAction: noSendChange is not supported: this wallet does not yet spend a \
+         prepared payment's change before that payment is sent. Nothing was built or sent, \
+         and every prepared payment is as it was. Send the prepared payment first \
+         (options.sendWith naming its txid): its change is then this wallet's to spend \
+         without being named",
+    ))
 }
 
 /// GET /isAuthenticated
@@ -348,7 +326,10 @@ pub async fn create_action(
     State(wallet): State<WalletState>,
     axum::Extension(spending_lock): axum::Extension<super::SpendingLock>,
     axum::Extension(verifier): axum::Extension<crate::broadcast_verify::BroadcastVerifier>,
-    axum::Extension(gate): axum::Extension<crate::spend_gate::GateOptions>,
+    (axum::Extension(gate), axum::Extension(deferred)): (
+        axum::Extension<crate::spend_gate::GateOptions>,
+        axum::Extension<send_with::Deferred>,
+    ),
     headers: HeaderMap,
     asker: Asker,
     Json(req): Json<McCreateActionReq>,
@@ -366,6 +347,24 @@ pub async fn create_action(
             create_action_asks(&args),
         )
         .await?;
+
+    // The call only sends (#147): nothing is built and no coin is taken, so
+    // it takes no lock, asks no spend and leaves no row. The gate judges the
+    // coins of each payment it names.
+    if send_with::only_sends(&args) {
+        let gate = gate.with_allow_pending(allow_pending);
+        let sent = crate::spend_gate::create_action(&wallet, args, &originator, &gate)
+            .await
+            .map_err(AppError::from_gate_error)?;
+        tracing::info!(originator = %originator, results = ?sent.send_with_results, "createAction sendWith");
+        return Ok(Json(McCreateActionRes {
+            send_with_results: sent
+                .send_with_results
+                .and_then(|r| serde_json::to_value(r).ok()),
+            ..Default::default()
+        }));
+    }
+    let named = send_with::named_in(&args).to_vec();
 
     // Whether this request performs an immediate broadcast (vs. no-send /
     // delayed / external-signing). Only immediate broadcasts are verified.
@@ -446,6 +445,12 @@ pub async fn create_action(
         open.settle(&wallet, &result).await;
     }
     drop(_guard);
+    if let Some(template) = &result.signable_transaction {
+        deferred.keep(
+            crate::spend_gate::reference_string(&template.reference),
+            named,
+        );
+    }
 
     tracing::info!(
         originator = %originator,
@@ -713,14 +718,14 @@ pub fn internalize_args(req: McInternalizeActionReq) -> InternalizeActionArgs {
 ///
 /// # Errors
 ///
-/// A non-empty `sendWith` or `noSendChange` (`refuse_send_with`, #147), an
-/// `allowPending` word the gate does not read, a locking or unlocking
-/// script that is not hex, or an input outpoint that does not parse.
+/// A non-empty `noSendChange` (`refuse_no_send_change`, #147), an
+/// `allowPending` word the gate does not read, a `sendWith` entry that is
+/// no txid, a locking or unlocking script that is not hex, or an input outpoint that does not parse.
 pub fn create_action_args(
     req: McCreateActionReq,
 ) -> Result<(CreateActionArgs, crate::spend_gate::AllowPending), AppError> {
-    // A prepared action's send is refused ahead of everything (#147).
-    refuse_send_with(req.options.as_ref())?;
+    // Refused ahead of everything (#147).
+    refuse_no_send_change(req.options.as_ref())?;
     // R1 (d): the action's word, read here at the door and nowhere else:
     // `"received"`, or the scoped `{"received": ["txid:vout", ...]}` (#63).
     let allow_pending = crate::spend_gate::AllowPending::from_json(req.allow_pending.as_ref())
@@ -737,7 +742,11 @@ pub fn create_action_args(
         lock_time: req.lock_time,
         version: None,
         labels: req.labels,
-        options: req.options.as_ref().map(create_action_options),
+        options: req
+            .options
+            .as_ref()
+            .map(create_action_options)
+            .transpose()?,
     };
     Ok((args, allow_pending))
 }
@@ -812,9 +821,12 @@ fn create_action_inputs(
     Ok(Some(mapped))
 }
 
-/// A request's options; `trustSelf` is read only as `"known"`.
-fn create_action_options(o: &McCreateActionOptions) -> CreateActionOptions {
-    CreateActionOptions {
+/// A request's options; `trustSelf` is read only as `"known"`, and a
+/// `sendWith` that names no txid is the caller's error.
+fn create_action_options(o: &McCreateActionOptions) -> Result<CreateActionOptions, AppError> {
+    let txids = |named: &Vec<String>| named.iter().map(|t| t.parse()).collect();
+    let send_with = o.send_with.as_ref().map(txids).transpose();
+    Ok(CreateActionOptions {
         accept_delayed_broadcast: o.accept_delayed_broadcast,
         randomize_outputs: o.randomize_outputs,
         sign_and_process: o.sign_and_process,
@@ -823,8 +835,14 @@ fn create_action_options(o: &McCreateActionOptions) -> CreateActionOptions {
             Some("known") => Some(TrustSelf::Known),
             _ => None,
         },
+        send_with: send_with.map_err(|_: bsv_sdk::Error| {
+            AppError::new(
+                Kind::Validation,
+                "The sendWith parameter must be a list of 32-byte hexadecimal transaction IDs.",
+            )
+        })?,
         ..Default::default()
-    }
+    })
 }
 
 // --- Helpers ---
@@ -1190,18 +1208,38 @@ pub async fn verify_hmac(
 // =============================================================================
 
 /// POST /signAction
+///
+/// The payments sent with the signed one (its own `sendWith`, else the one
+/// its `createAction` named) pass the spend gate first (#147): one that is
+/// held refuses the call with nothing signed, and the action stays pending.
 pub async fn sign_action(
     State(wallet): State<WalletState>,
+    axum::Extension(gate): axum::Extension<crate::spend_gate::GateOptions>,
+    axum::Extension(deferred): axum::Extension<send_with::Deferred>,
     headers: HeaderMap,
     Json(args): Json<SignActionArgs>,
 ) -> Result<Json<McSignActionRes>, AppError> {
     let originator = extract_originator(&headers)?;
     let reference = args.reference.clone();
+    let named = args.options.as_ref().and_then(|o| o.send_with.clone());
+    let named = named.unwrap_or_else(|| deferred.of(&reference));
+    if !named.is_empty() {
+        let coins = crate::spend_gate::UserCoins::from_wallet(&wallet)
+            .await
+            .map_err(|e| AppError::from_pre_door(e, "spend gate"))?;
+        send_with::admit_named(coins, wallet.services(), &gate, &named)
+            .await
+            .map_err(AppError::from_gate_error)?;
+    }
     let result = wallet
         .sign_action(args, Some(&originator))
         .await
         .map_err(AppError::from_sign_action)?;
     tracing::info!(originator = %originator, reference = %reference, "signAction");
+    deferred.forget(&reference);
+    if !named.is_empty() {
+        send_with::taken(wallet.storage(), result.send_with_results.as_deref()).await;
+    }
     // The create door's word (#659): the deferred action is signed, so it
     // is `built` from here, its post's take heard.
     if let Some(txid) = result.txid.as_ref() {

@@ -3,18 +3,18 @@
 //! 4.1.0): `createAction` with `noSend: true` and
 //! `acceptDelayedBroadcast: false`, then `createAction` with
 //! `options.sendWith: [txid]` and no inputs or outputs, which the client
-//! requires to answer exactly one `unproven` result. Until the wallet
-//! below this host answers that call, a create naming a non-empty
-//! `sendWith` or `noSendChange` is refused by name, 501
-//! `SEND_WITH_NOT_SUPPORTED`, with nothing built, stored or posted, and
-//! the payer's own abort frees the prepared payment's coins. A
-//! `signAction` naming an earlier `noSend` transaction in its `sendWith`
-//! is passed whole, and its answer at the pin is pinned here.
+//! requires to answer exactly one `unproven` result. The second call sends
+//! the prepared payment and builds nothing; `signAction` naming a prepared
+//! payment posts it with the signed one. Every coin a named payment spends
+//! passes the spend gate again first: one that is held refuses the call,
+//! with nothing sent. `noSendChange` is refused by name, 501
+//! `SEND_WITH_NOT_SUPPORTED`.
 //!
 //! Each case runs in the `funded` world (its coins mined, its headers a
 //! local stub, every proxy closed: `quiet_environment`), whose one
 //! broadcaster is the world's local ARC stub; the stub logs every request
-//! it takes, and the cases count them.
+//! it takes, and the cases count them. `acceptDelayedBroadcast` is always
+//! named: a `sendWith` alone that leaves it out is sent at once.
 
 use axum::body::to_bytes;
 use serde_json::{json, Value};
@@ -143,58 +143,157 @@ async fn prepared(world: &World) -> (String, Value) {
     (txid, body)
 }
 
-/// The refusal's code (#147).
-const REFUSED: &str = "SEND_WITH_NOT_SUPPORTED";
-
-/// `body` posted to `/createAction` is refused by name before anything is
-/// built, stored or posted: 501, the code, its message naming `option`;
-/// the ARC took nothing and the store is as it was.
-async fn refused(world: &World, body: Value, option: &str) -> Value {
+/// `body` posted to `/createAction` as the payer's call 2 sends exactly
+/// `txid`: `sendWithResults` alone, one entry, `status`; no transaction
+/// row, no output row, no coin taken.
+async fn sends_exactly(world: &World, body: Value, txid: &str, status: &str) {
     let before = store(world).await;
-    let posted = posts(world).len();
-    let (status, served) = call(world, "/createAction", body).await;
-    assert_eq!(status, 501, "{served}");
-    assert_eq!(served["code"], REFUSED);
-    let message = served["message"].as_str().unwrap();
-    assert!(
-        message.starts_with(&format!("createAction: {option} is not supported: ")),
-        "{message}"
+    let (code, served) = call(world, "/createAction", body).await;
+    assert_eq!(code, 200, "{served}");
+    assert_eq!(
+        served,
+        json!({"sendWithResults": [{"txid": txid, "status": status}]})
     );
-    for said in [
-        "this wallet cannot yet",
-        "a prepared (noSend) transaction of this wallet ",
-        ", if any, was not sent and is still reserved under its txid",
-        "abortAction with its txid as the reference frees its coins",
-        "bsv-wallet actions --prepared lists the prepared payments",
-        "bsv-wallet abort-action <txid> aborts one",
-        "Abort only a payment that was not handed over: a prepared transaction handed to \
-         someone else can still be posted by them",
-    ] {
-        assert!(message.contains(said), "{message}");
-    }
-    assert_eq!(posts(world).len(), posted, "nothing posted");
-    assert_eq!(store(world).await, before, "nothing built or stored");
-    served
+    let after = store(world).await;
+    assert_eq!(after.transactions.len(), before.transactions.len());
+    assert_eq!(after.outputs.len(), before.outputs.len());
+    assert_eq!(spent_by(&after, txid), spent_by(&before, txid));
+    let taken = |s: &Store| s.outputs.iter().filter(|o| o.4.is_some()).count();
+    assert_eq!(taken(&after), taken(&before), "no coin taken");
 }
 
+/// The tracker's stored word for `txid`, as `GET /tx/{txid}` answers it.
+async fn word(world: &World, txid: &str) -> Value {
+    let request = super::recorder::get(&format!("/tx/{txid}")).to_http();
+    let response = world.router.clone().oneshot(request).await.unwrap();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    serde_json::from_slice::<Value>(&bytes).unwrap()["word"].clone()
+}
+
+/// The library's own `the_payers_two_calls_send_exactly_the_payment`, at
+/// this door.
 #[test]
-fn the_payers_second_call_is_refused_and_her_abort_frees_the_coins() {
+fn the_payers_two_calls_send_exactly_the_payment() {
     on_runtime(|| async {
         let world = World::build("funded").await;
-        let (prepared_txid, _) = prepared(&world).await;
-        let served = refused(&world, submit(&prepared_txid), "sendWith").await;
-        eprintln!("#147 call 2: {served}");
+        let (txid, _) = prepared(&world).await;
+        assert_eq!(word(&world, &txid).await, "built");
 
-        // The payer's leg: the reference's client never aborts by itself
-        // (an unknown outcome), so her application's abort is her way out.
-        // After the refusal the payment still reads `nosend`, its input
-        // reserved.
+        sends_exactly(&world, submit(&txid), &txid, "unproven").await;
+        let posted = posts(&world);
+        assert_eq!(posted.len(), 1, "one post: {posted:?}");
+        assert_eq!(posted[0].1.last(), Some(&txid), "{posted:?}");
         let after = store(&world).await;
-        assert_eq!(status_of(&after, &prepared_txid).as_deref(), Some("nosend"));
-        let reserved = spent_by(&after, &prepared_txid);
+        assert_eq!(status_of(&after, &txid).as_deref(), Some("unproven"));
+        assert_eq!(
+            word(&world, &txid).await,
+            "announced",
+            "the take is heard at the door"
+        );
+
+        // Named again: already taken, nothing posted a second time.
+        sends_exactly(&world, submit(&txid), &txid, "unproven").await;
+        assert_eq!(posts(&world).len(), 1);
+    });
+}
+
+/// A delayed send is queued: `sending`, nothing posted by the call.
+#[test]
+fn a_delayed_send_with_alone_is_queued() {
+    on_runtime(|| async {
+        let world = World::build("funded").await;
+        let (txid, _) = prepared(&world).await;
+        let body = json!({"description": "queue a payment",
+            "options": {"sendWith": [txid], "acceptDelayedBroadcast": true}});
+        sends_exactly(&world, body, &txid, "sending").await;
+        assert!(posts(&world).is_empty());
+        let after = store(&world).await;
+        assert_eq!(status_of(&after, &txid).as_deref(), Some("sending"));
+    });
+}
+
+/// Her abort frees the coins, and a `sendWith` naming the aborted payment,
+/// or one that is not this wallet's, answers `failed` with nothing posted.
+#[test]
+fn an_aborted_or_unknown_payment_is_not_sent() {
+    on_runtime(|| async {
+        let world = World::build("funded").await;
+        let (txid, _) = prepared(&world).await;
+        let reserved = spent_by(&store(&world).await, &txid);
         assert_eq!(reserved.len(), 1, "{reserved:?}");
-        assert!(reserved.iter().all(|o| !o.3), "{reserved:?}");
-        abort_frees(&world, &prepared_txid, &reserved[0]).await;
+        abort_frees(&world, &txid, &reserved[0]).await;
+        for named in [txid.as_str(), super::worlds::UNKNOWN] {
+            sends_exactly(&world, submit(named), named, "failed").await;
+            assert_ne!(word(&world, named).await, "announced");
+        }
+        assert_eq!(posts(&world).len(), 1, "the ordinary payment's alone");
+    });
+}
+
+/// The feed's `frozen` event on the coin `txid` spends, as the host
+/// records it.
+async fn freeze_the_coin_of(world: &World, txid: &str) -> String {
+    let coin = spent_by(&store(world).await, txid)[0].clone();
+    let frozen = sqlx::query(
+        "INSERT INTO frozen_outpoints (txid, vout, cursor, frozen_at) VALUES (?, ?, 1, 1)",
+    )
+    .bind(&coin.0)
+    .bind(coin.1)
+    .execute(world.wallet.storage().writer())
+    .await
+    .unwrap();
+    assert_eq!(frozen.rows_affected(), 1);
+    format!("{}.{}", coin.0, coin.1)
+}
+
+/// `body` at `path` is refused by the spend gate naming `coin`; nothing is
+/// posted and the store is as it was.
+async fn held(world: &World, path: &str, body: Value, coin: &str) {
+    let before = store(world).await;
+    let (status, served) = call(world, path, body).await;
+    assert_eq!(status, 403, "{served}");
+    assert_eq!(served["code"], "INPUT_NOT_OFFERED");
+    assert_eq!(served["held"].as_array().unwrap().len(), 1, "{served}");
+    assert_eq!(served["held"][0]["outpoint"], coin);
+    assert_eq!(served["held"][0]["reason"], "frozen: never offered");
+    assert!(posts(world).is_empty(), "nothing posted");
+    assert_eq!(store(world).await, before, "nothing built, signed or sent");
+}
+
+/// A payment the gate held back since it was prepared is not sent around the
+/// gate, by any of the four ways a `sendWith` is named: alone, beside a new
+/// payment, at `signAction`, and at the `createAction` whose unsigned action
+/// `signAction` then signs naming nothing.
+#[test]
+fn a_payment_the_gate_holds_is_not_sent() {
+    on_runtime(|| async {
+        let world = World::build("funded").await;
+        let (txid, _) = prepared(&world).await;
+        let named = json!({"sendWith": [txid], "acceptDelayedBroadcast": false});
+        // Before the freeze: an unsigned action that names the payment, and
+        // one that names nothing.
+        let naming = template(&world, json!([txid])).await;
+        let plain = template(&world, json!([])).await;
+        let coin = freeze_the_coin_of(&world, &txid).await;
+
+        held(&world, "/createAction", submit(&txid), &coin).await;
+        let beside = json!({"description": "a payment beside it", "outputs": [
+            {"lockingScript": P2PKH, "satoshis": PAYMENT, "outputDescription": "an output"}],
+            "options": named});
+        held(&world, "/createAction", beside, &coin).await;
+        let sign = json!({"reference": plain, "spends": {}, "options": named});
+        held(&world, "/signAction", sign, &coin).await;
+        let sign = json!({"reference": naming, "spends": {},
+            "options": {"acceptDelayedBroadcast": false}});
+        held(&world, "/signAction", sign, &coin).await;
+
+        // The refused action is still pending: signed alone, it is sent.
+        let alone = json!({"reference": naming, "spends": {},
+            "options": {"sendWith": [], "acceptDelayedBroadcast": false}});
+        let (status, body) = call(&world, "/signAction", alone).await;
+        assert_eq!(status, 200, "{body}");
+        let after = store(&world).await;
+        assert_eq!(status_of(&after, &txid).as_deref(), Some("nosend"));
     });
 }
 
@@ -244,8 +343,10 @@ fn no_send_change_is_refused_by_name() {
             .unwrap()
             .to_string();
         assert!(named.starts_with(&prepared_txid));
-        let served = refused(
+        let before = store(&world).await;
+        let (status, served) = call(
             &world,
+            "/createAction",
             json!({
                 "description": "wire chained payment",
                 "outputs": [{"lockingScript": P2PKH, "satoshis": PAYMENT,
@@ -253,10 +354,21 @@ fn no_send_change_is_refused_by_name() {
                 "options": {"randomizeOutputs": false, "noSend": true,
                             "acceptDelayedBroadcast": false, "noSendChange": [named]}
             }),
-            "noSendChange",
         )
         .await;
-        eprintln!("#147 noSendChange: {served}");
+        assert_eq!(status, 501, "{served}");
+        assert_eq!(served["code"], "SEND_WITH_NOT_SUPPORTED");
+        let message = served["message"].as_str().unwrap();
+        for said in [
+            "createAction: noSendChange is not supported: ",
+            "does not yet spend a prepared payment's change before that payment is sent",
+            "Nothing was built or sent",
+            "Send the prepared payment first",
+        ] {
+            assert!(message.contains(said), "{message}");
+        }
+        assert!(posts(&world).is_empty(), "nothing posted");
+        assert_eq!(store(&world).await, before, "nothing built or stored");
         assert_eq!(
             status_of(&store(&world).await, &prepared_txid).as_deref(),
             Some("nosend")
@@ -303,9 +415,9 @@ fn empty_lists_are_the_call_as_before() {
     });
 }
 
-/// The funded world's unsigned template (`signAndProcess: false`): its
-/// reference.
-async fn template(world: &World) -> Value {
+/// The funded world's unsigned template (`signAndProcess: false`) naming
+/// `send_with`: its reference.
+async fn template(world: &World, send_with: Value) -> Value {
     let (status, template) = call(
         world,
         "/createAction",
@@ -313,7 +425,8 @@ async fn template(world: &World) -> Value {
             "description": "wire template",
             "outputs": [{"lockingScript": P2PKH, "satoshis": PAYMENT,
                          "outputDescription": "an output"}],
-            "options": {"signAndProcess": false, "randomizeOutputs": false}
+            "options": {"signAndProcess": false, "randomizeOutputs": false,
+                        "sendWith": send_with, "acceptDelayedBroadcast": false}
         }),
     )
     .await;
@@ -326,7 +439,7 @@ fn a_sign_action_naming_a_prepared_payment() {
     on_runtime(|| async {
         let world = World::build("funded").await;
         let (prepared_txid, _) = prepared(&world).await;
-        let reference = template(&world).await;
+        let reference = template(&world, json!([])).await;
         let before = store(&world).await;
 
         let (status, body) = call(
@@ -344,20 +457,15 @@ fn a_sign_action_naming_a_prepared_payment() {
             .cloned()
             .collect();
         let signed = body["txid"].as_str().unwrap_or_default().to_string();
-        eprintln!("#147 signAction: status {status}, body {body}");
-        eprintln!("#147 signAction: posts {:?}, made {made:?}", posts(&world));
 
-        // This host's answer at the pin, through the world's classic ARC:
-        // the one post the ARC takes carries the template's transaction
-        // alone; the prepared payment is not posted, and is marked
-        // `sending` and answered `sending`, never `unproven`. Nothing is
-        // made or posted beyond what the caller asked; the door changes
-        // nothing here (#147).
-        assert_eq!(status, 200);
-        assert_eq!(
-            posts(&world),
-            vec![("/v1/tx".to_string(), vec![signed.clone()])]
-        );
+        // The signed payment and the named one, each posted and taken, and
+        // nothing made beyond the one asked.
+        assert_eq!(status, 200, "{body}");
+        let posted = posts(&world);
+        for txid in [&signed, &prepared_txid] {
+            let carried = |post: &&(String, Vec<String>)| post.1.contains(txid);
+            assert_eq!(posted.iter().filter(carried).count(), 1, "{posted:?}");
+        }
         assert_eq!(made, vec![(signed.clone(), "unproven".to_string())]);
         let mut named: Vec<_> = body["sendWithResults"]
             .as_array()
@@ -368,14 +476,13 @@ fn a_sign_action_naming_a_prepared_payment() {
         named.sort_unstable();
         let mut want = vec![
             (signed.as_str(), "unproven"),
-            (prepared_txid.as_str(), "sending"),
+            (prepared_txid.as_str(), "unproven"),
         ];
         want.sort_unstable();
         assert_eq!(named, want);
-        assert_eq!(
-            status_of(&after, &prepared_txid).as_deref(),
-            Some("sending")
-        );
-        assert_eq!(status_of(&after, &signed).as_deref(), Some("unproven"));
+        for txid in [&signed, &prepared_txid] {
+            assert_eq!(status_of(&after, txid).as_deref(), Some("unproven"));
+            assert_eq!(word(&world, txid).await, "announced");
+        }
     });
 }
