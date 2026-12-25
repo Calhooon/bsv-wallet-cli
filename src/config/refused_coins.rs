@@ -22,6 +22,13 @@ pub enum RefusedPaymentCoins {
     Release,
 }
 
+/// What `release` trades and who asks afterwards, on its row of
+/// `bsv-wallet config`: under it no person decides that a refused payment's
+/// coins come free.
+pub const RELEASE_TRADES: &str = "coins come free on an absence, with no person acting, and a \
+     payment mined later is taken back; afterwards its proof is asked for only while \
+     `bsv-wallet daemon` runs (under `serve` nothing asks)";
+
 /// The one default: every "(default)" and "(the default)" the row and the
 /// refusal print is computed from it.
 pub const DEFAULT_REFUSED_PAYMENT_COINS: RefusedPaymentCoins = RefusedPaymentCoins::Hold;
@@ -47,6 +54,16 @@ impl RefusedPaymentCoins {
             format!("{} (default)", self.word())
         } else {
             self.word().to_string()
+        }
+    }
+
+    /// What the value's row of `bsv-wallet config` says beside it: what
+    /// `release` trades ([`RELEASE_TRADES`]); nothing for `hold`.
+    #[must_use]
+    pub const fn note(self) -> Option<&'static str> {
+        match self {
+            Self::Hold => None,
+            Self::Release => Some(RELEASE_TRADES),
         }
     }
 

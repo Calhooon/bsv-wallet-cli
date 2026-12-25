@@ -818,6 +818,13 @@ only a payment that was not handed over. No command aborts more than the one
 action named. Under `--json` the answer names the action, what it was and what
 it freed, and a refusal prints the door's `{code, message}` and exits 1.
 
+An abort of a payment that was posted (its request records a post) prints one
+more sentence with its result, in the same one step: a broadcaster that
+received it may still hold it; if it is mined all the same the wallet takes it
+back, and a payment made meanwhile with a freed coin is beaten; if you pay the
+same person again with other coins and this one is mined too, they have been
+paid twice. Under `--json` the answer gains `posted` and `warning`.
+
 `balance` counts a prepared action's change and not the coin it holds, so
 while one is held the balance reads lower by the payment and its fee; after
 the abort it reads the freed coin again.
@@ -857,6 +864,24 @@ value: `release` governs new absences alone. Both commands' dry runs say what
 run on, they also list the payments it would hold and their sum
 (`reconcile-broadcasts --json`: `upgradePass`), so the pass can be read on a
 copy of a store before an upgrade.
+
+The served `createAction` holds too. When its post draws no accepting word and
+the payment is then found absent, it is retired at once (502
+`BROADCAST_REJECTED`) only when every broadcaster that received it answered a
+definitive refusal: then nobody holds it. A broadcaster that faulted, timed out
+or said nothing of the payment has given no written answer and may still hold
+it. Under `hold` that payment is held (road `createAction`), no coin is freed,
+and the call answers 200 with the payment `sending` and the hold under
+`broadcast.held` (`since`, `road`, `reason`): held, not failed. Under `release`
+it is retired as before.
+
+**What `release` trades.** Under `REFUSED_PAYMENT_COINS=release` a refused
+payment's coins come free on an absence, with no person acting. If that payment
+is mined later all the same, the wallet takes it back: its coins are spent by
+it again, and a payment made meanwhile with a freed coin is beaten. If you paid
+the same person again with other coins, they have been paid twice. Who asks
+for its proof afterwards is [below](#after-a-release-who-asks-for-the-proof).
+`bsv-wallet config` says this on the setting's row.
 
 The served pass's close step ends a hold on its proof. The operator reads the holds with `bsv-wallet actions` (a
 mark under each held payment and a total), `bsv-wallet actions --held` (every
@@ -919,7 +944,14 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
 1. a proof present closes the hold and frees nothing;
 2. a request that reads `sending` (a post in flight) is refused;
 3. a payment a broadcaster took since the hold is refused (`taken`, naming
-   the broadcast memory's accepting row when the record has one);
+   the broadcast memory's accepting row when the record has one); then a
+   payment whose post a broadcaster never answered is refused
+   (`post_unanswered`, naming it) until the payment has been offered again at
+   least one age threshold (`TRACKER_AGE_SECS`, 600 seconds by default) after
+   that post and that broadcaster has still not answered. `bsv-wallet daemon`
+   makes those offers on its schedule, and `bsv-wallet tick` one when it is
+   due; `serve` makes none. A broadcaster that has since answered a definitive
+   refusal is no longer waited for;
 4. the definitive absence is asked again, and anything short of it is
    refused (`seen`, `not_absent`);
    so is a status source of the wallet library that does not answer at
@@ -962,6 +994,12 @@ were; `--json` carries `{"txid", "refused", "message"}`. A release records
 undone: the payment is failed by it, and its one way back is its own proof
 (the dry run says so). Anyone who holds the payment's bytes can still post it: release only
 a payment you know was never handed over, or one its recipient has given up.
+For a payment a broadcaster never answered, the dry run names that broadcaster
+and says that it may still hold the payment; that if the payment is mined after
+the release the wallet takes it back, and a payment made meanwhile with a freed
+coin is beaten; and that if you pay the same person again with other coins and
+this one is mined too, they have been paid twice (`--json`: `neverAnswered`,
+`neverAnsweredWarning`). For every hold it says who asks afterwards (`asking`).
 While a daemon runs on the same store, a post it had already taken up can
 still go out after a release; this host re-reads the payment after the
 retire and at every pass (with `BROADCAST_RECONCILE=0`, at the pass's
@@ -973,6 +1011,24 @@ whose request reads a word other than `invalid` and `doubleSpend`, logging
 release where that is possible. A payment left `failed` with its request
 `sending` after a `sending` refusal is a release that met a post: its hold
 stands, and the close step's `refusal_hold_breach` line says that state.
+
+### After a release: who asks for the proof
+
+A released payment is failed and its coins are free, but its bytes may still be
+out there. Whether it is mined after all is learned only by asking for its
+proof, and in this version one thing asks: the wallet library's pass, which
+runs under `bsv-wallet daemon` (and once under `bsv-wallet tick`). It asks for
+every failed payment, those that were never handed over among them, daily in
+the long run and with no end; this version puts no bound on it. Under `serve`
+nothing asks, with `BROADCAST_RECONCILE=0` or without it: a payment mined after
+its release is then learned only when a daemon next runs on the store. The same
+holds after `REFUSED_PAYMENT_COINS=release` frees a payment's coins, after
+`abort-action` of a payment that was posted, and after a served `createAction`
+whose payment every broadcaster refused.
+
+No command ends a payment a broadcaster took. Its coins stay held and the
+daemon offers it again until it is mined or a competing spend is proven
+([Respend is refused](#respend-is-refused) says the same).
 
 ## The repair passes' report
 

@@ -86,15 +86,23 @@ fn refused_payment_coins_reads_hold_by_default_and_release_when_set() {
         assert_eq!(row["value"], "hold (default)", "{unset:?}: {row}");
         assert_eq!(row["source"], source, "{unset:?}: {row}");
     }
+    // Issue 746, box 4: the row of `release` says what it trades (coins
+    // free with no person acting, a payment mined later taken back) and who
+    // asks for the proof afterwards; the default's row says nothing more.
+    let trades = "coins come free on an absence, with no person acting, and a payment mined \
+                  later is taken back; afterwards its proof is asked for only while \
+                  `bsv-wallet daemon` runs (under `serve` nothing asks)";
     assert_eq!(
         table_row(&dir, Some("RELEASE ")),
-        ["REFUSED_PAYMENT_COINS", "release", "env"]
+        ["REFUSED_PAYMENT_COINS", "release", "env", trades]
     );
     let row = json_row(&dir, Some("release"));
     assert_eq!(
         (&row["value"], &row["source"]),
         (&"release".into(), &"env".into())
     );
+    assert_eq!(row["note"], trades, "{row}");
+    assert!(json_row(&dir, None).get("note").is_none());
     assert!(
         !dir.path().join("wallet.db").exists(),
         "config opens no store"

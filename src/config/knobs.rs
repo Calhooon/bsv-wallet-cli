@@ -74,6 +74,10 @@ pub struct Knob {
     /// value is then as set, and the setting reads as its default).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refused: Option<std::borrow::Cow<'static, str>>,
+    /// What the value in effect means, where a row says more than its
+    /// value: what `REFUSED_PAYMENT_COINS=release` trades.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
 }
 
 /// A secret as the knob list shows it, from its variable as set and the
@@ -113,11 +117,15 @@ impl Config {
             .into_iter()
             .map(|(name, value)| {
                 let refused = self.refused.iter().find(|e| e.variable == name);
+                let note = (name == super::refused_coins::VARIABLE && refused.is_none())
+                    .then(|| self.host.refused_payment_coins.note())
+                    .flatten();
                 Knob {
                     name,
                     value: refused.map_or(value, |e| Value::Text(e.value.clone())),
                     source: self.source(name),
                     refused: refused.map(|e| e.expected.clone()),
+                    note,
                 }
             })
             .collect()
