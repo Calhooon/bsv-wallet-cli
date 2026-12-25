@@ -54,14 +54,25 @@ async fn read_only_pool(db_path: &str) -> Result<SqlitePool> {
 /// the origins view's writes, opened first (its writer sets WAL), then
 /// the read-only pool. A missing file is refused, never created; a store
 /// whose chain word is not `chain`'s is refused by the same check and
-/// text as every command's (#682).
-async fn open(db_path: &str, chain: bsv_wallet_toolbox::Chain) -> Result<AppState> {
+/// text as every command's (#682). The inspector needs no root key; when
+/// one is configured (`root_key`), a wallet's store that holds another
+/// wallet is refused before it is made available, so no grant is written
+/// to it.
+async fn open(
+    db_path: &str,
+    chain: bsv_wallet_toolbox::Chain,
+    root_key: Option<&str>,
+) -> Result<AppState> {
     if !std::path::Path::new(db_path).is_file() {
         anyhow::bail!("no wallet database at {db_path}: the inspector opens an existing one");
     }
     let store = StorageSqlx::open(db_path)
         .await
         .map_err(bsv_wallet_cli::store::shared::not_opened(db_path))?;
+    if bsv_wallet_cli::store::chain::has_settings_row(store.pool()).await? {
+        bsv_wallet_cli::store::shared::require_wallet_of_configured(&store, db_path, root_key)
+            .await?;
+    }
     bsv_wallet_cli::store::chain::require_chain_if_made(&store, db_path, chain).await?;
     let pool = read_only_pool(db_path).await?;
     Ok(AppState {
@@ -74,10 +85,11 @@ async fn open(db_path: &str, chain: bsv_wallet_toolbox::Chain) -> Result<AppStat
 pub async fn run(
     db_path: &str,
     chain: bsv_wallet_toolbox::Chain,
+    root_key: Option<&str>,
     port: u16,
     allowed: AllowedOrigins,
 ) -> Result<()> {
-    let app = router(Arc::new(open(db_path, chain).await?), allowed);
+    let app = router(Arc::new(open(db_path, chain, root_key).await?), allowed);
     let addr = format!("127.0.0.1:{port}");
     println!("Wallet Inspector running at http://{addr}");
     let listener = TcpListener::bind(&addr).await?;

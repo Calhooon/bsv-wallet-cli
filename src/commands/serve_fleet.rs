@@ -237,6 +237,21 @@ pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>
         keys.push(root_key_from_env_file(&env_path)?);
     }
 
+    // Then EVERY tenant's store is asked whose wallet it holds, each opened,
+    // read once and closed, BEFORE any tenant's store is opened to serve:
+    // one tenant's wrong key must not leave another's store written (its
+    // marker, its upgrade pass) or its monitor started.
+    for (e, key) in entries.iter().zip(&keys) {
+        let db = e.dir.join("wallet.db");
+        let db_str = db
+            .to_str()
+            .with_context(|| format!("non-UTF8 path {}", db.display()))?;
+        let identity = super::daemon_tenant::identity_of(key)?;
+        crate::store::shared::judge(db_str, &identity, config.wallet.storage_options())
+            .await
+            .with_context(|| format!("tenant {}", e.dir.display()))?;
+    }
+
     if daemon {
         // FULL daemon composition per tenant (monitor + reconcile + server).
         let mut monitors = Vec::with_capacity(n);

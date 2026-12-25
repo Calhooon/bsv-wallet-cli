@@ -561,7 +561,9 @@ pub async fn repair<H: HeaderSource>(
 }
 
 /// The store at `db`, opened and made available WITHOUT the chain word's
-/// refusal; a missing file is refused, never created.
+/// refusal; a missing file is refused, never created, and under a
+/// configured root key that is not the store's it is refused before it is
+/// made available.
 ///
 /// # Errors
 ///
@@ -573,6 +575,11 @@ pub async fn open_unasked(config: &Config, db: &str) -> Result<StorageSqlx> {
     let storage = StorageSqlx::open_with_options(db, config.wallet.storage_options())
         .await
         .map_err(not_opened(db))?;
+    // No root key is needed here, so none would be judged: when one is
+    // configured, a store that holds another wallet is refused before it is
+    // made available and before `--execute` writes its chain word.
+    let root_key = config.wallet.root_key.as_ref().map(|key| key.expose());
+    crate::store::shared::require_wallet_of_configured(&storage, db, root_key).await?;
     storage.make_available().await?;
     Ok(storage)
 }

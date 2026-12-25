@@ -94,7 +94,11 @@ async fn inspector() -> (tempfile::TempDir, Arc<AppState>, Router, i64) {
     };
     grants::probes::record(&seed, &[probe]).await.unwrap();
     drop(seed);
-    let state = Arc::new(open(&path, bsv_wallet_toolbox::Chain::Main).await.unwrap());
+    let state = Arc::new(
+        open(&path, bsv_wallet_toolbox::Chain::Main, None)
+            .await
+            .unwrap(),
+    );
     let listed = AllowedOrigins::new(["app.example"]).unwrap();
     let app = router(Arc::clone(&state), listed);
     (dir, state, app, pending.row.pending_id)
@@ -338,7 +342,13 @@ async fn a_write_disguised_as_a_read_fails_on_the_read_only_pool() {
 async fn the_inspector_opens_no_missing_file() {
     let dir = tempfile::TempDir::new().unwrap();
     let file = dir.path().join("absent.db");
-    let Err(e) = open(file.to_str().unwrap(), bsv_wallet_toolbox::Chain::Main).await else {
+    let Err(e) = open(
+        file.to_str().unwrap(),
+        bsv_wallet_toolbox::Chain::Main,
+        None,
+    )
+    .await
+    else {
         panic!("a missing file opened");
     };
     assert!(e.to_string().contains("no wallet database"), "{e}");
@@ -398,8 +408,12 @@ async fn the_inspector_refuses_a_store_of_the_other_chain() {
             .await
             .unwrap();
         drop(seed);
-        assert!(open(&path, written).await.is_ok(), "{}", written.as_str());
-        let Err(e) = open(&path, other).await else {
+        assert!(
+            open(&path, written, None).await.is_ok(),
+            "{}",
+            written.as_str()
+        );
+        let Err(e) = open(&path, other, None).await else {
             panic!("a store of the other chain opened");
         };
         let expected = bsv_wallet_cli::store::ChainMismatch {
@@ -449,7 +463,11 @@ async fn a_held_received_payment_is_in_no_sum() {
     .execute(store.writer())
     .await
     .unwrap();
-    let state = Arc::new(open(&path, bsv_wallet_toolbox::Chain::Main).await.unwrap());
+    let state = Arc::new(
+        open(&path, bsv_wallet_toolbox::Chain::Main, None)
+            .await
+            .unwrap(),
+    );
     for (word, sats, coins) in [("sending", 0, 0), ("unproven", 7_000, 1)] {
         sqlx::query("UPDATE transactions SET status = ?")
             .bind(word)
@@ -500,7 +518,11 @@ async fn a_coin_a_hold_keeps_is_in_no_sum() {
             crate::test_support::holds::hold_open(&store, &refused).await;
         }
     }
-    let state = Arc::new(open(&path, bsv_wallet_toolbox::Chain::Main).await.unwrap());
+    let state = Arc::new(
+        open(&path, bsv_wallet_toolbox::Chain::Main, None)
+            .await
+            .unwrap(),
+    );
     let read = stats(State(state)).await.unwrap().0;
     let sums = (read.balance, read.total_balance, read.utxo_count);
     assert_eq!(sums, (900, 900, 1));
