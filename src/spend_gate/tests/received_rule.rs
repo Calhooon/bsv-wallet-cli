@@ -5,8 +5,8 @@
 
 use super::{
     action_rules, assess, create_action, create_action_from, reference_string, AllowPending,
-    CreateActionArgs, GateError, StorageSqlx, UserCoins, Wallet, RECEIVED_PENDING_LABEL,
-    TOOLBOX_RECEIVED_LABEL,
+    CreateActionArgs, GateError, StorageSqlx, UserCoins, Wallet, RECEIVED_COIN_LABEL,
+    RECEIVED_PENDING_LABEL, TOOLBOX_RECEIVED_LABEL,
 };
 use super::{labels_of, list_args, opts, pay, reason_of, STORED_RECEIVED_LABEL};
 use crate::tracker_host::tests::{header, header_with_hash};
@@ -20,13 +20,14 @@ use chrono::Utc;
 const RECEIVED_PREFIX: &str = "cmVjZWl2ZWQtcHJlZml4";
 const RECEIVED_SUFFIX: &str = "cmVjZWl2ZWQtc3VmZml4";
 /// The header service's tip, and the storage's tracker's height.
-const TIP: u32 = 900_000;
+pub(super) const TIP: u32 = 900_000;
 /// The payments' parents' proof: after Genesis, at least 100 below the tip
 /// (bsv-rs #734).
 const PARENT_HEIGHT: u32 = 620_639;
 
 /// A wallet payment to `root` of `satoshis` from a random sender, as an
-/// `AtomicBEEF`: the parent whole beside its BUMP at [`PARENT_HEIGHT`], its
+/// `AtomicBEEF`: the parent whole beside its BUMP at [`PARENT_HEIGHT`] or, by
+/// `seed`, a block or more after it (two parents share no block), its
 /// output locked by `OP_1` so the toolbox's spend verifier passes the
 /// payment's input (an empty unlocking script), and the payment itself
 /// unproven. (BEEF, txid, the sender's key.)
@@ -55,7 +56,7 @@ fn received_payment(root: &PrivateKey, seed: u8, satoshis: u64) -> (Vec<u8>, Str
     let mut beef = bsv_sdk::transaction::Beef::new();
     let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
         parent_txid.parse().unwrap(),
-        PARENT_HEIGHT,
+        PARENT_HEIGHT + u32::from(seed - 0xe0),
     ));
     beef.merge_raw_tx(parent, Some(bump)).unwrap();
     beef.merge_raw_tx(child, None).unwrap();
@@ -470,11 +471,12 @@ async fn under_the_scoped_word_only_the_named_received_coin_is_selected() {
         .await
         .expect("the named coin funds it");
     assert_eq!(spender_of(&wallet, other).await, None);
+    let coin = format!("{RECEIVED_COIN_LABEL}:{named}.0");
     assert_spent(
         &wallet,
         named,
         &txid,
-        &[RECEIVED_PENDING_LABEL, STORED_RECEIVED_LABEL],
+        &[RECEIVED_PENDING_LABEL, &coin, STORED_RECEIVED_LABEL],
     )
     .await;
 }

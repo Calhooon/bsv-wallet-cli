@@ -497,8 +497,9 @@ pub async fn tx_status(reader: &SqlitePool, txid: &str) -> Result<Option<String>
 }
 
 /// The coins the open holds keep: each outpoint, `(source txid lowercased,
-/// vout)`, with the txid of the payment that holds it and its hold's road.
-pub type Kept = std::collections::HashMap<(String, i64), (String, String)>;
+/// vout)`, with every hold that lists it, the oldest first: the txid of the
+/// payment that holds it and its hold's road.
+pub type Kept = std::collections::HashMap<(String, i64), Vec<(String, String)>>;
 
 /// Every coin an open hold keeps (the gate's place 4), after the hold of each
 /// payment found beaten is opened ([`beaten`]): so there is no moment between
@@ -525,7 +526,8 @@ pub async fn kept_now(storage: &StorageSqlx, now: i64) -> Result<(Kept, Vec<beat
     let mut kept = Kept::new();
     for (source, vout, holder, road) in rows {
         kept.entry((source.to_ascii_lowercase(), vout))
-            .or_insert((holder, road));
+            .or_default()
+            .push((holder, road));
     }
     Ok((kept, opened))
 }
