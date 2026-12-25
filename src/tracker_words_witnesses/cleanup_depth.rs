@@ -1,5 +1,7 @@
 //! `cleanup-abandoned` and a competitor's depth (`crate::competitor_depth`):
-//! what it does while the competitor is short of `SPEND_DEPTH`, and at it.
+//! what it does while the competitor is short of `SPEND_DEPTH`. At the depth,
+//! and when its block is then replaced:
+//! `cleanup_beaten.rs`.
 //!
 //! Real SQLite and the toolbox's mock services alone; the broadcast verifier
 //! is switched off, so nothing reaches the network.
@@ -10,7 +12,6 @@ use bsv_wallet_toolbox::{BlockHeader, Chain, GetMerklePathResult, StorageSqlx};
 
 use super::{
     absent_everywhere, insert_output, insert_req, insert_tx, output_state, spent_coin_fixture,
-    tx_status,
 };
 use crate::commands::cleanup_abandoned::{
     reconcile, reconcile_with, InputSpend, InputWord, ReconcileReport,
@@ -84,27 +85,6 @@ async fn cleanup(storage: &StorageSqlx, competitor: &str, tip: u32) -> Reconcile
     )
     .await
     .unwrap()
-}
-
-/// The command itself, not its depth check alone: one block short of the
-/// depth the payment, its input and its request stand; at the depth it is
-/// ended.
-#[tokio::test]
-async fn cleanup_ends_a_beaten_payment_only_at_the_depth() {
-    let (t, competitor) = ("a7".repeat(32), "98".repeat(32));
-    let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
-
-    let short = cleanup(&storage, &competitor, BEATEN_AT).await;
-    assert_eq!(short.conflict_below_depth, std::slice::from_ref(&t));
-    assert!(short.conflicted.is_empty() && short.abandoned.is_empty());
-    assert_eq!(output_state(&storage, coin).await, (0, Some(t_row)));
-    assert_eq!(tx_status(&storage, &t).await, "sending");
-
-    let deep = cleanup(&storage, &competitor, BEATEN_AT + 1).await;
-    assert_eq!(deep.conflicted, std::slice::from_ref(&t));
-    assert!(deep.conflict_below_depth.is_empty());
-    assert_eq!(output_state(&storage, coin).await, (0, None));
-    assert_eq!(tx_status(&storage, &t).await, "failed");
 }
 
 /// A payment built on one found beaten in the same pass: its own absence

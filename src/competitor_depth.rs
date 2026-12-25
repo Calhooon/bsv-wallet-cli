@@ -166,6 +166,101 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
         }
     }
 
+    /// The outpoints the competitor of `payment` takes, by the bytes of its
+    /// checked proof, once that proof is at the depth and kept on the row;
+    /// `None` while it is not ([`Self::stands`]).
+    ///
+    /// # Errors
+    ///
+    /// A failed read of the row.
+    pub async fn takes_at_depth(&mut self, payment: &str) -> Result<Option<Vec<(String, i64)>>> {
+        if self.stands(payment).await != Stands::AtDepth {
+            return Ok(None);
+        }
+        let row = kept::read(self.storage, payment).await?;
+        Ok(row.proof.as_ref().map(takes))
+    }
+
+    /// What [`Self::takes_at_depth`] would answer were `names` kept on the
+    /// row: the same reads and the same asks, with nothing written (a dry
+    /// run's).
+    ///
+    /// # Errors
+    ///
+    /// A failed read.
+    pub async fn would_take_at_depth(
+        &mut self,
+        payment: &str,
+        names: &[String],
+    ) -> Result<Option<Vec<(String, i64)>>> {
+        let mut row = kept::read(self.storage, payment).await?;
+        add_names(&mut row, names);
+        if row.next_at.is_some_and(|at| at > self.now) {
+            return Ok(None);
+        }
+        let mut proof = row.proof.take();
+        if let Some(kept) = &proof {
+            if matches!(self.look(kept).await, Look::Replaced) {
+                proof = None;
+            }
+        }
+        if proof.is_none() {
+            let (inputs, names) = self.asked_for(payment, &row).await?;
+            proof = self.in_the_store(&names, &inputs).await?;
+            if proof.is_none() && row.asks < MAX_ASKS_PER_TX && self.asks_left > 0 {
+                self.asks_left -= 1;
+                if let Asked::Found(found) = self.ask(&names, &inputs).await {
+                    proof = Some(found);
+                }
+            }
+        }
+        let Some(proof) = proof else {
+            return Ok(None);
+        };
+        let deep = matches!(self.look(&proof).await, Look::Deep);
+        Ok(deep.then(|| takes(&proof)))
+    }
+
+    /// Keep `names`, which a chain index gave as mined spends of the inputs
+    /// `taken` of `payment`, on its row beside the ones it is asked for by
+    /// already. The asking starts over for a name not seen before.
+    ///
+    /// # Errors
+    ///
+    /// A failed read or write.
+    pub async fn name(
+        &mut self,
+        payment: &str,
+        (names, taken): (&[String], &[(String, i64)]),
+    ) -> Result<()> {
+        let mut row = kept::read(self.storage, payment).await?;
+        let known = row.taken.len();
+        let new = add_names(&mut row, names);
+        if row.proof.is_none() {
+            row.taken.extend(taken.iter().cloned());
+            row.taken.sort();
+            row.taken.dedup();
+        }
+        if !new && row.taken.len() == known {
+            return Ok(());
+        }
+        self.keep(payment, &row, false).await
+    }
+
+    /// The outpoints `payment` spends by its bytes, and every name its
+    /// competitor is asked for by: those on its request and on its `row`.
+    async fn asked_for(
+        &self,
+        payment: &str,
+        row: &Beaten,
+    ) -> Result<(Vec<(String, i64)>, Vec<String>)> {
+        let (inputs, mut names) = holds::subject(self.storage.pool(), payment).await?;
+        names.extend(row.competitors.iter().cloned());
+        names.sort();
+        names.dedup();
+        Ok((inputs, names))
+    }
+
     /// Whether the block the row of `txid` keeps for its competitor is still
     /// in our chain, as far as could be read. Past the reach of a
     /// reorganisation the row says so and is looked at no more.
@@ -248,10 +343,7 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
                 }
             }
         }
-        let (inputs, mut names) = holds::subject(self.storage.pool(), txid).await?;
-        names.extend(row.competitors.iter().cloned());
-        names.sort();
-        names.dedup();
+        let (inputs, names) = self.asked_for(txid, &row).await?;
         let asked = match self.in_the_store(&names, &inputs).await? {
             Some(proof) => Asked::Found(proof),
             None if row.asks >= MAX_ASKS_PER_TX => return Ok(Stands::NeverFound),
@@ -283,8 +375,7 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
                     Look::Deep => Stands::AtDepth,
                     _ => Stands::Short,
                 };
-                let theirs = hex::decode(&proof.raw).ok().and_then(|raw| inputs_of(&raw));
-                holds::taken(self.storage, txid, &theirs.unwrap_or_default()).await?;
+                holds::taken(self.storage, txid, &takes(&proof)).await?;
                 *row = Beaten {
                     competitors: std::mem::take(&mut row.competitors),
                     proof: Some(proof),
@@ -502,37 +593,26 @@ fn at_depth(
         && depth(headers, height) >= u64::from(opts.spend_depth.max(DEFAULT_SPEND_DEPTH))
 }
 
-/// Keep `names`, which a chain index gave as mined spends of the inputs
-/// `taken` of `payment`, on its row beside the ones it is asked for by already.
-///
-/// # Errors
-///
-/// A failed read or write.
-pub async fn name<V: WalletServices + ?Sized>(
-    storage: &StorageSqlx,
-    services: &V,
-    opts: &TickOptions,
-    payment: &str,
-    (names, taken): (&[String], &[(String, i64)]),
-    now: i64,
-) -> Result<()> {
-    let mut row = kept::read(storage, payment).await?;
-    let known = (row.competitors.len(), row.taken.len());
+/// Add `names` to those the competitor of `row`'s payment is asked for by.
+/// Answers whether one is new; the asking then starts over where no proof is
+/// kept, since what was asked before was asked of others.
+fn add_names(row: &mut Beaten, names: &[String]) -> bool {
+    let known = row.competitors.len();
     row.competitors.extend(names.iter().cloned());
     row.competitors.sort();
     row.competitors.dedup();
-    if row.proof.is_none() {
-        row.taken.extend(taken.iter().cloned());
-        row.taken.sort();
-        row.taken.dedup();
+    let new = row.competitors.len() > known;
+    if new && row.proof.is_none() {
+        row.asks = 0;
+        row.next_at = None;
     }
-    if (row.competitors.len(), row.taken.len()) == known {
-        return Ok(());
-    }
-    let mut headers = HeaderSnapshot::take(services, []).await;
-    let now = u64::try_from(now).unwrap_or(0);
-    let kept = (&row, false);
-    kept::keep(storage, services, &mut headers, opts, payment, kept, now).await
+    new
+}
+
+/// The outpoints the competitor of `proof` takes, by its bytes.
+fn takes(proof: &CompetitorProof) -> Vec<(String, i64)> {
+    let raw = hex::decode(&proof.raw).ok();
+    raw.and_then(|raw| inputs_of(&raw)).unwrap_or_default()
 }
 
 /// Log each payment held again because its competitor's block was replaced.
@@ -550,80 +630,68 @@ pub(crate) fn log_held_again(payments: &[String]) {
     }
 }
 
-/// Whether `spender`, which a chain index named and the wallet library bound
-/// by its bytes and proved, stands at the spend depth: its merkle path asked
-/// of the services again, its root checked against our header at its height,
-/// and that block deep enough under the tip, below no open split. The
-/// spender is a stranger, whose bytes this store does not hold, so it has no
-/// tracker reading.
-///
-/// # Errors
-///
-/// A failed read of the store.
-pub async fn spender_at_depth<V: WalletServices + ?Sized>(
-    storage: &StorageSqlx,
-    services: &V,
-    opts: &TickOptions,
-    spender: &str,
-) -> Result<bool> {
-    let hex = match services.get_merkle_path(spender, false).await {
-        Ok(found) => found.merkle_path,
-        Err(e) => {
-            tracing::warn!(spender, error = %e, "a competitor's proof could not be read: it frees nothing");
-            None
-        }
-    };
-    let Some(path) = hex.and_then(|hex| MerklePath::from_hex(&hex).ok()) else {
-        return Ok(false);
-    };
-    let Some(root) = spender
-        .parse()
-        .ok()
-        .and_then(|txid| path.compute_root(Some(txid)).ok())
-    else {
-        return Ok(false);
-    };
-    let height = path.block_height;
-    let floor = open_split_floor(storage).await?;
-    let headers = HeaderSnapshot::take(services, [height]).await;
-    let stands = matches!(
-        headers.header_at(height),
-        Ok(Some(header)) if header.merkle_root.eq_ignore_ascii_case(&root.to_string())
-    );
-    Ok(stands && at_depth(&headers, height, floor, opts))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{p2pkh, raw_tx, txid_of};
     use crate::tracker_host::tests as host;
-    use bsv_wallet_toolbox::services::mock::MockWalletServices;
+    use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
+    use bsv_wallet_toolbox::services::GetRawTxResult;
 
-    /// A stranger's proven spend at 900, under `SPEND_DEPTH` 2: short of the
-    /// depth with the tip at 900, at it with the tip at 901, and never on a
-    /// header that does not carry its root. The store holds none of the
-    /// stranger's bytes. The toolbox's mock; nothing reaches the network.
+    /// The asking for one competitor was over (sixteen asks, none answered),
+    /// and a chain index names another: that one is asked for, so the payment
+    /// does not wait for the operator. The same name again asks nothing anew.
     #[tokio::test]
-    async fn a_strangers_proof_is_read_at_the_spend_depth_alone() {
-        let (storage, _) = host::wallet_storage().await;
-        let stranger = "98".repeat(32);
-        let two = TickOptions {
+    async fn a_new_name_starts_the_asking_over() {
+        let (storage, user) = host::wallet_storage().await;
+        crate::store::refusal_hold::ensure_schema(&storage)
+            .await
+            .unwrap();
+        let coin = "11".repeat(32);
+        let ours = raw_tx(&[(&coin, 0)], &[(900, p2pkh([1; 20]))]);
+        let theirs = raw_tx(&[(&coin, 0)], &[(700, p2pkh([2; 20]))]);
+        let (payment, competitor) = (txid_of(&ours), txid_of(&theirs));
+        sqlx::query(
+            "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, version, lock_time, description, txid, raw_tx, created_at, updated_at) \
+             VALUES (?, 'sending', 'ours', 1, 0, 1, 0, 'ours', ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+        )
+        .bind(user)
+        .bind(&payment)
+        .bind(&ours)
+        .execute(storage.writer())
+        .await
+        .unwrap();
+        let services = MockWalletServices::builder()
+            .get_merkle_path_response(host::proof_answer(Some(host::path_of(&competitor, 900))))
+            .get_raw_tx_response(MockResponse::Success(GetRawTxResult {
+                name: "mock".to_string(),
+                txid: competitor.clone(),
+                raw_tx: Some(theirs),
+                error: None,
+                could_not_look: false,
+            }))
+            .build();
+        services.set_header_for_height(host::header(900, &competitor, 0));
+        services.set_tip_header(host::header(901, &"0c".repeat(32), 0));
+        let opts = TickOptions {
             spend_depth: 2,
             ..host::opts()
         };
-        for (tip, theirs, deep) in [(900, true, false), (901, true, true), (901, false, false)] {
-            let services = MockWalletServices::builder()
-                .get_merkle_path_response(host::proof_answer(Some(host::path_of(&stranger, 900))))
-                .build();
-            let root = if theirs {
-                stranger.clone()
-            } else {
-                "0d".repeat(32)
-            };
-            services.set_header_for_height(host::header(900, &root, 0));
-            services.set_tip_header(host::header_with_hash(tip, &root, 0));
-            let read = spender_at_depth(&storage, &services, &two, &stranger).await;
-            assert_eq!(read.unwrap(), deep, "tip {tip}, their header {theirs}");
+        let mut judge = Judge::begin(&storage, &services, &opts, 1).await.unwrap();
+        let over = Beaten {
+            competitors: vec!["98".repeat(32)],
+            asks: MAX_ASKS_PER_TX,
+            ..Beaten::default()
+        };
+        judge.keep(&payment, &over, false).await.unwrap();
+        for (named, stands) in [
+            ("98".repeat(32), Stands::NeverFound),
+            (competitor, Stands::AtDepth),
+        ] {
+            judge.name(&payment, (&[named], &[])).await.unwrap();
+            assert_eq!(judge.stands(&payment).await, stands);
         }
+        let taken = judge.takes_at_depth(&payment).await.unwrap();
+        assert_eq!(taken, Some(vec![(coin, 0)]));
     }
 }
