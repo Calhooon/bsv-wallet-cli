@@ -2,11 +2,16 @@
 //!
 //! `StorageSqlx` opens two pools over the one file: `pool()` is the READER
 //! (several connections, each `PRAGMA query_only = ON`, so a write sent
-//! there fails loudly), and `writer()` is exactly one connection. Every
+//! there fails loudly), and the writer is exactly one connection, which
+//! this crate never names (#767, `tests/arch_raw_writer.rs`). Every
 //! transaction here opens on `write_tx()` (`BEGIN IMMEDIATE` on the writer:
 //! the write lock before the first read, so the loser waits instead of
-//! answering 517), and every single-statement write runs on a connection of
-//! `writer()`, acquired through [`writer`].
+//! answering 517), and every single-statement write is the library's
+//! `WriteOne::write_on`, a `write_tx` of its own. Both read, as they begin,
+//! whether the store still holds one wallet: a write of this crate's is
+//! refused with nothing written once another program has added a second.
+//! A read of what is committed is on `pool()`; a read a write depends on is
+//! inside that write's `write_tx`.
 //! Both pools carry the store's pragmas (`busy_timeout` 5000 among them).
 //! No write transaction is held across a service or header await.
 //!
@@ -331,26 +336,11 @@ pub async fn first_open(store: &bsv_wallet_toolbox::StorageSqlx) -> Result<()> {
     Ok(())
 }
 
-/// One connection of the store's writer, for this crate's single-statement
-/// writes: a writer not acquired within its ceiling is the toolbox's typed
-/// `StoreBusy { WriterNotAcquired }`, as `write_tx` answers. The acquire is
-/// where the pool's timeout is told apart: a `PoolTimedOut` from any other
-/// pool (the reader's 30 s acquire among them) is a plain storage fault.
-pub async fn writer(
-    storage: &bsv_wallet_toolbox::StorageSqlx,
-) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>> {
-    storage.writer().acquire().await.map_err(|e| match e {
-        sqlx::Error::PoolTimedOut => anyhow::Error::new(bsv_wallet_toolbox::Error::StoreBusy {
-            reason: bsv_wallet_toolbox::StoreBusyReason::WriterNotAcquired,
-        }),
-        other => anyhow::Error::new(other),
-    })
-}
-
 /// Is `e` the store busy: SQLite's `SQLITE_BUSY` (primary code 5, 517
 /// included) or the writer not acquired within its ceiling? Read by type:
 /// a `sqlx::Error` in the chain with SQLite's busy code, or the toolbox's
-/// typed `StoreBusy` (from `write_tx`, or [`writer`]'s acquire). A pool's
+/// typed `StoreBusy` (from `write_tx`, or from `write_on`, which is a
+/// `write_tx` of its own). A pool's
 /// `PoolTimedOut` alone is not: it does not say which pool timed out, and
 /// the reader's is a plain storage fault. Never by the error's words.
 pub fn is_store_busy(e: &anyhow::Error) -> bool {
@@ -366,8 +356,8 @@ pub fn is_store_busy(e: &anyhow::Error) -> bool {
 }
 
 /// A `sqlx::Error` that is the store busy: SQLite code 5 by its primary
-/// code. The writer's acquire timeout is typed at the acquire ([`writer`],
-/// `write_tx`); a bare `PoolTimedOut` is not busy.
+/// code. The writer's acquire timeout is typed at the acquire (`write_tx`,
+/// `write_on`); a bare `PoolTimedOut` is not busy.
 pub fn sqlx_is_busy(e: &sqlx::Error) -> bool {
     match e {
         sqlx::Error::Database(db) => db
@@ -669,24 +659,37 @@ mod tests {
     }
 
     /// F9 (a) of the #44 CLI review: the writer not acquired within the
-    /// store's ceiling is busy, typed at the acquire ([`writer`]); a
-    /// reader's acquire timeout is a plain storage fault.
+    /// store's ceiling is busy, typed by the library at both of this
+    /// crate's write roads (`write_on`, one statement; `write_tx`, several):
+    /// the mapping this crate's own acquire carried until #767. A reader's
+    /// acquire timeout is a plain storage fault.
     #[tokio::test]
     async fn only_the_writers_acquire_timeout_is_busy() {
+        use bsv_wallet_toolbox::WriteOne;
         let storage = bsv_wallet_toolbox::StorageSqlx::in_memory().await.unwrap();
-        let held = storage.writer().acquire().await.unwrap();
-        let err = writer(&storage)
+        let held = storage.write_tx().await.unwrap();
+        let (one, several) = tokio::join!(
+            sqlx::query("CREATE TABLE t (x INTEGER)").write_on(&storage),
+            storage.write_tx(),
+        );
+        let faults = [
+            one.map(drop).expect_err("write_on: the one writer is held"),
+            several.map(drop).expect_err("write_tx: the same"),
+        ];
+        for err in faults.map(anyhow::Error::new) {
+            assert!(is_store_busy(&err), "{err}");
+            assert!(matches!(
+                err.downcast_ref::<bsv_wallet_toolbox::Error>(),
+                Some(bsv_wallet_toolbox::Error::StoreBusy {
+                    reason: bsv_wallet_toolbox::StoreBusyReason::WriterNotAcquired
+                })
+            ));
+        }
+        held.rollback().await.unwrap();
+        sqlx::query("CREATE TABLE t (x INTEGER)")
+            .write_on(&storage)
             .await
-            .expect_err("the one writer is held past the ceiling");
-        assert!(is_store_busy(&err), "{err}");
-        assert!(matches!(
-            err.downcast_ref::<bsv_wallet_toolbox::Error>(),
-            Some(bsv_wallet_toolbox::Error::StoreBusy {
-                reason: bsv_wallet_toolbox::StoreBusyReason::WriterNotAcquired
-            })
-        ));
-        drop(held);
-        writer(&storage).await.expect("released, acquired");
+            .expect("released, acquired");
 
         // A reader-shaped pool whose acquire times out.
         let reader = sqlx::sqlite::SqlitePoolOptions::new()
@@ -810,7 +813,9 @@ mod tests {
         let reconcile = production(include_str!("commands/reconcile_outputs.rs"));
         assert_eq!(direct_opens(reconcile), 0);
         assert_eq!(
-            reconcile.matches("ctx.wallet.storage().writer()").count(),
+            reconcile
+                .matches("reconcile_outputs_with(ctx.wallet.storage(), ")
+                .count(),
             1
         );
     }

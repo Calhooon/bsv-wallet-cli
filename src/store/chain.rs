@@ -185,8 +185,8 @@ pub async fn has_settings_row(reader: &sqlx::SqlitePool) -> anyhow::Result<bool>
     Ok(n > 0)
 }
 
-/// Write the store's chain word, `chain`'s, in one statement on the
-/// writer (`repair-chain --execute`, #682). The rows written: one.
+/// Write the store's chain word, `chain`'s, in one statement, one write
+/// of the store (`repair-chain --execute`, #682). The rows written: one.
 ///
 /// # Errors
 ///
@@ -195,9 +195,10 @@ pub async fn write_chain_word(
     storage: &bsv_wallet_toolbox::StorageSqlx,
     chain: bsv_wallet_toolbox::Chain,
 ) -> anyhow::Result<u64> {
+    use bsv_wallet_toolbox::WriteOne;
     let written = sqlx::query("UPDATE settings SET chain = ? WHERE settings_id = 1")
         .bind(chain.as_str())
-        .execute(&mut *super::writer(storage).await?)
+        .write_on(storage)
         .await?
         .rows_affected();
     if written != 1 {

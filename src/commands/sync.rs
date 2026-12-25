@@ -767,7 +767,7 @@ mod tests {
                         confirmed: true,
                     }
                 };
-                let report = reconcile_outputs_with(storage.writer(), true, 10, spent)
+                let report = reconcile_outputs_with(storage, true, 10, spent)
                     .await
                     .unwrap();
                 assert_eq!(report.relinquished_count, 1);
@@ -779,7 +779,7 @@ mod tests {
                 .await
                 .unwrap();
             let unspent = |_src, _vout| async { InputSpend::Unspent };
-            reconcile_outputs_with(storage.writer(), true, 10, unspent)
+            reconcile_outputs_with(storage, true, 10, unspent)
                 .await
                 .unwrap();
             let back = known_outpoints(&ctx).await.unwrap();

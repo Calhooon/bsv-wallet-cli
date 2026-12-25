@@ -2,7 +2,7 @@
 //! `GET /chain-feed` serves it (#618), and the fault a pull stopped on.
 
 use anyhow::Result;
-use bsv_wallet_toolbox::StorageSqlx;
+use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
 use serde::{Deserialize, Serialize};
 
 use crate::tracker_host;
@@ -109,14 +109,9 @@ pub(super) async fn write_status(storage: &StorageSqlx, status: &FeedStatus, ten
         "INSERT INTO tracker_meta (key, value) VALUES ('feed_status', ?) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
-    .bind(serde_json::to_string(status).unwrap_or_default());
-    let written = match crate::store::writer(storage).await {
-        Ok(mut writer) => written
-            .execute(&mut *writer)
-            .await
-            .map_err(anyhow::Error::from),
-        Err(e) => Err(e),
-    };
+    .bind(serde_json::to_string(status).unwrap_or_default())
+    .write_on(storage)
+    .await;
     if let Err(e) = written {
         tracing::warn!(tenant, error = %e, "chain feed: the status was not stored");
     }
