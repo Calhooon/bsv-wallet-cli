@@ -7,6 +7,7 @@
 
 use super::super::tests::{header_with_hash, reorg_at_900};
 use super::*;
+use crate::test_support::{p2pkh, raw_tx, txid_of};
 use bsv_wallet_toolbox::services::BlockHeader;
 use std::collections::BTreeMap;
 
@@ -57,7 +58,10 @@ fn assert_latched(mut state: State, root: &str, want: &Word) {
 fn a_conflicted_word_stands_under_a_reorg_and_a_recheck() {
     let params = opts().params();
     let txid = fixture_txid(0xd1);
-    let competitor = fixture_txid(0xd2);
+    // The competitor's own bytes: a proof with a stated length is no
+    // measured one, and the tracker takes no competitor on it.
+    let raw = raw_tx(&[(&fixture_txid(0xd2), 0)], &[(500, p2pkh([3; 20]))]);
+    let competitor = txid_of(&raw);
     let want = Word::Conflicted {
         competitors: vec![competitor.clone()],
     };
@@ -76,7 +80,7 @@ fn a_conflicted_word_stands_under_a_reorg_and_a_recheck() {
     let old = snapshot(&[(900, header(900, &competitor, 0))]);
     let _ = proven.step(&params, &old, Input::Host(HostAction::Build));
     let path = MerklePath::from_hex(&path_of(&competitor, 900)).unwrap();
-    let proof = Proof::with_stated_len(competitor.clone(), 191, path).unwrap();
+    let proof = Proof::new(&raw, path).unwrap();
     let carried = Input::Evidence(Evidence::Competitor(proof));
     assert_eq!(proven.step(&params, &old, carried), Ok(()));
     assert_eq!(proven.word(), &want);

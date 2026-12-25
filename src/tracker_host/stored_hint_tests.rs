@@ -423,6 +423,13 @@ fn every_reask_is_shown_opening_with_the_crates_word_and_every_kind_is_covered()
         (Reask::Recheck, "recheck"),
         (Reask::Age, "age"),
         (Reask::Spend, "spend"),
+        (Reask::Reannounce, "reannounce"),
+        (
+            Reask::CompetitorGone {
+                competitors: vec![competitor()],
+            },
+            "competitor_gone",
+        ),
     ];
     for (reask, shown) in &cases {
         assert_eq!(reask_label(reask), *shown);
