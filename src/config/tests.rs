@@ -520,6 +520,64 @@ fn the_relay_reads_its_own_settings() {
     assert_eq!(names, ["RELAY_PORT", "BIND_ADDR"]);
 }
 
+/// The relay's bounds are read once with its other settings: each its
+/// default when unset or blank, each read when set, and each refused by
+/// name when it is not a number in its range (`RELAY_ROW_MAX_AGE_SECS=0`
+/// among them).
+#[test]
+fn the_relay_reads_its_bounds_and_refuses_a_malformed_one_by_name() {
+    // The bounds as numbers, in the order of `names`; a time in seconds.
+    let read = |pairs: &[(&str, &str)]| {
+        let l = RelaySettings::from_vars(vars(pairs)).unwrap().limits;
+        let secs =
+            [l.row_max_age, l.head_timeout, l.request_timeout, l.conn_max].map(|d| d.as_secs());
+        let counts = [l.max_tokens, l.token_max_rows, l.token_max_bytes];
+        (
+            counts,
+            secs[0],
+            [l.max_connections, l.max_in_flight],
+            [secs[1], secs[2], secs[3]],
+        )
+    };
+    let names = [
+        "RELAY_MAX_TOKENS",
+        "RELAY_TOKEN_MAX_ROWS",
+        "RELAY_TOKEN_MAX_BYTES",
+        "RELAY_ROW_MAX_AGE_SECS",
+        "RELAY_MAX_CONNECTIONS",
+        "RELAY_MAX_IN_FLIGHT",
+        "RELAY_HEAD_TIMEOUT_SECS",
+        "RELAY_REQUEST_TIMEOUT_SECS",
+        "RELAY_CONN_MAX_SECS",
+    ];
+    let defaults = ([1_000, 1_000, 4_194_304], 604_800, [200, 64], [15, 30, 300]);
+    assert_eq!(read(&[]), defaults);
+    let blank: Vec<_> = names.iter().map(|name| (*name, " ")).collect();
+    assert_eq!(read(&blank), defaults);
+    assert_eq!(
+        RelaySettings::from_vars([]).unwrap().limits,
+        crate::relay::RelayLimits::default()
+    );
+
+    let values = ["2", "3", "4", "5", "6", "7", "8", "9", "10"];
+    let set: Vec<_> = names.iter().copied().zip(values).collect();
+    assert_eq!(read(&set), ([2, 3, 4], 5, [6, 7], [8, 9, 10]));
+
+    for name in &names {
+        for value in ["0", "-1", "many", "1.5"] {
+            let e = RelaySettings::from_vars(vars(&[(name, value)])).unwrap_err();
+            let refused: Vec<_> = e.0.iter().map(|e| e.variable).collect();
+            assert_eq!(refused, [*name], "{name}={value}");
+        }
+    }
+    let e = RelaySettings::from_vars(vars(&[("RELAY_ROW_MAX_AGE_SECS", "0")])).unwrap_err();
+    assert_eq!(
+        e.0[0].to_string(),
+        "RELAY_ROW_MAX_AGE_SECS is \"0\", which is not a number of seconds, at least 1: \
+         set it so, or unset it for the default"
+    );
+}
+
 /// The knobs as `bsv-wallet config --json` prints them, parsed back.
 fn json_rows(c: &Config) -> Vec<serde_json::Value> {
     serde_json::from_str(&serde_json::to_string(&c.knobs()).unwrap()).unwrap()

@@ -41,6 +41,26 @@
       "word": "the captain's plan for #618, \"AFTER LANE F3 LANDED\" (1), 2026-11-29: \"the worker is a task of its own, WITH its entry in rule A6's table and the scoreboard rendered (the table is there to be added to)\"",
       "date": "2026-11-29",
       "reason": "the pull at use's worker, one task a tenant beside its server, ended and joined when the server ends: a panic in a pull ends that pull alone, never the tenant's server or the fleet"
+    },
+    {
+      "rule": "A2",
+      "file": "src/relay.rs",
+      "files": {"from": 13, "to": 13},
+      "sites": {"from": 207, "to": 231},
+      "issue": 752,
+      "word": "the work after #752: the relay bounds what a token costs it, and each bound is asked of its own two tables",
+      "date": "2026-12-25",
+      "reason": "the relay binary's own file, not the wallet's store: a token's registration under the cap or in an idle token's place, a callback for a token the table holds and under its queue's rows and bytes, the aged rows' deletes and the page's lengths are each one statement of the relay's two tables, the bound judged in the statement that writes"
+    },
+    {
+      "rule": "A6",
+      "file": "src/relay/serve.rs",
+      "files": {"from": 8, "to": 9},
+      "sites": {"from": 12, "to": 13},
+      "issue": 752,
+      "word": "the work after #752: the relay serves its own connections, so that it bounds how many are open and for how long",
+      "date": "2026-12-25",
+      "reason": "the relay binary's connections, one task each: the relay's own loop starts them, each ended by its timers or at the relay's stop, which waits for them"
     }
   ]
 }

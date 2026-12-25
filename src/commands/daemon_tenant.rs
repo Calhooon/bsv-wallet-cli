@@ -632,7 +632,7 @@ mod tests {
             .method(if payload.is_some() { "POST" } else { "GET" })
             .uri(uri)
             .header("content-type", "application/json")
-            .header("x-callbacktoken", "relay-test")
+            .header("x-callbacktoken", "relay-test-token")
             .body(payload.map_or_else(Body::empty, |value| Body::from(value.to_string())))
             .unwrap();
         let (status, _, body) = response_answer(app.clone().oneshot(request).await.unwrap()).await;
@@ -648,12 +648,9 @@ mod tests {
         let pool = open_relay_db(dir.path().join("relay.db").to_str().unwrap())
             .await
             .unwrap();
-        let app = make_relay_router(RelayState {
-            pool,
-            admin_token: None,
-            require_register: false,
-        });
-        let pull = "/pull?token=relay-test&after=0&ack=0";
+        let limits = bsv_wallet_cli::relay::RelayLimits::default();
+        let app = make_relay_router(RelayState::new(pool, None, false, limits));
+        let pull = "/pull?token=relay-test-token&after=0&ack=0";
         assert_eq!(relay_response(&app, pull, None).await, json!([]));
         let mut fixture = RelayFixture::new().await;
         for item in &fixture.items {
@@ -670,7 +667,7 @@ mod tests {
         set_read_lock(&mut fixture.holder, true).await;
         let (cursor, busy) = ingest_relay_items(fixture.wallet.storage(), items, 0).await;
         assert_eq!((cursor, busy), (ids[0], true));
-        let ack = format!("/pull?token=relay-test&after={cursor}&ack={cursor}");
+        let ack = format!("/pull?token=relay-test-token&after={cursor}&ack={cursor}");
         let again = relay_response(&app, &ack, None).await;
         assert_eq!(again, json!(items[1..]));
         assert_eq!(relay_response(&app, pull, None).await, again);
@@ -680,7 +677,7 @@ mod tests {
             ingest_relay_items(fixture.wallet.storage(), again.as_array().unwrap(), cursor).await;
         assert_eq!((cursor, busy), (ids[3], false));
         fixture.assert_statuses(ProvenTxReqStatus::Unmined).await;
-        let ack = format!("/pull?token=relay-test&after={cursor}&ack={cursor}");
+        let ack = format!("/pull?token=relay-test-token&after={cursor}&ack={cursor}");
         assert_eq!(relay_response(&app, &ack, None).await, json!([]));
         assert_eq!(relay_response(&app, pull, None).await, json!([]));
     }

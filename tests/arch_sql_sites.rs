@@ -102,8 +102,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "src/relay.rs",
-        16,
-        "the relay binary's own database, not the wallet's",
+        40,
+        "the relay binary's own database, not the wallet's: its two tables, and each bound of a token's queue judged in the statement that writes",
     ),
     ("src/retire_guard.rs", 12, "the retire guard's reads"),
     (

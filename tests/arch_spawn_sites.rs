@@ -39,6 +39,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "each tenant's server and its reconcile loop",
     ),
     (
+        "src/relay/serve.rs",
+        1,
+        "the relay binary's connections, one task each as the framework's own loop started them: a connection's task ends by its timers or at the relay's stop, which waits for them (`relay::serve`)",
+    ),
+    (
         "src/server/broadcast_follow_up.rs",
         1,
         "the served createAction's follow-up",

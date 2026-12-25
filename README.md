@@ -303,6 +303,65 @@ Classic mode (deprecated) is TaalArcBeef (TAAL's ARC, or `ARC_URL`), Bitails,
 WhatsOnChain. At start the services build logs the providers once at info:
 marker `post_beef_ladder`, `mode`, `broadcaster`, `providers`.
 
+## The callback relay (`bsv-wallet-relay`)
+
+`bsv-wallet-relay` is one public receiver of ARC/Arcade callbacks for many
+wallets: a broadcaster posts a wallet's callbacks to `POST /arc-callback`
+under the wallet's callback token, and the wallet's daemon drains its own
+queue outbound (`RELAY_URL`, `GET /pull`). A wallet configures nothing at the
+relay: its token is registered by its first pull. The doors and their answers
+are in [src/relay.rs](src/relay.rs).
+
+Both doors that register a token (`GET /pull` at a token's first pull, and
+`POST /register` under `RELAY_ADMIN_TOKEN`) take one of 16 to 128 printable
+ASCII characters without a space; another is 400 `WEAK_TOKEN`. A token
+already registered keeps working whatever its shape. A wallet's generated
+token is 32 hex characters.
+
+The relay's settings are read once at its start, a malformed one is refused
+naming it, and its start line shows each:
+
+| Variable | Default | What it sets, and what happens at it |
+|----------|---------|------|
+| `RELAY_DB` | `relay.db` | the queue's SQLite file |
+| `RELAY_PORT`, `BIND_ADDR` | `3390`, `0.0.0.0` | where it listens (front it with TLS or a tunnel) |
+| `RELAY_ADMIN_TOKEN` | none | the bearer of `POST /register`; unset, the door is 404 `REGISTER_DISABLED` |
+| `RELAY_REQUIRE_REGISTER` | off | `1` or `true`: no token is registered by a pull; one not registered is 401 `UNKNOWN_TOKEN` |
+| `RELAY_MAX_TOKENS` | 1,000 | the tokens the relay holds, however each was registered. At it, a new token's first pull takes the place of the token that asked least recently, when that one's queue is empty and it has not asked for more than 24 hours as far as this run of the relay knows (a restart starts the count again); its wallet, back later, registers again by its next pull. With no such token the pull is 503 `REGISTRATION_FULL` and the relay's log says so at warn, once and then once an hour while pulls are still refused. Registered tokens are served as before, and `POST /register` is never refused by it |
+| `RELAY_TOKEN_MAX_ROWS` | 1,000 | the callbacks one token's queue holds; the next is 429 `QUEUE_FULL` before its body is read, nothing queued is dropped, and no other token's queue is touched |
+| `RELAY_TOKEN_MAX_BYTES` | 4,194,304 | the bytes one token's queued callbacks hold together; a callback that would pass it is 429 `QUEUE_FULL` |
+| `RELAY_ROW_MAX_AGE_SECS` | 604,800 (7 days) | a callback queued longer is deleted, at the relay's start and at its token's next pull or callback. A wallet away longer has its proofs by its own pass over its header service |
+| `RELAY_MAX_CONNECTIONS` | 200 | the connections open at once; a caller past it waits until one ends. A polling wallet keeps one open: raise it where more wallets than this connect. The process's open-file limit must exceed it by about 50; a service manager's default can be 256 |
+| `RELAY_MAX_IN_FLIGHT` | 64 | the requests being judged or stored, or whose page is being read, at once; one past it waits for a place, inside its own time. A body still arriving holds none |
+| `RELAY_HEAD_TIMEOUT_SECS` | 15 | a new connection, or one between two requests, sends a whole request head in this time, or is closed |
+| `RELAY_REQUEST_TIMEOUT_SECS` | 30 | a request is answered in this time, its body's reading included, or it is 408 `TIMEOUT` |
+| `RELAY_CONN_MAX_SECS` | 300 | a connection this old is closed after its request in flight |
+
+Three things to plan for:
+
+- After a restart no place can be taken for 24 hours, because the relay has
+  not run long enough to know a token idle: a full table refuses every new
+  token's first pull for that day (503 `REGISTRATION_FULL`). The tokens it
+  holds are served as before.
+- A token that loses its place has its callbacks refused (401
+  `UNKNOWN_TOKEN`) until its wallet's next pull, which registers it again if
+  there is room.
+- One party can hold the connections for the length of their timers: nothing
+  in the relay bounds one address's share. The cure is a per-address limit at
+  whatever fronts the relay. `RELAY_REQUIRE_REGISTER=1` keeps the table of
+  tokens to the ones the admin registers; it does not bound the connections.
+
+The queue's file is bounded by these: the queued callbacks hold at most
+`RELAY_MAX_TOKENS` times `RELAY_TOKEN_MAX_BYTES`, about 3.9 GiB at the
+defaults, and each token the admin registers past `RELAY_MAX_TOKENS` adds one
+`RELAY_TOKEN_MAX_BYTES` at most. A callback is stored as the bytes it was sent
+in: 1,000,000 at most (413 `TOO_LARGE` past it, before the body is read when
+its length is declared), nested 64 levels at most (400 past it). A page of
+`GET /pull` holds 100 callbacks at most and, of those, the ones that fit in
+1,048,576 bytes together (the first always); the wallet's next pull reads on
+from there. The relay speaks HTTP/1, and a request's head is 16,384 bytes at
+most: a proxy in front of it connects to it with HTTP/1.
+
 ## The chain-event feed
 
 `daemon` reads the header service's chain-event feed
