@@ -209,33 +209,33 @@ jobs:
         if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
         run: cargo fmt --all -- --check
 
-      # One bsv-rs per lock (bsv-stack-lean #182): a committed Cargo.lock holding
-      # two bsv-rs entries fails, the gate a self-merging stack PR stands behind.
-      # One bsv-rs per lock is not enough alone: on beta.1 fuzz/Cargo.lock
-      # held one bsv-rs, 0.8.2, beside the root's 0.9.0-beta.1, and the fuzz
-      # crate stopped building (#301). Every other committed lock holds the
-      # root lock's version of each crate of the stack.
-      - name: "locks: one bsv-rs per committed Cargo.lock, the stack at the root's versions"
+      # One of each crate of the stack per lock (bsv-stack-lean #182),
+      # whatever its source: a committed Cargo.lock holding two bsv-rs entries
+      # fails, the gate a self-merging stack PR stands behind. One per lock is
+      # not enough alone: on beta.1 fuzz/Cargo.lock held one bsv-rs, 0.8.2,
+      # beside the root's 0.9.0-beta.1, and the fuzz crate stopped building
+      # (#301). Every other committed lock holds the root lock's version AND
+      # source of each: a beta line names the layer below by git, where two
+      # commits share one version.
+      - name: "locks: one of each stack crate per committed Cargo.lock, at the root's version and source"
         if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
         run: |
           set -euo pipefail
           status=0
           found=0
-          version() { { grep -A1 "^name = \"$2\"$" "$1" || true; } | sed -n 's/^version = "\(.*\)"$/\1/p' | sort -u | paste -sd, -; }
+          pin() { { grep -A2 "^name = \"$2\"$" "$1" || true; } | sed -En 's/^(version|source) = "(.*)"$/\2/p' | paste -sd' ' -; }
           stack="bsv-rs bsv-wallet-toolbox-rs bsv-tracker"
           while IFS= read -r -d '' lock; do
             found=$((found + 1))
-            n=$(grep -c '^name = "bsv-rs"$' "$lock" || true)
-            echo "$lock: $n bsv-rs"
-            if [ "$n" -gt 1 ]; then
-              echo "::error file=$lock::$n bsv-rs entries; one bsv-rs per lock"
-              status=1
-            fi
-            [ "$lock" = Cargo.lock ] && continue
             for crate in $stack; do
-              ours=$(version "$lock" "$crate")
-              root=$(version Cargo.lock "$crate")
-              echo "$lock: $crate ${ours:-none} (Cargo.lock: ${root:-none})"
+              n=$(grep -c "^name = \"$crate\"$" "$lock" || true)
+              ours=$(pin "$lock" "$crate")
+              echo "$lock: $n $crate ${ours:-none}"
+              if [ "$n" -gt 1 ]; then
+                echo "::error file=$lock::$n $crate entries; one $crate per lock, whatever its source"
+                status=1
+              fi
+              root=$(pin Cargo.lock "$crate")
               if [ -n "$ours" ] && [ "$ours" != "$root" ]; then
                 echo "::error file=$lock::$crate $ours, the root lock's is ${root:-none}; a pin moves every committed lock"
                 status=1
