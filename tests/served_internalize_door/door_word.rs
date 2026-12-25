@@ -243,25 +243,86 @@ fn refusing() -> Arc<Remembering> {
 }
 
 /// `POST /internalizeAction` of `paid`'s own body where no broadcaster takes
-/// it: 502 `PAYMENT_HELD`, the ruled sentence, the library's typed results
-/// (`sending`, `serviceError`) and the `broadcast` word `built`. The answer.
+/// it: the reference's review-actions error (400, `isError`, the number 5),
+/// its message the ruled sentence, `sending`, and the `broadcast` word
+/// `built`. The answer.
 async fn held(app: &axum::Router, paid: &Paid) -> Value {
     let (status, body) = internalize(app, &paid.tx, paid.payment()).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
-    assert_eq!(body["code"], "PAYMENT_HELD", "{body}");
-    assert_eq!(
-        body["message"],
-        "held: this payment is valid and no broadcaster has taken it yet; the wallet goes on \
-         sending it; do not ask the payer for a new payment"
-    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["isError"], true, "{body}");
+    assert_eq!(body["code"], 5, "{body}");
+    assert_eq!(body["message"], HELD);
     assert_eq!(body["txid"], paid.txid, "{body}");
     assert_eq!(body["sendWithResults"][0]["status"], "sending", "{body}");
-    assert_eq!(
-        body["reviewActionResults"][0]["status"], "serviceError",
-        "{body}"
-    );
     assert_eq!(body["broadcast"]["word"], "built", "{body}");
     body
+}
+
+/// The ruled sentence, as a caller reads it.
+const HELD: &str = "held: this payment is valid and no broadcaster has taken it yet; the wallet \
+     goes on sending it; do not ask the payer for a new payment";
+
+/// The reader every Rust caller of the wallet interface has, bsv-rs's
+/// `HttpWalletJson`, over the served door on a loopback port: a held payment
+/// is its typed review-actions error with `Sending`, the first time and when
+/// the same payment is sent again while held.
+#[tokio::test]
+async fn the_key_librarys_client_reads_a_held_payment_as_its_typed_review() {
+    use bsv_sdk::wallet::{
+        substrates::HttpWalletJson, InternalizeActionArgs, ReviewActionResultStatus,
+        SendWithResultStatus,
+    };
+    let paid = Paid::new();
+    let (_wallet, app) = served_with(&paid.root, Some(&paid.parent), refusing()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let client = HttpWalletJson::new(Some("test.local".into()), Some(url)).unwrap();
+    let args: InternalizeActionArgs = serde_json::from_value(json!({
+        "tx": paid.tx, "outputs": paid.payment(), "description": "a held payment",
+    }))
+    .unwrap();
+    for time in ["first", "again"] {
+        let answer = client
+            .internalize_action(args.clone(), Some("test.local"))
+            .await;
+        let Err(bsv_sdk::Error::WalletReviewActions(review)) = answer else {
+            panic!("{time}: expected the typed review-actions error, got {answer:?}");
+        };
+        assert_eq!(review.txid.unwrap().to_string(), paid.txid, "{time}");
+        assert_eq!(review.send_with_results.len(), 1, "{time}");
+        assert_eq!(
+            review.send_with_results[0].status,
+            SendWithResultStatus::Sending
+        );
+        assert_eq!(
+            review.review_action_results[0].status,
+            ReviewActionResultStatus::ServiceError
+        );
+    }
+    server.abort();
+}
+
+/// The repeat of a held payment says what the store holds of its post: where
+/// every broadcaster said no, `invalidTx`, as the first answer did, and not
+/// the `serviceError` of a post nobody answered.
+#[tokio::test]
+async fn a_repeat_says_what_the_first_answer_said_of_the_post() {
+    let paid = Paid::new();
+    let mut no = error_post_beef_result("arc", "refused");
+    no.txid_results = vec![serde_json::from_value(json!({
+        "txid": paid.txid, "status": "rejected",
+    }))
+    .unwrap()];
+    let posts = posting(MockResponse::Success(vec![no]));
+    let (_wallet, app) = served_with(&paid.root, Some(&paid.parent), posts).await;
+    let first = held(&app, &paid).await;
+    assert_eq!(
+        first["reviewActionResults"][0]["status"], "invalidTx",
+        "{first}"
+    );
+    let again = held(&app, &paid).await;
+    assert_eq!(again["reviewActionResults"], first["reviewActionResults"]);
 }
 
 /// The payment's two words in the store: the transaction's, the request's.

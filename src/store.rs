@@ -87,6 +87,21 @@ pub async fn received_words(
     .await?)
 }
 
+/// The request history of a payment on the store, and the user whose it is.
+///
+/// # Errors
+///
+/// Propagates a failed read.
+pub async fn request_history(reader: &SqlitePool, txid: &str) -> Result<Option<(String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT r.history, t.user_id FROM proven_tx_reqs r \
+         JOIN transactions t ON t.txid = r.txid WHERE r.txid = ? LIMIT 1",
+    )
+    .bind(txid)
+    .fetch_optional(reader)
+    .await?)
+}
+
 /// A transaction's stored bytes and BEEF, `(raw_tx, input_beef)`, if the
 /// store holds it: what the toolbox builds a spend's BEEF from
 /// (`split`'s hold of a coin mined before Genesis, #634). Reads only.
