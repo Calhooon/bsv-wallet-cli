@@ -26,7 +26,14 @@
 //!   retires it through the toolbox's RELEASE-RULE path
 //!   (`retire_undeliverable_txid`: alive-check, per-input chain
 //!   verification, own outputs unspendable, every unproven descendant with
-//!   it): the host's act on a template never announced.
+//!   it) only when every broadcaster that received the bytes answered a
+//!   definitive refusal: the caller's own call ending in its own failure,
+//!   told at once that nothing is held. A fault or a silence beside a
+//!   refusal is a post with no written answer, and that broadcaster may
+//!   still hold the payment: under `REFUSED_PAYMENT_COINS=hold` (the
+//!   default) the payment is held instead ([`crate::refusal_hold`], road
+//!   `createAction`) and the caller is answered that it is held, not failed;
+//!   under `release` it is retired as before ([`absent_untaken`]).
 //!
 //! # The broadcast memory (0.3.58)
 //!
@@ -49,6 +56,8 @@ use bsv_wallet_toolbox::{
 };
 
 use crate::broadcast_verify::{BroadcastVerification, NetworkEvidence, PresenceReport};
+use crate::refusal_hold::{AtAbsence, Holding, Road};
+use crate::tracker_host::TickOptions;
 
 /// How the immediate broadcast of a `create_action` went, as far as the wallet
 /// could tell.
@@ -96,8 +105,10 @@ pub fn disposition(
 pub enum FollowUp {
     /// Answer the client with the txid.
     Proceed,
-    /// The inline verification found the transaction definitively absent; the
-    /// tx has been retired and the client must see a failure.
+    /// The inline verification found the transaction definitively absent:
+    /// the hook retired it and the client must see a failure, or held it
+    /// (a broadcaster did not answer its post) and the client is answered
+    /// that it is held. The handler reads which from the store.
     Rejected,
 }
 
@@ -110,10 +121,10 @@ pub enum FollowUp {
 ///   before returning; a `Rejected` verdict returns [`FollowUp::Rejected`].
 ///
 /// `on_report` is where the wallet acts (see [`apply_presence_report`]): a
-/// `Rejected` verdict retires the transaction, network evidence feeds the
-/// broadcast memory, and a `Confirmed`-but-held or `Inconclusive` report
-/// touches no money (an absence must be definitive before any money moves,
-/// see `broadcast_verify`).
+/// `Rejected` verdict retires the transaction or holds it, network evidence
+/// feeds the broadcast memory, and a `Confirmed`-but-held or `Inconclusive`
+/// report touches no money (an absence must be definitive before any money
+/// moves, see `broadcast_verify`).
 pub async fn follow_up<V, VF, R, RF>(
     disposition: BroadcastDisposition,
     txid: String,
@@ -162,7 +173,7 @@ where
             if verification == BroadcastVerification::Rejected {
                 tracing::warn!(
                     txid = %txid,
-                    "ambiguous broadcast verified definitively absent — retiring and failing the request"
+                    "ambiguous broadcast verified definitively absent: retired and the request failed, or held where a broadcaster did not answer its post"
                 );
             }
             on_report(txid, report).await;
@@ -184,12 +195,17 @@ where
 ///   implies the parents connected). The txid's own req is lifted to
 ///   `unmined` exactly as a push `SEEN_ON_NETWORK` would.
 /// * a `Rejected` verdict on a transaction no broadcaster took →
-///   [`retire_rejected_broadcast`]; on one a broadcaster took → nothing
-///   (kept, re-asked; [`crate::retire_guard::broadcaster_took`]).
+///   [`absent_untaken`] (retired, or held under `opts`' setting where a
+///   broadcaster did not answer its post); on one a broadcaster took →
+///   nothing (kept, re-asked; [`crate::retire_guard::broadcaster_took`]).
 /// * anything else → nothing.
+///
+/// `opts` are the tracker's parameters the door runs under: its
+/// `REFUSED_PAYMENT_COINS` and what a hold that ended on a proof is read by.
 pub async fn apply_presence_report(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
+    opts: &TickOptions,
     txid: &str,
     ancestors: &[String],
     report: &PresenceReport,
@@ -248,9 +264,7 @@ pub async fn apply_presence_report(
     }
     if report.verification == BroadcastVerification::Rejected {
         match crate::retire_guard::broadcaster_took(storage.pool(), txid).await {
-            Ok(false) => {
-                retire_rejected_broadcast(storage, services, txid).await;
-            }
+            Ok(false) => absent_untaken(storage, services, opts, txid).await,
             Ok(true) => tracing::warn!(
                 txid = %txid,
                 "absent per the probe, but a broadcaster took it: kept, re-asked until a proof, a node verdict or a competitor's checked proof"
@@ -262,6 +276,73 @@ pub async fn apply_presence_report(
             ),
         }
     }
+}
+
+/// Whether every broadcaster that received `txid`'s bytes at its last post
+/// answered a definitive refusal, as the request's history records it
+/// ([`super::post_word::answers`]). A history that was not read, or that
+/// records no post, says no: nothing is retired on a guess.
+async fn every_broadcaster_refused(storage: &StorageSqlx, txid: &str) -> bool {
+    match crate::store::request_history(storage.pool(), txid).await {
+        Ok(Some((history, _))) => {
+            super::post_word::answers::every_broadcaster_refused(&history, txid)
+        }
+        Ok(None) => false,
+        Err(e) => {
+            tracing::warn!(
+                txid = %txid,
+                error = %e,
+                "the post's answers could not be read: read as a post with no written answer"
+            );
+            false
+        }
+    }
+}
+
+/// A payment no broadcaster took, found definitively absent right after its
+/// post. It is retired at once ([`retire_rejected_broadcast`]) only when
+/// every broadcaster that received its bytes answered a definitive refusal
+/// and so keeps nothing. Otherwise one of them may still hold it: under
+/// `hold` its hold is opened by the reconciler's own step
+/// ([`crate::refusal_hold::hold_on_absence`]) and nothing is freed; under
+/// `release` it is retired as before. A payment that holds no input of ours
+/// has nothing to hold and is retired. A hold that could not be written
+/// leaves the payment as it is, its inputs locked.
+pub async fn absent_untaken(
+    storage: &StorageSqlx,
+    services: &dyn WalletServices,
+    opts: &TickOptions,
+    txid: &str,
+) {
+    let holding = Holding::new(opts.refused_coins, Road::CreateAction);
+    // A payment another road retired while the probe ran is ended already:
+    // a hold of it would keep nothing a retire has not judged.
+    let live = tx_status(storage, txid).await.as_deref() != Some("failed");
+    if holding.holds() && live && !every_broadcaster_refused(storage, txid).await {
+        let now = chrono::Utc::now().timestamp();
+        let proof = Some((services, opts));
+        let at = crate::refusal_hold::hold_on_absence(storage, txid, holding, true, now, proof);
+        match at.await {
+            Ok(AtAbsence::Held | AtAbsence::Open) => {
+                tracing::warn!(
+                    txid = %txid,
+                    "absent broadcast held, not retired: a broadcaster that received it did not answer a definitive refusal and may still hold it"
+                );
+                return;
+            }
+            Ok(AtAbsence::Retire) => {}
+            Err(e) => {
+                tracing::error!(
+                    marker = "post_broadcast_follow_up_write_failed",
+                    txid = %txid,
+                    error = %e,
+                    "absent broadcast neither held nor retired: its hold could not be written; its inputs stay locked"
+                );
+                return;
+            }
+        }
+    }
+    retire_rejected_broadcast(storage, services, txid).await;
 }
 
 /// Whether `send_with_results` reports `txid` `sending`: the immediate post
@@ -382,6 +463,11 @@ mod tests {
 
     fn report(v: BroadcastVerification) -> PresenceReport {
         PresenceReport::from_verification(v)
+    }
+
+    /// The door's parameters under the default, `REFUSED_PAYMENT_COINS=hold`.
+    fn hold() -> TickOptions {
+        TickOptions::default()
     }
 
     // ---- disposition ------------------------------------------------------
@@ -710,7 +796,7 @@ mod tests {
             TXID_HEX.to_string(),
             |_txid| async { report(BroadcastVerification::Rejected) },
             move |txid, report| async move {
-                apply_presence_report(&s, &*v, &txid, &[], &report).await;
+                apply_presence_report(&s, &*v, &hold(), &txid, &[], &report).await;
                 done_tx.send(()).ok();
             },
         )
@@ -757,6 +843,7 @@ mod tests {
         apply_presence_report(
             &storage,
             &MockWalletServices::new(),
+            &hold(),
             TXID_HEX,
             &ancestors,
             &r,
@@ -794,7 +881,15 @@ mod tests {
         // A mined verdict from the chain index credits everyone.
         let mut mined = report(BroadcastVerification::Confirmed);
         mined.evidence = Some(NetworkEvidence::Mined);
-        apply_presence_report(&storage, &MockWalletServices::new(), TXID_HEX, &[], &mined).await;
+        apply_presence_report(
+            &storage,
+            &MockWalletServices::new(),
+            &hold(),
+            TXID_HEX,
+            &[],
+            &mined,
+        )
+        .await;
         let memory: String = sqlx::query_scalar(
             "SELECT status FROM broadcast_seen WHERE txid = ? AND provider = 'network'",
         )
@@ -841,6 +936,7 @@ mod tests {
         apply_presence_report(
             &storage,
             &MockWalletServices::new(),
+            &hold(),
             TXID_HEX,
             &["11".repeat(32)],
             &r,
@@ -874,7 +970,15 @@ mod tests {
         ] {
             let mut r = report(verdict);
             r.network_absent = true;
-            apply_presence_report(&storage, &MockWalletServices::new(), TXID_HEX, &[], &r).await;
+            apply_presence_report(
+                &storage,
+                &MockWalletServices::new(),
+                &hold(),
+                TXID_HEX,
+                &[],
+                &r,
+            )
+            .await;
         }
         assert_eq!(output_state(&storage, input_id).await.0, 0);
         assert_eq!(output_state(&storage, own_id).await.0, 1);

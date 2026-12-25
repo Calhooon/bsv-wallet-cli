@@ -33,6 +33,24 @@ pub const ABORT_IS: &str = "An abort frees this wallet's coins and the wallet ne
      the action; a prepared transaction whose bytes were handed to someone else can still \
      be posted by them, so abort only a payment that was not handed over";
 
+/// What `abort-action` prints with its result for a payment that was posted
+/// (its request's history records a post of it,
+/// [`crate::server::post_word::answers`]): a broadcaster received its bytes.
+pub const POSTED_WARNING: &str = "This payment was posted: a broadcaster that received it may \
+     still hold it. If it is mined all the same, the wallet takes it back, and a payment made \
+     meanwhile with a freed coin is beaten. If you pay the same person again with other coins \
+     and this one is mined too, they have been paid twice";
+
+/// Whether the store records a post of `txid`: a note of one on its
+/// request's history. A payment with no request, or none of those notes, was
+/// not posted as far as the store can say.
+async fn was_posted(pool: &sqlx::SqlitePool, txid: &str) -> Result<bool> {
+    let found = store::request_history(pool, txid).await?;
+    Ok(found.is_some_and(|(history, _)| {
+        !crate::server::post_word::answers::posts(&history, txid).is_empty()
+    }))
+}
+
 /// The prepared, unsent actions of the wallet's user, every one (no page).
 pub async fn read(ctx: &WalletContext) -> Result<Vec<HeldBy>> {
     let user = crate::spend_gate::UserCoins::from_wallet(&ctx.wallet).await?;
@@ -187,7 +205,13 @@ pub fn now() -> i64 {
 /// and exits 1.
 pub async fn abort(ctx: &WalletContext, name: &str) -> Result<()> {
     let user = crate::spend_gate::UserCoins::from_wallet(&ctx.wallet).await?;
-    let before = store::held_by(ctx.wallet.storage().pool(), user.user_id(), name).await?;
+    let pool = ctx.wallet.storage().pool();
+    let before = store::held_by(pool, user.user_id(), name).await?;
+    // Read ahead of the abort, which writes its own mark on the request.
+    let posted = match &before {
+        Some(b) => was_posted(pool, &b.txid).await?,
+        None => false,
+    };
     let args = AbortActionArgs {
         reference: name.to_string(),
     };
@@ -200,17 +224,19 @@ pub async fn abort(ctx: &WalletContext, name: &str) -> Result<()> {
                 .map(|b| (b.held_inputs, b.held_satoshis))
                 .unwrap_or_default();
             if ctx.json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "aborted": result.aborted,
-                        "txid": txid,
-                        "reference": reference,
-                        "was": before.as_ref().map(|b| b.status.as_str()),
-                        "freedInputs": inputs,
-                        "freedSatoshis": sats,
-                    }))?
-                );
+                let mut answer = json!({
+                    "aborted": result.aborted,
+                    "txid": txid,
+                    "reference": reference,
+                    "was": before.as_ref().map(|b| b.status.as_str()),
+                    "freedInputs": inputs,
+                    "freedSatoshis": sats,
+                });
+                if posted {
+                    answer["posted"] = json!(true);
+                    answer["warning"] = json!(POSTED_WARNING);
+                }
+                println!("{}", serde_json::to_string_pretty(&answer)?);
             } else {
                 println!(
                     "aborted {txid} (reference {reference}): {} holding {sats} sats, spendable again; \
@@ -219,6 +245,9 @@ pub async fn abort(ctx: &WalletContext, name: &str) -> Result<()> {
                      spends these coins",
                     count(inputs, "input", "inputs"),
                 );
+                if posted {
+                    println!("{POSTED_WARNING}");
+                }
             }
             Ok(())
         }

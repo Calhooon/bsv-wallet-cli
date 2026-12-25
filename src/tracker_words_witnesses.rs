@@ -48,6 +48,7 @@ use crate::refusal_hold::{Holding, Road};
 mod cleanup_beaten;
 mod cleanup_depth;
 mod release_held;
+mod unanswered_post;
 
 const OLD: &str = "2026-01-01T00:00:00+00:00";
 
@@ -377,34 +378,20 @@ async fn the_by_hand_pass_keeps_a_transaction_the_broadcaster_holds_absent_past_
 async fn the_served_follow_up_keeps_an_accepted_transaction_it_cannot_find() {
     let t = "d1".repeat(32);
     let (storage, coin, _) = spent_coin_fixture(&t, "unproven", "unmined").await;
-    let services = MockWalletServices::new();
-    crate::server::broadcast_follow_up::apply_presence_report(
-        &storage,
-        &services,
-        &t,
-        &[],
-        &absent_everywhere(),
-    )
-    .await;
+    unanswered_post::follow_up(&storage, &t, &Default::default()).await;
     assert_eq!(tx_status(&storage, &t).await, "unproven");
     assert_eq!(output_state(&storage, coin).await.0, 0);
 }
 
-/// The other way: no broadcaster took T and the probe finds it nowhere:
-/// retired, as at 0.7.2.
+/// The other way: every broadcaster that received T refused it by a
+/// definitive word, none took it, and the probe finds it nowhere: retired,
+/// as at 0.7.2 (the cases beside it are `unanswered_post`'s).
 #[tokio::test]
 async fn the_served_follow_up_retires_a_transaction_no_broadcaster_took() {
     let t = "d2".repeat(32);
     let (storage, _, _) = spent_coin_fixture(&t, "sending", "unsent").await;
-    let services = MockWalletServices::new();
-    crate::server::broadcast_follow_up::apply_presence_report(
-        &storage,
-        &services,
-        &t,
-        &[],
-        &absent_everywhere(),
-    )
-    .await;
+    unanswered_post::refused_by_all(&storage, &t).await;
+    unanswered_post::follow_up(&storage, &t, &Default::default()).await;
     assert_eq!(tx_status(&storage, &t).await, "failed");
 }
 
@@ -1459,26 +1446,21 @@ async fn the_by_hand_pass_retires_on_the_definitive_absence_and_keeps_the_bytes_
     }
 }
 
-/// The served control: the follow-up's definitive absence on the same T
-/// retires it. G's coin stays locked by T for the locked-input re-check,
-/// and the retired T keeps its bytes. The follow-up reads no setting: it is
-/// the one road where no answer carried the bytes, so the hold does not
-/// govern it, and it retires under `release` as under `hold` (T16).
+/// The served control: under `release` the follow-up's definitive absence
+/// on the same T retires it, whatever its post's answers were (here the
+/// store records none). G's coin stays locked by T for the locked-input
+/// re-check, and the retired T keeps its bytes. Under `hold` the same T is
+/// held (`unanswered_post`).
 #[tokio::test]
 async fn the_served_follow_up_retires_on_the_definitive_absence_and_keeps_the_bytes_under_release()
 {
     let t = "f7".repeat(32);
     let (storage, coin, _) = refused_once(&t, "sending").await;
-    let services = MockWalletServices::new();
-    let absent = absent_everywhere();
-    crate::server::broadcast_follow_up::apply_presence_report(
-        &storage,
-        &services,
-        &t,
-        &[],
-        &absent,
-    )
-    .await;
+    let release = crate::tracker_host::TickOptions {
+        refused_coins: RELEASE_COINS,
+        ..Default::default()
+    };
+    unanswered_post::follow_up(&storage, &t, &release).await;
     assert_retired_with_its_bytes(&storage, &t, (coin, 0)).await;
 }
 

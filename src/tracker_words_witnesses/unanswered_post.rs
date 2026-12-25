@@ -1,0 +1,256 @@
+//! A payment of ours whose post a broadcaster did not answer (issue 746,
+//! boxes 2 and 3): the served follow-up holds it where it once retired it,
+//! and `release-held --execute` refuses it until an offer made one age
+//! threshold after that post has gone unanswered too. Each post is on the
+//! store as the wallet library records it ([`crate::test_support::posts`]).
+//! Real SQLite, the toolbox's `MockWalletServices`, and local HTTP fixtures
+//! on `127.0.0.1:0` for the broadcaster and the chain index; nothing reaches
+//! the network.
+
+use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::{StorageSqlx, BROADCAST_STATUS_ACCEPTED, PROVIDER_ARCADE_V2};
+
+use super::release_held::{held, release, run, snapshot, verifier, NOW};
+use super::{
+    absent_everywhere, assert_kept, ended_by, output_state, spent_coin_fixture, tx_status,
+    NO_RECORD, REJECTED_WORD, RELEASE_COINS,
+};
+use crate::commands::release_held::Target;
+use crate::refusal_hold::release::{Refusal, Verdict, RELEASE_ASKING};
+use crate::refusal_hold::{Road, UNANSWERED_REASON};
+use crate::test_support::posts::{offered_again, posted, Said};
+use crate::tracker_host::TickOptions;
+
+/// The three broadcasters a post goes to in the default mode.
+const ARCADE: &str = "ArcadeV2";
+const BITAILS: &str = "Bitails";
+const WOC: &str = "WhatsOnChain";
+
+/// The default age threshold (`TRACKER_AGE_SECS`).
+const AGE: i64 = 600;
+
+/// `t`'s one post, every broadcaster answering a definitive refusal.
+pub(super) async fn refused_by_all(storage: &StorageSqlx, t: &str) {
+    let all = [
+        (ARCADE, Said::Refused),
+        (BITAILS, Said::Refused),
+        (WOC, Said::Refused),
+    ];
+    posted(storage, t, NOW - 2 * AGE, &all).await;
+}
+
+/// The served follow-up over `t`, found absent everywhere, under `opts`.
+pub(super) async fn follow_up(storage: &StorageSqlx, t: &str, opts: &TickOptions) {
+    let services = MockWalletServices::new();
+    crate::server::broadcast_follow_up::apply_presence_report(
+        storage,
+        &services,
+        opts,
+        t,
+        &[],
+        &absent_everywhere(),
+    )
+    .await;
+}
+
+/// The open holds' `(txid, road, reason)`.
+async fn holds(storage: &StorageSqlx) -> Vec<(String, String, String)> {
+    let open = crate::refusal_hold::open_holds(storage.pool()).await;
+    let each = open.unwrap().into_iter();
+    each.map(|h| (h.txid, h.road, h.reason)).collect()
+}
+
+/// Box 3, the case kept: every broadcaster that received the payment
+/// refused it by a definitive word, so none holds it. Under the default
+/// (`hold`) it is retired at once, as before, and no hold is opened.
+#[tokio::test]
+async fn what_every_broadcaster_refused_is_retired_at_once_and_not_held() {
+    let t = "a1".repeat(32);
+    let (storage, _, _) = spent_coin_fixture(&t, "sending", "unsent").await;
+    refused_by_all(&storage, &t).await;
+    follow_up(&storage, &t, &TickOptions::default()).await;
+    assert_eq!(tx_status(&storage, &t).await, "failed");
+    assert!(holds(&storage).await.is_empty(), "no hold on record");
+}
+
+/// Box 3: one broadcaster refuses and another faults, or says nothing of the
+/// payment. That one may still hold it: under the default the payment is
+/// held by the road `createAction`, it keeps its word and no coin is freed.
+/// Under `release` the same store is retired as before.
+#[tokio::test]
+async fn a_fault_or_a_silence_beside_a_refusal_is_held_and_frees_no_coin() {
+    for beside in [Said::Faulted, Said::Silent] {
+        let t = "a2".repeat(32);
+        let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
+        let said = [(ARCADE, Said::Refused), (BITAILS, beside)];
+        posted(&storage, &t, NOW - 2 * AGE, &said).await;
+        follow_up(&storage, &t, &TickOptions::default()).await;
+        assert_kept(&storage, &t, "sending", coin, t_row).await;
+        let road = Road::CreateAction.as_str().to_string();
+        assert_eq!(
+            holds(&storage).await,
+            vec![(t.clone(), road, UNANSWERED_REASON.to_string())],
+            "{beside:?}"
+        );
+
+        let (storage, _, _) = spent_coin_fixture(&t, "sending", "unsent").await;
+        posted(&storage, &t, NOW - 2 * AGE, &said).await;
+        let release = TickOptions {
+            refused_coins: RELEASE_COINS,
+            ..Default::default()
+        };
+        follow_up(&storage, &t, &release).await;
+        assert_eq!(tx_status(&storage, &t).await, "failed", "{beside:?}");
+        assert!(holds(&storage).await.is_empty(), "{beside:?}: release");
+    }
+}
+
+/// Nothing is retired on a guess: a payment whose request records no post
+/// at all has no broadcaster's refusal on record, and is held.
+#[tokio::test]
+async fn a_payment_with_no_record_of_its_post_is_held() {
+    let t = "a3".repeat(32);
+    let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
+    follow_up(&storage, &t, &TickOptions::default()).await;
+    assert_kept(&storage, &t, "sending", coin, t_row).await;
+    assert_eq!(holds(&storage).await.len(), 1);
+}
+
+/// A held `t` whose one post, twenty minutes ago, Arcade refused and
+/// Bitails left unanswered: (storage, G's coin, T's row).
+async fn held_unanswered(t: &str) -> (StorageSqlx, i64, i64) {
+    let (storage, coin, t_row) = held(t, "sending", "unsent", Road::CreateAction).await;
+    let said = [(ARCADE, Said::Refused), (BITAILS, Said::Faulted)];
+    posted(&storage, t, NOW - 2 * AGE, &said).await;
+    (storage, coin, t_row)
+}
+
+/// `release-held --execute <t>` is refused `refusal`, and the store is as it
+/// was: the hold, every coin, every word and history.
+async fn refused_and_untouched(storage: &StorageSqlx, t: &str, refusal: &Refusal) {
+    let before = snapshot(storage, false).await;
+    let verdict = release(storage, t).await;
+    assert_eq!(verdict, Verdict::Refused(refusal.clone()));
+    assert_eq!(snapshot(storage, false).await, before, "nothing written");
+}
+
+/// The dry run of `release-held <t>`: its one answer.
+async fn dry_run(storage: &StorageSqlx, t: &str) -> crate::commands::release_held::Answer {
+    let absent = verifier(REJECTED_WORD, NO_RECORD).await;
+    let target = Target::One(t.to_string());
+    run(storage, &absent, &target, false).await.remove(0)
+}
+
+/// Box 2: `release-held --execute` of a payment whose post a broadcaster
+/// never answered is refused `post_unanswered`, the hold and every coin as
+/// they were: with no later offer on record, and with one made a second
+/// short of the age threshold after that post. An offer made a full
+/// threshold after it, unanswered too, lets the release through.
+#[tokio::test]
+async fn release_held_waits_for_an_unanswered_offer_one_age_after_the_unanswered_post() {
+    let t = "a4".repeat(32);
+    let (storage, coin, t_row) = held_unanswered(&t).await;
+    let refusal = Refusal::PostUnanswered(BITAILS.to_string(), Some(NOW - 2 * AGE), 600);
+    assert_eq!(refusal.code(), "post_unanswered");
+    let still = [(ARCADE, Said::Refused), (BITAILS, Said::Faulted)];
+
+    refused_and_untouched(&storage, &t, &refusal).await;
+
+    // An offer a second short of the age threshold after the post.
+    offered_again(&storage, &t, NOW - AGE - 1, &still).await;
+    refused_and_untouched(&storage, &t, &refusal).await;
+    assert_kept(&storage, &t, "sending", coin, t_row).await;
+
+    offered_again(&storage, &t, NOW - AGE, &still).await;
+    let verdict = release(&storage, &t).await;
+    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+    assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("operator"));
+    assert_eq!(tx_status(&storage, &t).await, "failed");
+
+    let words = refusal.message(&t);
+    for said in [
+        "Bitails received",
+        "at 2027-01-15T07:40:00Z and never answered, and may still hold it",
+        "Its hold stays",
+        "at least 600 seconds after that post",
+        "`bsv-wallet daemon` offers it again",
+        "`serve` never offers it",
+    ] {
+        assert!(words.contains(said), "{said}: {words}");
+    }
+}
+
+/// The silence ends with an answer: once the broadcaster that never
+/// answered refuses a later offer, nobody is silent and the release runs on
+/// the absence alone, however soon after the post.
+#[tokio::test]
+async fn release_held_runs_once_the_silent_broadcaster_has_refused() {
+    let t = "a5".repeat(32);
+    let (storage, _, _) = held_unanswered(&t).await;
+    let now_refused = [(ARCADE, Said::Refused), (BITAILS, Said::Refused)];
+    offered_again(&storage, &t, NOW - 2 * AGE + 60, &now_refused).await;
+    let verdict = release(&storage, &t).await;
+    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+}
+
+/// Never with a take on record: a broadcaster that took the payment is the
+/// refusal `taken`, ahead of the wait and whatever the offers say.
+#[tokio::test]
+async fn release_held_of_an_unanswered_post_is_refused_taken_once_a_broadcaster_took_it() {
+    let t = "a6".repeat(32);
+    let (storage, coin, t_row) = held_unanswered(&t).await;
+    let still = [(ARCADE, Said::Refused), (BITAILS, Said::Faulted)];
+    offered_again(&storage, &t, NOW - AGE, &still).await;
+    storage
+        .record_broadcast_status(&t, PROVIDER_ARCADE_V2, BROADCAST_STATUS_ACCEPTED)
+        .await
+        .unwrap();
+    let verdict = release(&storage, &t).await;
+    assert!(
+        matches!(verdict, Verdict::Refused(Refusal::Taken(_))),
+        "{verdict:?}"
+    );
+    assert_kept(&storage, &t, "sending", coin, t_row).await;
+}
+
+/// Box 2 and box 6, before the act: the dry run of a payment a broadcaster
+/// never answered names it, says it may still hold the payment and what
+/// follows if it is mined after the release, and says who asks afterwards.
+/// A hold whose post every broadcaster answered gets the last sentence
+/// alone. The dry run writes nothing.
+#[tokio::test]
+async fn the_dry_run_says_who_never_answered_and_who_asks_afterwards() {
+    let t = "a7".repeat(32);
+    let (storage, _, _) = held_unanswered(&t).await;
+    let before = snapshot(&storage, true).await;
+    let got = dry_run(&storage, &t).await;
+    let text = &got.text;
+    for said in [
+        "Bitails received this payment and never answered, and may still hold it.",
+        "If it is mined after the release, the wallet takes it back, and a payment made \
+         meanwhile with a freed coin is beaten.",
+        "If you pay the same person again with other coins and this one is mined too, they \
+         have been paid twice.",
+        RELEASE_ASKING,
+    ] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    assert_eq!(got.json["neverAnswered"], serde_json::json!([BITAILS]));
+    assert!(got.json["neverAnsweredWarning"].is_string());
+    assert_eq!(snapshot(&storage, true).await, before, "nothing written");
+
+    let u = "a8".repeat(32);
+    let (storage, _, _) = held(&u, "sending", "unsent", Road::ReconcileBroadcasts).await;
+    refused_by_all(&storage, &u).await;
+    let got = dry_run(&storage, &u).await;
+    assert!(!got.text.contains("never answered"), "{}", got.text);
+    assert!(got.text.contains(RELEASE_ASKING), "{}", got.text);
+    assert!(got.json.get("neverAnswered").is_none());
+
+    // The coin of the first is where it was.
+    let coin: i64 = sqlx::query_scalar("SELECT MIN(output_id) FROM outputs")
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    assert_eq!(output_state(&storage, coin).await.0, 0);
+}

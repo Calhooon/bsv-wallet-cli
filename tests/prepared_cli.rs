@@ -729,6 +729,81 @@ fn abort_action_refuses_a_payment_a_broadcaster_took() {
     });
 }
 
+/// The post of `txid` as the wallet library records it on the payment's
+/// request: one broadcaster, its definitive refusal.
+async fn posted(storage: &StorageSqlx, txid: &str) {
+    use bsv_wallet_toolbox::services::{PostBeefResult, PostTxResultForTxid};
+    let refusal = PostBeefResult {
+        name: "ArcadeV2".to_string(),
+        status: "error".to_string(),
+        txid_results: vec![PostTxResultForTxid {
+            txid: txid.to_string(),
+            status: "465".to_string(),
+            double_spend: false,
+            competing_txs: None,
+            data: None,
+            orphan_mempool: false,
+            service_error: false,
+            block_hash: None,
+            block_height: None,
+            notes: Vec::new(),
+        }],
+        error: None,
+        notes: Vec::new(),
+    };
+    let history = json!({"notes": [{"what": "processActionPost",
+        "when": "2026-12-25T10:00:00+00:00", "reqStatus": "sending", "attempts": 0,
+        "words": [refusal]}]});
+    let wrote = sqlx::query("UPDATE proven_tx_reqs SET history = ? WHERE txid = ?")
+        .bind(history.to_string())
+        .bind(txid)
+        .execute(storage.writer())
+        .await;
+    assert_eq!(wrote.unwrap().rows_affected(), 1, "the payment's request");
+}
+
+/// Issue 746, before the act: `abort-action` of a payment that was posted
+/// prints, with its result, that a broadcaster may still hold it and that
+/// the payee may be paid twice; under `--json` the answer gains `posted`
+/// and `warning`. It stays one step. A payment never posted prints neither
+/// (the two tests above compare its whole answer).
+#[test]
+fn abort_action_of_a_posted_payment_says_the_payee_may_be_paid_twice() {
+    const POSTED: &str = "This payment was posted: a broadcaster that received it may still \
+         hold it. If it is mined all the same, the wallet takes it back, and a payment made \
+         meanwhile with a freed coin is beaten. If you pay the same person again with other \
+         coins and this one is mined too, they have been paid twice";
+    on_runtime(|| async {
+        let p = prepared().await;
+        let (second, second_reference, second_coin) = another(&p).await;
+        let storage = p.store().await;
+        posted(&storage, &p.txid).await;
+        posted(&storage, &second).await;
+        drop(storage);
+
+        let out = said(&p, &["abort-action", &p.txid]);
+        eprintln!("#746 abort-action of a posted payment: {out}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2, "{out}");
+        assert!(
+            lines[0].starts_with(&format!("aborted {} ", p.txid)),
+            "{out}"
+        );
+        assert_eq!(lines[1], POSTED);
+        assert!(
+            held(&p, &p.txid, &p.coin).await.1,
+            "aborted in the one step"
+        );
+
+        let out = said(&p, &["--json", "abort-action", &second_reference]);
+        let answer: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(answer["aborted"], true, "{answer}");
+        assert_eq!(answer["posted"], true, "{answer}");
+        assert_eq!(answer["warning"], POSTED, "{answer}");
+        assert!(held(&p, &second, &second_coin).await.1);
+    });
+}
+
 /// `abort-action` names one action: two names are refused by the parser,
 /// a name that is no action of this wallet is the wallet's own refusal,
 /// exit 1, and neither moves anything.

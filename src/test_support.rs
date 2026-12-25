@@ -18,6 +18,7 @@ pub(crate) mod coins;
 pub(crate) mod genesis_coins;
 pub(crate) mod holds;
 pub(crate) mod lost_bound;
+pub(crate) mod posts;
 pub use busy::no_busy_wait;
 
 mod chain_tracker;

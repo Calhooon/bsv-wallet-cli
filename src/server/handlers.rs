@@ -477,8 +477,11 @@ pub async fn create_action(
     //   * No accepting word (`sending`: a refusal, a transient word, no
     //     broadcaster reached): verify inline. A definitive absence of a
     //     transaction no broadcaster took retires it (the host's act on
-    //     `built`), 502 BROADCAST_REJECTED; otherwise the answer carries the
-    //     word `built` and the toolbox's hint (`broadcast`).
+    //     `built`), 502 BROADCAST_REJECTED, only when every broadcaster that
+    //     received it answered a definitive refusal; where one did not
+    //     answer, it is held under the default setting and the answer
+    //     carries the hold (`broadcast.held`). Otherwise the answer carries
+    //     the word `built` and the toolbox's hint (`broadcast`).
     //   * Not broadcast (noSend / delayed / deferred signing): nothing.
     let disposition =
         super::broadcast_follow_up::disposition(&result, opt_no_send, opt_accept_delayed);
@@ -486,6 +489,7 @@ pub async fn create_action(
         let txid_hex = txid.to_string();
         let probe = verifier.clone();
         let report_wallet = wallet.clone();
+        let report_opts = gate.tracker.clone();
         // The unproven ancestors the package carried: network presence of
         // the new tx vouches for them too (the broadcast memory's `seen`).
         let ancestors: Vec<String> = result
@@ -501,6 +505,7 @@ pub async fn create_action(
                 super::broadcast_follow_up::apply_presence_report(
                     report_wallet.storage(),
                     report_wallet.services(),
+                    &report_opts,
                     &txid,
                     &ancestors,
                     &report,

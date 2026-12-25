@@ -59,6 +59,12 @@ mod tests;
 /// broadcaster's own negative and every voting chain index's clean 404.
 pub const ABSENCE_REASON: &str = "refused by the broadcaster, absent from every chain index";
 
+/// The reason the served `createAction` records ([`Road::CreateAction`]):
+/// the payment is absent where it was asked for, and a broadcaster that
+/// received its bytes gave no written answer, so it may still hold them.
+pub const UNANSWERED_REASON: &str =
+    "a broadcaster did not answer its post; absent from the broadcaster asked and every chain index";
+
 /// What a place does with a refused payment on the definitive absence: the
 /// setting it runs under and the road it opens a hold by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,7 +126,7 @@ pub async fn hold_on_absence(
         return Ok(AtAbsence::Retire);
     }
     let opening = if execute {
-        open_or_say(storage, txid, holding.road, ABSENCE_REASON, now).await?
+        open_or_say(storage, txid, holding.road, holding.road.reason(), now).await?
     } else {
         crate::store::refusal_hold::would_open(storage.pool(), txid).await?
     };
@@ -228,6 +234,11 @@ pub enum Road {
     Upgrade,
     /// Another transaction beat the payment.
     Beaten,
+    /// The served `createAction`: its post drew no accepting word, the
+    /// payment was found absent, and a broadcaster that received the bytes
+    /// had not answered a definitive refusal
+    /// ([`crate::server::broadcast_follow_up`]).
+    CreateAction,
 }
 
 impl Road {
@@ -240,6 +251,16 @@ impl Road {
             Self::Daemon => "daemon",
             Self::Upgrade => "upgrade",
             Self::Beaten => crate::store::refusal_hold::beaten::BEATEN,
+            Self::CreateAction => "createAction",
+        }
+    }
+
+    /// The words a hold opened by this road on an absence records.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::CreateAction => UNANSWERED_REASON,
+            _ => ABSENCE_REASON,
         }
     }
 }
