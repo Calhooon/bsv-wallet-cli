@@ -57,6 +57,7 @@ pub enum Stands {
 /// A competitor whose checked proof is at the spend depth.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Taker {
+    /// The competitor's.
     pub txid: String,
     /// The outpoints its bytes spend.
     pub takes: Vec<(String, i64)>,
