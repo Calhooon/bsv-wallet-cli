@@ -329,9 +329,11 @@ async fn pull(State(state): State<RelayState>, Query(q): Query<PullQuery>) -> Re
         }
     }
 
-    // The body as its bytes: a row whose body is not text fails in
-    // `stored_payload`, alone, and not in the read of the whole page.
-    let rows: Result<Vec<(i64, String, Vec<u8>)>, sqlx::Error> = sqlx::query_as(
+    // The body and the time as their bytes: a row whose body is not text
+    // fails in `stored_payload`, alone, and one whose time is not text is
+    // shown with what is not text replaced. Neither fails the read of the
+    // whole page.
+    let rows: Result<Vec<(i64, Vec<u8>, Vec<u8>)>, sqlx::Error> = sqlx::query_as(
         "SELECT id, received_at, body FROM payloads WHERE token = ? AND id > ? ORDER BY id LIMIT 100",
     )
     .bind(&q.token)
@@ -345,6 +347,7 @@ async fn pull(State(state): State<RelayState>, Query(q): Query<PullQuery>) -> Re
                 .into_iter()
                 .map(|(id, received_at, body)| {
                     let payload = stored_payload(id, &body);
+                    let received_at = String::from_utf8_lossy(&received_at);
                     json!({"id": id, "receivedAt": received_at, "payload": payload})
                 })
                 .collect();
@@ -1002,5 +1005,44 @@ mod tests {
     #[tokio::test]
     async fn a_stored_row_that_is_not_text_fails_alone() {
         a_bad_row_fails_alone(&[0xff, 0xfe, b'{', b'}']).await;
+    }
+
+    /// A row whose `received_at` is not text. The page read that column as
+    /// a string, so one such row failed every pull of its token with 500
+    /// and the puller's cursor never passed it. It is read as its bytes:
+    /// the page is whole, the row's payload with it, its time shown with
+    /// what is not text replaced, and an `ack` deletes it.
+    #[tokio::test]
+    async fn a_stored_row_whose_time_is_not_text_is_returned_with_its_page() {
+        let (state, _dir) = test_state(false, None).await;
+        let pool = state.pool.clone();
+        let router = make_relay_router(state);
+        let tok = "c0ffee00c0ffee00c0ffee00c0ffee00";
+        let _ = send(&router, pull_req(tok, 0, None)).await;
+
+        let good = serde_json::json!({"txid": "ee".repeat(32), "txStatus": "MINED"});
+        let times: [&[u8]; 2] = [&[0xff, 0xfe], b"2026-12-25T00:00:00Z"];
+        for at in times {
+            sqlx::query(
+                "INSERT INTO payloads (token, received_at, body) VALUES (?, CAST(? AS TEXT), ?)",
+            )
+            .bind(tok)
+            .bind(at)
+            .bind(good.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let (status, page) = send(&router, pull_req(tok, 0, None)).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let shown = serde_json::json!([
+            {"id": 1, "receivedAt": "\u{fffd}\u{fffd}", "payload": good},
+            {"id": 2, "receivedAt": "2026-12-25T00:00:00Z", "payload": good},
+        ]);
+        assert_eq!(page, shown);
+
+        let (status, page) = send(&router, pull_req(tok, 2, Some(2))).await;
+        assert_eq!((status, page), (StatusCode::OK, serde_json::json!([])));
     }
 }
