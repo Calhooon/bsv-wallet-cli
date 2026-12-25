@@ -20,9 +20,9 @@ use crate::config::{Config, Flags, RefusedPaymentCoins};
 use crate::refusal_hold::{Holding, Road};
 
 /// The competitor's block.
-const BEATEN_AT: u32 = 950;
+pub(super) const BEATEN_AT: u32 = 950;
 
-fn header(height: u32, merkle_root: &str) -> BlockHeader {
+pub(super) fn header(height: u32, merkle_root: &str) -> BlockHeader {
     BlockHeader {
         version: 1,
         previous_hash: "00".repeat(32),
@@ -31,17 +31,26 @@ fn header(height: u32, merkle_root: &str) -> BlockHeader {
         bits: 402_917_821,
         nonce: 7,
         height,
-        hash: format!("{height:064x}"),
+        hash: format!("{}{height:08x}", &merkle_root[..56]),
     }
+}
+
+/// The answer to an ask for the proof of `competitor`, alone in its block.
+pub(super) fn proof_of(competitor: &str) -> MockResponse<GetMerklePathResult> {
+    let txid = competitor.parse().unwrap();
+    let path = bsv_sdk::transaction::MerklePath::from_coinbase_txid(txid, BEATEN_AT);
+    MockResponse::Success(GetMerklePathResult {
+        name: Some("mock".to_string()),
+        merkle_path: Some(path.to_hex().unwrap()),
+        header: None,
+        error: None,
+        notes: vec![],
+    })
 }
 
 /// `reconcile --execute` at `SPEND_DEPTH` 2 with the tip at `tip`: the chain
 /// index names `competitor`, mined at 950, as the spender of every input.
 async fn cleanup(storage: &StorageSqlx, competitor: &str, tip: u32) -> ReconcileReport {
-    let path = bsv_sdk::transaction::MerklePath::from_coinbase_txid(
-        competitor.parse().unwrap(),
-        BEATEN_AT,
-    );
     let services = MockWalletServices::builder()
         .is_utxo_with_spender_response(MockResponse::Success((
             UtxoVerdict::Spent,
@@ -50,13 +59,7 @@ async fn cleanup(storage: &StorageSqlx, competitor: &str, tip: u32) -> Reconcile
                 confirmed: true,
             }),
         )))
-        .get_merkle_path_response(MockResponse::Success(GetMerklePathResult {
-            name: Some("mock".to_string()),
-            merkle_path: Some(path.to_hex().unwrap()),
-            header: None,
-            error: None,
-            notes: vec![],
-        }))
+        .get_merkle_path_response(proof_of(competitor))
         .build();
     services.set_header_for_height(header(BEATEN_AT, competitor));
     services.set_tip_header(if tip == BEATEN_AT {

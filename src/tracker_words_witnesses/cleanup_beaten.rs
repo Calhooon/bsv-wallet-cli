@@ -6,11 +6,10 @@
 //! Real SQLite, real bytes and the toolbox's mock services; nothing reaches
 //! the network.
 
-use bsv_sdk::transaction::MerklePath;
-use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
-use bsv_wallet_toolbox::services::GetRawTxResult;
-use bsv_wallet_toolbox::{BlockHeader, GetMerklePathResult, StorageSqlx};
+use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::StorageSqlx;
 
+use super::cleanup_depth::{header, proof_of, BEATEN_AT};
 use crate::broadcast_reconcile::{retire_never_announced, run_sweep, Guarded, RetireAct};
 use crate::broadcast_verify::{BroadcastVerification, PresenceReport};
 use crate::commands::cleanup_abandoned::{reconcile_with, InputSpend, ReconcileReport};
@@ -18,11 +17,11 @@ use crate::config::RefusedPaymentCoins;
 use crate::refusal_hold::{Holding, HoldingAt, Road};
 use crate::spend_gate::{assess, GateOptions, UserCoins};
 use crate::test_support::coins::{coin, mined_coin, storage_for_named};
+use crate::test_support::holds::competitor_known;
 use crate::test_support::{p2pkh, raw_tx, txid_of};
 use crate::tracker_host::TickOptions;
 
-/// The competitor's block, and those of the wallet's three coins.
-const BEATEN_AT: u32 = 950;
+/// The blocks of the wallet's three coins.
 const COINS_AT: [u32; 3] = [901, 902, 903];
 
 /// A payment P over two coins of ours, a payment C built on P that spends a
@@ -36,19 +35,6 @@ struct Beaten {
     child: String,
     competitor: String,
     competitor_raw: Vec<u8>,
-}
-
-fn header(height: u32, merkle_root: &str) -> BlockHeader {
-    BlockHeader {
-        version: 1,
-        previous_hash: "00".repeat(32),
-        merkle_root: merkle_root.to_string(),
-        time: 1_700_000_000,
-        bits: 402_917_821,
-        nonce: 7,
-        height,
-        hash: format!("{}{height:08x}", &merkle_root[..56]),
-    }
 }
 
 /// `SPEND_DEPTH` 2.
@@ -127,24 +113,8 @@ impl Beaten {
     /// `replaced`, another block at that height and above; and the
     /// competitor's bytes and proof.
     fn services(&self, tip: u32, replaced: bool) -> MockWalletServices {
-        let path = MerklePath::from_coinbase_txid(self.competitor.parse().unwrap(), BEATEN_AT);
-        let services = MockWalletServices::builder()
-            .is_utxo_response(MockResponse::Success(true))
-            .get_raw_tx_response(MockResponse::Success(GetRawTxResult {
-                name: "mock".to_string(),
-                txid: self.competitor.clone(),
-                raw_tx: Some(self.competitor_raw.clone()),
-                error: None,
-                could_not_look: false,
-            }))
-            .get_merkle_path_response(MockResponse::Success(GetMerklePathResult {
-                name: Some("mock".to_string()),
-                merkle_path: Some(path.to_hex().unwrap()),
-                header: None,
-                error: None,
-                notes: vec![],
-            }))
-            .build();
+        let path = proof_of(&self.competitor);
+        let services = competitor_known(&self.competitor, &self.competitor_raw, path);
         for ((txid, _), height) in self.coins.iter().zip(COINS_AT) {
             services.set_header_for_height(header(height, txid));
         }
@@ -214,8 +184,8 @@ impl Beaten {
     }
 }
 
-fn beaten_hold(ended_by: Option<&str>) -> Option<(String, Option<String>)> {
-    Some(("beaten".to_string(), ended_by.map(str::to_string)))
+fn beaten_hold(ended_by: Option<&str>) -> (String, Option<String>) {
+    ("beaten".to_string(), ended_by.map(str::to_string))
 }
 
 /// One block short of the depth the payment stands, held as beaten; at the
@@ -251,7 +221,7 @@ async fn cleanup_ends_a_beaten_payment_only_at_the_depth() {
             assert_eq!(named, parent, "held {held}");
             assert_eq!(super::tx_status(&b.storage, &b.parent).await, "sending");
         }
-        assert_eq!(b.hold().await, beaten_hold(None));
+        assert_eq!(b.hold().await, Some(beaten_hold(None)));
 
         let report = b.cleanup(&deep, true).await;
         assert_eq!(report.conflicted, parent, "held {held}");
@@ -259,7 +229,7 @@ async fn cleanup_ends_a_beaten_payment_only_at_the_depth() {
         let (taken, other) = (b.coins[0].1, b.coins[1].1);
         assert_eq!(super::output_state(&b.storage, taken).await, (0, None));
         assert_eq!(super::output_state(&b.storage, other).await, (1, None));
-        assert_eq!(b.hold().await, beaten_hold(Some("competitor")));
+        assert_eq!(b.hold().await, Some(beaten_hold(Some("competitor"))));
     }
 }
 
@@ -288,7 +258,7 @@ async fn a_replaced_block_holds_again(held: bool) {
     crate::refusal_hold::close_ended(&b.storage, &replaced, &tick(), now)
         .await
         .unwrap();
-    assert_eq!(b.hold().await, beaten_hold(None));
+    assert_eq!(b.hold().await, Some(beaten_hold(None)));
     assert_eq!(b.offered(&replaced).await, Vec::<i64>::new());
     let counted = crate::store::refusal_hold::basket_beside_holds(b.storage.pool()).await;
     assert_eq!(counted.unwrap(), 0);
