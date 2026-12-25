@@ -14,7 +14,9 @@ pub async fn run(config: &Config, json: bool) -> Result<()> {
     let chain = config.chain();
     let db = &config.wallet.db;
 
-    let storage = StorageSqlx::open_with_options(db, config.wallet.storage_options()).await?;
+    let storage = StorageSqlx::open_with_options(db, config.wallet.storage_options())
+        .await
+        .map_err(|e| crate::store::shared::not_opened(db, e))?;
     storage.make_available().await?;
     crate::store::require_chain(&storage, db, chain)?;
     crate::store::first_open(&storage).await?;

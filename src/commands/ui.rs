@@ -59,7 +59,9 @@ async fn open(db_path: &str, chain: bsv_wallet_toolbox::Chain) -> Result<AppStat
     if !std::path::Path::new(db_path).is_file() {
         anyhow::bail!("no wallet database at {db_path}: the inspector opens an existing one");
     }
-    let store = StorageSqlx::open(db_path).await?;
+    let store = StorageSqlx::open(db_path)
+        .await
+        .map_err(|e| bsv_wallet_cli::store::shared::not_opened(db_path, e))?;
     bsv_wallet_cli::store::chain::require_chain_if_made(&store, db_path, chain).await?;
     let pool = read_only_pool(db_path).await?;
     Ok(AppState {

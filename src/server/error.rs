@@ -383,6 +383,7 @@ impl AppError {
             | T::FailedAncestor { .. }
             | T::Duplicate { .. }
             | T::InvalidOperation(_)
+            | T::SharedStore { .. }
             | T::InvalidTransactionStatus(_)
             | T::StorageNotAvailable => Kind::Conflict,
             T::ReviewActions(_) => Kind::ReviewActions,

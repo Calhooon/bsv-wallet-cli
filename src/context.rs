@@ -89,7 +89,8 @@ impl<S: WalletServices + Send + Sync + 'static> WalletContext<S> {
             config.wallet.options(),
             chain,
         )
-        .await?;
+        .await
+        .map_err(|e| crate::store::shared::another_wallets(db, e))?;
         Ok(Self {
             wallet,
             identity_key,
@@ -146,7 +147,9 @@ pub async fn open_store(
     chain: Chain,
     db: &str,
 ) -> Result<(StorageSqlx, Services)> {
-    let storage = StorageSqlx::open_with_options(db, config.wallet.storage_options()).await?;
+    let storage = StorageSqlx::open_with_options(db, config.wallet.storage_options())
+        .await
+        .map_err(|e| crate::store::shared::not_opened(db, e))?;
     storage.make_available().await?;
 
     // Shared services config (CHAINTRACKS_URL, ARC_URL, ARC_MODE,

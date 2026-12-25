@@ -23,6 +23,7 @@ pub mod origin_grants;
 pub mod refusal_hold;
 pub mod respend;
 pub mod send_with;
+pub mod shared;
 pub mod subject;
 
 /// The table `table` has the column `column`, read on the reader. The
@@ -298,7 +299,9 @@ pub async fn open_shared(
 )> {
     use bsv_wallet_toolbox::WalletStorageWriter;
     let chain = options.chain;
-    let store = bsv_wallet_toolbox::StorageSqlx::open_with_options(db, options).await?;
+    let store = bsv_wallet_toolbox::StorageSqlx::open_with_options(db, options)
+        .await
+        .map_err(|e| shared::not_opened(db, e))?;
     store.make_available().await?;
     require_chain(&store, db, chain)?;
     first_open(&store).await?;
