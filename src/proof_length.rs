@@ -105,8 +105,8 @@ fn judge<'a>(found: impl IntoIterator<Item = &'a [u8]>, txid: &str) -> Subject {
 
 /// `raw` is the transaction of `txid`: its bytes parse as a transaction
 /// and hash to that txid. Bytes stored under a txid they do not hash to
-/// are no bytes of it. The same check as the respend's
-/// `own_transaction`, kept here so this file stands alone.
+/// are no bytes of it. The same check as
+/// `respend::own_transaction`, kept here so this file stands alone.
 fn is_the_transaction_of(raw: &[u8], txid: &str) -> bool {
     bsv_sdk::transaction::Transaction::from_binary(raw)
         .is_ok_and(|tx| tx.id().eq_ignore_ascii_case(txid))
@@ -198,7 +198,9 @@ pub fn screen_parsed(beef: &Beef) -> Result<(), ProvenSixtyFour> {
     for entry in beef.txs() {
         // Path-carrying: the entry names a BUMP, or a BUMP of the bundle
         // holds its txid at level 0, as any leaf (`MerklePath::contains`).
-        let carried = entry.bump_index().is_some()
+        // The index is read as the bytes carry it: `bump_index` answers
+        // none for an entry of exactly 64 bytes, the ones judged here.
+        let carried = entry.bump_index_as_written().is_some()
             || beef.bumps().iter().any(|bump| bump.contains(entry.txid()));
         if !carried {
             continue;

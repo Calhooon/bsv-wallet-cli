@@ -5,21 +5,18 @@
 //! stable line serves: such a BEEF is refused 400 `VALIDATION_ERROR`,
 //! nothing written and nothing posted.
 //!
-//! What this line answers today, by these tests:
+//! What this line answers, by these tests:
 //!
 //! - the stable line's own BEEF (a payment whose parent is carried by txid
-//!   alone beside the BUMP proving that txid), at `POST /internalizeAction`,
-//!   and the same shape as a `createAction` source's `inputBEEF`
-//!   (`noSend`): refused 400 `VALIDATION_ERROR` in this line's words, the
-//!   input whose parent's output the BEEF does not carry named; nothing
-//!   written, nothing posted. Each beside its control, the parent carried
-//!   whole: admitted (as wire rows 238, 272 and 273 pin for the payment);
+//!   alone beside the BUMP proving that txid), at `POST /internalizeAction`:
+//!   refused by the wallet library's rule, the parent named; the same shape
+//!   as a `createAction` source's `inputBEEF` (`noSend`): refused, the input
+//!   whose parent's output the BEEF does not carry named. Each beside its
+//!   control, the parent carried whole: admitted (as wire rows 238, 272 and
+//!   273 pin for the payment);
 //! - a payment whose parent is carried whole with its own BUMP and whose
-//!   grandparent is carried by txid alone beside the BUMP proving it: this
-//!   line admits it, where the stable line's rule refuses every entry
-//!   carried by txid alone. Its test of record is ignored until this
-//!   line's wallet library lists the rule, and a live test beside it pins
-//!   today's answer by its shape.
+//!   grandparent is carried by txid alone beside the BUMP proving it:
+//!   refused by the same rule, the grandparent named.
 //!
 //! What the served wallet's concrete `Services` can reach (#637): it is
 //! built from the mainnet options with no header service
@@ -43,7 +40,16 @@ use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use serde_json::Value;
 use std::sync::Arc;
 
-/// This line's refusal of input 0 of `txid`, at `offset`, whose parent the
+/// The internalize door's refusal of a BEEF that carries `txid` by its
+/// txid alone.
+fn carried_by_txid_alone(txid: &str) -> String {
+    format!(
+        "Validation error: The tx parameter must be valid AtomicBEEF: transaction {txid} is \
+         carried by txid alone"
+    )
+}
+
+/// The create door's refusal of input 0 of `txid`, at `offset`, whose parent the
 /// BEEF carries by txid alone.
 fn parent_is_txid_only(offset: usize, txid: &str) -> String {
     format!(
@@ -93,7 +99,7 @@ async fn proof_rows(wallet: &WalletState, txid: &str) -> i64 {
 /// row for `ancestor`, nothing credited, nothing posted.
 async fn refused_and_untouched(
     (status, body): (StatusCode, Value),
-    message: Option<&str>,
+    message: &str,
     wallet: &WalletState,
     before: (i64, i64, i64, i64, i64),
     ancestor: &str,
@@ -101,9 +107,7 @@ async fn refused_and_untouched(
 ) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["code"], "VALIDATION_ERROR", "{body}");
-    if let Some(message) = message {
-        assert_eq!(body["message"], message, "{body}");
-    }
+    assert_eq!(body["message"], message, "{body}");
     assert_eq!(stored(wallet).await, before, "nothing written");
     assert_eq!(proof_rows(wallet, ancestor).await, 0, "no proof row");
     assert_eq!(balance(wallet).await, 0, "nothing credited");
@@ -116,7 +120,7 @@ async fn refused_and_untouched(
 
 /// The stable line's BEEF, its payment `Paid`'s: the parent carried by txid
 /// alone beside the BUMP proving it, posted to `POST /internalizeAction`.
-/// Refused 400 `VALIDATION_ERROR`, the payment's input 0 named; no
+/// Refused 400 `VALIDATION_ERROR`, the parent named; no
 /// transaction, output, proof or request row written, no proof row for
 /// the parent, nothing credited and nothing posted. The control: the same
 /// payment with its parent whole is stored, credited and posted once.
@@ -133,8 +137,8 @@ async fn a_parent_carried_by_txid_alone_beside_its_bump_is_refused() {
     let before = stored(&wallet).await;
 
     let answer = internalize(&app, &tx, paid.payment()).await;
-    let message = parent_is_txid_only(122, &txid);
-    refused_and_untouched(answer, Some(&message), &wallet, before, &parent, &posts).await;
+    let message = carried_by_txid_alone(&parent);
+    refused_and_untouched(answer, &message, &wallet, before, &parent, &posts).await;
 
     admitted(&app, &paid.tx, paid.payment()).await;
     assert_eq!(balance(&wallet).await, 4_500, "the control is credited");
@@ -160,7 +164,7 @@ async fn a_source_whose_parent_is_carried_by_txid_alone_beside_its_bump_is_refus
 
     let answer = create_over(&app, &source, input_beef, true).await;
     let message = parent_is_txid_only(86, &source);
-    refused_and_untouched(answer, Some(&message), &wallet, before, &parent, &posts).await;
+    refused_and_untouched(answer, &message, &wallet, before, &parent, &posts).await;
 
     let (whole, whole_source, _) = beef_paying(&anyone());
     assert_eq!(whole_source, source, "the same source");
@@ -232,23 +236,15 @@ async fn post_txid_alone_grandparent() -> (
 /// whose child the BEEF proves: refused 400 `VALIDATION_ERROR`, nothing
 /// written and nothing posted.
 #[tokio::test]
-#[ignore = "red until this line's wallet library lists the rule (#650)"]
 async fn a_grandparent_carried_by_txid_alone_beside_its_bump_is_refused() {
     let (wallet, answer, before, grandparent, posts) = post_txid_alone_grandparent().await;
-    refused_and_untouched(answer, None, &wallet, before, &grandparent, &posts).await;
-}
-
-/// The known gap, as this line answers it today: the same BEEF is admitted
-/// (200), the payment stored and credited as the unproven child of its
-/// proven parent and posted once, and no proof row written for the
-/// grandparent. This test fails the day the answer changes; the lane that
-/// pins a wallet library listing the rule deletes it and removes the
-/// ignore above.
-#[tokio::test]
-async fn known_gap_a_grandparent_carried_by_txid_alone_is_admitted_today() {
-    let (wallet, (status, body), _, grandparent, posts) = post_txid_alone_grandparent().await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(proof_rows(&wallet, &grandparent).await, 0, "no proof row");
-    assert_eq!(balance(&wallet).await, 4_500, "the payment credited");
-    assert_eq!(posts.call_count("post_beef"), 1, "the payment posted");
+    refused_and_untouched(
+        answer,
+        &carried_by_txid_alone(&grandparent),
+        &wallet,
+        before,
+        &grandparent,
+        &posts,
+    )
+    .await;
 }
