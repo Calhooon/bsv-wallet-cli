@@ -313,7 +313,7 @@ async fn router(
     at_use: Option<Arc<FeedAtUse>>,
     pauses: &Arc<FeedPauses>,
 ) -> axum::Router {
-    let key = bsv_sdk::primitives::PrivateKey::from_hex(&"07".repeat(32)).unwrap();
+    let key = crate::tracker_host::tests::wallet_key();
     let services = crate::test_support::mock_services(base);
     let wallet = bsv_wallet_toolbox::Wallet::new(Some(key), storage.clone(), services)
         .await

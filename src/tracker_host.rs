@@ -4039,7 +4039,13 @@ pub(crate) mod tests {
         }
     }
 
-    /// A migrated in-memory wallet with one user.
+    /// The key of the one user of [`wallet_storage`]'s store: a wallet a
+    /// test serves over that store is this user's.
+    pub(crate) fn wallet_key() -> bsv_sdk::primitives::PrivateKey {
+        bsv_sdk::primitives::PrivateKey::from_hex(&"07".repeat(32)).unwrap()
+    }
+
+    /// A migrated in-memory wallet with one user, [`wallet_key`]'s.
     pub(crate) async fn wallet_storage() -> (StorageSqlx, i64) {
         let storage = StorageSqlx::in_memory().await.unwrap();
         storage
@@ -4048,7 +4054,7 @@ pub(crate) mod tests {
             .unwrap();
         storage.make_available().await.unwrap();
         let (user, _) = storage
-            .find_or_insert_user(&("02".to_string() + &"cd".repeat(32)))
+            .find_or_insert_user(&wallet_key().public_key().to_hex())
             .await
             .unwrap();
         (storage, user.user_id)
