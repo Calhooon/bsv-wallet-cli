@@ -74,7 +74,7 @@ Clap `Parser` + `Subcommand` definitions. All global flags are `#[arg(global = t
 1. Take `ROOT_KEY` from the configuration (fails with clear error if missing)
 2. Parse `PrivateKey` from hex, derive `identity_key` (public key hex)
 3. Determine `chain` from `--testnet` flag
-4. Open SQLite storage at the `--db` path (`open_store`)
+4. Open SQLite storage at the `--db` path (`open_store`); a file that holds more than one wallet is not opened, in `store::shared`'s words
 5. Run `make_available()` (SQLite migrations)
 6. Configure services from the configuration's `ServicesSettings` (`services_env::services_options`), with `CHAINTRACKS_URL`
 7. `WalletContext::on_store`: refuse the store when its settings' `chain` is not `chain`'s word (`store::require_chain`, by name, naming `--testnet`), then build the `Wallet` on `chain` (the toolbox's constructor that takes one), so `getNetwork` answers the chain the door judges by (#639)

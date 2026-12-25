@@ -11,7 +11,7 @@ is the newest `vX.Y.Z` tag on `main`, and crates.io carries the same version;
 its `Cargo.toml` pins **bsv-wallet-toolbox-rs**, **bsv-rs** and **bsv-tracker**
 by exact version, and the repository's Releases page holds a Release per
 tag. **0.18.1 was never published**. This beta branch takes
-**bsv-rs 0.11.2** from the registry and **bsv-wallet-toolbox-rs** and
+**bsv-rs** from the registry (required as `0.11.2`, locked at 0.11.3) and **bsv-wallet-toolbox-rs** and
 **bsv-tracker** from their `beta` branches;
 [Cargo.lock](Cargo.lock) and [fuzz/Cargo.lock](fuzz/Cargo.lock) carry the exact
 commits. No release is cut while a lock names a git source.
