@@ -188,7 +188,7 @@ fn txid_alone_grandparent(paid: &Paid) -> (Vec<u8>, String) {
     let mut beef = Beef::new();
     let height = PARENT_HEIGHT - 1;
     beef.merge_bump(MerklePath::from_coinbase_txid(grandparent, height));
-    beef.merge_txid_only(grandparent.clone());
+    beef.merge_txid_only(grandparent);
     let mut beef = with_parent_whole(beef, &parent, &child);
     let mut subject = hex::decode(&paid.txid).unwrap();
     subject.reverse();
