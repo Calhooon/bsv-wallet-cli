@@ -54,6 +54,14 @@ pub enum Stands {
     NeverFound,
 }
 
+/// A competitor whose checked proof is at the spend depth.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Taker {
+    pub txid: String,
+    /// The outpoints its bytes spend.
+    pub takes: Vec<(String, i64)>,
+}
+
 /// One pass's reads, shared by the payments it judges.
 pub struct Judge<'a, V: ?Sized> {
     storage: &'a StorageSqlx,
@@ -166,19 +174,19 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
         }
     }
 
-    /// The outpoints the competitor of `payment` takes, by the bytes of its
+    /// The competitor of `payment` and what it takes, by the bytes of its
     /// checked proof, once that proof is at the depth and kept on the row;
     /// `None` while it is not ([`Self::stands`]).
     ///
     /// # Errors
     ///
     /// A failed read of the row.
-    pub async fn takes_at_depth(&mut self, payment: &str) -> Result<Option<Vec<(String, i64)>>> {
+    pub async fn takes_at_depth(&mut self, payment: &str) -> Result<Option<Taker>> {
         if self.stands(payment).await != Stands::AtDepth {
             return Ok(None);
         }
         let row = kept::read(self.storage, payment).await?;
-        Ok(row.proof.as_ref().map(takes))
+        Ok(row.proof.map(taker))
     }
 
     /// What [`Self::takes_at_depth`] would answer were `names` kept on the
@@ -192,7 +200,7 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
         &mut self,
         payment: &str,
         names: &[String],
-    ) -> Result<Option<Vec<(String, i64)>>> {
+    ) -> Result<Option<Taker>> {
         let mut row = kept::read(self.storage, payment).await?;
         add_names(&mut row, names);
         if row.next_at.is_some_and(|at| at > self.now) {
@@ -218,7 +226,7 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
             return Ok(None);
         };
         let deep = matches!(self.look(&proof).await, Look::Deep);
-        Ok(deep.then(|| takes(&proof)))
+        Ok(deep.then(|| taker(proof)))
     }
 
     /// Keep `names`, which a chain index gave as mined spends of the inputs
@@ -615,6 +623,14 @@ fn takes(proof: &CompetitorProof) -> Vec<(String, i64)> {
     raw.and_then(|raw| inputs_of(&raw)).unwrap_or_default()
 }
 
+fn taker(proof: CompetitorProof) -> Taker {
+    let takes = takes(&proof);
+    Taker {
+        txid: proof.txid,
+        takes,
+    }
+}
+
 /// Log each payment held again because its competitor's block was replaced.
 pub(crate) fn log_held_again(payments: &[String]) {
     for txid in payments {
@@ -692,6 +708,6 @@ mod tests {
             assert_eq!(judge.stands(&payment).await, stands);
         }
         let taken = judge.takes_at_depth(&payment).await.unwrap();
-        assert_eq!(taken, Some(vec![(coin, 0)]));
+        assert_eq!(taken.unwrap().takes, [(coin, 0)]);
     }
 }

@@ -10,7 +10,7 @@ use crate::broadcast_verify::{
 use crate::commands::balance::{
     balance_line, basket_beside_holds, tally, tally_lines, BasketTally, BASKET_NAME_SQL,
 };
-use crate::competitor_depth::Judge;
+use crate::competitor_depth::{Judge, Taker};
 use crate::context::WalletContext;
 
 /// What the chain says about ONE input outpoint of a candidate transaction
@@ -297,7 +297,7 @@ fn taken_and_names(
 /// `payment` was found beaten: a chain index named mined spends of its coins.
 /// On `--execute` it is held with all that is built on it, the names are kept
 /// on its row, and the judge asks for the proof, checks and keeps it. Answers
-/// the outpoints the competitor takes once it is at the spend depth, `None`
+/// the competitor and what it takes once it is at the spend depth, `None`
 /// while it is not: the hold stands, and the close step ends it. A dry run
 /// asks the judge the same and writes nothing. With no judge (the injected
 /// seam) nothing is at the depth.
@@ -307,7 +307,7 @@ async fn judge_the_beaten(
     payment: &str,
     answers: &[(TrackedInput, InputWord)],
     (execute, now): (bool, i64),
-) -> Result<Option<Vec<(String, i64)>>> {
+) -> Result<Option<Taker>> {
     let (coins, names) = taken_and_names(payment, answers);
     if !execute {
         return match judge {
@@ -634,13 +634,12 @@ where
             }
             let found =
                 judge_the_beaten(storage, judge.as_mut(), &txid, &answers, (execute, now)).await?;
-            if let Some(taken) = found {
+            if let Some(competitor) = found {
+                // What the competitor's bytes spend is gone, whatever a
+                // chain index said of it: one can lag behind the block.
                 for (input, answer) in &mut answers {
-                    let InputWord::BelowDepth { txid } = &*answer else {
-                        continue;
-                    };
-                    if taken.contains(&input.outpoint()) {
-                        let (txid, confirmed) = (txid.clone(), true);
+                    if competitor.takes.contains(&input.outpoint()) {
+                        let (txid, confirmed) = (competitor.txid.clone(), true);
                         *answer = InputWord::Chain(InputSpend::SpentBy { txid, confirmed });
                     }
                 }

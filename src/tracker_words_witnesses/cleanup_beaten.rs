@@ -25,7 +25,7 @@ use crate::tracker_host::TickOptions;
 const COINS_AT: [u32; 3] = [901, 902, 903];
 
 /// A payment P over two coins of ours, a payment C built on P that spends a
-/// third, and the transaction that takes P's first coin.
+/// third, and the transaction that takes P's first coin, or both.
 struct Beaten {
     storage: StorageSqlx,
     user: i64,
@@ -49,6 +49,11 @@ impl Beaten {
     /// P and C signed and taken by no broadcaster, the competitor known to
     /// nobody yet; `held`, P is held as refused.
     async fn new(held: bool) -> Self {
+        Self::over(held, 1).await
+    }
+
+    /// [`Self::new`], the competitor taking the first `taken` coins of P.
+    async fn over(held: bool, taken: usize) -> Self {
         let identity = "02".to_string() + &"ab".repeat(32);
         let (storage, user, basket) = storage_for_named(&identity, "cleanup-beaten").await;
         crate::store::first_open(&storage).await.unwrap();
@@ -60,7 +65,7 @@ impl Beaten {
         let parent_raw = raw_tx(&spends, &[(900, p2pkh([1; 20]))]);
         let parent = txid_of(&parent_raw);
         let child_raw = raw_tx(&[(&parent, 0), (&coins[2].0, 0)], &[(800, p2pkh([2; 20]))]);
-        let competitor_raw = raw_tx(&spends[..1], &[(700, p2pkh([3; 20]))]);
+        let competitor_raw = raw_tx(&spends[..taken], &[(700, p2pkh([3; 20]))]);
         let beaten = Self {
             user,
             parent,
@@ -230,6 +235,26 @@ async fn cleanup_ends_a_beaten_payment_only_at_the_depth() {
         assert_eq!(super::output_state(&b.storage, taken).await, (0, None));
         assert_eq!(super::output_state(&b.storage, other).await, (1, None));
         assert_eq!(b.hold().await, Some(beaten_hold(Some("competitor"))));
+    }
+}
+
+/// The competitor takes both of P's coins, and the chain index still lists
+/// one of them unspent: its kept proof is believed, so neither is restored.
+#[tokio::test]
+async fn a_coin_the_competitor_takes_is_given_up_though_an_index_calls_it_unspent() {
+    for held in [true, false] {
+        let b = Beaten::over(held, 2).await;
+        let deep = b.services(BEATEN_AT + 1, false);
+        let dry = b.cleanup(&deep, false).await;
+        assert!(dry.turned_on.is_empty(), "held {held}");
+
+        let report = b.cleanup(&deep, true).await;
+        assert_eq!(report.conflicted, std::slice::from_ref(&b.parent));
+        assert_eq!((report.restored_count, report.relinquished_count), (0, 2));
+        for (_, coin) in &b.coins[..2] {
+            assert_eq!(super::output_state(&b.storage, *coin).await, (0, None));
+        }
+        assert_eq!(b.offered(&deep).await, Vec::<i64>::new());
     }
 }
 
