@@ -71,6 +71,34 @@ pub fn sources() -> Vec<Source> {
         .collect()
 }
 
+/// Every directory that holds Rust of the workspace, test code with the
+/// shipped: [`ROOTS`]' crates whole, their tests, benches and fuzz targets.
+pub const EVERY_ROOT: &[&str] = &["src", "mcp", "tests", "benches", "fuzz"];
+
+/// Every `.rs` file under [`EVERY_ROOT`], sorted, with nothing blanked but
+/// its comments (and, in `bare`, its literals): a test is read as the code
+/// it is. For a rule that holds the tests to it too (A10).
+pub fn every_source() -> Vec<Source> {
+    let mut paths: Vec<PathBuf> = EVERY_ROOT
+        .iter()
+        .flat_map(|r| rust_files(&root().join(r)))
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|p| {
+            let text = std::fs::read_to_string(&p).expect("a source file");
+            let (code, bare) = lexed(&text);
+            let file = p.strip_prefix(root()).expect("under the crate");
+            Source {
+                file: file.to_string_lossy().replace('\\', "/"),
+                code: code.into_iter().collect(),
+                bare: bare.into_iter().collect(),
+            }
+        })
+        .collect()
+}
+
 /// The attribute that makes an item, or the file it declares, test code.
 const CFG_TEST: &str = "#[cfg(test)]";
 
@@ -266,6 +294,10 @@ fn module_file(home: &Path, name: &str) -> PathBuf {
     }
 }
 
+/// The directories no source of ours is under: a build's output and the
+/// e2e harness's packages.
+const NOT_OURS: &[&str] = &["target", "node_modules"];
+
 /// Every `.rs` file under `dir`, sorted.
 fn rust_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -274,7 +306,9 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
         for entry in std::fs::read_dir(&next).expect("a directory") {
             let path = entry.expect("an entry").path();
             if path.is_dir() {
-                dirs.push(path);
+                if !NOT_OURS.iter().any(|n| path.ends_with(n)) {
+                    dirs.push(path);
+                }
             } else if path.extension().is_some_and(|e| e == "rs") {
                 out.push(path);
             }
@@ -542,8 +576,13 @@ impl Line<'_> {
 
 /// One hit per site `sites` counts on each line of every source.
 pub fn hits(sites: impl Fn(&Line) -> usize) -> Vec<Hit> {
+    hits_in(sources(), sites)
+}
+
+/// One hit per site `sites` counts on each line of `sources`.
+pub fn hits_in(sources: Vec<Source>, sites: impl Fn(&Line) -> usize) -> Vec<Hit> {
     let mut out = Vec::new();
-    for s in sources() {
+    for s in sources {
         let raw = std::fs::read_to_string(root().join(&s.file)).expect("a source file");
         let raw: Vec<&str> = raw.lines().collect();
         for (n, (code, bare)) in s.code.lines().zip(s.bare.lines()).enumerate() {
@@ -682,7 +721,17 @@ impl Rule {
     /// Counts the rule's sites outside its homes and judges them against
     /// its allowlist.
     pub fn check(&self) {
-        let found = hits(|l| {
+        self.check_in(sources());
+    }
+
+    /// [`Rule::check`] over every source, test code with the shipped
+    /// ([`every_source`]).
+    pub fn check_everywhere(&self) {
+        self.check_in(every_source());
+    }
+
+    fn check_in(&self, sources: Vec<Source>) {
+        let found = hits_in(sources, |l| {
             if self.homes.contains(&l.source.file.as_str()) {
                 0
             } else {
