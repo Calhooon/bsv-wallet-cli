@@ -32,10 +32,12 @@ pub(crate) struct Live {
 }
 
 impl Live {
-    /// The stored row of `txid`, replayed with the doors as named.
+    /// The stored row of `txid`, replayed under the parameters this host
+    /// builds for itself: untouched, or with the doors turned on.
     pub(crate) async fn load(storage: &StorageSqlx, txid: &str, doors: bool) -> Self {
         let row = load_row(storage, txid).await.unwrap().expect("a row");
-        let params = opts().params().with_doors(doors);
+        let host = TickOptions::default().params();
+        let params = if doors { host.with_doors(true) } else { host };
         let (state, fault) = row.replay(&params, &HeaderSnapshot::unread());
         assert_eq!(fault, None);
         Self { row, params, state }
@@ -153,9 +155,11 @@ async fn with_the_doors_on_a_take_brings_an_ended_payment_back() {
     each_take_after_an_end(true).await;
 }
 
-/// The machine this host runs today.
+/// The machine this host runs today, on its own parameters untouched: a
+/// crate whose default turned the doors on fails here.
 #[tokio::test]
 async fn with_the_doors_off_an_ended_payment_stays_ended() {
+    assert!(!TickOptions::default().params().doors);
     each_take_after_an_end(false).await;
 }
 
