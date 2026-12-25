@@ -612,7 +612,11 @@ A failed or nosend coin is held even with flag 1. A live coin with flag 1 reads 
 creator under the existing own-change and received rules.
 Toolbox 0.14.0-beta.1 leaves noSend output flags spendable. The gate holds
 those coins by `nosend` status until the action is sent: a `createAction`
-naming its txid in `sendWith` sends it (#147). `noSendChange`, which would
+naming its txid in `sendWith` sends it (#147). The spending permission is asked
+and counted when a payment is prepared, in that month; the send asks nothing
+more of an origin whose grant stands. Only the origin that prepared a payment,
+or the owner (a command, the bearer token's holder), can send it: to another
+origin its txid is unknown, and a revoked origin is refused. `noSendChange`, which would
 spend such a coin before that, is refused by name. Every named hold is served as
 `403 INPUT_NOT_OFFERED`. The scoped word's domain still refuses statuses
 outside `completed` and `unproven` with `400 VALIDATION_ERROR`.
