@@ -18,16 +18,17 @@
  *   2. `cleanup-abandoned --execute` leaves it held and says so;
  *   3. `release-held <txid>` writes nothing (the record's rows before and
  *      after) and prints the warning;
- *   4. `release-held <txid> --execute` releases on the fresh absence: exit 0,
- *      the `released:` line, the hold ended `operator`, the payment retired,
- *      the hold's line gone from `balance`; C's coin comes back on the
- *      library's retire rule alone (an explorer's clean unspent): behind the
- *      wall the toolbox's own WhatsOnChain and Bitails providers cannot look
- *      (toolbox #98), so the coin is asked again by the locked-input re-check
- *      and is never offered without that word, which the scene asserts;
- *   5. a second `release-held <txid> --execute` is refused `no_hold`, exit
- *      non-zero;
- *   6. `GET /health` names one open hold before the release and none after.
+ *   4. `release-held <txid> --execute` is refused `not_answered`, exit
+ *      non-zero, naming the status sources that did not answer: the wallet
+ *      library retires nothing until every one of them has answered, and
+ *      behind the wall its own WhatsOnChain and Bitails providers cannot
+ *      (toolbox #98). The hold stands, the payment and its request keep their
+ *      words, C's coin stays spent by it, and `balance` still names the hold.
+ *      The release itself is pinned by the unit witness
+ *      `release_held_execute_releases_on_a_fresh_definitive_absence` (T30)
+ *      until those providers take a base address behind the wall;
+ *   5. asked again it is refused the same way, `--json` naming the code;
+ *   6. `GET /health` names one open hold, before and after.
  * Hermetic alone: no real broadcaster is told to refuse. Cost: 0 sats (C's
  * coin is the stub's).
  */
@@ -79,7 +80,7 @@ function recordRows(wallet) {
 
 module.exports = {
   name: 'refusal-hold',
-  description: 'a refused payment absent everywhere is held, listed, refused at the gate and released by the operator',
+  description: 'a refused payment absent everywhere is held, listed, refused at the gate, and kept while a status source does not answer',
 
   async run(walletA, walletB, assert) {
     if (!hermetic.enabled) {
@@ -166,44 +167,38 @@ module.exports = {
       assert(dry.stdout.includes('dry run: nothing written; add --execute to release'), `the dry run's last line: ${dry.stdout}`);
       assert(recordRows(walletC) === rowsBefore, 'the dry run wrote nothing to the record');
 
-      // 4. The release, on the fresh absence.
-      const released = run(walletC, ['release-held', txid, '--execute']);
-      console.log(`       release-held --execute: exit ${released.status}: ${released.stdout}`);
-      assert(released.status === 0, `release-held --execute exits 0: ${released.stdout} ${released.stderr}`);
-      assert(released.stdout.includes(`released: ${txid} (${COIN} sats in 1 input(s))`), `the released line: ${released.stdout}`);
-      const ended = sql(walletC, `SELECT ended_by FROM refusal_holds WHERE txid = '${txid}'`);
-      assert(ended === 'operator', `the hold ended by the operator: ${ended}`);
-      const failed = sql(walletC, `SELECT status FROM transactions WHERE txid = '${txid}'`);
-      assert(failed === 'failed', `the payment is retired: ${failed}`);
-      const restored = sql(walletC, `SELECT o.spendable || '/' || IFNULL(o.spent_by, '') FROM outputs o JOIN transactions s ON s.transaction_id = o.transaction_id WHERE s.txid = '${funding.txid}' AND o.vout = 0`);
+      // 4. The release is refused while a status source does not answer.
+      const words = () => sql(walletC, `SELECT t.status || '/' || r.status FROM transactions t JOIN proven_tx_reqs r ON r.txid = t.txid WHERE t.txid = '${txid}'`);
+      const coinRow = () => sql(walletC, `SELECT o.spendable || '/' || (o.spent_by = (SELECT transaction_id FROM transactions WHERE txid = '${txid}')) FROM outputs o JOIN transactions s ON s.transaction_id = o.transaction_id WHERE s.txid = '${funding.txid}' AND o.vout = 0`);
+      // Read here, not before the 402: that spend's guard took the payment's own change out of the sum.
+      const balanceHeld = parseCliJson(run(walletC, ['--json', 'balance']).stdout);
+      const refused = run(walletC, ['release-held', txid, '--execute']);
+      console.log(`       release-held --execute: exit ${refused.status}: ${refused.stdout}`);
+      assert(refused.status !== 0, `release-held --execute exits non-zero with a source down: ${refused.stdout}`);
+      assert(refused.stdout.includes(`release-held refused: whether ${txid} is still on the network could not be read`), `the refusal says what could not be read: ${refused.stdout}`);
+      for (const source of ['WhatsOnChain', 'Bitails']) {
+        assert(refused.stdout.includes(source), `the refusal names ${source}, which did not answer: ${refused.stdout}`);
+      }
+      assert(!refused.stdout.includes('released:'), `nothing is released: ${refused.stdout}`);
+      const open = sql(walletC, `SELECT IFNULL(ended_by, 'open') FROM refusal_holds WHERE txid = '${txid}'`);
+      assert(open === 'open', `the hold stands: ${open}`);
+      assert(words() === 'sending/unsent', `the payment and its request keep their words: ${words()}`);
+      assert(coinRow() === '0/1', `C's coin stays spent by the payment: ${coinRow()}`);
       const balanceAfter = parseCliJson(run(walletC, ['--json', 'balance']).stdout);
-      console.log(`       C's coin after the release: spendable/spent_by ${restored}; balance ${balance.satoshis} -> ${balanceAfter.satoshis}`);
-      assert(balanceAfter.heldByRefusedPayments === undefined, `balance names no hold after: ${JSON.stringify(balanceAfter)}`);
-      // The retire's rule: back at once on an explorer's clean unspent, else
-      // asked again by the locked-input re-check and never offered before.
-      // Behind the wall the wallet library's own explorer providers take no
-      // base address, so their ask cannot be answered and is never read as
-      // unspent: the coin waits for the re-check, and that branch alone is
-      // asserted here. The coin-back branch is pinned by the unit witnesses
-      // `release_held_execute_releases_on_a_fresh_definitive_absence` (T30)
-      // and `the_librarys_chain_retire_restores_a_held_input_and_the_gate_still_holds_it`
-      // (R10) until those providers take a base address behind the wall.
-      const recheck = sql(walletC, `SELECT c.last_verdict FROM locked_input_checks c JOIN outputs o ON o.output_id = c.output_id JOIN transactions s ON s.transaction_id = o.transaction_id WHERE s.txid = '${funding.txid}' AND o.vout = 0`);
-      assert(restored.startsWith('0/') && recheck !== '', `C's coin waits for the re-check: ${restored}, verdict ${recheck}`);
-      assert(balanceAfter.satoshis === 0, `a coin waiting for the re-check is not offered: balance ${balanceAfter.satoshis}`);
+      assert(balanceAfter.satoshis === balanceHeld.satoshis && balanceAfter.heldByRefusedPayments
+        && balanceAfter.heldByRefusedPayments.satoshis === COIN, `balance is as it was and names the hold: ${JSON.stringify(balanceHeld)} -> ${JSON.stringify(balanceAfter)}`);
 
-      // 5. A second release is refused.
-      const again = run(walletC, ['release-held', txid, '--execute']);
-      assert(again.status !== 0, `a second release exits non-zero: ${again.status}`);
-      assert(again.stdout.includes(`release-held refused: ${txid} has no open hold`), `refused no_hold: ${again.stdout}`);
-      const againJson = run(walletC, ['--json', 'release-held', txid, '--execute']);
-      assert(parseCliJson(againJson.stdout).holds[0].refused === 'no_hold', `--json names no_hold: ${againJson.stdout}`);
+      // 5. Asked again, the same.
+      const again = run(walletC, ['--json', 'release-held', txid, '--execute']);
+      assert(again.status !== 0, `asked again it exits non-zero: ${again.status}`);
+      assert(parseCliJson(again.stdout).holds[0].refused === 'not_answered', `--json names not_answered: ${again.stdout}`);
+      assert(words() === 'sending/unsent', `the payment is as it was: ${words()}`);
 
       // 6. GET /health after.
       const health2 = await walletC.client.get('health');
-      assert(health2.refusalHolds.open === 0 && health2.refusalHolds.satoshis === 0, `GET /health names no hold after: ${JSON.stringify(health2.refusalHolds)}`);
+      assert(health2.refusalHolds.open === 1 && health2.refusalHolds.satoshis === COIN, `GET /health still names the hold: ${JSON.stringify(health2.refusalHolds)}`);
 
-      return { txid, held: COIN, released: true, coinAfter: `re-check (${recheck})`, listedIn402: Boolean(listed), path: 'CLI' };
+      return { txid, held: COIN, released: false, refusedWith: 'not_answered', listedIn402: Boolean(listed), path: 'CLI' };
     } catch (e) {
       keep = true;
       throw e;
