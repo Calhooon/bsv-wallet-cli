@@ -217,7 +217,7 @@ jobs:
       # (#301). Every other committed lock holds the root lock's version AND
       # source of each: a beta line names the layer below by git, where two
       # commits share one version.
-      - name: "locks: one of each stack crate per committed Cargo.lock, at the root's version and source"
+      - name: "locks: one bsv-rs per committed Cargo.lock, the stack at the root's versions"
         if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
         run: |
           set -euo pipefail

@@ -116,7 +116,7 @@ async fn only_the_owner_holds_and_is_offered_the_coin() {
     let outpoints = [(w.txid.clone(), 0)];
     let named = [(w.txid.clone(), 0).into()];
     let plain = opts(1, true);
-    let held = assess_named(owner, w.wallet.services(), &plain, &named, &[], None, false)
+    let held = assess_named(owner, w.wallet.services(), &plain, &named, &[], false)
         .await
         .unwrap();
     assert_eq!(
@@ -133,18 +133,12 @@ async fn only_the_owner_holds_and_is_offered_the_coin() {
     assert_eq!(owned.held, held, "the same held listing on both doors");
     let scoped = plain.with_allow_pending(AllowPending::ReceivedOnly(outpoints.to_vec()));
     assert_eq!(check_scope(owner, &outpoints).await.unwrap(), None);
-    assert!(assess_named(
-        owner,
-        w.wallet.services(),
-        &scoped,
-        &named,
-        &[],
-        None,
-        false
-    )
-    .await
-    .unwrap()
-    .is_empty());
+    assert!(
+        assess_named(owner, w.wallet.services(), &scoped, &named, &[], false)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     for gate in [opts(1, true).with_allow_received(true), scoped] {
         let owned = assess(owner, w.wallet.services(), &gate, None)
             .await
@@ -239,18 +233,17 @@ async fn another_users_failed_transaction_leaves_our_child_offered() {
     assert_eq!(reason_of(&a, &child), None, "{:?}", a.held);
     assert_eq!(a.offered.len(), 1);
     let (coins, named) = (UserCoins::new(storage, me), [(child.clone(), 0).into()]);
-    let named = assess_named(coins, w.wallet.services(), &gate, &named, &[], None, false).await;
+    let named = assess_named(coins, w.wallet.services(), &gate, &named, &[], false).await;
     assert!(named.unwrap().is_empty());
     let lineage = lineage_candidates(storage, me).await.unwrap();
     assert!(lineage.dead(&HashMap::new()).is_empty());
 }
 
 /// #221: another user's action of the same txid carrying the received
-/// rule's label never reaches this user's rules (`rules_of`, the read
-/// respend decides the replacement's rule from), while the owner's read
+/// rule's label never reaches this user's rules (`rules_of`), while the owner's read
 /// still names it.
 #[tokio::test]
-async fn another_users_label_never_reaches_our_respend() {
+async fn another_users_label_never_reaches_our_rules() {
     let shared = fixture_txid(0xc2);
     let (w, me, owner) = with_my_coin(&shared, true).await;
     let storage = w.wallet.storage();

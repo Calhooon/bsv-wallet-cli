@@ -14,12 +14,11 @@ use bsv_sdk::transaction::{
     ChainTracker, ChainTrackerError, Transaction, TransactionInput, TransactionOutput,
 };
 use bsv_wallet_cli::respend::settle_proven;
-use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::{MonitorStorage, WalletServices, WalletStorageProvider};
 
 use crate::world::{
-    accepted_once_absent_now, coin_state, fixture, headers_with, proof, proof_services, words,
-    Fixture,
+    coin_state, fixture, headers_with, plant_replacement, proof, proof_services, words, Fixture,
+    Replacement, POSTED,
 };
 
 /// A tracker that cannot look: every root question is a fault, its text.
@@ -44,64 +43,43 @@ impl ChainTracker for FaultTracker {
     }
 }
 
-/// The world one step before the settle: the replacement built and
-/// posted, its competitor proof written `doubleSpend` on the phantom, its
+/// The world one step before the settle: the replacement as an older
+/// version posted it, its competitor proof written `doubleSpend` on the phantom, its
 /// own proof ingested. `settle_proven` has not run.
 struct Settling {
     f: Fixture,
     replacement: String,
     replacement_row: i64,
-    services: Arc<MockWalletServices>,
 }
 
 async fn settling() -> Settling {
     let f = fixture().await;
     let s = f.wallet.storage();
-    let absent = accepted_once_absent_now(&f).await;
-    let replacement = crate::build_and_post(s, &absent, &f.root, &f.phantom, &["mock"])
-        .await
-        .expect("the respend builds and posts");
-    let (replacement_row, services) = settle_ready(&f, &replacement).await;
-    Settling {
-        f,
-        replacement,
-        replacement_row,
-        services,
-    }
-}
-
-/// From a posted replacement to one step before the settle: its
-/// competitor proof written `doubleSpend` on the phantom, its own proof
-/// ingested. The replacement's row and the services that answer its proof.
-pub(crate) async fn settle_ready(f: &Fixture, replacement: &str) -> (i64, Arc<MockWalletServices>) {
-    let s = f.wallet.storage();
-    let raw: Vec<u8> = sqlx::query_scalar("SELECT raw_tx FROM transactions WHERE txid=?")
-        .bind(replacement)
-        .fetch_one(s.pool())
-        .await
-        .unwrap();
-    let services = proof_services(replacement, raw);
+    let Replacement {
+        txid: replacement,
+        row: replacement_row,
+        raw,
+    } = plant_replacement(&f, POSTED).await;
+    let services = proof_services(&replacement, raw);
     WalletStorageProvider::set_services(s, services.clone() as Arc<dyn WalletServices>);
     s.set_max_acceptable_proof_height(871_000).await.unwrap();
-    s.set_chain_tracker(headers_with(replacement)).await;
+    s.set_chain_tracker(headers_with(&replacement)).await;
     s.synchronize_transaction_statuses().await.unwrap();
-    assert_eq!(words(f).await, ("failed".into(), "doubleSpend".into()));
+    assert_eq!(words(&f).await, ("failed".into(), "doubleSpend".into()));
     s.ingest_merkle_proof(
-        replacement,
-        &proof(replacement),
+        &replacement,
+        &proof(&replacement),
         870_900,
         &"aa".repeat(32),
         None,
     )
     .await
     .unwrap();
-    let replacement_row =
-        sqlx::query_scalar("SELECT transaction_id FROM transactions WHERE txid=?")
-            .bind(replacement)
-            .fetch_one(s.pool())
-            .await
-            .unwrap();
-    (replacement_row, services)
+    Settling {
+        f,
+        replacement,
+        replacement_row,
+    }
 }
 
 async fn settled(w: &Settling) -> i64 {
@@ -144,7 +122,9 @@ async fn settle_moves_nothing(w: &Settling, tracker: Arc<dyn ChainTracker>) {
     let s = w.f.wallet.storage();
     let free_before = coin_state(&w.f, w.f.change).await;
     s.set_chain_tracker(tracker).await;
-    settle_proven(s, w.services.as_ref()).await.ok();
+    settle_proven(s)
+        .await
+        .expect("a row's fault is not the pass's");
     nothing_moved(w, free_before).await;
 }
 
@@ -176,7 +156,9 @@ async fn settle_bytes_that_do_not_hash_to_the_replacement_move_no_coin() {
         .unwrap()
         .rows_affected();
     assert_eq!(n, 1, "the plant sits under the replacement's proof");
-    settle_proven(s, w.services.as_ref()).await.ok();
+    settle_proven(s)
+        .await
+        .expect("a row's fault is not the pass's");
     nothing_moved(&w, free_before).await;
 }
 
@@ -223,7 +205,7 @@ async fn settle_the_replacements_own_bytes_and_root_move_its_input() {
     let w = settling().await;
     let s = w.f.wallet.storage();
     let free_before = coin_state(&w.f, w.f.change).await;
-    settle_proven(s, w.services.as_ref()).await.unwrap();
+    settle_proven(s).await.unwrap();
     assert_eq!(
         coin_state(&w.f, w.f.coin).await,
         (false, Some(w.replacement_row))

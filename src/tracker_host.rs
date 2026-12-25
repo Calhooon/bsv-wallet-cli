@@ -1233,54 +1233,6 @@ pub async fn stored_tier(storage: &StorageSqlx, txid: &str) -> Result<Option<&'s
     }
 }
 
-/// What this host's tracker row of `txid` holds for the respend's cancel
-/// (#660, R8 and R10; [`crate::respend`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CancelRecord {
-    /// The tracker holds no row for it.
-    Absent,
-    /// A row whose stored hints do not read ([`HeldRow`], #612): the fault.
-    Held(String),
-    /// The stored word, and the source of the earliest hint heard on the
-    /// row that says the network held the transaction: a `seen`, a
-    /// broadcaster's `mined` claim, or a stale-block hint (a broadcaster saw
-    /// it mined in a block that left the chain), at any word; no hint of a
-    /// later word undoes it.
-    Row {
-        /// The word as stored.
-        word: String,
-        /// The hint's source, when one says the network held it.
-        seen_by: Option<String>,
-    },
-}
-
-/// The tracker row of `txid` as the cancel reads it ([`CancelRecord`]).
-/// Nothing is replayed and nothing written; a store with no tracker table
-/// has no row and keeps its schema ([`load_if_tracked`], #660).
-///
-/// # Errors
-///
-/// The tracker tables' widening or the row's read.
-pub async fn cancel_record(storage: &StorageSqlx, txid: &str) -> Result<CancelRecord> {
-    Ok(match load_if_tracked(storage, txid).await? {
-        None => CancelRecord::Absent,
-        Some(Err(held)) => CancelRecord::Held(held.fault),
-        Some(Ok(row)) => CancelRecord::Row {
-            word: row.stored_word.unwrap_or_else(|| "unknown".to_string()),
-            seen_by: row
-                .hints
-                .iter()
-                .find(|h| {
-                    matches!(
-                        h.status,
-                        HintStatus::Seen | HintStatus::Mined { .. } | HintStatus::StaleBlock
-                    )
-                })
-                .map(|h| h.source.clone()),
-        },
-    })
-}
-
 // ---------------------------------------------------------------------------
 // What a broadcaster answered to a transaction the host just handed over
 // ---------------------------------------------------------------------------
@@ -1561,7 +1513,7 @@ pub async fn door_word(storage: &StorageSqlx, txid: &str) {
 /// broadcasters' memory holds of it, as [`door`] does for a received body.
 /// Called on every road this host signs by (the spend gate's door for the
 /// served `createAction`, `send`, `drain`, `split` and `gift-send`; the
-/// served `signAction`; the respend's replacement), before the post where
+/// served `signAction`), before the post where
 /// the host posts itself and after the toolbox's call where the toolbox
 /// posts. A `noSend` action and a delayed one read `built` until sent. A
 /// row that exists (the pass's adoption, the door's word, a claim's
@@ -3924,22 +3876,6 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
         kind,
         moved,
     })
-}
-
-/// The stored row of `txid` for the cancel ([`cancel_record`]): a store
-/// with no tracker table has no tracker row, so it answers `None` and its
-/// schema is left as it is (a refused cancel writes no schema, #660); a
-/// table there is widened as every read widens it. A cancel that posts
-/// makes the tables at the tracker's door ([`door`]).
-async fn load_if_tracked(
-    storage: &StorageSqlx,
-    txid: &str,
-) -> Result<Option<std::result::Result<TrackedRow, HeldRow>>> {
-    if !crate::store::has_column(storage.pool(), "tracker_states", "txid").await? {
-        return Ok(None);
-    }
-    ensure_tables(storage).await?;
-    load_stored(storage, txid).await
 }
 
 #[cfg(test)]

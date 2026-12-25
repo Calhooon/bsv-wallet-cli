@@ -88,8 +88,7 @@
 //! before its creator is read, as the frozen coin is (#165): the toolbox's
 //! allocation would refuse it, and the gate's word names why.
 //!
-//! Coins a caller names (`createAction`'s `inputs`, `respend`'s exact
-//! inputs) pass the same per-coin judgment ([`assess_named`]); a named coin
+//! Coins a caller names (`createAction`'s `inputs`) pass the same per-coin judgment ([`assess_named`]); a named coin
 //! the gate would hold refuses the action with the same `held[]` listing
 //! (the charter's `onCreate`: every input offerable). Its record is read
 //! before its creator (#197, #219): frozen, spent by, then the unspendable
@@ -199,7 +198,7 @@ pub struct UserCoins<'a> {
 }
 
 impl<'a> UserCoins<'a> {
-    /// Bind the store to its authenticated user's id (as respend does).
+    /// Bind the store to its authenticated user's id.
     #[must_use]
     pub fn new(storage: &'a StorageSqlx, user_id: i64) -> Self {
         Self { storage, user_id }
@@ -228,7 +227,7 @@ impl<'a> UserCoins<'a> {
         self.user_id
     }
 
-    /// The shared read for named inputs, scope, offers, locks and respend.
+    /// The shared read for named inputs, scope, offers and locks.
     /// Every caller adds its selection after the mandatory owner filter.
     fn query(self) -> QueryBuilder<Sqlite> {
         let mut query = QueryBuilder::new(
@@ -990,47 +989,9 @@ pub fn reference_string(reference: &[u8]) -> String {
     bsv_sdk::primitives::to_base64(reference)
 }
 
-/// The rule each action of the user `user_id` was created under, by txid;
-/// a template not yet signed has none (see [`ActionRules`]).
-pub async fn rules_of(storage: &StorageSqlx, user_id: i64) -> Result<HashMap<String, String>> {
-    Ok(action_rules(storage, user_id).await?.by_txid)
-}
-
-/// Label the action `transaction_id` with `rule`'s label inside the
-/// caller's open transaction: for an act that writes its own action row
-/// (`respend`), as the toolbox does for one through the door.
-pub async fn label_in(
-    conn: &mut sqlx::SqliteConnection,
-    user_id: i64,
-    transaction_id: i64,
-    rule: &str,
-) -> Result<()> {
-    if rule != RECEIVED_PENDING {
-        anyhow::bail!("no label for the rule {rule:?}");
-    }
-    let label_id: i64 = sqlx::query_scalar(
-        "INSERT INTO tx_labels (user_id, label) VALUES (?, ?) \
-         ON CONFLICT(label, user_id) DO UPDATE SET is_deleted = 0 RETURNING tx_label_id",
-    )
-    .bind(user_id)
-    .bind(RECEIVED_PENDING_LABEL)
-    .fetch_one(&mut *conn)
-    .await?;
-    sqlx::query(
-        "INSERT INTO tx_labels_map (tx_label_id, transaction_id) VALUES (?, ?) \
-         ON CONFLICT(tx_label_id, transaction_id) DO UPDATE SET is_deleted = 0",
-    )
-    .bind(label_id)
-    .bind(transaction_id)
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
-
 /// Strip R1 (d)'s label from a caller's labels, in any case or padding.
 /// The label is the gate's record of the door's word: a caller who could
-/// write it would read as `underRule` and grant a respend the received
-/// rule without ever naming `allowPending`. Every door a caller's labels
+/// write it would read as `underRule` without ever naming `allowPending`. Every door a caller's labels
 /// pass (the gate's `createAction`, the served `internalizeAction`) strips
 /// it; `signAction` takes no labels. A label is compared as the toolbox
 /// stores it, through the toolbox's own normalization
@@ -1079,8 +1040,8 @@ pub fn template_key(status: &str, description: &str, satoshis: i64) -> String {
 /// same), a 0.15 record through the user's transaction its reference or
 /// txid names, a template's shape among the user's templates; another
 /// user's action of the same txid answers nothing here. Reads only.
-/// `l.user_id = t.user_id` is defence in depth: both `label_in` and the
-/// toolbox write a label under the action's user.
+/// `l.user_id = t.user_id` is defence in depth: the toolbox writes a
+/// label under the action's user.
 pub async fn action_rules(storage: &StorageSqlx, user_id: i64) -> Result<ActionRules> {
     let pool = storage.pool();
     // (txid or NULL, reference, label): one row per toolbox action of the
@@ -1661,8 +1622,7 @@ fn cap_offer(out: &mut Assessment, cap: usize) {
     out.capped = Some(capped);
 }
 
-/// A named outpoint and the caller's signer fields. Respend carries no
-/// caller BEEF and builds this from the outpoint alone.
+/// A named outpoint and the caller's signer fields.
 pub struct NamedInput<'a> {
     outpoint: (String, u32),
     unlocking_script: Option<&'a [u8]>,
@@ -1689,9 +1649,8 @@ impl<'a> From<&'a bsv_sdk::wallet::CreateActionInput> for NamedInput<'a> {
     }
 }
 
-/// The coins a caller named (`createAction`'s `inputs`, `respend`'s exact
-/// inputs), judged coin by coin in record order: frozen, locked (`spent_by`,
-/// unless it is `reserved_to`, the phantom a respend replaces), then an
+/// The coins a caller named (`createAction`'s `inputs`), judged coin by
+/// coin in record order: frozen, locked (`spent_by`), then an
 /// unspendable record with no spender. Its transaction's status names that
 /// hold: lost on `completed` or `unproven`, failed on `failed`, otherwise
 /// not spendable until sent. A failed transaction holds even with flag 1;
@@ -1717,7 +1676,6 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
     opts: &GateOptions,
     named: &[NamedInput<'_>],
     carried: &[String],
-    reserved_to: Option<i64>,
     retry: bool,
 ) -> std::result::Result<Vec<HeldCoin>, GateError> {
     let storage = coins.storage;
@@ -1750,12 +1708,7 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
         .await
         .map_err(GateError::Gate)?;
     let record_hold = |txid: &str, vout: u32, r: &SqliteRow| {
-        named_record_hold(
-            r,
-            frozen.contains(&(txid.to_string(), i64::from(vout))),
-            reserved_to,
-        )
-        .or_else(|| {
+        named_record_hold(r, frozen.contains(&(txid.to_string(), i64::from(vout)))).or_else(|| {
             refusal_held
                 .get(&(txid.to_string(), i64::from(vout)))
                 .map(|holder| (REFUSAL_HELD.to_string(), refusal_held_reason(holder)))
@@ -1832,24 +1785,19 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
     Ok(held)
 }
 
-/// A named coin's record before its creator: frozen, spent by (with
-/// respend's own lock allowed), then `spendable = 0` with no spender.
+/// A named coin's record before its creator: frozen, spent by, then `spendable = 0` with no spender.
 /// That record always holds: lost on `completed` or `unproven`, failed on
 /// `failed`, otherwise its status with `not spendable until it is sent`.
 /// A failed coin is held whatever its flag; only a live coin with flag 1
 /// proceeds to its creator. `check_scope` keeps its own reads and 400 text:
 /// `spent by <holder>`, while this door adds `(unproven)` or `(failed)`.
 /// Its broader status refusal belongs to the scoped domain (#63, #197).
-fn named_record_hold(
-    row: &SqliteRow,
-    frozen: bool,
-    reserved_to: Option<i64>,
-) -> Option<(String, String)> {
+fn named_record_hold(row: &SqliteRow, frozen: bool) -> Option<(String, String)> {
     if frozen {
         return Some(("frozen".to_string(), FROZEN.to_string()));
     }
     let spent_by: Option<i64> = row.get("spent_by");
-    if spent_by.is_some() && spent_by != reserved_to {
+    if spent_by.is_some() {
         return Some((
             "locked".to_string(),
             spent_by_reason(
@@ -2019,8 +1967,7 @@ pub async fn create_action<V: WalletServices + Send + Sync + 'static>(
         // A reading the header service did not answer for, a named coin's
         // creator or a lineage candidate, is read once more (#59), as the
         // allocation's are.
-        let held =
-            assess_named(coins, wallet.services(), opts, &named, &carried, None, true).await?;
+        let held = assess_named(coins, wallet.services(), opts, &named, &carried, true).await?;
         if !held.is_empty() {
             // Every named input must be offerable: one held by a rule is
             // the refusal; held on the service's fault alone, it is "could
