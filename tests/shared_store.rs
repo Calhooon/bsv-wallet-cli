@@ -380,6 +380,39 @@ fn a_fleet_judges_every_tenants_key_before_it_writes_to_any_tenants_store() {
     assert_eq!(restored_index(&first), 0, "the first tenant never opened");
 }
 
+/// A tenant whose file is not there yet. The judging pass opened it, and
+/// the open made an empty file there before a later tenant was refused.
+/// Now a file that is absent is not opened by the pass: after the refusal
+/// the first tenant's folder holds no store, and the second's is byte for
+/// byte as it was.
+#[test]
+fn a_fleet_makes_no_file_for_a_tenant_that_has_none_before_every_tenant_is_judged() {
+    let first = a_store_of(&[]);
+    for name in ["wallet.db", "wallet.db-wal", "wallet.db-shm"] {
+        let _ = std::fs::remove_file(first.path().join(name));
+    }
+    let second = another_wallets_older_store();
+    let before = kept(&second);
+
+    let seat = |dir: &TempDir, port: u16| format!("{}:{port}", dir.path().display());
+    let mut cmd = wallet(&first);
+    cmd.args(["--db", "wallet.db", "serve-fleet"]);
+    cmd.args(["--wallet", &seat(&first, 3997)]);
+    cmd.args(["--wallet", &seat(&second, 3998)]);
+    let said = refused(&mut cmd);
+    for words in ANOTHER {
+        assert!(said.contains(words), "{words:?} in: {said}");
+    }
+    assert!(
+        !first.path().join("wallet.db").exists(),
+        "no file was made for the tenant that had none: {said}"
+    );
+    assert!(
+        kept(&second) == before,
+        "the refused tenant's store was not written: {said}"
+    );
+}
+
 /// `init` on a store that holds another key's wallet. `init` adds no user,
 /// so the library's refusal of a second one was never met: it rewrote the
 /// store's `storage_identity_key`, overwrote `.env` under `--force` (or
