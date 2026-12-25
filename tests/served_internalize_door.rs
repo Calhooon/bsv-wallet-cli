@@ -41,6 +41,7 @@ mod seal;
 #[path = "support/served_internalize.rs"]
 #[allow(dead_code)]
 mod support;
+use bsv_wallet_toolbox::WriteOne;
 use support::*;
 
 /// The door's word and the take (#645, P1).
@@ -242,7 +243,7 @@ async fn a_spent_row_an_earlier_merge_made_spendable_is_found_and_relinquished()
     let found: Vec<(i64, String, i64)> = sqlx::query_as(
         "SELECT user_id, txid, vout FROM outputs WHERE spendable = 1 AND spent_by IS NOT NULL",
     )
-    .fetch_all(wallet.storage().writer())
+    .fetch_all(wallet.storage().pool())
     .await
     .unwrap();
     assert_eq!(found.len(), 1);
@@ -274,7 +275,7 @@ async fn an_empty_outputs_leaves_no_transaction_without_an_output() {
         "SELECT COUNT(*) FROM transactions t WHERE NOT EXISTS \
          (SELECT 1 FROM outputs o WHERE o.transaction_id = t.transaction_id)",
     )
-    .fetch_one(wallet.storage().writer())
+    .fetch_one(wallet.storage().pool())
     .await
     .unwrap();
     assert_eq!(orphans, 0);
@@ -403,7 +404,7 @@ async fn a_change_row_holding_an_empty_sender_signs() {
     sqlx::query("UPDATE outputs SET sender_identity_key = '' WHERE txid = ? AND vout = ?")
         .bind(&txid)
         .bind(vout)
-        .execute(wallet.storage().writer())
+        .write_on(wallet.storage())
         .await
         .unwrap();
     signs(&wallet, &txid, vout).await;

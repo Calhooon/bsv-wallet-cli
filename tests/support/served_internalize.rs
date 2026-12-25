@@ -10,6 +10,7 @@
 
 use crate::chain_tracker::TestChainTracker;
 use crate::no_tracker::NoTracker;
+use bsv_wallet_toolbox::WriteOne;
 
 use axum::http::StatusCode;
 use bsv_sdk::primitives::bsv::sighash::{parse_transaction, TxSighashCache};
@@ -427,7 +428,7 @@ pub(crate) async fn row(wallet: &WalletState, txid: &str, vout: u32) -> Row {
     )
     .bind(txid)
     .bind(vout)
-    .fetch_one(wallet.storage().writer())
+    .fetch_one(wallet.storage().pool())
     .await
     .unwrap()
 }
@@ -440,7 +441,7 @@ pub(crate) async fn reclassify(wallet: &WalletState, txid: &str, vout: u32) {
         sqlx::query_scalar("SELECT user_id FROM outputs WHERE txid = ? AND vout = ?")
             .bind(txid)
             .bind(vout)
-            .fetch_one(wallet.storage().writer())
+            .fetch_one(wallet.storage().pool())
             .await
             .unwrap();
     let tokens = sqlx::query(
@@ -448,7 +449,7 @@ pub(crate) async fn reclassify(wallet: &WalletState, txid: &str, vout: u32) {
          minimum_desired_utxo_value) VALUES (?, 'tokens', 6, 10000)",
     )
     .bind(user_id)
-    .execute(wallet.storage().writer())
+    .write_on(wallet.storage())
     .await
     .unwrap()
     .last_insert_rowid();
@@ -460,7 +461,7 @@ pub(crate) async fn reclassify(wallet: &WalletState, txid: &str, vout: u32) {
     .bind(tokens)
     .bind(txid)
     .bind(vout)
-    .execute(wallet.storage().writer())
+    .write_on(wallet.storage())
     .await
     .unwrap();
 }
@@ -468,7 +469,7 @@ pub(crate) async fn reclassify(wallet: &WalletState, txid: &str, vout: u32) {
 pub(crate) async fn spent(wallet: &WalletState, txid: &str) -> (bool, Option<i64>) {
     sqlx::query_as("SELECT spendable, spent_by FROM outputs WHERE txid = ? AND vout = 0")
         .bind(txid)
-        .fetch_one(wallet.storage().writer())
+        .fetch_one(wallet.storage().pool())
         .await
         .unwrap()
 }
@@ -605,7 +606,7 @@ pub(crate) async fn spends_the_coin(wallet: &WalletState, tx: &Transaction, txid
         sqlx::query_as("SELECT locking_script, satoshis FROM outputs WHERE txid = ? AND vout = ?")
             .bind(txid)
             .bind(vout)
-            .fetch_one(wallet.storage().writer())
+            .fetch_one(wallet.storage().pool())
             .await
             .unwrap();
     assert_eq!(script.len(), 25, "a P2PKH lock");
@@ -672,7 +673,7 @@ pub(crate) async fn own_change(
     .await;
     let change: i64 = sqlx::query_scalar("SELECT vout FROM outputs WHERE txid = ? AND change = 1")
         .bind(&txid)
-        .fetch_one(wallet.storage().writer())
+        .fetch_one(wallet.storage().pool())
         .await
         .expect("the change output");
     let mut beef = Beef::from_binary(&funding.tx).expect("the funding's BEEF");
@@ -805,7 +806,7 @@ pub(crate) const EMPTY_SENDER: &str =
 pub(crate) async fn write(wallet: &WalletState, sql: &str, txid: &str) {
     sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
         .bind(txid)
-        .execute(wallet.storage().writer())
+        .write_on(wallet.storage())
         .await
         .unwrap();
 }

@@ -26,7 +26,8 @@ use bsv_wallet_toolbox::{BlockHeader, StorageSqlx, Wallet, WalletStorageWriter};
 use chrono::{DateTime, Utc};
 use criterion::measurement::WallTime;
 use criterion::{BenchmarkGroup, BenchmarkId, SamplingMode};
-use sqlx::SqliteConnection;
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{ConnectOptions, Connection, SqliteConnection};
 use tokio::runtime::Runtime;
 
 pub type BenchWallet = Wallet<StorageSqlx, MockWalletServices>;
@@ -346,13 +347,21 @@ pub async fn wallet_of(coins: usize) -> Fixture {
     }
     db.commit().await.unwrap();
 
-    // A whole copy of the database in one file, for `Fixture::fresh`.
+    // A whole copy of the database in one file, for `Fixture::fresh`. The
+    // copy reads the store and writes nothing to it, and `VACUUM` runs in
+    // no transaction: a connection of its own.
     let template = dir.path().join("template.db");
-    sqlx::query("VACUUM INTO ?")
-        .bind(template.to_str().unwrap())
-        .execute(storage.writer())
+    let mut copier = SqliteConnectOptions::new()
+        .filename(dir.path().join("wallet.db"))
+        .connect()
         .await
         .unwrap();
+    sqlx::query("VACUUM INTO ?")
+        .bind(template.to_str().unwrap())
+        .execute(&mut copier)
+        .await
+        .unwrap();
+    copier.close().await.unwrap();
 
     let wallet = wallet_on(&root, storage, &blocks).await;
     Fixture {

@@ -15,6 +15,7 @@
 
 #[path = "../src/test_support/chain_tracker.rs"]
 mod chain_tracker;
+use bsv_wallet_toolbox::WriteOne;
 use chain_tracker::TestChainTracker;
 
 #[path = "../src/test_support/tx.rs"]
@@ -125,7 +126,7 @@ async fn server_with(
     storage
         .set_chain_tracker(Arc::new(TestChainTracker::from(SharedTracker(headers))))
         .await;
-    let pool = storage.writer().clone();
+    let pool = storage.pool().clone();
 
     let (user, _) = storage
         .find_or_insert_user(&identity_key)
@@ -141,7 +142,7 @@ async fn server_with(
     .bind(raw_tx)
     .bind(now)
     .bind(now)
-    .execute(&pool)
+    .write_on(&storage)
     .await
     .expect("seed req");
     sqlx::query(
@@ -155,7 +156,7 @@ async fn server_with(
     .bind(raw_tx)
     .bind(now)
     .bind(now)
-    .execute(&pool)
+    .write_on(&storage)
     .await
     .expect("seed tx");
 

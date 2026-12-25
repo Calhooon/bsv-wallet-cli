@@ -6,6 +6,7 @@
 //! stays unsettled. Every service is `MockWalletServices` and every
 //! tracker `TestChainTracker` or the fault tracker here: no network.
 
+use bsv_wallet_toolbox::WriteOne;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -151,7 +152,7 @@ async fn settle_bytes_that_do_not_hash_to_the_replacement_move_no_coin() {
     let n = sqlx::query("UPDATE proven_txs SET raw_tx=? WHERE txid=?")
         .bind(planted.to_binary())
         .bind(&w.replacement)
-        .execute(s.writer())
+        .write_on(s)
         .await
         .unwrap()
         .rows_affected();
@@ -171,7 +172,7 @@ async fn settle_a_path_for_another_transaction_of_the_block_moves_no_coin() {
     sqlx::query("UPDATE proven_txs SET merkle_path=? WHERE txid=?")
         .bind(proof(&other))
         .bind(&w.replacement)
-        .execute(w.f.wallet.storage().writer())
+        .write_on(w.f.wallet.storage())
         .await
         .unwrap();
     // The other transaction's root is one our headers carry.

@@ -1,6 +1,7 @@
 //! The world the witnesses run in: a wallet on real SQLite with a phantom
 //! spend of a mined coin, the mock status sources, and the marker capture.
 
+use bsv_wallet_toolbox::WriteOne;
 use std::sync::Arc;
 
 use bsv_sdk::primitives::PrivateKey;
@@ -106,12 +107,14 @@ pub(crate) async fn fixture() -> Fixture {
         0,
     );
     let now = Utc::now();
+    // The coin, its transaction and its proof: one write of the store.
+    let mut write = storage.write_tx().await.unwrap();
     let funding_row: i64 = sqlx::query_scalar(
         "INSERT INTO transactions (user_id,status,reference,is_outgoing,satoshis,version,lock_time,description,txid,raw_tx,created_at,updated_at) VALUES (?,'completed','funding',0,100000,1,0,'fixture',?,?,?,?) RETURNING transaction_id")
-        .bind(user.user_id).bind(funding.id()).bind(funding.to_binary()).bind(now).bind(now).fetch_one(storage.writer()).await.unwrap();
+        .bind(user.user_id).bind(funding.id()).bind(funding.to_binary()).bind(now).bind(now).fetch_one(&mut *write).await.unwrap();
     let coin: i64 = sqlx::query_scalar(
         "INSERT INTO outputs (user_id,transaction_id,basket_id,vout,satoshis,locking_script,txid,type,spendable,change,derivation_prefix,derivation_suffix,provided_by,purpose,output_description,created_at,updated_at) VALUES (?,?,?,0,100000,?,?,'P2PKH',1,1,?,?,'storage','change','fixture',?,?) RETURNING output_id")
-        .bind(user.user_id).bind(funding_row).bind(basket).bind(lock.to_binary()).bind(funding.id()).bind(prefix).bind(suffix).bind(now).bind(now).fetch_one(storage.writer()).await.unwrap();
+        .bind(user.user_id).bind(funding_row).bind(basket).bind(lock.to_binary()).bind(funding.id()).bind(prefix).bind(suffix).bind(now).bind(now).fetch_one(&mut *write).await.unwrap();
     let funding_proof = MerklePath {
         block_height: 870_800,
         path: vec![vec![MerklePathLeaf::new_txid(
@@ -122,11 +125,12 @@ pub(crate) async fn fixture() -> Fixture {
     .to_binary()
     .unwrap();
     let proven_id: i64 = sqlx::query_scalar("INSERT INTO proven_txs (txid,height,idx,block_hash,merkle_root,merkle_path,raw_tx,created_at,updated_at) VALUES (?,870800,0,?,?,?,?,?,?) RETURNING proven_tx_id")
-        .bind(funding.id()).bind("bb".repeat(32)).bind(funding.id()).bind(funding_proof).bind(funding.to_binary()).bind(now).bind(now).fetch_one(storage.writer()).await.unwrap();
+        .bind(funding.id()).bind("bb".repeat(32)).bind(funding.id()).bind(funding_proof).bind(funding.to_binary()).bind(now).bind(now).fetch_one(&mut *write).await.unwrap();
+    write.commit().await.unwrap();
     sqlx::query("UPDATE transactions SET proven_tx_id=? WHERE transaction_id=?")
         .bind(proven_id)
         .bind(funding_row)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let services = status_source("", "unknown", BroadcastStatus::Unknown);
@@ -330,13 +334,15 @@ pub(crate) async fn plant_replacement(f: &Fixture, status: &str) -> Replacement 
         change: false,
     });
     let (txid, raw, now) = (tx.id(), tx.to_binary(), Utc::now());
+    let mut write = s.write_tx().await.unwrap();
     let row: i64 = sqlx::query_scalar("INSERT INTO transactions (user_id,status,reference,is_outgoing,satoshis,version,lock_time,description,input_beef,txid,raw_tx,created_at,updated_at) SELECT user_id,?,?,1,-100,1,0,'Deliberate replacement spend',input_beef,?,?,?,? FROM transactions WHERE transaction_id=? RETURNING transaction_id")
-        .bind(status).bind(format!("respend-{txid}")).bind(&txid).bind(&raw).bind(now).bind(now).bind(f.phantom_row).fetch_one(s.writer()).await.unwrap();
+        .bind(status).bind(format!("respend-{txid}")).bind(&txid).bind(&raw).bind(now).bind(now).bind(f.phantom_row).fetch_one(&mut *write).await.unwrap();
+    write.commit().await.unwrap();
     sqlx::query("INSERT INTO outputs (user_id,transaction_id,basket_id,vout,satoshis,locking_script,txid,type,spendable,change,provided_by,purpose,output_description,created_at,updated_at) SELECT user_id,?,basket_id,0,99900,x'51',?,'P2PKH',0,1,'storage','change','Replacement change',?,? FROM outputs WHERE output_id=?")
-        .bind(row).bind(&txid).bind(now).bind(now).bind(f.coin).execute(s.writer()).await.unwrap();
+        .bind(row).bind(&txid).bind(now).bind(now).bind(f.coin).write_on(s).await.unwrap();
     if status == POSTED {
         sqlx::query("INSERT INTO proven_tx_reqs (txid,status,attempts,history,notify,raw_tx,created_at,updated_at) VALUES (?,'sending',0,'{}','{}',?,?,?)")
-            .bind(&txid).bind(&raw).bind(now).bind(now).execute(s.writer()).await.unwrap();
+            .bind(&txid).bind(&raw).bind(now).bind(now).write_on(s).await.unwrap();
     }
     for sql in [
         "CREATE TABLE respend_links (phantom_id INTEGER PRIMARY KEY REFERENCES transactions(transaction_id), replacement_id INTEGER NOT NULL UNIQUE REFERENCES transactions(transaction_id), settled INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'cancel', word_at TEXT, said_at INTEGER)",
@@ -348,10 +354,10 @@ pub(crate) async fn plant_replacement(f: &Fixture, status: &str) -> Replacement 
         } else {
             query
         };
-        query.execute(s.writer()).await.unwrap();
+        query.write_on(s).await.unwrap();
     }
     let queued = sqlx::query("UPDATE proven_tx_reqs SET history=json_set(history,'$.competitorsQueued',json_array(?)) WHERE txid=?")
-        .bind(&txid).bind(&f.phantom).execute(s.writer()).await.unwrap();
+        .bind(&txid).bind(&f.phantom).write_on(s).await.unwrap();
     assert_eq!(queued.rows_affected(), 1);
     Replacement { txid, row, raw }
 }
