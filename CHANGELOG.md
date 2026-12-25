@@ -5,6 +5,21 @@ Releases before 0.7.0 carry their notes in the release commit's message
 
 ## [Unreleased]
 
+## [0.18.14] - 2026-12-25
+
+This release moves three crates in the lock and changes no source line of this crate. The one that matters is `serde_json`, 1.0.149 to 1.0.157: below 1.0.157 a crafted JSON body can overflow the stack while it is parsed (RUSTSEC-2026-0650), and in a server that stops the whole process. Both programs this crate installs parse JSON from others: `bsv-wallet` (`daemon`, `serve`, `serve-fleet`) and `bsv-wallet-relay`. Who should act: anyone who runs `bsv-wallet-relay` where another party can reach it, first; then anyone who runs a served wallet. No key, coin or stored row is read or changed by the fault; the process stops and has to be started again. Upgrade: `cargo install bsv-wallet-cli --version 0.18.14 --locked`. No setting closes it on an older relay; on an older wallet, `AUTH_TOKEN` refuses a caller without the token before its body is read.
+
+The way back: `cargo install bsv-wallet-cli --version 0.18.13 --locked`. No row a store holds is rewritten by either version.
+
+### Security
+
+- **`serde_json` 1.0.157** closes three published advisories of that crate: RUSTSEC-2026-0650 (parsing a `Value` from untrusted input can overflow the stack), RUSTSEC-2026-0649 (a `RawValue` read from a map skipped JSON validation) and RUSTSEC-2026-0659 (a `bool` map key could produce an error message that is not UTF-8). The first reaches this crate wherever another party's JSON is read into a `Value`: a request's body, a callback's body, and the answers of the services a wallet asks. The other two reach nothing here.
+- **`ecdsa` 0.17.1** and **`pin-project-lite` 0.2.19**: the versions the lock held (0.17.0 and 0.2.17) were withdrawn from the registry. `ecdsa` is the signing crate under `k256`; this crate builds no P-521 curve.
+
+### Changed
+
+- `Cargo.lock` alone, by `cargo update -p` for the three crates. Every test of this line keeps its name and its answer.
+
 ## [0.18.13] - 2026-11-29
 
 This release is one security fix of this crate: advisory GHSA-v9v8-f47p-46f8, severity high, published with the release. Before this release a wallet served with no bearer token answered a web page of any origin. Who should act: anyone who runs `daemon` or `serve` without `AUTH_TOKEN` on a machine where a web browser is used. Upgrade (`cargo install bsv-wallet-cli --version 0.18.13 --locked`), or set `AUTH_TOKEN`, which ends it on any version. Nothing else rides in this release: no pin moves, and every test of this line keeps its name and its answer; the one that reads a cross-origin header now lists its caller's host in its own setup.
