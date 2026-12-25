@@ -18,13 +18,15 @@
 //!   store and posts only an `unsent` one);
 //! - the merge of the wallet's own `noSend` transaction (the toolbox's
 //!   merge advances its request from `nosend` to `unmined`, nothing
-//!   posted), with one user in the store and with two, the second user
-//!   holding the same transaction as a received payment.
+//!   posted). A store holds one wallet, so the merge has one shape: the
+//!   scene of two wallets served by one store, the second holding the same
+//!   transaction as a received payment, went with the stores that held two
+//!   (the wallet library refuses a second identity).
 //!
 //! Every wallet here is built so that nothing leaves the process. The
 //! storage's services are the toolbox's mock broadcaster, set before any
-//! request (`served_rooted` in `tests/support/served_internalize.rs` for one
-//! user, [`two_users`] below for two, each checked by pointer). The served
+//! request (`served_rooted` in `tests/support/served_internalize.rs`,
+//! checked by pointer). The served
 //! wallet's own `Services` is the concrete type the server holds, built
 //! from the mainnet options; on the paths these tests drive it is never
 //! called: `Wallet::internalize_action` hands the body to the storage, the
@@ -41,15 +43,10 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::transaction::Beef;
-use bsv_wallet_cli::server::{self, ServerConfig};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
-use bsv_wallet_toolbox::{
-    Chain, MonitorStorage, Services, ServicesOptions, StorageSqlx, Wallet, WalletStorageProvider,
-    WalletStorageReader, WalletStorageWriter,
-};
+use bsv_wallet_toolbox::{MonitorStorage, StorageSqlx};
 use serde_json::{json, Value};
 
-use crate::chain_tracker::TestChainTracker;
 use crate::seal::seal_network;
 
 /// The header service's tip of the tracker `served_rooted` builds.
@@ -251,110 +248,4 @@ async fn the_merge_of_a_no_send_action_with_one_user() {
     assert_eq!(read.posts, 1, "the funding's post alone: {read:?}");
     assert_eq!(read.request.as_deref(), Some("unmined"), "{read:?}");
     assert_ne!(read.served.1, "announced", "{read:?}");
-}
-
-/// Two served wallets of `roots` over one store: their storage handles are
-/// clones of one `StorageSqlx` (one pool, one services slot), so the mock
-/// set after both wallets are built is every storage's services; the
-/// tracker carries `proven` at [`PARENT_HEIGHT`].
-async fn two_users(
-    roots: [&PrivateKey; 2],
-    proven: &str,
-    posts: Arc<MockWalletServices>,
-) -> [(WalletState, axum::Router); 2] {
-    let storage = StorageSqlx::in_memory().await.expect("in-memory storage");
-    storage
-        .migrate("door-take-two-users", &roots[0].public_key().to_hex())
-        .await
-        .expect("migrate");
-    storage.make_available().await.expect("make available");
-    MonitorStorage::set_max_acceptable_proof_height(&storage, u32::MAX)
-        .await
-        .expect("open the proof gate");
-    let mut tracker = TestChainTracker::new(TIP);
-    tracker.add_root(PARENT_HEIGHT, proven.to_string());
-    storage.set_chain_tracker(Arc::new(tracker)).await;
-    let served = |root: &PrivateKey, storage: StorageSqlx| {
-        let root = root.clone();
-        async move {
-            let services =
-                Services::with_options(Chain::Main, ServicesOptions::mainnet()).expect("services");
-            let wallet = Wallet::new(Some(root), storage, services)
-                .await
-                .expect("wallet");
-            server::make_wallet_state(wallet)
-        }
-    };
-    let a = served(roots[0], storage.clone()).await;
-    let b = served(roots[1], storage.clone()).await;
-    // After both `Wallet::new` calls, each of which hands the storage its
-    // own `Services`: the one services slot both handles share.
-    WalletStorageProvider::set_services(&storage, posts.clone());
-    for state in [&a, &b] {
-        let held = WalletStorageReader::get_services(state.storage()).expect("services");
-        assert!(
-            std::ptr::eq(
-                Arc::as_ptr(&held).cast::<()>(),
-                Arc::as_ptr(&posts).cast::<()>()
-            ),
-            "every storage handle posts through the mock"
-        );
-    }
-    let config = || ServerConfig::admitting(["test.local"]).expect("an originator");
-    let app_a = server::make_router(a.clone(), config());
-    let app_b = server::make_router(b.clone(), config());
-    [(a, app_a), (b, app_b)]
-}
-
-/// Two users in one store: the sender's `noSend` action pays the second
-/// user, who takes it in: a payment presented to a receiver is posted
-/// whatever its sender held it back for, so the receiver's door posts it
-/// (it did not before the 0.14 line) and the take reads `announced` to
-/// both. Then the sender merges its action back: nothing more is posted.
-#[tokio::test]
-async fn the_merge_of_a_no_send_action_with_two_users() {
-    seal_network();
-    let sender_root = PrivateKey::random();
-    let receiver_root = PrivateKey::random();
-    let funding = Paid::to(&sender_root);
-    let posts = Arc::new(accepting());
-    let [(sender, sender_app), (receiver, receiver_app)] = two_users(
-        [&sender_root, &receiver_root],
-        &funding.parent,
-        posts.clone(),
-    )
-    .await;
-    admitted(&sender_app, &funding.tx, funding.payment()).await;
-    assert_eq!(posts.call_count("post_beef"), 1, "the funding's post");
-
-    let sender_key = sender_root.public_key();
-    let lock = p2pkh(&derived(&receiver_root, &sender_key, PREFIX, SUFFIX));
-    let (tx, txid, change) = not_sent(&sender, &funding, &lock).await;
-    println!(
-        "the action: request {:?}",
-        request(sender.storage(), &txid).await
-    );
-
-    let paid = vec![payment_of(0, PREFIX, SUFFIX, &sender_key.to_hex())];
-    let door = internalize(&receiver_app, &tx, paid).await;
-    let read = readings(receiver.storage(), &receiver_app, door, &posts, &txid).await;
-    assert_eq!(read.door.0, 200, "{read:?}");
-    assert_eq!(read.posts, 2, "the funding's and the receiver's: {read:?}");
-    assert_eq!(read.served.1, "announced", "{read:?}");
-
-    let outputs = own_change_back(&sender, &sender_root, &txid, change).await;
-    let door = internalize(&sender_app, &tx, outputs).await;
-    let read = readings(sender.storage(), &sender_app, door, &posts, &txid).await;
-    assert_eq!(read.door.0, 200, "{read:?}");
-    assert_eq!(read.request.as_deref(), Some("unmined"), "{read:?}");
-    assert_eq!(read.posts, 2, "the merge posts nothing: {read:?}");
-    let (_, word) = get_from(&receiver_app, &format!("/tx/{txid}")).await;
-    assert_eq!(word["word"], "announced", "{word}");
-    // One row for the transaction, both users': the word is about it.
-    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracker_states WHERE txid = ?")
-        .bind(&txid)
-        .fetch_one(sender.storage().pool())
-        .await
-        .unwrap();
-    assert_eq!(rows, 1);
 }
