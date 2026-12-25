@@ -333,7 +333,7 @@ async fn pull(State(state): State<RelayState>, Query(q): Query<PullQuery>) -> Re
     // fails in `stored_payload`, alone, and one whose time is not text is
     // shown with what is not text replaced. Neither fails the read of the
     // whole page.
-    let rows: Result<Vec<(i64, Vec<u8>, Vec<u8>)>, sqlx::Error> = sqlx::query_as(
+    let rows: Result<Vec<StoredRow>, sqlx::Error> = sqlx::query_as(
         "SELECT id, received_at, body FROM payloads WHERE token = ? AND id > ? ORDER BY id LIMIT 100",
     )
     .bind(&q.token)
@@ -363,6 +363,10 @@ async fn pull(State(state): State<RelayState>, Query(q): Query<PullQuery>) -> Re
         }
     }
 }
+
+/// A stored row as the page reads it: its id, its time and its body, the
+/// last two as their bytes.
+type StoredRow = (i64, Vec<u8>, Vec<u8>);
 
 /// A stored row's payload, parsed. Every row was JSON when the relay stored
 /// it; one that no longer parses fails alone. Its payload is `null`, the
