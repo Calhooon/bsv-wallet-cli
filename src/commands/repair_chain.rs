@@ -569,7 +569,9 @@ pub async fn open_unasked(config: &Config, db: &str) -> Result<StorageSqlx> {
     if !std::path::Path::new(db).is_file() {
         bail!("no wallet database at {db}: repair-chain repairs an existing one");
     }
-    let storage = StorageSqlx::open_with_options(db, config.wallet.storage_options()).await?;
+    let storage = StorageSqlx::open_with_options(db, config.wallet.storage_options())
+        .await
+        .map_err(|e| crate::store::shared::not_opened(db, e))?;
     storage.make_available().await?;
     Ok(storage)
 }

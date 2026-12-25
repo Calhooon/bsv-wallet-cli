@@ -28,7 +28,9 @@ pub async fn store_for(
     identity_key: &str,
     config: &crate::config::Config,
 ) -> Result<()> {
-    let storage = StorageSqlx::open_with_options(db_path, config.wallet.storage_options()).await?;
+    let storage = StorageSqlx::open_with_options(db_path, config.wallet.storage_options())
+        .await
+        .map_err(|e| crate::store::shared::not_opened(db_path, e))?;
     crate::store::chain::require_chain_if_made(&storage, db_path, config.chain()).await?;
     storage.migrate("bsv-wallet-cli", identity_key).await?;
     storage.make_available().await?;
