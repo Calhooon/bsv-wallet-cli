@@ -10,6 +10,7 @@ use crate::broadcast_verify::{
 use crate::commands::balance::{
     balance_line, basket_beside_holds, tally, tally_lines, BasketTally, BASKET_NAME_SQL,
 };
+use crate::competitor_depth::Judge;
 use crate::context::WalletContext;
 
 /// What the chain says about ONE input outpoint of a candidate transaction
@@ -30,26 +31,35 @@ pub enum InputSpend {
 }
 
 /// One input of a candidate as this pass judges it: the chain's answer, or a
-/// spend that frees nothing yet. The probe never answers the second
-/// ([`InputSpend`] has no such word), so `reconcile-outputs` and `sync`, which
-/// act on a competitor's first block, have none to handle.
+/// spend that frees nothing yet. A mined spender the probe names is always the
+/// second: this pass never says itself how deep it is. The one judge does
+/// ([`bsv_wallet_cli::competitor_depth::Judge`]), which keeps its checked
+/// proof on the payment's row, and the coins that proof takes are the first
+/// from then on. `reconcile-outputs` and `sync`, which act on a competitor's
+/// first block, read the probe's answer as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputWord {
-    /// The probe's answer, a confirmed spender at the spend depth.
+    /// The probe's answer; a confirmed spender is one the judge found at the
+    /// spend depth.
     Chain(InputSpend),
-    /// Lost to a mined transaction that is not at this wallet's spend depth
-    /// yet, or a coin of a payment so beaten
-    /// ([`bsv_wallet_cli::competitor_depth`]): its block can still be
-    /// replaced, so nothing is freed and nothing retired on it.
+    /// Lost to a mined transaction not judged to be at this wallet's spend
+    /// depth: its block can still be replaced, so nothing is freed and
+    /// nothing retired on it.
     BelowDepth {
-        /// The spender, or the beaten payment.
+        /// The spender.
         txid: String,
     },
 }
 
 impl From<InputSpend> for InputWord {
     fn from(answer: InputSpend) -> Self {
-        Self::Chain(answer)
+        match answer {
+            InputSpend::SpentBy {
+                txid,
+                confirmed: true,
+            } => Self::BelowDepth { txid },
+            answer => Self::Chain(answer),
+        }
     }
 }
 
@@ -223,8 +233,12 @@ impl ReconcileReport {
 /// hold by `road` and abandons nothing: its inputs stay locked until its
 /// proof or a competitor's checked proof. A row whose hold is open is not
 /// asked the presence probe under either value; its inputs are still asked
-/// the spend question, and a competitor's confirmed spend retires it by the
-/// conflict path and ends its hold `competitor`.
+/// the spend question. A payment found beaten there, held before or not, is
+/// held as beaten and judged as every beaten payment is
+/// ([`crate::competitor_depth`]): only once the competitor's checked proof,
+/// kept on the payment's row, is at the spend depth is it retired by the
+/// conflict path and its hold ended `competitor`, so a block replaced later
+/// opens the hold again.
 ///
 /// Operates on the caller's store: its reads on the reader, its writes in
 /// `write_tx` transactions on the store's one writer (bsv-wallet-cli #44),
@@ -257,72 +271,58 @@ pub async fn reconcile<V: WalletServices>(
         },
         |src: String, vout: u32| async move {
             let script = stored_locking_script(pool, &src, vout).await;
-            let answer = probe_input_spend(services, &src, vout, script.as_deref()).await;
-            at_the_depth(storage, services, tick, answer).await
+            probe_input_spend(services, &src, vout, script.as_deref()).await
         },
     )
     .await
 }
 
-/// `answer` with a confirmed spender judged at the spend depth: one short of
-/// it, or whose depth could not be read, frees nothing.
-async fn at_the_depth<V: WalletServices>(
-    storage: &StorageSqlx,
-    services: &V,
-    tick: &crate::tracker_host::TickOptions,
-    answer: InputSpend,
-) -> InputWord {
-    let InputSpend::SpentBy {
-        txid,
-        confirmed: true,
-    } = answer
-    else {
-        return answer.into();
-    };
-    match crate::competitor_depth::spender_at_depth(storage, services, tick, &txid).await {
-        Ok(true) => InputWord::Chain(InputSpend::SpentBy {
-            txid,
-            confirmed: true,
-        }),
-        Ok(false) => InputWord::BelowDepth { txid },
-        Err(e) => {
-            tracing::warn!(spender = %txid, error = %e, "how deep a competitor is could not be read: it frees nothing");
-            InputWord::BelowDepth { txid }
-        }
-    }
-}
-
-/// Hold `payment`, whose coins `answers` name mined spends short of the
-/// depth, with all that is built on it; and keep the names a chain index gave
-/// on its row, where the proof is asked for.
-async fn hold_the_beaten(
-    storage: &StorageSqlx,
-    proof: Option<(&dyn WalletServices, &crate::tracker_host::TickOptions)>,
+/// The coins of `payment` that `answers` name mined spends of, and the
+/// spenders' names.
+fn taken_and_names(
     payment: &str,
     answers: &[(TrackedInput, InputWord)],
-    now: i64,
-) -> Result<()> {
-    let (mut coins, mut names) = (Vec::new(), Vec::new());
-    for (input, answer) in answers {
-        match answer {
+) -> (Vec<(String, i64)>, Vec<String>) {
+    answers
+        .iter()
+        .filter_map(|(input, answer)| match answer {
             InputWord::BelowDepth { txid } if !txid.eq_ignore_ascii_case(payment) => {
-                coins.push((
-                    input.source_txid.to_ascii_lowercase(),
-                    i64::from(input.vout),
-                ));
-                names.push(txid.to_ascii_lowercase());
+                Some((input.outpoint(), txid.to_ascii_lowercase()))
             }
-            _ => {}
-        }
+            _ => None,
+        })
+        .unzip()
+}
+
+/// `payment` was found beaten: a chain index named mined spends of its coins.
+/// On `--execute` it is held with all that is built on it, the names are kept
+/// on its row, and the judge asks for the proof, checks and keeps it. Answers
+/// the outpoints the competitor takes once it is at the spend depth, `None`
+/// while it is not: the hold stands, and the close step ends it. A dry run
+/// asks the judge the same and writes nothing. With no judge (the injected
+/// seam) nothing is at the depth.
+async fn judge_the_beaten(
+    storage: &StorageSqlx,
+    judge: Option<&mut Judge<'_, dyn WalletServices + '_>>,
+    payment: &str,
+    answers: &[(TrackedInput, InputWord)],
+    (execute, now): (bool, i64),
+) -> Result<Option<Vec<(String, i64)>>> {
+    let (coins, names) = taken_and_names(payment, answers);
+    if !execute {
+        return match judge {
+            Some(judge) => judge.would_take_at_depth(payment, &names).await,
+            None => Ok(None),
+        };
     }
     let opened =
         crate::store::refusal_hold::beaten::open_seen(storage, payment, &coins, now).await?;
     crate::refusal_hold::beaten::log(&opened);
-    if let Some((services, tick)) = proof {
-        let named = (names.as_slice(), coins.as_slice());
-        crate::competitor_depth::name(storage, services, tick, payment, named, now).await?;
-    }
-    Ok(())
+    let Some(judge) = judge else {
+        return Ok(None);
+    };
+    judge.name(payment, (&names, &coins)).await?;
+    judge.takes_at_depth(payment).await
 }
 
 /// The locking script of one of our own outpoints, from our own rows: the
@@ -435,6 +435,13 @@ struct TrackedInput {
     vout: u32,
 }
 
+impl TrackedInput {
+    /// The outpoint as the holds and the competitors' bytes name it.
+    fn outpoint(&self) -> (String, i64) {
+        (self.source_txid.to_ascii_lowercase(), i64::from(self.vout))
+    }
+}
+
 async fn tracked_inputs(pool: &sqlx::SqlitePool, tx_id: i64) -> Result<Vec<TrackedInput>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT o.output_id, o.satoshis, o.spendable, o.vout, t.txid AS src, \
@@ -476,7 +483,8 @@ pub enum Verdict {
     /// still holds or has seen it: a broadcaster took it, so it is named and
     /// kept (until 0.7.2 abandoned).
     AbsentPastThreshold,
-    /// An input is chain-spent by a DIFFERENT, CONFIRMED tx.
+    /// An input is chain-spent by a DIFFERENT tx whose checked proof is at the
+    /// spend depth.
     DeadConflict,
     /// An input is spent by a different mined tx short of the spend depth:
     /// kept until the depth, whatever its presence reads.
@@ -588,9 +596,12 @@ where
 
     // (tx_id, txid, per-input answers) for every tx to abandon.
     let mut dead: Vec<DeadCandidate> = Vec::new();
-    // Held rows a competitor's confirmed spend retires: their holds end.
-    let mut held_conflicted: Vec<String> = Vec::new();
+    // Payments the judge found beaten at the depth, the competitor's proof
+    // kept on their rows: their holds end once they are retired.
+    let mut judged: Vec<String> = Vec::new();
     let now = chrono::Utc::now().timestamp();
+    // The headers are read when the first beaten payment is met, not before.
+    let mut judge: Option<Judge<'_, dyn WalletServices + '_>> = None;
     for row in &rows {
         let tx_id: i64 = row.get("transaction_id");
         let txid: String = row.get("txid");
@@ -613,18 +624,33 @@ where
         } else {
             probe(txid.clone()).await
         };
-        let verdict = verdict_for(&txid, &spends, &presence, age_minutes, absence_minutes);
-        if execute && verdict == Verdict::ConflictBelowDepth {
+        let mut verdict = verdict_for(&txid, &spends, &presence, age_minutes, absence_minutes);
+        if verdict == Verdict::ConflictBelowDepth {
             // Ahead of anything this pass frees: what is built on this
             // payment may be among the rows it retires.
-            hold_the_beaten(storage, proof, &txid, &answers, now).await?;
-        }
-        if held {
-            if verdict != Verdict::DeadConflict {
-                report.held_open.push(txid.clone());
-                continue;
+            if let (None, Some((services, tick))) = (&judge, proof) {
+                let at = u64::try_from(now).unwrap_or(0);
+                judge = Some(Judge::begin(storage, services, tick, at).await?);
             }
-            held_conflicted.push(txid.clone());
+            let found =
+                judge_the_beaten(storage, judge.as_mut(), &txid, &answers, (execute, now)).await?;
+            if let Some(taken) = found {
+                for (input, answer) in &mut answers {
+                    let InputWord::BelowDepth { txid } = &*answer else {
+                        continue;
+                    };
+                    if taken.contains(&input.outpoint()) {
+                        let (txid, confirmed) = (txid.clone(), true);
+                        *answer = InputWord::Chain(InputSpend::SpentBy { txid, confirmed });
+                    }
+                }
+                verdict = Verdict::DeadConflict;
+                judged.push(txid.clone());
+            }
+        }
+        if held && verdict != Verdict::DeadConflict {
+            report.held_open.push(txid.clone());
+            continue;
         }
         // The host abandons only a transaction no broadcaster took.
         if verdict == Verdict::DeadAbsent
@@ -801,7 +827,7 @@ where
         report.reqs_retired += reqs;
         report.phantom_count = phantoms.0;
         report.phantom_sats = phantoms.1;
-        for txid in &held_conflicted {
+        for txid in &judged {
             crate::refusal_hold::end(storage, txid, crate::refusal_hold::EndedBy::Competitor, now)
                 .await?;
         }
@@ -1600,12 +1626,19 @@ mod tests {
         r.balance_after.map(|a| a as i64 - r.balance_before as i64)
     }
 
-    /// The conflict verdict's chain answer: a stranger's confirmed spend.
-    async fn spent_by_a_stranger(_s: String, _v: u32) -> InputSpend {
-        InputSpend::SpentBy {
+    /// The conflict verdict's word: a stranger's spend the judge found at the
+    /// spend depth. (The probe alone never says it: the last test here.)
+    async fn spent_by_a_stranger(_s: String, _v: u32) -> InputWord {
+        at_the_depth(InputSpend::SpentBy {
             txid: "98".repeat(32),
             confirmed: true,
-        }
+        })
+    }
+
+    /// `answer` as it reads once the judge has said its spender is at the
+    /// spend depth.
+    fn at_the_depth(answer: InputSpend) -> InputWord {
+        InputWord::Chain(answer)
     }
 
     /// #53: an input relinquished from a non-default basket (and the dead
@@ -1895,12 +1928,7 @@ mod tests {
                 probed.set(true);
                 async { presence(BroadcastVerification::Confirmed) }
             },
-            |_src, _vout| async {
-                InputSpend::SpentBy {
-                    txid: "98".repeat(32),
-                    confirmed: true,
-                }
-            },
+            spent_by_a_stranger,
         )
         .await
         .unwrap();
@@ -2543,9 +2571,9 @@ mod tests {
             confirmed: true,
         };
         use BroadcastVerification as V;
-        // The table in the probe's words.
+        // The table in the probe's words, its mined spenders at the depth.
         let verdict_for = |ours: &str, inputs: &[InputSpend], seen: &PresenceReport, age, limit| {
-            let words: Vec<InputWord> = inputs.iter().cloned().map(Into::into).collect();
+            let words: Vec<InputWord> = inputs.iter().cloned().map(at_the_depth).collect();
             super::verdict_for(ours, &words, seen, age, limit)
         };
         let held = presence(V::Confirmed);
@@ -2829,7 +2857,10 @@ mod tests {
                 30,
                 true,
                 |_txid| async { presence(BroadcastVerification::Confirmed) },
-                |src, vout| probe_case(&case, src, vout),
+                |src, vout| {
+                    let probe = probe_case(&case, src, vout);
+                    async move { at_the_depth(probe.await) }
+                },
             )
             .await
             .unwrap();
@@ -2851,5 +2882,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A mined spender the probe names frees nothing by its own word: with no
+    /// judge to keep its proof, the payment is held as beaten and nothing of
+    /// it moves.
+    #[tokio::test]
+    async fn the_probes_word_alone_never_ends_a_payment() {
+        let store = rule_fixture().await;
+        let pool = store.writer().clone();
+        let r = reconcile_with(
+            &store,
+            RELEASE,
+            0,
+            30,
+            true,
+            |_txid| async { presence(BroadcastVerification::Confirmed) },
+            |_src, _vout| async {
+                InputSpend::SpentBy {
+                    txid: "98".repeat(32),
+                    confirmed: true,
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert!(r.conflicted.is_empty());
+        assert_eq!(r.conflict_below_depth, ["ab".repeat(32)]);
+        assert_eq!(lock(&pool, 1).await, (0, Some(1)));
+        assert_eq!(tx_state(&pool, 1).await.0, "unproven");
     }
 }

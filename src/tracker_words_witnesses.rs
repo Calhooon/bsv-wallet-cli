@@ -45,6 +45,7 @@ use crate::commands::cleanup_abandoned::{reconcile_with, InputSpend};
 use crate::config::RefusedPaymentCoins;
 use crate::refusal_hold::{Holding, Road};
 
+mod cleanup_beaten;
 mod cleanup_depth;
 mod release_held;
 
@@ -1630,71 +1631,6 @@ async fn an_open_hold_is_never_retired_under_release() {
     assert!(report.dead_txids().is_empty(), "{:?}", report.dead_txids());
     assert_eq!(report.held_open, vec![t.clone()], "place 2");
     assert_held(&storage, &t, "sending", coin, t_row).await;
-}
-
-/// T15: a held T with two inputs, one of them spent by a competitor whose
-/// proof checked (`SpentBy { confirmed: true }`), through the ticker:
-/// `DeadConflict` retires T by the conflict path, the spent input is
-/// relinquished, the other restored, and the hold ends `competitor`.
-#[tokio::test]
-async fn a_held_row_whose_input_a_competitors_confirmed_spend_takes_ends_competitor() {
-    let t = "95".repeat(32);
-    let (storage, spent, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
-    let (user_id, basket): (i64, i64) =
-        sqlx::query_as("SELECT user_id, basket_id FROM outputs WHERE output_id = ?")
-            .bind(spent)
-            .fetch_one(storage.pool())
-            .await
-            .unwrap();
-    let other_parent = "22".repeat(32);
-    let g2 = insert_tx(&storage, user_id, &other_parent, "completed").await;
-    let other = insert_output(
-        &storage,
-        user_id,
-        basket,
-        g2,
-        &other_parent,
-        false,
-        Some(t_row),
-    )
-    .await;
-    let now = Utc::now().timestamp();
-    let road = crate::refusal_hold::Road::Daemon;
-    let opened = crate::refusal_hold::open(&storage, &t, road, ABSENT, now).await;
-    assert_eq!(opened.unwrap().map(|o| o.held_inputs), Some(2));
-    let competitor = "cc".repeat(32);
-    let report = reconcile_with(
-        &storage,
-        TICKER,
-        0,
-        30,
-        true,
-        |_txid| async { absent_everywhere() },
-        |src, _vout| {
-            let competitor = competitor.clone();
-            async move {
-                if src == "11".repeat(32) {
-                    InputSpend::SpentBy {
-                        txid: competitor,
-                        confirmed: true,
-                    }
-                } else {
-                    InputSpend::Unspent
-                }
-            }
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(report.conflicted, vec![t.clone()]);
-    assert_eq!(tx_status(&storage, &t).await, "failed");
-    assert_eq!(
-        output_state(&storage, spent).await,
-        (0, None),
-        "relinquished"
-    );
-    assert_eq!(output_state(&storage, other).await, (1, None), "restored");
-    assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("competitor"));
 }
 
 /// T's hold ended `proof` at `ended`, its payment still not `completed`.
