@@ -3011,7 +3011,7 @@ async fn assert_door_table(table: &[ScopeReading]) {
         let scope = check_scope(owned, &outpoint).await.unwrap();
         assert_eq!(scope.is_some(), scoped.is_some(), "{txid}");
         if let Some(why) = scoped {
-            assert!(scope.unwrap().contains(why), "{txid}: {why}");
+            assert!(scope.unwrap().1.contains(why), "{txid}: {why}");
         }
         let held = named_under_word(&wallet, txid, &opts(1, true).with_allow_received(true)).await;
         assert_eq!(held.len(), usize::from(named.is_some()), "{txid}: {held:?}");

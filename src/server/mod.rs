@@ -115,12 +115,6 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
-    /// Whether every call past the auth middleware holds the bearer: a token
-    /// is set. An empty one counts as none, as [`refuse_open_bind`] reads it.
-    pub(crate) fn asks_a_bearer(&self) -> bool {
-        self.auth_token.as_ref().is_some_and(|t| !t.is_empty())
-    }
-
     /// The served wallet's server settings from the configuration
     /// (`BIND_ADDR`, `AUTH_TOKEN`, `TLS_CERT_PATH` with `TLS_KEY_PATH`), on
     /// `chain`. `/arc-callback` is enabled when a callback token exists: the

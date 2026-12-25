@@ -70,13 +70,17 @@ pub(super) fn submit(txid: &str) -> Value {
     })
 }
 
+/// An output as the cases read it: its transaction's txid, vout, satoshis,
+/// spendable, its spender's txid.
+pub(super) type Output = (String, i64, i64, bool, Option<String>);
+
 /// The store as the cases read it: every transaction (txid, status), every
 /// output (its transaction's txid, vout, satoshis, spendable, its
 /// spender's txid), every proof request (txid, status).
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub(super) struct Store {
     transactions: Vec<(String, String)>,
-    pub(super) outputs: Vec<(String, i64, i64, bool, Option<String>)>,
+    pub(super) outputs: Vec<Output>,
     requests: Vec<(String, String)>,
 }
 

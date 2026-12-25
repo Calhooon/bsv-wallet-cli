@@ -8,8 +8,8 @@
 //! ([`Named::admit`]). One coin held refuses the whole call: nothing is
 //! built, signed or sent.
 //!
-//! A payment is sent by the origin that prepared it and by the owner
-//! ([`Sender`]). To any other caller it is a txid this wallet does not know,
+//! At the served doors a payment is sent by the origin that prepared it
+//! alone ([`Sender`]). To any other caller it is a txid this wallet does not know,
 //! in the answer and in what it leaves behind: the wallet library is handed
 //! an unknown txid in its place ([`stand_in`]) and the answer names it as the
 //! caller did, so there is no second road for the two to differ on.
@@ -42,7 +42,8 @@ pub(super) struct Spender {
 /// Who asks for a send.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Sender {
-    /// The owner: a command, or the holder of the server's bearer token.
+    /// The owner: a command, never a served call. No command prepares a
+    /// payment with `noSend` or names a `sendWith` today.
     #[default]
     Owner,
     /// An origin, by its originator: it sends what it prepared.

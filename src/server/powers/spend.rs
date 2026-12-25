@@ -75,7 +75,8 @@ impl Asker {
     /// asked and tallied when each was prepared, so nothing more is asked of
     /// an origin whose spending row stands, has run out or was never written
     /// (a payment admitted `once`); one whose row is revoked is refused as at
-    /// a spend. The bearer's holder is the owner.
+    /// a spend. The answer is always the caller's own origin: the bearer never
+    /// stands in for one.
     pub(crate) async fn sender(&self, call: &str, named: &[Txid]) -> Result<Sender, AppError> {
         let Some(admitted) = self.admitted.as_ref() else {
             return Err(AppError::new(ErrorKind::Validation, NO_ORIGIN));
@@ -88,11 +89,7 @@ impl Asker {
                 return Err(revoked(admitted, &row, call));
             }
         }
-        Ok(if self.bearer {
-            Sender::Owner
-        } else {
-            Sender::Origin(originator.clone())
-        })
+        Ok(Sender::Origin(originator.clone()))
     }
 
     /// The spending row's word on `amount` at `now`, read under the lock:
