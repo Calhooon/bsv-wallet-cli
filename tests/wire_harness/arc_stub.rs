@@ -2,7 +2,7 @@
 //! toolbox's classic ARC client sends it and logs each request it takes.
 
 use axum::extract::State;
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::Router;
 use bsv_sdk::transaction::{Beef, BeefTx, Transaction};
 
@@ -16,11 +16,14 @@ pub(crate) type ArcPosts = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<Stri
 /// A local ARC that takes every post (the mock services'
 /// `post_beef_success`, over the wire: the server's state holds the real
 /// `Services`): `POST /v1/tx` answers `SEEN_ON_NETWORK` for the posted
-/// transaction, the BEEF's subject or the raw transaction's own txid. Every
-/// other request is a 404. Each request is logged in `posts`.
+/// transaction, the BEEF's subject or the raw or EF transaction's own txid;
+/// `GET /v1/tx/{txid}` answers the same for a txid it took. Every other
+/// request is a 404. Each post, and each request refused, is logged in
+/// `posts`; a status read of a transaction it took is not.
 pub(crate) async fn arc_stub(posts: ArcPosts) -> String {
     let app = Router::new()
         .route("/v1/tx", post(take))
+        .route("/v1/tx/{txid}", get(status))
         .fallback(other)
         .with_state(posts);
     serve_local(app).await
@@ -35,7 +38,7 @@ fn bytes_of(body: &[u8]) -> Vec<u8> {
 }
 
 /// The txid the stub answers: the BEEF's subject or the raw transaction's
-/// own txid (empty for anything else, an EF among them).
+/// own txid, raw or EF (empty for anything else).
 fn answered(bytes: &[u8]) -> String {
     match Beef::from_binary(bytes) {
         Ok(beef) => beef
@@ -44,6 +47,7 @@ fn answered(bytes: &[u8]) -> String {
             .map(|t| t.txid().to_string())
             .unwrap_or_default(),
         Err(_) => Transaction::from_binary(bytes)
+            .or_else(|_| Transaction::from_ef(bytes))
             .as_ref()
             .map(Transaction::id)
             .unwrap_or_default(),
@@ -76,6 +80,25 @@ async fn take(
         .unwrap()
         .push(("/v1/tx".to_string(), txids(&body)));
     axum::Json(serde_json::json!({"txid": txid, "txStatus": "SEEN_ON_NETWORK"}))
+}
+
+/// `GET /v1/tx/{txid}`: what it said of a transaction it took, else the
+/// logged 404.
+async fn status(
+    State(posts): State<ArcPosts>,
+    axum::extract::Path(txid): axum::extract::Path<String>,
+) -> Result<axum::Json<serde_json::Value>, axum::http::StatusCode> {
+    let mut log = posts.lock().unwrap();
+    if log
+        .iter()
+        .any(|(path, ids)| path == "/v1/tx" && ids.contains(&txid))
+    {
+        return Ok(axum::Json(
+            serde_json::json!({"txid": txid, "txStatus": "SEEN_ON_NETWORK"}),
+        ));
+    }
+    log.push((format!("/v1/tx/{txid}"), Vec::new()));
+    Err(axum::http::StatusCode::NOT_FOUND)
 }
 
 /// Any other request: a 404, logged.
