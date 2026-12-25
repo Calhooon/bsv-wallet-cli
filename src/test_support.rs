@@ -210,6 +210,42 @@ pub fn txid_of(raw: &[u8]) -> String {
         .id()
 }
 
+/// The lines this thread logs at a level or above while the guard of
+/// [`LogFile::capture`] lives, as a program's own subscriber writes them.
+pub struct LogFile(tempfile::NamedTempFile);
+
+impl LogFile {
+    pub fn capture(level: tracing::Level) -> (Self, tracing::subscriber::DefaultGuard) {
+        // While one subscriber alone is registered, a callsite first reached
+        // by a thread that has none is cached as never logged, for every
+        // thread. This second one, of no thread and never dropped, keeps
+        // each callsite asked of the capture.
+        static SECOND: std::sync::LazyLock<tracing::Dispatch> =
+            std::sync::LazyLock::new(|| tracing_subscriber::registry().into());
+        std::sync::LazyLock::force(&SECOND);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(level)
+            .with_ansi(false)
+            .with_writer(Arc::new(file.reopen().unwrap()))
+            .finish();
+        (Self(file), tracing::subscriber::set_default(subscriber))
+    }
+
+    /// Every line so far.
+    pub fn all(&self) -> String {
+        std::fs::read_to_string(self.0.path()).unwrap()
+    }
+
+    /// The lines marked `marker`.
+    pub fn named(&self, marker: &str) -> Vec<String> {
+        let marked = format!(" marker=\"{marker}\"");
+        let all = self.all();
+        let lines = all.lines().filter(|line| line.contains(&marked));
+        lines.map(str::to_string).collect()
+    }
+}
+
 /// The `marker` field of every event logged while a [`Markers::capture`]
 /// guard lives on this thread, with the event's `txid`, `error` and message when
 /// it carries them. A `#[tokio::test]` runs on one thread, so a capture taken
