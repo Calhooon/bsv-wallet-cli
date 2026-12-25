@@ -22,6 +22,7 @@ pub mod competitors;
 pub mod origin_grants;
 pub mod refusal_hold;
 pub mod respend;
+pub mod send_with;
 pub mod subject;
 
 /// The table `table` has the column `column`, read on the reader. The

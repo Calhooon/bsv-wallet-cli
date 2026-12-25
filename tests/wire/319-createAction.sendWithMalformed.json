@@ -1,0 +1,33 @@
+{
+  "world": "funded",
+  "request": {
+    "method": "POST",
+    "path": "/createAction",
+    "headers": {
+      "origin": "http://wire.test"
+    },
+    "json": {
+      "description": "Submit prepared HTTP payment",
+      "options": {
+        "acceptDelayedBroadcast": false,
+        "sendWith": [
+          "abc"
+        ]
+      }
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-origin": "http://wire.test",
+      "access-control-expose-headers": "retry-after",
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers"
+    },
+    "json": {
+      "code": "VALIDATION_ERROR",
+      "message": "The sendWith parameter must be a list of 32-byte hexadecimal transaction IDs."
+    }
+  }
+}

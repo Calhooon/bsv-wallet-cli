@@ -101,8 +101,8 @@
 //! coins whose flag is 1 read their creator: made change under `SPEND_OWN_CHANGE`, a received
 //! coin under the action's `allowPending: received` word. Toolbox 0.14
 //! leaves a `noSend` action's output flags set; its status still holds them;
-//! this wallet does not read `sendWith` yet (#147), so a `noSend` output named
-//! as an input is held `nosend` today. Every named hold is served as
+//! a `noSend` output named as an input is held `nosend` until its payment is
+//! sent (`sendWith`, [`send_with`]). Every named hold is served as
 //! `403 INPUT_NOT_OFFERED`; the scoped word keeps its earlier domain check
 //! and its own 400. The tests separate the Lean's segment, where both
 //! doors agree, from that scoped domain. A named outpoint that
@@ -265,6 +265,7 @@ impl<'a> UserCoins<'a> {
 mod from;
 pub use from::{create_action_from, from_satoshis};
 mod pre_genesis;
+pub mod send_with;
 pub use pre_genesis::{
     pre_genesis_coins, pre_genesis_coins_for, GenesisHolder, PreGenesisCoin, PRE_GENESIS_WHY,
     SELF_SEND_PRE_GENESIS_WHY,
@@ -1412,8 +1413,19 @@ impl Withheld {
 
     /// Why the coin at `txid`.`vout` is kept back, if it is.
     fn reason(&self, txid: &str, vout: i64) -> Option<String> {
+        self.reason_but_of(txid, vout, None)
+    }
+
+    /// [`Self::reason`], but for the hold of `payment` itself: a refused
+    /// payment keeps its coins for itself, so sending it again moves nothing
+    /// the hold keeps from it. A beaten payment is never sent again.
+    fn reason_but_of(&self, txid: &str, vout: i64, payment: Option<&str>) -> Option<String> {
         self.0
             .get(&(txid.to_ascii_lowercase(), vout))
+            .filter(|(holder, road)| {
+                Some(holder.as_str()) != payment
+                    || *road == crate::refusal_hold::Road::Beaten.as_str()
+            })
             .map(refusal_held_reason)
     }
 }
@@ -1650,11 +1662,22 @@ fn cap_offer(out: &mut Assessment, cap: usize) {
     out.capped = Some(capped);
 }
 
-/// A named outpoint and the caller's signer fields.
+/// A named outpoint and the caller's signer fields; for an input of a payment
+/// a `sendWith` names, the payment that already spends it.
 pub struct NamedInput<'a> {
     outpoint: (String, u32),
     unlocking_script: Option<&'a [u8]>,
     unlocking_script_length: Option<u32>,
+    payment: Option<send_with::Spender>,
+}
+
+impl NamedInput<'_> {
+    fn of_payment(outpoint: (String, u32), payment: send_with::Spender) -> Self {
+        Self {
+            payment: Some(payment),
+            ..Self::from(outpoint)
+        }
+    }
 }
 
 impl From<(String, u32)> for NamedInput<'_> {
@@ -1663,6 +1686,7 @@ impl From<(String, u32)> for NamedInput<'_> {
             outpoint,
             unlocking_script: None,
             unlocking_script_length: None,
+            payment: None,
         }
     }
 }
@@ -1673,6 +1697,7 @@ impl<'a> From<&'a bsv_sdk::wallet::CreateActionInput> for NamedInput<'a> {
             outpoint: (input.outpoint.txid.to_string(), input.outpoint.vout),
             unlocking_script: input.unlocking_script.as_deref(),
             unlocking_script_length: input.unlocking_script_length,
+            payment: None,
         }
     }
 }
@@ -1698,6 +1723,11 @@ impl<'a> From<&'a bsv_sdk::wallet::CreateActionInput> for NamedInput<'a> {
 /// read once more after [`HEADER_RETRY_PAUSE`] (#59), through
 /// [`read_batch`] as the allocation's are, and the dead set is derived
 /// after; without it the header service is read once.
+///
+/// An input of a payment a `sendWith` names ([`send_with`]) is judged the
+/// same but for its own payment: being spent by it, or listed by its own
+/// refusal hold, does not hold the coin, and an input that is not a coin of
+/// this wallet is the payment's as it was made.
 pub async fn assess_named<V: WalletServices + ?Sized>(
     coins: UserCoins<'_>,
     services: &V,
@@ -1720,7 +1750,8 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
             .await
             .map_err(GateError::Gate)?;
         match row {
-            Some(r) => named_coins.push((txid, *vout, r)),
+            Some(r) => named_coins.push((txid, *vout, r, input.payment.as_ref())),
+            None if input.payment.is_some() => {}
             None if carried.contains(&txid) => check_carried_signer(input)?,
             None => {
                 return Err(GateError::Scope(named_refusal(
@@ -1733,20 +1764,21 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
         }
     }
     let withheld = Withheld::read(storage).await.map_err(GateError::Gate)?;
-    let record_hold = |txid: &str, vout: u32, r: &SqliteRow| {
-        named_record_hold(r, frozen.contains(&(txid.to_string(), i64::from(vout)))).or_else(|| {
+    let record_hold = |txid: &str, vout: u32, r: &SqliteRow, by: Option<&send_with::Spender>| {
+        let frozen = frozen.contains(&(txid.to_string(), i64::from(vout)));
+        named_record_hold(r, frozen, by.map(|p| p.id)).or_else(|| {
             withheld
-                .reason(txid, i64::from(vout))
+                .reason_but_of(txid, i64::from(vout), by.map(|p| p.txid.as_str()))
                 .map(|reason| (REFUSAL_HELD.to_string(), reason))
         })
     };
     // Only an eligible coin whose record does not hold it needs its creator read.
     let creators: Vec<Pair> = named_coins
         .iter()
-        .filter(|(t, v, r)| record_hold(t, *v, r).is_none())
-        .map(|(t, _, r)| (t.clone(), r.get("merkle_path")))
+        .filter(|(t, v, r, by)| record_hold(t, *v, r, *by).is_none())
+        .map(|(t, _, r, _)| (t.clone(), r.get("merkle_path")))
         .collect();
-    let any_made = named_coins.iter().any(|(t, _, r)| {
+    let any_made = named_coins.iter().any(|(t, _, r, _)| {
         r.get::<i64, _>("is_outgoing") != 0 && creators.iter().any(|(c, _)| c == t)
     });
     let lineage = lineage_of(coins, any_made).await.map_err(GateError::Gate)?;
@@ -1771,7 +1803,7 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
     }
     let dead = lineage.dead(&readings);
     let mut held = Vec::new();
-    for (txid, vout, r) in named_coins {
+    for (txid, vout, r, by) in named_coins {
         let origin = if r.get::<i64, _>("is_outgoing") != 0 {
             Origin::Made
         } else {
@@ -1779,7 +1811,7 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
         };
         let reading = readings.get(&txid);
         let mut headers_fault = None;
-        let (word, reason) = if let Some((word, reason)) = record_hold(&txid, vout, &r) {
+        let (word, reason) = if let Some((word, reason)) = record_hold(&txid, vout, &r, by) {
             (word, Some(reason))
         } else {
             match reading {
@@ -1818,12 +1850,19 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
 /// proceeds to its creator. `check_scope` keeps its own reads and 400 text:
 /// `spent by <holder>`, while this door adds `(unproven)` or `(failed)`.
 /// Its broader status refusal belongs to the scoped domain (#63, #197).
-fn named_record_hold(row: &SqliteRow, frozen: bool) -> Option<(String, String)> {
+/// `payment` is the action the coin is judged for when it already spends it
+/// ([`send_with`]): its own lock is not a hold.
+fn named_record_hold(
+    row: &SqliteRow,
+    frozen: bool,
+    payment: Option<i64>,
+) -> Option<(String, String)> {
     if frozen {
         return Some(("frozen".to_string(), FROZEN.to_string()));
     }
     let spent_by: Option<i64> = row.get("spent_by");
-    if spent_by.is_some() {
+    let own = spent_by.is_some() && spent_by == payment;
+    if spent_by.is_some() && !own {
         return Some((
             "locked".to_string(),
             spent_by_reason(
@@ -1994,6 +2033,15 @@ pub async fn create_action<V: WalletServices + Send + Sync + 'static>(
     let coins = UserCoins::from_wallet(wallet)
         .await
         .map_err(GateError::Gate)?;
+    // The payments a `sendWith` names are judged before anything is built or
+    // sent; a call that names them alone builds nothing.
+    let send_with = send_with::named_in(&args).to_vec();
+    send_with::admit_named(coins, wallet.services(), opts, &send_with).await?;
+    if send_with::only_sends(&args) {
+        let made = send_with::send(wallet, args, originator).await?;
+        send_with::taken(wallet.storage(), made.send_with_results.as_deref()).await;
+        return Ok(made);
+    }
     // A scoped word names coins this wallet could spend under it, or it is
     // the caller's error (#63), before anything is read for the action.
     check_action_scope(coins, opts).await?;
@@ -2004,24 +2052,7 @@ pub async fn create_action<V: WalletServices + Send + Sync + 'static>(
         // creator or a lineage candidate, is read once more (#59), as the
         // allocation's are.
         let held = assess_named(coins, wallet.services(), opts, &named, &carried, true).await?;
-        if !held.is_empty() {
-            // Every named input must be offerable: one held by a rule is
-            // the refusal; held on the service's fault alone, it is "could
-            // not verify now".
-            let headers_fault = if held.iter().all(|c| c.headers_fault.is_some()) {
-                held.iter().find_map(service_error)
-            } else {
-                None
-            };
-            return Err(GateError::Refused(Refusal {
-                toolbox: NAMED_INPUT_REFUSED.to_string(),
-                offered_satoshis: 0,
-                held,
-                capped: None,
-                headers_fault,
-                refusal_holds: None,
-            }));
-        }
+        from::reject_held(held)?;
     }
     // The action carries the word it was created under (R1 (d)) as its
     // label: the toolbox writes it inside the action's one transaction, and
@@ -2035,6 +2066,9 @@ pub async fn create_action<V: WalletServices + Send + Sync + 'static>(
     action_rule_labels(&mut args, &opts.allow_pending);
     let made = run_gated(coins, wallet, args, originator, opts).await?;
     signed(wallet.storage(), &made).await;
+    if !send_with.is_empty() {
+        send_with::taken(wallet.storage(), made.send_with_results.as_deref()).await;
+    }
     Ok(made)
 }
 
