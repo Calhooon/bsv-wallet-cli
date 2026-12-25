@@ -1,3 +1,5 @@
+# THE BETA-LINE SEED. Byte for byte template/deny.toml but for this line and for
+# allow-git and required-git-spec under [sources]. Stamped as [deny_beta] in stack.toml.
 # Paved-road seed. Adopt byte for byte in the repository's migration lane.
 # cargo-deny 0.20.2; all four checks run, including development dependencies.
 
@@ -88,12 +90,18 @@ unknown-registry = "deny"
 unknown-git = "deny"
 # allow-registry: the canonical crates.io index, also used for sparse crates.io.
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# allow-git: one git source, approved by the owner's ruling of 2026-10-18 (recorded in
-# the consuming program's own tracker, relayed by him): Plonky3, which no crates.io
-# release carries yet for that program's prover; the consumer pins the full commit by rev
-# (required-git-spec below) in its own manifest, and moves to the p3-* crates on
-# crates.io as its own later issue. Any further twin needs an exact URL, approved and
-# re-stamped as a line change here, before consumers copy that new seed.
-allow-git = ["https://github.com/Plonky3/Plonky3"]
-# required-git-spec: any future allowed twin must pin a full commit via rev.
-required-git-spec = "rev"
+# allow-git: the estate's own repositories, on a BETA line alone (the stack's
+# DECISIONS 31.15, the owner's yes of 2026-11-29): until the cut a beta line names
+# the layer below by its git address and `branch = "beta"`, and the commit is in
+# the lock. No other git source is admitted on a beta line. A main line adopts
+# deny.toml, never this file, and so refuses every one of these.
+allow-git = [
+    "https://github.com/Calhooon/bsv-rs",
+    "https://github.com/Calhooon/bsv-tracker",
+    "https://github.com/Calhooon/bsv-wallet-toolbox-rs",
+    "https://github.com/Calhooon/bsv-middleware-rs",
+    "https://github.com/Calhooon/bsv-middleware-cloudflare",
+    "https://github.com/Calhooon/bsv-overlay-cloudflare",
+]
+# required-git-spec: a branch at the least; a bare address is refused.
+required-git-spec = "branch"

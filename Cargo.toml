@@ -29,9 +29,9 @@ name = "bsv-wallet-relay"
 path = "src/bin/bsv-wallet-relay.rs"
 
 [dependencies]
-bsv-wallet-toolbox = { package = "bsv-wallet-toolbox-rs", git = "https://github.com/Calhooon/bsv-wallet-toolbox-rs", rev = "249910023bc82137ad631fb4cd1bfbb4b6be2c9d", features = ["sqlite"] }
+bsv-wallet-toolbox = { package = "bsv-wallet-toolbox-rs", git = "https://github.com/Calhooon/bsv-wallet-toolbox-rs", branch = "beta", features = ["sqlite"] }
 bsv-sdk = { package = "bsv-rs", version = "0.11.2", features = ["full"] }
-bsv-tracker = { git = "https://github.com/Calhooon/bsv-tracker", rev = "8536a667caa0c27069445afb7c4ca3c35db45388" }
+bsv-tracker = { git = "https://github.com/Calhooon/bsv-tracker", branch = "beta" }
 tokio = { version = "1", features = ["full"] }
 clap = { version = "4", features = ["derive"] }
 dotenvy = "0.15"
