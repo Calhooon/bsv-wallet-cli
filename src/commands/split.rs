@@ -254,7 +254,7 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
         &sender_identity_key,
     )
     .await;
-    let self_internalized = taken.is_some();
+    let self_internalized = recorded(taken.as_ref());
     let held = taken.as_ref().and_then(TakenIn::held_words);
 
     // The coins left unspent for this reason, when the split chose its
@@ -315,6 +315,12 @@ fn sized(total: u64, coins: usize, count: u32) -> Option<(u64, u64)> {
     }
     let per_output = (total - reserve) / u64::from(count);
     (per_output >= 1).then_some((reserve, per_output))
+}
+
+/// Whether the wallet took the split's outputs in: a taking-in it declined is
+/// as undone as one that failed.
+fn recorded(taken: Option<&TakenIn>) -> bool {
+    taken.is_some_and(TakenIn::recorded)
 }
 
 /// The split's answer under `--json`. The txid is the post's truth; when
@@ -393,7 +399,17 @@ async fn self_internalize<W: WalletInterface + ?Sized>(
         seek_permission: None,
     };
     match take_in(wallet, storage, args, "bsv-wallet-cli").await {
-        Ok(taken) => Some(taken),
+        Ok(taken) => {
+            if !taken.recorded() {
+                tracing::error!(
+                    marker = "post_broadcast_split_internalize_failed",
+                    txid = %txid_hex,
+                    error = "the wallet did not accept its own payment",
+                    "split posted; self-internalizing its outputs was declined"
+                );
+            }
+            Some(taken)
+        }
         Err(e) => {
             tracing::error!(
                 marker = "post_broadcast_split_internalize_failed",
@@ -453,6 +469,10 @@ mod tests {
             assert_eq!(line.txid.as_deref(), Some(txid.as_str()));
             assert!(line.error.is_some());
         }
+
+        // A taking-in the wallet declined is no more done than one that failed.
+        assert!(recorded(Some(&TakenIn::Accepted)));
+        assert!(!recorded(Some(&TakenIn::Declined)) && !recorded(None));
 
         let answer = split_json(&txid, 1, 1_000, false);
         assert_eq!(answer["txid"], txid);
