@@ -478,7 +478,7 @@ class RecordMustBeAnObject(Case):
 # The review of PR 294, finding 1: a record that names no toolchain (no field,
 # null, or not an object holding rustc and clippy) is named so, never `None`
 # and never a traceback; and --record refuses an older schema before measuring.
-SCHEMA = 2
+SCHEMA = 3
 NO_TOOLCHAIN = f"names no toolchain (schema {SCHEMA})"
 
 
@@ -581,7 +581,7 @@ TOOL_DIFFERS = (
     " in its own commit after the tool's, in the same PR, with the reason in its message"
 )
 NO_INSTRUMENT = (
-    "ratchet: the tool differs from {}'s record (names no instrument (schema 2)): re-record"
+    f"ratchet: the tool differs from {{}}'s record (names no instrument (schema {SCHEMA})): re-record"
     " in its own commit after the tool's, in the same PR, with the reason in its message"
 )
 BASE_SKIPPED = (
@@ -998,16 +998,16 @@ class BaseInstrumentGuards(Case):
         self.note(code, tail(out))
 
 
-# A clippy pass that reports one pedantic warning at src/a.rs:1:1 under each
-# path of $STUB_PATHS (colon-separated), as rustc reports a file a test target
-# mounts by `#[path]` a second time under a path through `..` (#396).
+# A clippy pass that reports one warning of $STUB_LINT at line 1, column 1 of
+# each path of $STUB_PATHS (colon-separated), as rustc reports a file a test
+# target mounts by `#[path]` a second time under a path through `..` (#396).
 CARGO_WARNS = """#!/bin/sh
 for a in "$@"; do [ "$a" = --version ] && { echo "$STUB_CLIPPY"; exit 0; }; done
 echo "$*" >> "$STUB_LOG"
 [ "$1" = clippy ] || exit 0
 IFS=:
 for p in $STUB_PATHS; do
-  printf '{"reason":"compiler-message","message":{"level":"warning","code":{"code":"clippy::doc_markdown"},"spans":[{"is_primary":true,"file_name":"%s","line_start":1,"column_start":1}]}}\\n' "$p"
+  printf '{"reason":"compiler-message","message":{"level":"warning","code":{"code":"%s"},"spans":[{"is_primary":true,"file_name":"%s","line_start":1,"column_start":1}]}}\\n' "$STUB_LINT" "$p"
 done
 exit 0
 """
@@ -1018,11 +1018,12 @@ class OneLocationCountsOnce(Case):
     (os.path.normpath), so one source location named by two paths is one
     warning (#396: six pedantic warnings counted twice, 830 for 824)."""
 
-    def pedantic(self, *paths):
+    def pedantic(self, *paths, lint="clippy::doc_markdown"):
         with open(os.path.join(self.tree.bin, "cargo"), "w") as f:
             f.write(CARGO_WARNS)
         env = self.tree.env(OLD)
         env["STUB_PATHS"] = ":".join(paths)
+        env["STUB_LINT"] = lint
         r = subprocess.run([sys.executable, "-B", os.path.join(self.tree.root, "tools", "ratchet"), "--record"],
                            cwd=self.tree.root, env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1036,6 +1037,13 @@ class OneLocationCountsOnce(Case):
     def test_two_locations_still_count_twice_after_normpath(self):
         n = self.pedantic("src/a.rs", "tests/../src/b.rs")
         self.assertEqual(n, 2)
+        self.note(0, f"clippy_pedantic {n}")
+
+    def test_a_long_function_is_not_counted(self):
+        # clippy::pedantic holds too_many_lines, so the pass still reports it.
+        n = self.pedantic("src/a.rs", lint="clippy::too_many_lines")
+        self.assertEqual(n, 0)
+        self.assertNotIn("clippy::too_many_lines", self.tree.json()["detail"]["clippy_pedantic_by_lint"])
         self.note(0, f"clippy_pedantic {n}")
 
 
