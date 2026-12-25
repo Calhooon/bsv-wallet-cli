@@ -109,11 +109,12 @@ pub(crate) async fn fixture() -> Fixture {
         1,
         vec![TransactionInput {
             source_transaction: None,
-            source_txid: Some("00".repeat(32)),
+            source_txid: Some("00".repeat(32).parse().unwrap()),
             source_output_index: u32::MAX,
             unlocking_script: Some(UnlockingScript::from_hex("00").unwrap()),
             unlocking_script_template: None,
             sequence: u32::MAX,
+            ..Default::default()
         }],
         vec![TransactionOutput {
             satoshis: Some(100_000),
@@ -131,12 +132,10 @@ pub(crate) async fn fixture() -> Fixture {
         .bind(user.user_id).bind(funding_row).bind(basket).bind(lock.to_binary()).bind(funding.id()).bind(prefix).bind(suffix).bind(now).bind(now).fetch_one(storage.writer()).await.unwrap();
     let funding_proof = MerklePath {
         block_height: 870_800,
-        path: vec![vec![MerklePathLeaf {
-            offset: 0,
-            hash: Some(funding.id()),
-            txid: true,
-            duplicate: false,
-        }]],
+        path: vec![vec![MerklePathLeaf::new_txid(
+            0,
+            funding.id().parse().unwrap(),
+        )]],
     }
     .to_binary()
     .unwrap();
@@ -178,7 +177,7 @@ pub(crate) async fn fixture() -> Fixture {
         )
         .await
         .unwrap();
-    let phantom = hex::encode(result.txid.unwrap());
+    let phantom = result.txid.unwrap().to_string();
     let phantom_row = sqlx::query_scalar("SELECT transaction_id FROM transactions WHERE txid=?")
         .bind(&phantom)
         .fetch_one(wallet.storage().pool())
@@ -216,12 +215,7 @@ pub(crate) async fn coin_state(f: &Fixture, coin: i64) -> (bool, Option<i64>) {
 pub(crate) fn proof(txid: &str) -> Vec<u8> {
     MerklePath {
         block_height: 870_900,
-        path: vec![vec![MerklePathLeaf {
-            offset: 0,
-            hash: Some(txid.into()),
-            txid: true,
-            duplicate: false,
-        }]],
+        path: vec![vec![MerklePathLeaf::new_txid(0, txid.parse().unwrap())]],
     }
     .to_binary()
     .unwrap()

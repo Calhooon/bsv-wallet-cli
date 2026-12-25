@@ -15,7 +15,7 @@ use bsv_wallet_toolbox::Chain;
 /// Services that hand out `deposit`'s bytes and prove it at `height`; the
 /// mock's tip (the door's header source) above it.
 pub(super) fn proving(deposit: &[u8], height: u32) -> MockWalletServices {
-    let path = MerklePath::from_coinbase_txid(&txid_of(deposit), height);
+    let path = MerklePath::from_coinbase_txid(txid_of(deposit).parse().unwrap(), height);
     MockWalletServices::builder()
         .height(height.max(880_000) + 10)
         .get_raw_tx_response(MockResponse::Success(GetRawTxResult {
@@ -118,8 +118,12 @@ fn the_claims_beef_is_asked_the_genesis_rule_alone() {
     let deposit_txid = txid_of(&gift.deposit);
     let with = |height: Option<u32>| {
         let mut beef = Beef::new();
-        let bump =
-            height.map(|h| beef.merge_bump(MerklePath::from_coinbase_txid(&deposit_txid, h)));
+        let bump = height.map(|h| {
+            beef.merge_bump(MerklePath::from_coinbase_txid(
+                deposit_txid.parse().unwrap(),
+                h,
+            ))
+        });
         beef.merge_raw_tx(gift.deposit.clone(), bump).unwrap();
         beef.merge_raw_tx(gift.claim.clone(), None).unwrap();
         beef.to_binary().unwrap()

@@ -32,7 +32,7 @@ async fn world() -> CarriedWorld {
     let mut puzzle = Transaction::new();
     puzzle
         .add_input(TransactionInput::new(
-            crate::test_support::fixture_txid(0xe4),
+            crate::test_support::fixture_txid(0xe4).parse().unwrap(),
             0,
         ))
         .unwrap();
@@ -43,7 +43,10 @@ async fn world() -> CarriedWorld {
         ))
         .unwrap();
     let mut beef = Beef::new();
-    beef.merge_bump(MerklePath::from_coinbase_txid(&puzzle.id(), 801));
+    beef.merge_bump(MerklePath::from_coinbase_txid(
+        puzzle.id().parse().unwrap(),
+        801,
+    ));
     beef.merge_transaction(puzzle.clone());
     let key = PrivateKey::random();
     let (storage, user, basket) = storage_for(&key.public_key().to_hex()).await;

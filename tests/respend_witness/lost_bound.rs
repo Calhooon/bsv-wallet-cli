@@ -159,7 +159,7 @@ async fn settle_bytes_that_do_not_hash_to_the_replacement_move_no_coin() {
     assert_eq!(free_before.1, None, "the change is a free coin");
     let (src, vout) = free_coin(&w.f).await;
     let mut planted = Transaction::new();
-    let mut input = TransactionInput::new(src, vout);
+    let mut input = TransactionInput::new(src.parse().unwrap(), vout);
     input.unlocking_script = Some(UnlockingScript::from_hex("00").unwrap());
     planted.inputs_mut().push(input);
     planted.outputs_mut().push(TransactionOutput {

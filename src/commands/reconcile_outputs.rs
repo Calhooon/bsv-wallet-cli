@@ -409,7 +409,7 @@ mod tests {
         // A real child tx spending parent:0.
         let mut child = Transaction::new();
         child.set_version(1);
-        let mut cin = TransactionInput::new(parent_txid.clone(), 0);
+        let mut cin = TransactionInput::new(parent_txid.parse().unwrap(), 0);
         cin.unlocking_script = Some(UnlockingScript::from_hex("00").unwrap());
         child.inputs_mut().push(cin);
         child.outputs_mut().push(TransactionOutput {

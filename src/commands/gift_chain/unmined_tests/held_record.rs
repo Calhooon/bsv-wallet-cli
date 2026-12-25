@@ -19,7 +19,10 @@ async fn receive_by_hand(ctx: &Claimer, gift: &Claim, vout: Option<u32>) -> (u32
     use crate::commands::receive::{receive_txid_from, tests::woc_only};
     let claim_txid = txid_of(&gift.claim);
     let mut beef = Beef::new();
-    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&claim_txid, CLAIM_HEIGHT));
+    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+        claim_txid.parse().unwrap(),
+        CLAIM_HEIGHT,
+    ));
     beef.merge_raw_tx(gift.claim.clone(), Some(bump)).unwrap();
     let route = format!("/tx/{claim_txid}/beef");
     let body = beef.to_hex().unwrap();

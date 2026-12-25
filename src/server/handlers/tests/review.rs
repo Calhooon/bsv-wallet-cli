@@ -15,19 +15,16 @@ fn review() -> ReviewActionsRefusal {
     let id = txid_of(&raw);
     beef.merge_raw_tx(parent, None).unwrap();
     beef.merge_raw_tx(raw, None).unwrap();
-    let txid = hex::decode(&id).unwrap().try_into().unwrap();
+    let txid: bsv_sdk::Txid = id.parse().unwrap();
     let mut competing = bsv_sdk::transaction::Beef::new();
     let raw = raw_tx(&[(&"11".repeat(32), 0)], &[(900, p2pkh([7; 20]))]);
     let competing_id = txid_of(&raw);
     competing.merge_raw_tx(raw, None).unwrap();
     ReviewActionsRefusal::with_members(
         vec![ReviewActionResult {
-            txid,
+            txid: Some(txid),
             status: ReviewActionResultStatus::DoubleSpend,
-            competing_txs: Some(vec![hex::decode(&competing_id)
-                .unwrap()
-                .try_into()
-                .unwrap()]),
+            competing_txs: Some(vec![competing_id.parse().unwrap()]),
             competing_beef: Some(competing.to_binary().unwrap()),
         }],
         vec![SendWithResult {
@@ -35,7 +32,7 @@ fn review() -> ReviewActionsRefusal {
             status: SendWithResultStatus::Failed,
         }],
         Some(txid),
-        Some(beef.to_binary_atomic(&id).unwrap()),
+        Some(beef.to_binary_atomic(id.parse().unwrap()).unwrap()),
         Some(vec![Outpoint { txid, vout: 0 }]),
     )
 }
@@ -64,7 +61,7 @@ async fn review_actions_serves_code_five_and_preserves_all_members() {
         assert_eq!(body["code"], 5);
         assert_eq!(body["message"], review.message);
         assert_eq!(body["tx"], json!(review.tx));
-        assert_eq!(body["txid"], hex::encode(review.txid.unwrap()));
+        assert_eq!(body["txid"], review.txid.unwrap().to_string());
         assert_eq!(body["noSendChange"], json!(review.no_send_change));
         assert_eq!(body["sendWithResults"], json!(review.send_with_results));
         assert!(body["reviewActionResults"][0]["competingBeef"].is_object());

@@ -68,7 +68,7 @@ pub(crate) async fn coin(
         .bind(height as i64)
         .bind(crate::test_support::fixture_txid(0xbb))
         .bind(txid)
-        .bind(MerklePath::from_coinbase_txid(txid, height).to_binary().unwrap())
+        .bind(MerklePath::from_coinbase_txid(txid.parse().unwrap(), height).to_binary().unwrap())
         .bind(when)
         .bind(when)
         .execute(storage.writer())
@@ -117,7 +117,7 @@ pub(crate) async fn mined_coin_with_lock(
     let mut parent = bsv_sdk::transaction::Transaction::new();
     parent
         .add_input(bsv_sdk::transaction::TransactionInput::new(
-            hex::encode([seed; 32]),
+            hex::encode([seed; 32]).parse().unwrap(),
             0,
         ))
         .unwrap();
@@ -142,12 +142,14 @@ pub(crate) async fn mined_coin_with_lock(
         .await
         .unwrap();
     for table in ["transactions", "proven_txs"] {
-        sqlx::query(&format!("UPDATE {table} SET raw_tx = ? WHERE txid = ?"))
-            .bind(parent.to_binary())
-            .bind(&txid)
-            .execute(storage.writer())
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET raw_tx = ? WHERE txid = ?"
+        )))
+        .bind(parent.to_binary())
+        .bind(&txid)
+        .execute(storage.writer())
+        .await
+        .unwrap();
     }
     (txid, id)
 }

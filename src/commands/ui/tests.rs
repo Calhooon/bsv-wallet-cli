@@ -281,7 +281,7 @@ async fn dump(path: &str) -> String {
     for (kind, name, sql) in &master {
         writeln!(out, "{kind} {name} {sql:?}").unwrap();
         if kind == "table" {
-            let rows = sqlx::query(&format!("SELECT * FROM \"{name}\""))
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT * FROM \"{name}\"")))
                 .fetch_all(&reads)
                 .await
                 .unwrap();

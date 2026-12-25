@@ -275,9 +275,9 @@ mod tests {
             planted.carried_atomic(&child_txid, std::slice::from_ref(&child)),
         ] {
             let parsed = Beef::from_binary(&bytes).unwrap();
-            let entry = parsed.find_txid(&planted.txid).unwrap();
+            let entry = parsed.find_txid(planted.txid.parse().unwrap()).unwrap();
             assert_eq!(entry.bump_index(), None, "the entry names no BUMP");
-            assert!(parsed.bumps[0].contains(&planted.txid));
+            assert!(parsed.bumps()[0].contains(planted.txid.parse().unwrap()));
             assert_eq!(screen_parsed(&parsed).unwrap_err().txid, planted.txid);
             assert_eq!(screen_beef(&bytes).unwrap_err().txid, planted.txid);
         }
@@ -293,8 +293,14 @@ mod tests {
         };
         let bytes = beside.carried_beef(&[]);
         let parsed = Beef::from_binary(&bytes).unwrap();
-        assert_eq!(parsed.find_txid(&planted.txid).unwrap().bump_index(), None);
-        assert!(!parsed.bumps[0].contains(&planted.txid));
+        assert_eq!(
+            parsed
+                .find_txid(planted.txid.parse().unwrap())
+                .unwrap()
+                .bump_index(),
+            None
+        );
+        assert!(!parsed.bumps()[0].contains(planted.txid.parse().unwrap()));
         assert_eq!(screen_beef(&bytes), Ok(()));
     }
 

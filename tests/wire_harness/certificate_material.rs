@@ -15,8 +15,11 @@ pub(crate) fn body(serial: u8, plaintext: &[u8]) -> Value {
     let certifier = PrivateKey::from_hex(&format!("{:064x}", 1)).unwrap();
     let subject = PrivateKey::from_hex(ROOT_KEY).unwrap().public_key();
     let mut certificate = Certificate::new([6; 32], [serial; 32], subject, certifier.public_key())
-        .with_revocation_outpoint(Some(Outpoint::new([0x33; 32], 0)))
-        .with_fields([("name".into(), field.clone())].into_iter().collect());
+        .with_revocation_outpoint(Some(Outpoint::new(
+            bsv_sdk::Txid::from_display_bytes([0x33; 32]),
+            0,
+        )))
+        .with_fields([("name".to_string(), field.clone())]);
     certificate.sign(&certifier).unwrap();
     assert!(certificate.verify().unwrap());
     json!({"type": CERT_TYPE, "certifier": G, "acquisitionProtocol": "direct",

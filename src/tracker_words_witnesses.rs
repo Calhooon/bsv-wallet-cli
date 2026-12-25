@@ -872,7 +872,7 @@ async fn prove_funding(storage: &StorageSqlx, tx: &Transaction) {
     .bind(height as i64)
     .bind("bb".repeat(32))
     .bind(&txid)
-    .bind(MerklePath::from_coinbase_txid(&txid, height).to_binary().unwrap())
+    .bind(MerklePath::from_coinbase_txid(txid.parse().unwrap(), height).to_binary().unwrap())
     .bind(tx.to_binary())
     .bind(now)
     .bind(now)
@@ -912,11 +912,12 @@ async fn refused_coin() -> (StorageSqlx, PrivateKey, String, i64) {
         1,
         vec![TransactionInput {
             source_transaction: None,
-            source_txid: Some("00".repeat(32)),
+            source_txid: Some("00".repeat(32).parse().unwrap()),
             source_output_index: 0xffff_ffff,
             unlocking_script: Some(UnlockingScript::from_hex("00").unwrap()),
             unlocking_script_template: None,
             sequence: 0xffff_ffff,
+            ..Default::default()
         }],
         vec![TransactionOutput {
             satoshis: Some(100_500),
@@ -947,11 +948,12 @@ async fn refused_coin() -> (StorageSqlx, PrivateKey, String, i64) {
         1,
         vec![TransactionInput {
             source_transaction: None,
-            source_txid: Some(grand.id()),
+            source_txid: Some(grand.id().parse().unwrap()),
             source_output_index: 0,
             unlocking_script: Some(UnlockingScript::from_hex("00").unwrap()),
             unlocking_script_template: None,
             sequence: 0xffff_ffff,
+            ..Default::default()
         }],
         vec![TransactionOutput {
             satoshis: Some(100_000),
@@ -1064,7 +1066,7 @@ async fn a_coin_whose_transaction_drew_an_immediate_refusal_is_not_selected() {
     assert!(
         outcome.is_err(),
         "the refused coin was selected: {:?}",
-        outcome.map(|r| r.txid.map(hex::encode))
+        outcome.map(|r| r.txid.map(|t| t.to_string()))
     );
     let error = outcome.unwrap_err();
     assert!(
@@ -1153,7 +1155,7 @@ async fn the_same_coin_is_selected_once_a_status_source_holds_its_transaction() 
     assert!(
         spent_by.is_some(),
         "spent by {:?}",
-        result.txid.map(hex::encode)
+        result.txid.map(|t| t.to_string())
     );
 }
 
@@ -1181,11 +1183,12 @@ async fn funded() -> (StorageSqlx, PrivateKey, String) {
         1,
         vec![TransactionInput {
             source_transaction: None,
-            source_txid: Some("00".repeat(32)),
+            source_txid: Some("00".repeat(32).parse().unwrap()),
             source_output_index: 0xffff_ffff,
             unlocking_script: Some(UnlockingScript::from_hex("00").unwrap()),
             unlocking_script_template: None,
             sequence: 0xffff_ffff,
+            ..Default::default()
         }],
         vec![TransactionOutput {
             satoshis: Some(100_000),
@@ -1259,7 +1262,7 @@ async fn a_refused_create_action_is_answered_with_the_word_built_and_its_hint() 
         result.send_with_results.as_deref(),
         &txid
     ));
-    let word = crate::server::post_word::post_word(wallet.storage(), &hex::encode(txid))
+    let word = crate::server::post_word::post_word(wallet.storage(), &txid.to_string())
         .await
         .expect("the door's word");
     assert_eq!(
@@ -1311,12 +1314,13 @@ async fn assert_retired_with_its_bytes(storage: &StorageSqlx, t: &str, coin: (i6
     assert_eq!(tx_status(storage, t).await, "failed");
     assert_eq!(output_state(storage, coin.0).await.0, coin.1, "G's coin");
     for table in ["transactions", "proven_tx_reqs"] {
-        let raw: Option<Vec<u8>> =
-            sqlx::query_scalar(&format!("SELECT raw_tx FROM {table} WHERE txid = ?"))
-                .bind(t)
-                .fetch_one(storage.pool())
-                .await
-                .unwrap();
+        let raw: Option<Vec<u8>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT raw_tx FROM {table} WHERE txid = ?"
+        )))
+        .bind(t)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
         assert_eq!(raw, Some(vec![1, 0, 0, 0]), "{table}: the bytes kept");
     }
 }

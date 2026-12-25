@@ -13,7 +13,10 @@ pub(crate) async fn record(r: &mut Recorder) {
     let absent = parent_tx(0xe7, PUZZLE.2 + 100, &hex::decode("5187").unwrap());
     let mut child = bsv_sdk::transaction::Transaction::new();
     child
-        .add_input(bsv_sdk::transaction::TransactionInput::new(absent.id(), 0))
+        .add_input(bsv_sdk::transaction::TransactionInput::new(
+            absent.id().parse().unwrap(),
+            0,
+        ))
         .unwrap();
     child
         .add_output(bsv_sdk::transaction::TransactionOutput::new(

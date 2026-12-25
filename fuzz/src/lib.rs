@@ -39,7 +39,10 @@ pub mod props;
 pub fn proven_beef(raw: Vec<u8>, height: u32) -> Vec<u8> {
     let txid = txid_of(&raw);
     let mut beef = Beef::new();
-    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&txid, height));
+    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+        txid.parse().unwrap(),
+        height,
+    ));
     beef.merge_raw_tx(raw, Some(bump))
         .expect("one transaction under its own path merges");
     beef.to_binary().expect("a one-entry BEEF writes")
@@ -50,11 +53,14 @@ pub fn atomic_payment(parent: Vec<u8>, child: Vec<u8>) -> Vec<u8> {
     let parent_id = txid_of(&parent);
     let child_id = txid_of(&child);
     let mut beef = Beef::new();
-    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&parent_id, 900_000));
+    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+        parent_id.parse().unwrap(),
+        900_000,
+    ));
     beef.merge_raw_tx(parent, Some(bump))
         .expect("the parent under its own path merges");
     beef.merge_raw_tx(child, None).expect("the child merges");
-    beef.to_binary_atomic(&child_id)
+    beef.to_binary_atomic(child_id.parse().unwrap())
         .expect("the child is in the BEEF")
 }
 

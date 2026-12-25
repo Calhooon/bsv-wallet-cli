@@ -175,7 +175,7 @@ async fn pay(
         .create_action(args, Some("app.example"))
         .await
         .unwrap();
-    let txid = hex::encode(made.txid.unwrap());
+    let txid = made.txid.unwrap().to_string();
     let (reference, change): (String, i64) = sqlx::query_as(
         "SELECT t.reference, (SELECT COALESCE(SUM(satoshis), 0) FROM outputs \
          WHERE transaction_id = t.transaction_id AND change = 1) \
@@ -222,7 +222,7 @@ fn coin_bytes(root: &PrivateKey, n: u32) -> (Vec<u8>, Vec<u8>) {
 /// The proof of the coin `txid` (bytes `raw`), at height 870,800 in a
 /// block of one transaction, stored: its row's id.
 async fn store_proof(storage: &StorageSqlx, txid: &str, raw: &[u8]) -> i64 {
-    let proof = MerklePath::from_coinbase_txid(txid, 870_800)
+    let proof = MerklePath::from_coinbase_txid(txid.parse().unwrap(), 870_800)
         .to_binary()
         .unwrap();
     let now = chrono::Utc::now();

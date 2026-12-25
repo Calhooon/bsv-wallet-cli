@@ -349,10 +349,8 @@ mod tests {
 
     const TXID_HEX: &str = "0000000000000000000000000000000000000000000000000000000000000001";
 
-    fn txid_bytes() -> [u8; 32] {
-        let mut t = [0u8; 32];
-        t[31] = 1;
-        t
+    fn txid_bytes() -> bsv_sdk::Txid {
+        TXID_HEX.parse().unwrap()
     }
 
     fn result(status: Option<SendWithResultStatus>) -> CreateActionResult {
@@ -400,7 +398,8 @@ mod tests {
             BroadcastDisposition::Ambiguous
         );
         let mut other = result(Some(SendWithResultStatus::Unproven));
-        other.send_with_results.as_mut().unwrap()[0].txid = [9u8; 32];
+        other.send_with_results.as_mut().unwrap()[0].txid =
+            bsv_sdk::Txid::from_display_bytes([9u8; 32]);
         assert_eq!(
             disposition(&other, false, false),
             BroadcastDisposition::Ambiguous
@@ -816,10 +815,10 @@ mod tests {
             "outputs",
         ] {
             for op in ["INSERT", "UPDATE"] {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "CREATE TRIGGER fault_{op}_{table} BEFORE {op} ON {table} \
                      BEGIN SELECT RAISE(ABORT, 'injected follow-up fault'); END"
-                ))
+                )))
                 .execute(storage.writer())
                 .await
                 .unwrap();

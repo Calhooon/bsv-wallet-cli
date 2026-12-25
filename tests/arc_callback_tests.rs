@@ -265,7 +265,7 @@ async fn a_pushed_double_spend_word_is_a_hint_that_writes_no_word() {
 /// A one-transaction block's path for `txid` at `height` (its root is the
 /// txid) and its bytes in hex, as the webhook carries them.
 fn coinbase_bump(txid: &str, height: u32) -> (MerklePath, String) {
-    let bump = MerklePath::from_coinbase_txid(txid, height);
+    let bump = MerklePath::from_coinbase_txid(txid.parse().unwrap(), height);
     let hex = hex::encode(bump.to_binary().expect("a one-leaf path writes"));
     (bump, hex)
 }
@@ -278,9 +278,9 @@ async fn mined_webhook_with_merkle_path_ingests_proof() {
     // Synthetic BUMP that validates: coinbase-style single-tx block, so the
     // computed root equals the txid; TestChainTracker knows that root.
     let (bump, bump_hex) = coinbase_bump(&txid, height);
-    let root = bump.compute_root(Some(&txid)).unwrap();
+    let root = bump.compute_root(Some(txid.parse().unwrap())).unwrap();
     let mut tracker = TestChainTracker::new(height + 1);
-    tracker.add_root(height, root);
+    tracker.add_root(height, root.to_string());
 
     let (base, client, pool, _tmp) = setup_with_callback(
         Some(Arc::new(tracker)),
@@ -575,7 +575,9 @@ fn production_fixture_bytes_hash_to_the_probe_txid() {
 fn production_fixture_bump_computes_true_block_root() {
     let bytes = hex::decode(PROBE_MERKLE_PATH_HEX).expect("fixture hex");
     let bump = MerklePath::from_binary(&bytes).expect("BUMP parse");
-    let root = bump.compute_root(Some(PROBE_TXID)).expect("root");
+    let root = bump
+        .compute_root(Some(PROBE_TXID.parse().unwrap()))
+        .expect("root");
     assert_eq!(root, PROBE_BLOCK_MERKLE_ROOT, "must match WoC block header");
 }
 

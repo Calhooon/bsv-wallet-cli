@@ -419,12 +419,14 @@ pub(super) async fn coin_at_900() -> (StorageSqlx, i64, MockWalletServices, Stri
     let txid = crate::test_support::txid_of(&raw);
     proven_coin(&storage, user, &txid, 900, 3_000).await;
     for table in ["transactions", "proven_txs"] {
-        sqlx::query(&format!("UPDATE {table} SET raw_tx = ? WHERE txid = ?"))
-            .bind(&raw)
-            .bind(&txid)
-            .execute(storage.writer())
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET raw_tx = ? WHERE txid = ?"
+        )))
+        .bind(&raw)
+        .bind(&txid)
+        .execute(storage.writer())
+        .await
+        .unwrap();
     }
     let services = MockWalletServices::builder().build();
     services.set_tip_header(header_with_hash(900, &"0a".repeat(32), 0));
