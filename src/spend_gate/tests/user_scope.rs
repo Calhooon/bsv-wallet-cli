@@ -30,13 +30,13 @@ struct TwoUsers {
 }
 
 impl TwoUsers {
-    /// The other identity's rows, read as the gate reads a user's: the
-    /// control that shows a row is there to be read.
     /// The two user numbers: (the wallet's own, the other program's).
     fn ids(&self) -> (i64, i64) {
         (self.me.0, self.owner.0)
     }
 
+    /// The other identity's rows, read as the gate reads a user's: the
+    /// control that shows a row is there to be read.
     fn owners(&self) -> UserCoins<'_> {
         UserCoins::new(self.wallet.storage(), self.owner.0)
     }
