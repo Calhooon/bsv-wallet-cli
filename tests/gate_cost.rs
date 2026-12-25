@@ -111,19 +111,26 @@ async fn one_gate_read_costs_the_same_with_no_one_and_a_hundred_beaten_payments(
         let opening = opening.elapsed();
         let holds = bsv_wallet_cli::refusal_hold::open_holds(storage.pool()).await;
         assert_eq!(holds.unwrap().len(), usize::try_from(beaten).unwrap());
-        services.reset_history();
-        STATEMENTS.store(0, Ordering::SeqCst);
-        read().await;
-        // The worker logs a statement after it answers it.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let (statements, calls) = (STATEMENTS.load(Ordering::SeqCst), services.total_calls());
-        let mut times = Vec::new();
+        // The fewest of three reads: the worker logs a statement after it
+        // answers it, and a pool may open a connection during one.
+        let mut reads = Vec::new();
         for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            services.reset_history();
+            STATEMENTS.store(0, Ordering::SeqCst);
             let started = Instant::now();
             read().await;
-            times.push(started.elapsed());
+            let took = started.elapsed();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            reads.push((
+                STATEMENTS.load(Ordering::SeqCst),
+                services.total_calls(),
+                took,
+            ));
         }
-        times.sort();
+        reads.sort();
+        let (statements, calls, _) = reads[0];
+        reads.sort_by_key(|(_, _, took)| *took);
         let kept = Instant::now();
         let now = 1_900_000_000;
         bsv_wallet_cli::store::refusal_hold::kept_now(&storage, now)
@@ -132,7 +139,7 @@ async fn one_gate_read_costs_the_same_with_no_one_and_a_hundred_beaten_payments(
         println!(
             "beaten {beaten}: {statements} statements, {calls} service calls, median {:?} (the \
              holds' part {:?}); the read that opened the holds {opening:?}",
-            times[1],
+            reads[1].2,
             kept.elapsed()
         );
         costs.push((statements, calls));

@@ -72,6 +72,14 @@ impl Family {
         ids
     }
 
+    /// The services with the competitor one block short of the depth of 2,
+    /// where nothing of the family is offered.
+    async fn held_short(&self) -> MockWalletServices {
+        let short = self.services(BEATEN_AT, false);
+        assert_eq!(self.offered_at(&short, 2).await, Vec::<i64>::new());
+        short
+    }
+
     /// The ids of [`Family::coins_owed`], in order.
     fn owed(&self) -> Vec<i64> {
         let mut ids: Vec<i64> = self.coins_owed().iter().map(|(_, id)| *id).collect();
@@ -93,6 +101,21 @@ fn empty_handed(family: &Family, tip: u32) -> MockWalletServices {
     family.services_with(tip, false, crate::tracker_host::tests::proof_answer(None))
 }
 
+/// A store of an older library, opened by this version after the library
+/// ended its payment: the competitor's name on the request, its proof thrown
+/// away, both coins open. And the user and basket.
+async fn beaten_before() -> (Family, (i64, i64)) {
+    let identity = "02".to_string() + &"ab".repeat(32);
+    let (storage, user, basket) = storage_for(&identity).await;
+    let at = (user, basket);
+    let old = Family::beside(&storage, at, Shape::Ours, (0xa1, 0), BEATEN_AT).await;
+    old.beaten_by_the_library().await;
+    old.forget_the_proof().await;
+    old.open_the_columns().await;
+    first_open(&storage).await;
+    (old, at)
+}
+
 /// Ruling G. A store of an older library: P's request names its competitor,
 /// whose proof was thrown away, and both coins are open. Whether that
 /// competitor is deep or is never found, what was offered at the first read
@@ -102,14 +125,7 @@ fn empty_handed(family: &Family, tip: u32) -> MockWalletServices {
 async fn a_payment_beaten_before_the_first_open_is_left_as_it_is() {
     for depth in [1, 6] {
         for found in [true, false] {
-            let identity = "02".to_string() + &"ab".repeat(32);
-            let (storage, user, basket) = storage_for(&identity).await;
-            let at = (user, basket);
-            let old = Family::beside(&storage, at, Shape::Ours, (0xa1, 0), BEATEN_AT).await;
-            old.beaten_by_the_library().await;
-            old.forget_the_proof().await;
-            old.open_the_columns().await;
-            first_open(&old.storage).await;
+            let (old, _) = beaten_before().await;
             let services = if found {
                 old.services(BEATEN_AT + 60, false)
             } else {
@@ -131,14 +147,8 @@ async fn a_payment_beaten_before_the_first_open_is_left_as_it_is() {
 #[tokio::test]
 async fn a_payment_beaten_after_the_first_open_is_held_until_the_depth() {
     for depth in [1, 2, 6] {
-        let identity = "02".to_string() + &"ab".repeat(32);
-        let (storage, user, basket) = storage_for(&identity).await;
-        let at = (user, basket);
-        let old = Family::beside(&storage, at, Shape::Ours, (0xa1, 0), BEATEN_AT).await;
-        old.beaten_by_the_library().await;
-        old.forget_the_proof().await;
-        old.open_the_columns().await;
-        first_open(&storage).await;
+        let (old, at) = beaten_before().await;
+        let storage = old.storage.clone();
         let new = Family::beside(&storage, at, Shape::Ours, (0x51, 10), BEATEN_AT + 1).await;
         new.beaten_by_the_library().await;
         new.open_the_columns().await;
@@ -172,8 +182,7 @@ async fn a_strangers_input_taken_withholds_the_family_when_the_block_is_replaced
     first_open(&family.storage).await;
     family.beaten_by_the_library().await;
     family.open_the_columns().await;
-    let short = family.services(BEATEN_AT, false);
-    assert_eq!(family.offered_at(&short, 2).await, Vec::<i64>::new());
+    family.held_short().await;
     let demoted = family.storage.demote_stale_proof(&family.competitor).await;
     assert!(demoted.unwrap());
     let replaced = family.services(BEATEN_AT + 60, true);
@@ -235,12 +244,18 @@ async fn no_road_moves_the_offer_or_the_balance_before_the_depth() {
     }
 }
 
-/// A family of `shape` whose hold ended with the competitor two blocks deep,
-/// its coins offered again; the services that said so.
-async fn let_go(shape: Shape) -> (Family, MockWalletServices) {
+/// A family of `shape` the wallet library ended, its coins' columns open.
+async fn beaten(shape: Shape) -> Family {
     let family = Family::of(shape).await;
     family.beaten_by_the_library().await;
     family.open_the_columns().await;
+    family
+}
+
+/// A family of `shape` whose hold ended with the competitor two blocks deep,
+/// its coins offered again; the services that said so.
+async fn let_go(shape: Shape) -> (Family, MockWalletServices) {
+    let family = beaten(shape).await;
     let deep = family.services(BEATEN_AT + 1, false);
     family.pass(&deep, 2, 0).await;
     assert_eq!(
@@ -380,11 +395,8 @@ async fn release_held_frees_a_beaten_payment_only_when_no_proof_stands() {
         Verdict::Refused(refusal) => refusal,
         other => panic!("{other:?}"),
     };
-    let family = Family::of(Shape::Ours).await;
-    family.beaten_by_the_library().await;
-    family.open_the_columns().await;
-    let short = family.services(BEATEN_AT, false);
-    assert_eq!(family.offered_at(&short, 2).await, Vec::<i64>::new());
+    let family = beaten(Shape::Ours).await;
+    let short = family.held_short().await;
     let now = chrono::Utc::now().timestamp();
     let said = refused(release(&family, &short, now).await);
     assert_eq!(said, Refusal::BelowDepth(family.parent.clone()));
@@ -421,9 +433,7 @@ async fn release_held_frees_a_beaten_payment_only_when_no_proof_stands() {
 /// offered; short of it, or when nothing answers, the holds stand.
 #[tokio::test]
 async fn a_spending_command_looks_once_at_the_beaten_holds_before_its_gate() {
-    let family = Family::of(Shape::Ours).await;
-    family.beaten_by_the_library().await;
-    family.open_the_columns().await;
+    let family = beaten(Shape::Ours).await;
     let tick = opts(2, true).tick();
     let short = family.services(BEATEN_AT, false);
     let silent = family.services(BEATEN_AT + 1, false);
@@ -448,8 +458,7 @@ async fn the_sums_count_a_coin_two_holds_list_once() {
     crate::test_support::holds::hold_open(&family.storage, &family.child).await;
     family.beaten_by_the_library().await;
     family.open_the_columns().await;
-    let short = family.services(BEATEN_AT, false);
-    assert_eq!(family.offered_at(&short, 2).await, Vec::<i64>::new());
+    family.held_short().await;
     let sums = crate::store::refusal_hold::beaten::sums(family.storage.pool()).await;
     let sums = sums.unwrap();
     // 6,000 beside the coin the competitor took, and C's outside 7,000.
