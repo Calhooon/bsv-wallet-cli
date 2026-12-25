@@ -31,7 +31,7 @@ use crate::wire_support::on_runtime;
 const PAYMENT: u64 = 1_000;
 
 /// The requests the world's ARC took so far: (path, txids carried).
-fn posts(world: &World) -> Vec<(String, Vec<String>)> {
+pub(super) fn posts(world: &World) -> Vec<(String, Vec<String>)> {
     world.arc_posts.lock().unwrap().clone()
 }
 
@@ -53,7 +53,7 @@ async fn call(world: &World, path: &str, body: Value) -> (u16, Value) {
 }
 
 /// The reference's call 1: the payment prepared, signed, not sent.
-fn prepare() -> Value {
+pub(super) fn prepare() -> Value {
     json!({
         "description": "wire paid request",
         "outputs": [{"lockingScript": P2PKH, "satoshis": PAYMENT,
@@ -63,7 +63,7 @@ fn prepare() -> Value {
 }
 
 /// The reference's call 2 (`submitPreparedPayment`), naming `txid`.
-fn submit(txid: &str) -> Value {
+pub(super) fn submit(txid: &str) -> Value {
     json!({
         "description": "Submit prepared HTTP payment",
         "options": {"sendWith": [txid], "acceptDelayedBroadcast": false}
@@ -74,13 +74,13 @@ fn submit(txid: &str) -> Value {
 /// output (its transaction's txid, vout, satoshis, spendable, its
 /// spender's txid), every proof request (txid, status).
 #[derive(Debug, PartialEq, Eq, Clone)]
-struct Store {
+pub(super) struct Store {
     transactions: Vec<(String, String)>,
-    outputs: Vec<(String, i64, i64, bool, Option<String>)>,
+    pub(super) outputs: Vec<(String, i64, i64, bool, Option<String>)>,
     requests: Vec<(String, String)>,
 }
 
-async fn store(world: &World) -> Store {
+pub(super) async fn store(world: &World) -> Store {
     let pool = world.wallet.storage().writer();
     let transactions =
         sqlx::query("SELECT COALESCE(txid, ''), status FROM transactions ORDER BY transaction_id")
@@ -116,7 +116,7 @@ async fn store(world: &World) -> Store {
 }
 
 /// The status the store holds for `txid`.
-fn status_of(store: &Store, txid: &str) -> Option<String> {
+pub(super) fn status_of(store: &Store, txid: &str) -> Option<String> {
     store
         .transactions
         .iter()
@@ -232,7 +232,7 @@ fn an_aborted_or_unknown_payment_is_not_sent() {
 
 /// The feed's `frozen` event on the coin `txid` spends, as the host
 /// records it.
-async fn freeze_the_coin_of(world: &World, txid: &str) -> String {
+pub(super) async fn freeze_the_coin_of(world: &World, txid: &str) -> String {
     let coin = spent_by(&store(world).await, txid)[0].clone();
     let frozen = sqlx::query(
         "INSERT INTO frozen_outpoints (txid, vout, cursor, frozen_at) VALUES (?, ?, 1, 1)",
@@ -417,7 +417,7 @@ fn empty_lists_are_the_call_as_before() {
 
 /// The funded world's unsigned template (`signAndProcess: false`) naming
 /// `send_with`: its reference.
-async fn template(world: &World, send_with: Value) -> Value {
+pub(super) async fn template(world: &World, send_with: Value) -> Value {
     let (status, template) = call(
         world,
         "/createAction",

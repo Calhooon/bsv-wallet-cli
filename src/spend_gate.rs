@@ -298,6 +298,19 @@ pub const RECEIVED_PENDING: &str = "received-pending";
 /// action, in its one transaction (bsv-wallet-cli #44). The host writes
 /// nothing about the rule after the door.
 pub const RECEIVED_PENDING_LABEL: &str = "spend-gate:received-pending";
+
+/// The label of each coin a scoped word named (#63) is this, a colon and
+/// `<txid>.<vout>`: beside [`RECEIVED_PENDING_LABEL`], it keeps the action's
+/// word whole, so a later send of it (#147) admits no coin its own word did
+/// not ([`AllowPending::of_labels`]).
+pub const RECEIVED_COIN_LABEL: &str = "spend-gate:received";
+
+/// The coin the label `label` names, as the gate writes it, if it is a
+/// [`RECEIVED_COIN_LABEL`]'s.
+fn coin_of_label(label: &str) -> Option<&str> {
+    let (rule, coin) = label.rsplit_once(':')?;
+    (rule == RECEIVED_COIN_LABEL).then_some(coin)
+}
 /// Toolbox 0.14's allocation permission for an unproven received coin (#169).
 pub const TOOLBOX_RECEIVED_LABEL: &str = "underReceivedRule";
 /// The door's one value for `allowPending`.
@@ -333,6 +346,8 @@ pub struct GateOptions {
     /// R1 (d): this one action's word at the door ([`AllowPending`]).
     /// Never read from the configuration; off unless the caller says so.
     pub allow_pending: AllowPending,
+    /// Who asks (#147): a `sendWith` sends only what its caller prepared.
+    pub sender: send_with::Sender,
     /// The tracker's parameters (`TRACKER_AGE_SECS`, `TRACKER_MAX_ASKS`)
     /// the gate's reads of the creators run under.
     pub tracker: TickOptions,
@@ -360,6 +375,7 @@ impl Default for GateOptions {
             spend_depth: crate::tracker_host::DEFAULT_SPEND_DEPTH,
             own_change: DEFAULT_SPEND_OWN_CHANGE,
             allow_pending: AllowPending::Off,
+            sender: send_with::Sender::Owner,
             tracker: TickOptions::default(),
             header_retry_pause: HEADER_RETRY_PAUSE,
             genesis_hold: Vec::new(),
@@ -424,6 +440,39 @@ impl AllowPending {
             Self::Off => false,
             Self::Received => true,
             Self::ReceivedOnly(coins) => coins.iter().any(|(t, v)| t == txid && *v == vout),
+        }
+    }
+
+    /// The word an action was made under, by the labels it carries: the
+    /// record [`action_rule_labels`] wrote.
+    pub(crate) fn of_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Self {
+        let (mut on, mut coins) = (false, Vec::new());
+        for label in labels {
+            on |= label == RECEIVED_PENDING_LABEL;
+            let coin = coin_of_label(label).and_then(|coin| coin.rsplit_once('.'));
+            if let Some((txid, vout)) = coin {
+                coins.extend(vout.parse().ok().map(|vout| (txid.to_string(), vout)));
+            }
+        }
+        coins.sort();
+        match (on, coins.is_empty()) {
+            (false, _) => Self::Off,
+            (true, true) => Self::Received,
+            (true, false) => Self::ReceivedOnly(coins),
+        }
+    }
+
+    /// This word and `other` together: a coin either reaches.
+    pub(crate) fn and(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Received, _) | (_, Self::Received) => Self::Received,
+            (Self::Off, word) | (word, Self::Off) => word.clone(),
+            (Self::ReceivedOnly(a), Self::ReceivedOnly(b)) => {
+                let mut coins = [a.as_slice(), b].concat();
+                coins.sort();
+                coins.dedup();
+                Self::ReceivedOnly(coins)
+            }
         }
     }
 
@@ -534,6 +583,7 @@ impl GateOptions {
             spend_depth: tracker.spend_depth,
             own_change: config.host.spend_own_change,
             allow_pending: AllowPending::Off,
+            sender: send_with::Sender::Owner,
             tracker,
             header_retry_pause: HEADER_RETRY_PAUSE,
             genesis_hold: Vec::new(),
@@ -555,6 +605,13 @@ impl GateOptions {
     /// These settings, with the action's word for R1 (d) as given (#63).
     pub fn with_allow_pending(mut self, word: AllowPending) -> Self {
         self.allow_pending = word;
+        self
+    }
+
+    /// These settings, for a call of `sender` (#147).
+    #[must_use]
+    pub fn with_sender(mut self, sender: send_with::Sender) -> Self {
+        self.sender = sender;
         self
     }
 
@@ -1001,8 +1058,8 @@ pub fn reference_string(reference: &[u8]) -> String {
     bsv_sdk::primitives::to_base64(reference)
 }
 
-/// Strip R1 (d)'s label from a caller's labels, in any case or padding.
-/// The label is the gate's record of the door's word: a caller who could
+/// Strip R1 (d)'s labels from a caller's labels, in any case or padding.
+/// Each label is the gate's record of the door's word: a caller who could
 /// write it would read as `underRule` without ever naming `allowPending`. Every door a caller's labels
 /// pass (the gate's `createAction`, the served `internalizeAction`) strips
 /// it; `signAction` takes no labels. A label is compared as the toolbox
@@ -1014,9 +1071,10 @@ pub fn strip_rule_label(labels: &mut Option<Vec<String>>) {
     if let Some(labels) = labels.as_mut() {
         labels.retain(|l| {
             let stored = normalize_label(l);
-            ![RECEIVED_PENDING_LABEL, TOOLBOX_RECEIVED_LABEL]
-                .iter()
-                .any(|rule| stored == rule.to_lowercase())
+            coin_of_label(&stored).is_none()
+                && ![RECEIVED_PENDING_LABEL, TOOLBOX_RECEIVED_LABEL]
+                    .iter()
+                    .any(|rule| stored == rule.to_lowercase())
         });
     }
 }
@@ -1418,11 +1476,13 @@ impl Withheld {
 
     /// [`Self::reason`], but for the hold of `payment` itself: a refused
     /// payment keeps its coins for itself, so sending it again moves nothing
-    /// the hold keeps from it. A beaten payment is never sent again.
+    /// the hold keeps from it. A beaten payment is never sent again, and a
+    /// coin another open hold lists too is kept back by that one.
     fn reason_but_of(&self, txid: &str, vout: i64, payment: Option<&str>) -> Option<String> {
         self.0
-            .get(&(txid.to_ascii_lowercase(), vout))
-            .filter(|(holder, road)| {
+            .get(&(txid.to_ascii_lowercase(), vout))?
+            .iter()
+            .find(|(holder, road)| {
                 Some(holder.as_str()) != payment
                     || *road == crate::refusal_hold::Road::Beaten.as_str()
             })
@@ -2020,7 +2080,7 @@ async fn run_offered<V: WalletServices + Send + Sync + 'static>(
 /// gate offers. The caller holds the spending lock.
 pub async fn create_action<V: WalletServices + Send + Sync + 'static>(
     wallet: &Wallet<StorageSqlx, V>,
-    args: CreateActionArgs,
+    mut args: CreateActionArgs,
     originator: &str,
     opts: &GateOptions,
 ) -> std::result::Result<CreateActionResult, GateError> {
@@ -2033,18 +2093,29 @@ pub async fn create_action<V: WalletServices + Send + Sync + 'static>(
     let coins = UserCoins::from_wallet(wallet)
         .await
         .map_err(GateError::Gate)?;
-    // The payments a `sendWith` names are judged before anything is built or
-    // sent; a call that names them alone builds nothing.
-    let send_with = send_with::named_in(&args).to_vec();
-    send_with::admit_named(coins, wallet.services(), opts, &send_with).await?;
-    if send_with::only_sends(&args) {
-        let made = send_with::send(wallet, args, originator).await?;
-        send_with::taken(wallet.storage(), made.send_with_results.as_deref()).await;
-        return Ok(made);
-    }
     // A scoped word names coins this wallet could spend under it, or it is
     // the caller's error (#63), before anything is read for the action.
     check_action_scope(coins, opts).await?;
+    // The payments a `sendWith` names are judged before anything is built or
+    // sent; a call that names them alone builds nothing.
+    let named = send_with::Named::admit(coins, wallet.services(), opts, &args).await?;
+    named.give_to(&mut args);
+    let made = if send_with::only_sends(&args) {
+        send_with::send(wallet, args, originator).await
+    } else {
+        build(coins, wallet, args, originator, opts).await
+    };
+    named.answer(wallet.storage(), made).await
+}
+
+/// [`create_action`] of a call that builds an action.
+async fn build<V: WalletServices + Send + Sync + 'static>(
+    coins: UserCoins<'_>,
+    wallet: &Wallet<StorageSqlx, V>,
+    mut args: CreateActionArgs,
+    originator: &str,
+    opts: &GateOptions,
+) -> std::result::Result<CreateActionResult, GateError> {
     let named: Vec<NamedInput<'_>> = args.inputs.iter().flatten().map(NamedInput::from).collect();
     if !named.is_empty() {
         let carried = carried_txids(args.input_beef.as_deref());
@@ -2062,13 +2133,9 @@ pub async fn create_action<V: WalletServices + Send + Sync + 'static>(
     // holding a received coin the gate read as mined while the toolbox has
     // not yet completed its transaction carries the toolbox's label alone
     // (`labelled_for_offer`, in `run_gated`; #627).
-    let mut args = args;
     action_rule_labels(&mut args, &opts.allow_pending);
     let made = run_gated(coins, wallet, args, originator, opts).await?;
     signed(wallet.storage(), &made).await;
-    if !send_with.is_empty() {
-        send_with::taken(wallet.storage(), made.send_with_results.as_deref()).await;
-    }
     Ok(made)
 }
 
@@ -2096,7 +2163,8 @@ async fn check_action_scope(
 }
 
 /// The labels the door's word adds: R1 (d)'s record and the toolbox's
-/// received-coin rule, after a caller's own copies are stripped. Without
+/// received-coin rule, with one label for each coin a scoped word named,
+/// after a caller's own copies are stripped. Without
 /// the word the action carries neither, whatever the caller sent; the
 /// toolbox's label alone may still be added for the offer
 /// ([`labelled_for_offer`]).
@@ -2107,6 +2175,9 @@ fn action_rule_labels(args: &mut CreateActionArgs, rule: &AllowPending) {
             RECEIVED_PENDING_LABEL.to_string(),
             TOOLBOX_RECEIVED_LABEL.to_string(),
         ]);
+        let coins = rule.named().iter();
+        let coins = coins.map(|(txid, vout)| format!("{RECEIVED_COIN_LABEL}:{txid}.{vout}"));
+        args.labels.get_or_insert_with(Vec::new).extend(coins);
     }
 }
 

@@ -5,20 +5,24 @@
 //! action, dropped on its failure.
 
 use bsv_sdk::wallet::CreateActionResult;
+use bsv_sdk::Txid;
 use tokio::sync::OwnedMutexGuard;
 
 use super::super::handlers::WalletState;
 use super::super::origin_gate::Admitted;
 use super::super::SpendingLock;
 use super::{admitted_by, clock, refused, revoked, AppError, Asker, ErrorKind, NO_ORIGIN};
+use crate::spend_gate::send_with::Sender;
 use crate::store::origin_grants::{self as grants, Answer, Asking, Flow, Power, Standing};
 
 impl Asker {
     /// `createAction`'s spend of `amount` satoshis (W6: its outputs' sum),
     /// asked inside `lock` (section (1)): the lock's guard, held by the door
     /// until its toolbox call returns and its spend's row is settled, with
-    /// the [`Tally`] to open; none for an amount of 0 (no power asked here,
-    /// where the reference asks one for the fee) or a seed-listed caller.
+    /// the [`Tally`] to open. An amount of 0 (where the reference asks a
+    /// power for the fee) and a seed-listed caller ask no power here, and
+    /// their row counts 0 in the month: it says who prepared the payment
+    /// ([`Self::sender`]).
     ///
     /// A live spending row admits the call when its ceiling is unset or the
     /// month's tally plus `amount` is at most the ceiling; equal admits.
@@ -33,23 +37,23 @@ impl Asker {
         reason: Option<&str>,
         amount: u64,
         lock: &SpendingLock,
-    ) -> Result<(OwnedMutexGuard<()>, Option<Tally>), AppError> {
+    ) -> Result<(OwnedMutexGuard<()>, Tally), AppError> {
         let Some(admitted) = self.admitted.as_ref() else {
             return Err(AppError::new(ErrorKind::Validation, NO_ORIGIN));
         };
-        if amount == 0 || admitted.seed.is_some() {
-            return Ok((lock.clone().lock_owned().await, None));
-        }
-        let amount = i64::try_from(amount).unwrap_or(i64::MAX);
-        let tally = Tally {
+        let tally = |amount| Tally {
             originator: admitted.originator.clone(),
             amount,
         };
+        if amount == 0 || admitted.seed.is_some() {
+            return Ok((lock.clone().lock_owned().await, tally(0)));
+        }
+        let amount = i64::try_from(amount).unwrap_or(i64::MAX);
         loop {
             let guard = lock.clone().lock_owned().await;
             let now = clock()?;
             let Some(renewal) = self.ceiling(admitted, call, amount, now).await? else {
-                return Ok((guard, Some(tally)));
+                return Ok((guard, tally(amount)));
             };
             drop(guard);
             let asking = Asking {
@@ -62,9 +66,33 @@ impl Asker {
                 renewal,
             };
             if self.hold(&asking, now).await? == Answer::Once {
-                return Ok((lock.clone().lock_owned().await, Some(tally)));
+                return Ok((lock.clone().lock_owned().await, tally(amount)));
             }
         }
+    }
+
+    /// Who asks `call` to send the payments `named` (#147). The spend was
+    /// asked and tallied when each was prepared, so nothing more is asked of
+    /// an origin whose spending row stands, has run out or was never written
+    /// (a payment admitted `once`); one whose row is revoked is refused as at
+    /// a spend. The bearer's holder is the owner.
+    pub(crate) async fn sender(&self, call: &str, named: &[Txid]) -> Result<Sender, AppError> {
+        let Some(admitted) = self.admitted.as_ref() else {
+            return Err(AppError::new(ErrorKind::Validation, NO_ORIGIN));
+        };
+        let originator = &admitted.originator;
+        if !named.is_empty() && admitted.seed.is_none() {
+            let storage = self.wallet.storage();
+            let row = grants::lookup(storage, originator, &Power::Spending, clock()?).await;
+            if let Standing::Revoked(row) = row.map_err(|e| refused(&e))? {
+                return Err(revoked(admitted, &row, call));
+            }
+        }
+        Ok(if self.bearer {
+            Sender::Owner
+        } else {
+            Sender::Origin(originator.clone())
+        })
     }
 
     /// The spending row's word on `amount` at `now`, read under the lock:

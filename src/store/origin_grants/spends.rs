@@ -4,6 +4,8 @@
 //! call (`createAction`'s open row, settled or dropped, `signAction`'s
 //! txid, `abortAction`'s delete).
 
+use std::collections::HashSet;
+
 use anyhow::Result;
 use bsv_wallet_toolbox::StorageSqlx;
 
@@ -189,4 +191,29 @@ pub async fn unspent(storage: &StorageSqlx, originator: &str, name: &str) -> Res
     .rows_affected();
     tx.commit().await?;
     Ok(deleted)
+}
+
+/// Those of `named` the originator (any name of its host) made: the txids of
+/// its spend rows. Every action a served door makes has one, its amount 0
+/// where nothing is tallied, so the row says who prepared a payment (#147).
+///
+/// # Errors
+///
+/// [`Refused::NotAnOriginator`], or the store's error.
+pub async fn prepared_by(
+    storage: &StorageSqlx,
+    originator: &str,
+    named: &[String],
+) -> Result<HashSet<String>> {
+    ensure(storage).await?;
+    let (key, _) = key_of(originator)?;
+    let made: Vec<String> = sqlx::query_scalar(
+        "SELECT txid FROM origin_spends \
+         WHERE originator = ? AND txid IN (SELECT value FROM json_each(?))",
+    )
+    .bind(key)
+    .bind(serde_json::Value::from(named).to_string())
+    .fetch_all(storage.pool())
+    .await?;
+    Ok(made.into_iter().collect())
 }

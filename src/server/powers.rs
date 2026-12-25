@@ -225,6 +225,9 @@ pub struct Asker {
     probes: Probes,
     bounds: OpenBounds,
     admitted: Option<Admitted>,
+    /// The call holds the server's bearer token (the middleware refused any
+    /// that does not, where one is set).
+    bearer: bool,
 }
 
 impl FromRequestParts<WalletState> for Asker {
@@ -248,6 +251,10 @@ impl FromRequestParts<WalletState> for Asker {
                 .cloned()
                 .unwrap_or_default(),
             admitted: parts.extensions.get::<Admitted>().cloned(),
+            bearer: parts
+                .extensions
+                .get::<super::ServerConfig>()
+                .is_some_and(super::ServerConfig::asks_a_bearer),
         })
     }
 }
