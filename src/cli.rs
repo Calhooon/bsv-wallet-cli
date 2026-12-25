@@ -450,12 +450,17 @@ pub enum Commands {
     },
     /// Re-mark spent every output a LIVE tx of this wallet already spends (DB-only), then
     /// chain-check the remaining spendable outputs per outpoint: relinquish when a confirmed
-    /// tx spent them, keep untouched when unknown (an unknown never moves money)
+    /// tx spent them, keep untouched when unknown (an unknown never moves money). A coin
+    /// an earlier pass turned off whose spend has since left the chain (its block was
+    /// replaced) is offered again when two providers each answer that it is unspent and
+    /// nothing on record keeps it off; every coin left off is named with why
     ReconcileOutputs {
         /// Apply changes (default is dry-run)
         #[arg(long)]
         execute: bool,
-        /// Spendable outputs to chain-check per pass (run again to continue)
+        /// Outputs each chain phase asks about per pass: up to this many coins that read
+        /// off (the most recently changed first), and up to this many spendable ones;
+        /// each phase says how many it left unasked
         #[arg(long, default_value_t = 200)]
         max_chain_checks: usize,
     },

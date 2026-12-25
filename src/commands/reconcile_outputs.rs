@@ -11,7 +11,7 @@
 //! (deposit-address scope) and `cleanup-abandoned` (failed/unproven
 //! candidates only).
 //!
-//! Two phases, THE RELEASE RULE's primitives (2026-08-29):
+//! Three phases, THE RELEASE RULE's primitives (2026-08-29):
 //! (a) **DB consistency, no network:** every live tx (`completed` /
 //!     `unproven` / `sending`) with raw bytes names its inputs; any tracked
 //!     output it spends that still reads unspent is re-linked
@@ -22,12 +22,40 @@
 //!     ours the DB simply lacked bytes for); unspent ⇒ kept spendable;
 //!     unknown / unconfirmed competitor ⇒ untouched and REPORTED (an unknown
 //!     never moves money either way). Bounded per pass (`--max-chain-checks`).
+//! (c) **Back on (#755), between the two:** phase (b) acts at the spender's
+//!     first block, on purpose, and that block can be replaced. Every coin
+//!     of a basket that reads off with no spender (`spendable = 0`,
+//!     `spent_by` NULL, on a `completed` or `unproven` transaction: what
+//!     phase (b) and `cleanup-abandoned` write, the spend gate's `lost`) and
+//!     that no record keeps off ([`crate::store::back_on`]: the spend
+//!     guard's hold, an open hold of a refused or beaten payment, a beaten
+//!     payment's hold that a competitor's proof ended while that competitor's
+//!     block is still watched, the frozen record, the wallet library's
+//!     locked-input re-check, its withheld note and its mark, a transaction
+//!     of ours whose bytes spend it) is probed with the same
+//!     [`InputSpend`]: unspent, which is two providers' clean answers,
+//!     ⇒ offered again; a spender, an unknown, one provider's answer ⇒ left
+//!     off and NAMED with why. Never a coin without a basket (one the wallet
+//!     let go, or made for somebody else). `--max-chain-checks` bounds each
+//!     phase by itself: phase (c) asks about that many coins at most, the
+//!     most recently changed first, and takes nothing from phase (b), which
+//!     asks about that many spendable ones; each says how many it left
+//!     unasked. With `--execute` the command first runs one round of the
+//!     holds' close step, the one a spending command runs before its gate
+//!     ([`crate::refusal_hold::beaten::close_before_spend`]): a hold a
+//!     competitor's proof ended, whose block has since been replaced, is
+//!     open again before any coin of it is asked about. That round is
+//!     bounded and may be cut short or read no header, so nothing rests on
+//!     it: a coin such a hold lists stays off, by the record, until the
+//!     watch of that block has ended. A dry run runs no round (it writes
+//!     nothing) and says so ([`DRY_RUN`]).
 //!
 //! The report MEASURES (#53): the default basket's spendable sum (what
 //! `balance` reads) before the pass and after it, and the rows the pass
-//! turned off, per basket, from the UPDATEs that actually changed a row.
-//! A protocol output in another basket turns off without the balance
-//! moving; a row phase (a) finds already off is linked and named apart.
+//! turned off and the rows it turned on, per basket, from the UPDATEs that
+//! actually changed a row. A protocol output in another basket turns off
+//! without the balance moving; a row phase (a) finds already off is linked
+//! and named apart.
 
 use anyhow::Result;
 use sqlx::Row;
@@ -38,8 +66,10 @@ use crate::commands::balance::{
 };
 use crate::commands::cleanup_abandoned::{probe_input_spend, stored_locking_script, InputSpend};
 use crate::context::WalletContext;
+use crate::store::back_on::{self, TurnedOn};
 use bsv_wallet_cli::respend::own_transaction;
 use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
+use std::collections::HashSet;
 
 #[derive(Default, Debug, Clone)]
 pub struct OutputsReport {
@@ -67,8 +97,8 @@ pub struct OutputsReport {
     pub unknown_count: u64,
     /// Outpoints (`txid.vout`) the chain could not vouch for.
     pub unknown: Vec<String>,
-    /// Phase (b) stopped at the bound; another pass continues.
-    pub more_to_check: bool,
+    /// Phase (b): spendable outputs the bound left unasked this pass.
+    pub more_to_check: usize,
     pub applied: bool,
     /// The default basket's spendable sum (what `balance` reads) before the pass.
     pub balance_before: u64,
@@ -77,15 +107,52 @@ pub struct OutputsReport {
     /// Rows the pass turned off (`spendable` 1 -> 0), per basket; on a dry
     /// run, the rows it would.
     pub turned_off: Vec<BasketTally>,
+    /// Phase (c): coins that read off with no spender and no record
+    /// keeping them off, probed this pass.
+    pub back_on_checked: usize,
+    /// Phase (c): rows the pass turned on (`spendable` 0 -> 1), per basket;
+    /// on a dry run, the rows it would.
+    pub turned_on: Vec<BasketTally>,
+    /// Phase (c): every coin left off, `(txid.vout, why)`: a record keeps it
+    /// (not probed), or the chain did not say unspent.
+    pub left_off: Vec<(String, String)>,
+    /// Phase (c): coins the bound left unasked this pass; a larger bound
+    /// reaches them.
+    pub more_off: usize,
 }
 
-/// One tracked spendable output: the coin and its outpoint.
-struct SpendableOutput {
-    output_id: i64,
-    satoshis: i64,
-    basket: String,
-    source_txid: String,
-    vout: u32,
+impl OutputsReport {
+    /// A pass's report at its start: the balance read before anything moves.
+    async fn begun(pool: &sqlx::SqlitePool) -> Result<Self> {
+        Ok(Self {
+            balance_before: basket_beside_holds(pool).await?,
+            ..Self::default()
+        })
+    }
+
+    /// The report at the pass's end: the balance read again when it wrote.
+    async fn finished(mut self, pool: &sqlx::SqlitePool, execute: bool) -> Result<Self> {
+        self.applied = execute;
+        if execute {
+            self.balance_after = Some(basket_beside_holds(pool).await?);
+        }
+        Ok(self)
+    }
+}
+
+/// Why phase (c) leaves a coin off on the probe's answer; `None` for the one
+/// answer that offers it again.
+fn left_off_because(answer: &InputSpend) -> Option<String> {
+    match answer {
+        InputSpend::Unspent => None,
+        InputSpend::SpentBy { txid, confirmed } => Some(format!(
+            "spent by {txid} ({})",
+            if *confirmed { "mined" } else { "not mined" }
+        )),
+        InputSpend::Unknown => {
+            Some("the chain did not say: two providers' clean answers are needed".to_string())
+        }
+    }
 }
 
 /// A live transaction of ours that is `txid`: its row's id.
@@ -132,15 +199,55 @@ async fn link_spent(
     Ok((ours, linked.rows_affected() == 1))
 }
 
-/// The pass over `store`: every read on its reader, and each write one
-/// write of the store that reads, as it begins, whether the store still
-/// holds one wallet (#767). Phase (a)'s updates carry their own guard (each
-/// asks again, in its `WHERE`, what the read before it found), so each is
-/// one statement (`write_on`); phase (b)'s link is written from the read of
-/// its spender's row, so the two are one `write_tx`. No transaction is held
+/// [`reconcile`] as the command runs it: with `execute`, one round of the
+/// holds' close step first, the bounded one a spending command runs before
+/// its gate. A hold a competitor's proof ended is opened again there when
+/// that block has been replaced; until then the chain lists the coin the
+/// competitor took unspent, and phase (c) would offer it. A dry run writes
+/// nothing, so it runs no round.
+///
+/// # Errors
+///
+/// A failed read or write of the pass. The round's own fault is logged and
+/// never the command's error.
+pub async fn reconcile_after_close<V, I, IF>(
+    storage: &StorageSqlx,
+    services: &V,
+    tick: &crate::tracker_host::TickOptions,
+    execute: bool,
+    max_chain_checks: usize,
+    input_spend: I,
+) -> Result<OutputsReport>
+where
+    V: bsv_wallet_toolbox::WalletServices + ?Sized,
+    I: Fn(String, u32) -> IF,
+    IF: Future<Output = InputSpend>,
+{
+    if execute {
+        crate::refusal_hold::beaten::close_before_spend(storage, services, tick).await;
+    }
+    reconcile(storage, execute, max_chain_checks, input_spend).await
+}
+
+/// The whole pass on the wallet's store: (a), then (c), then (b), each of
+/// the two chain phases bounded by `max_chain_checks`. A coin phase (c) offered again is
+/// not asked about a second time by phase (b), nor is one phase (a) linked
+/// (or, on a dry run, would link) a candidate of phase (c).
+///
+/// Every read is on the store's reader, and each write is one write of the
+/// store that reads, as it begins, whether the store still holds one wallet
+/// (#767). Phase (a)'s updates carry their own guard (each asks again, in
+/// its `WHERE`, what the read before it found), so each is one statement
+/// (`write_on`); phase (b)'s link is written from the read of its spender's
+/// row, so the two are one `write_tx`; phase (c) writes each coin in one
+/// `write_tx` that reads every condition again. No transaction is held
 /// across a probe's network await.
-pub async fn reconcile_outputs_with<I, IF>(
-    store: &StorageSqlx,
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn reconcile<I, IF>(
+    storage: &StorageSqlx,
     execute: bool,
     max_chain_checks: usize,
     input_spend: I,
@@ -149,12 +256,94 @@ where
     I: Fn(String, u32) -> IF,
     IF: Future<Output = InputSpend>,
 {
-    let pool = store.pool();
-    let mut report = OutputsReport {
-        balance_before: basket_beside_holds(pool).await?,
-        ..OutputsReport::default()
-    };
+    let mut report = OutputsReport::begun(storage.pool()).await?;
+    let linked = phase_a(storage, execute, &mut report).await?;
+    let bound = max_chain_checks;
+    let on = phase_c(storage, execute, bound, &linked, &input_spend, &mut report).await?;
+    phase_b(storage, execute, bound, &on, &input_spend, &mut report).await?;
+    report.finished(storage.pool(), execute).await
+}
 
+/// Phase (c): offer again each coin that reads off with nothing on record
+/// keeping it off, when the chain says it is unspent. The rows it turned on
+/// (on a dry run, would).
+async fn phase_c<I, IF>(
+    storage: &StorageSqlx,
+    execute: bool,
+    bound: usize,
+    linked: &HashSet<i64>,
+    input_spend: &I,
+    report: &mut OutputsReport,
+) -> Result<HashSet<i64>>
+where
+    I: Fn(String, u32) -> IF,
+    IF: Future<Output = InputSpend>,
+{
+    let mut on = HashSet::new();
+    if execute {
+        // The gate's own step: a payment found beaten gets its hold before
+        // any coin it spent is judged here.
+        let now = chrono::Utc::now().timestamp();
+        crate::store::refusal_hold::beaten::open_beaten(storage, now).await?;
+    }
+    // A beaten payment's hold no writer has opened yet keeps its coins too.
+    let holds = crate::store::refusal_hold::beside::Beside::read(storage.pool()).await?;
+    for coin in back_on::off_coins(storage.pool()).await? {
+        if linked.contains(&coin.output_id) {
+            continue;
+        }
+        let record = if holds.keeps(&coin.source_txid, coin.vout) {
+            Some(back_on::HELD.to_string())
+        } else {
+            back_on::kept_off(storage.pool(), &coin).await?
+        };
+        if let Some(record) = record {
+            report.left_off.push((coin.outpoint(), record));
+            continue;
+        }
+        if report.back_on_checked == bound {
+            report.more_off += 1;
+            continue;
+        }
+        if let Some(spender) = back_on::spent_by_ours(storage.pool(), &coin).await? {
+            report.left_off.push((coin.outpoint(), spender));
+            continue;
+        }
+        report.back_on_checked += 1;
+        let answer = input_spend(coin.source_txid.clone(), coin.vout).await;
+        if let Some(why) = left_off_because(&answer) {
+            report.left_off.push((coin.outpoint(), why));
+            continue;
+        }
+        if execute {
+            match back_on::turn_on(storage, &coin).await? {
+                TurnedOn::Yes => {}
+                TurnedOn::Kept(record) => {
+                    report.left_off.push((coin.outpoint(), record));
+                    continue;
+                }
+                TurnedOn::Moved => {
+                    let why = "another writer moved it while the chain was asked";
+                    report.left_off.push((coin.outpoint(), why.to_string()));
+                    continue;
+                }
+            }
+        }
+        on.insert(coin.output_id);
+        tally(&mut report.turned_on, &coin.basket, coin.satoshis);
+    }
+    Ok(on)
+}
+
+/// Phase (a). The rows it linked to their live spender, or on a dry run
+/// would: no candidate of phase (c).
+async fn phase_a(
+    store: &StorageSqlx,
+    execute: bool,
+    report: &mut OutputsReport,
+) -> Result<HashSet<i64>> {
+    let pool = store.pool();
+    let mut linked_rows = HashSet::new();
     // ── (a) DB consistency: a live tx's inputs are spent, whatever a sweep did ──
     let live = sqlx::query(
         "SELECT transaction_id, txid, raw_tx FROM transactions \
@@ -210,6 +399,7 @@ where
             } else {
                 o.get::<i64, _>("spendable") == 1
             };
+            linked_rows.insert(output_id);
             if turned_off {
                 report.relinked_count += 1;
                 report.relinked_sats += sats.max(0) as u64;
@@ -234,29 +424,29 @@ where
             }
         }
     }
+    Ok(linked_rows)
+}
 
+/// Phase (b), over every spendable output but `skip` (the rows phase (c)
+/// offered again in this pass: the chain was just asked about them).
+async fn phase_b<I, IF>(
+    store: &StorageSqlx,
+    execute: bool,
+    max_chain_checks: usize,
+    skip: &HashSet<i64>,
+    input_spend: &I,
+    report: &mut OutputsReport,
+) -> Result<()>
+where
+    I: Fn(String, u32) -> IF,
+    IF: Future<Output = InputSpend>,
+{
     // ── (b) chain check of what still reads spendable ──
-    let candidates: Vec<SpendableOutput> = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT o.output_id, o.satoshis, o.vout, p.txid AS src, {BASKET_NAME_SQL} AS basket \
-         FROM outputs o JOIN transactions p ON p.transaction_id = o.transaction_id \
-         WHERE o.spendable = 1 AND o.spent_by IS NULL \
-           AND p.status IN ('completed', 'unproven') \
-         ORDER BY o.output_id ASC LIMIT ?"
-    )))
-    .bind((max_chain_checks + 1) as i64)
-    .fetch_all(pool)
-    .await?
-    .iter()
-    .map(|r| SpendableOutput {
-        output_id: r.get("output_id"),
-        satoshis: r.get::<i64, _>("satoshis"),
-        basket: r.get::<String, _>("basket"),
-        source_txid: r.get::<String, _>("src"),
-        vout: r.get::<i64, _>("vout") as u32,
-    })
-    .collect();
-    report.more_to_check = candidates.len() > max_chain_checks;
-    for c in candidates.iter().take(max_chain_checks) {
+    // A count and the rows the bound allows: the report says how many the
+    // bound leaves unasked without the pass holding every row.
+    let (candidates, all) = back_on::on_coins(store.pool(), skip, max_chain_checks).await?;
+    report.more_to_check = all.saturating_sub(candidates.len());
+    for c in &candidates {
         report.chain_checked += 1;
         match input_spend(c.source_txid.clone(), c.vout).await {
             InputSpend::Unspent => report.unspent_count += 1,
@@ -283,28 +473,32 @@ where
             }
             | InputSpend::Unknown => {
                 report.unknown_count += 1;
-                report.unknown.push(format!("{}.{}", c.source_txid, c.vout));
+                report.unknown.push(c.outpoint());
             }
         }
     }
-    report.applied = execute;
-    if execute {
-        report.balance_after = Some(basket_beside_holds(pool).await?);
-    }
-    Ok(report)
+    Ok(())
 }
 
 pub async fn run(ctx: &WalletContext, execute: bool, max_chain_checks: usize) -> Result<()> {
     // The context's store, never a second open of the file (D2 of the #44
     // delta review): its reads on its reader, its writes the store's own
-    // (`reconcile_outputs_with`).
-    let pool = ctx.wallet.storage().pool();
+    // (`reconcile`).
+    let (pool, services) = (ctx.wallet.storage().pool(), ctx.wallet.services());
+    let tick = crate::tracker_host::TickOptions::from_config(&ctx.config);
     let probe = |src: String, vout| async move {
         let script = stored_locking_script(pool, &src, vout).await;
-        probe_input_spend(ctx.wallet.services(), &src, vout, script.as_deref()).await
+        probe_input_spend(services, &src, vout, script.as_deref()).await
     };
-    let report =
-        reconcile_outputs_with(ctx.wallet.storage(), execute, max_chain_checks, probe).await?;
+    let report = reconcile_after_close(
+        ctx.wallet.storage(),
+        services,
+        &tick,
+        execute,
+        max_chain_checks,
+        probe,
+    )
+    .await?;
 
     println!(
         "Phase (a) DB consistency: {} live tx(s) parsed; {} output(s) ({} sats) spent by a live tx of ours but shown unspent{}",
@@ -323,15 +517,10 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_chain_checks: usize) ->
             " — would link to their spender"
         }
     );
-    println!(
-        "Phase (b) chain check: {} spendable output(s) probed{}",
-        report.chain_checked,
-        if report.more_to_check {
-            " (bound hit — run again to continue)"
-        } else {
-            ""
-        }
-    );
+    for line in back_on_lines(&report, execute) {
+        println!("{line}");
+    }
+    println!("{}", chain_check_line(&report));
     println!("  verified unspent (kept): {}", report.unspent_count);
     println!(
         "  spent on chain by a confirmed tx not ours{}: {} ({} sats)",
@@ -373,6 +562,14 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_chain_checks: usize) ->
     for line in tally_lines(verb, &report.turned_off) {
         println!("{}", line);
     }
+    let verb = if execute {
+        "Turned on"
+    } else {
+        "Would turn on"
+    };
+    for line in tally_lines(verb, &report.turned_on) {
+        println!("{line}");
+    }
     if !execute {
         println!();
         println!("Dry run. Re-run with --execute to apply.");
@@ -380,6 +577,91 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_chain_checks: usize) ->
     }
     println!("Restart the daemon to refresh its in-memory view.");
     Ok(())
+}
+
+/// What a dry run says under what it would offer again: the holds are as the
+/// last writer left them.
+const DRY_RUN: &str = "  a dry run runs no round of the holds' close step (it writes nothing): \
+     a run with --execute first brings the holds up to date, and may keep off a coin named here";
+
+/// What a chain phase says of the `more` coins its bound left unasked, its
+/// order `first`; nothing when it reached them all.
+fn unasked(more: usize, first: &str) -> String {
+    if more == 0 {
+        return String::new();
+    }
+    format!(
+        " ({more} more not asked about: --max-chain-checks bounds each phase by itself{first}; \
+         raise it to reach them)"
+    )
+}
+
+/// Phase (b)'s first line: how many spendable outputs it asked about and
+/// how many the bound left unasked.
+fn chain_check_line(report: &OutputsReport) -> String {
+    format!(
+        "Phase (b) chain check: {} spendable output(s) probed{}",
+        report.chain_checked,
+        unasked(report.more_to_check, "")
+    )
+}
+
+/// Phase (c)'s lines: what it asked the chain about, what it offers again,
+/// and every coin it left off with why.
+fn back_on_lines(report: &OutputsReport, execute: bool) -> Vec<String> {
+    let rows: u64 = report.turned_on.iter().map(|t| t.rows).sum();
+    let sats: u64 = report.turned_on.iter().map(|t| t.sats).sum();
+    let mut lines = vec![
+        format!(
+            "Phase (c) back on: {} output(s) that read off with no spender probed{}",
+            report.back_on_checked,
+            unasked(report.more_off, ", the most recently changed first")
+        ),
+        format!(
+            "  unspent by two providers' clean answers{}: {rows} ({sats} sats)",
+            if execute {
+                " — offered again"
+            } else {
+                " — would offer again"
+            }
+        ),
+    ];
+    if !execute {
+        lines.push(DRY_RUN.to_string());
+    }
+    lines.push(format!("  left off: {}", report.left_off.len()));
+    for (outpoint, why) in &report.left_off {
+        lines.push(format!("    left off: {outpoint}: {why}"));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod back_on_tests;
+
+/// Phases (a) and (b) alone on a store, as [`reconcile`] runs them: the
+/// store's own consistency, then the chain check of what reads spendable.
+/// The tests of those two phases call it on a bare schema.
+#[cfg(test)]
+pub async fn reconcile_outputs_with<IF: Future<Output = InputSpend>>(
+    store: &StorageSqlx,
+    execute: bool,
+    max_chain_checks: usize,
+    input_spend: impl Fn(String, u32) -> IF,
+) -> Result<OutputsReport> {
+    let mut report = OutputsReport::begun(store.pool()).await?;
+    phase_a(store, execute, &mut report).await?;
+    let none = HashSet::new();
+    phase_b(
+        store,
+        execute,
+        max_chain_checks,
+        &none,
+        &input_spend,
+        &mut report,
+    )
+    .await?;
+    report.finished(store.pool(), execute).await
 }
 
 #[cfg(test)]
@@ -606,7 +888,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.chain_checked, 2);
-        assert!(r.more_to_check);
+        assert_eq!(
+            r.more_to_check, 3,
+            "the fixture's coin and three of the four"
+        );
     }
 
     /// The measured move of the default basket's balance; `None` on a dry run.

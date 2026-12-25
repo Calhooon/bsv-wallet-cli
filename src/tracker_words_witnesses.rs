@@ -46,8 +46,11 @@ use crate::commands::cleanup_abandoned::{reconcile_with, InputSpend};
 use crate::config::RefusedPaymentCoins;
 use crate::refusal_hold::{Holding, Road};
 
+mod back_on_replaced;
 mod cleanup_beaten;
 mod cleanup_depth;
+// A header at a height with a merkle root, for the tests of phase (c).
+pub(crate) use cleanup_depth::header;
 mod release_held;
 mod unanswered_post;
 
@@ -128,7 +131,7 @@ async fn tx_status(storage: &StorageSqlx, txid: &str) -> String {
         .unwrap()
 }
 
-async fn output_state(storage: &StorageSqlx, id: i64) -> (i64, Option<i64>) {
+pub(crate) async fn output_state(storage: &StorageSqlx, id: i64) -> (i64, Option<i64>) {
     sqlx::query_as("SELECT spendable, spent_by FROM outputs WHERE output_id = ?")
         .bind(id)
         .fetch_one(storage.pool())

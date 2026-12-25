@@ -733,11 +733,12 @@ mod tests {
     /// The coin of a payment this wallet turned off because a mined stranger
     /// spent it, after that stranger's block is replaced and the explorers
     /// list the coin again. One `sync --reconcile-spent` left comes back at
-    /// the next `sync`; one `reconcile-outputs` turned off is brought back by
-    /// nothing: not `sync`, not the sweep, not `reconcile-outputs`.
+    /// the next `sync`; one `reconcile-outputs` turned off is brought back
+    /// by `reconcile-outputs` run again (#755), and by neither `sync` nor
+    /// the sweep.
     #[tokio::test]
     async fn what_brings_back_a_coin_whose_spenders_block_was_replaced() {
-        use crate::commands::reconcile_outputs::reconcile_outputs_with;
+        use crate::commands::reconcile_outputs::{reconcile, reconcile_outputs_with};
         for by_sync in [true, false] {
             let ctx = headed_context().await;
             let (raw, txid) = payment(&ctx, 0x3a, 2100);
@@ -778,13 +779,20 @@ mod tests {
             crate::broadcast_reconcile::run_sweep(storage, &services, true, 30)
                 .await
                 .unwrap();
-            let unspent = |_src, _vout| async { InputSpend::Unspent };
-            reconcile_outputs_with(storage, true, 10, unspent)
-                .await
-                .unwrap();
             let back = known_outpoints(&ctx).await.unwrap();
-            let expected = if by_sync { coin } else { HashSet::new() };
+            let expected = if by_sync {
+                coin.clone()
+            } else {
+                HashSet::new()
+            };
             assert_eq!(back, expected, "turned off by sync: {by_sync}");
+
+            let unspent = |_src, _vout| async { InputSpend::Unspent };
+            let report = reconcile(storage, true, 10, unspent).await.unwrap();
+            let turned_on: u64 = report.turned_on.iter().map(|t| t.rows).sum();
+            assert_eq!(turned_on, u64::from(!by_sync));
+            let back = known_outpoints(&ctx).await.unwrap();
+            assert_eq!(back, coin, "after reconcile-outputs run again");
         }
     }
 

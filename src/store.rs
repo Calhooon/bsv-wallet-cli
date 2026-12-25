@@ -21,6 +21,7 @@
 use anyhow::Result;
 use sqlx::SqlitePool;
 
+pub mod back_on;
 pub mod chain;
 pub use chain::{require_chain, ChainMismatch};
 pub mod competitors;
@@ -812,12 +813,10 @@ mod tests {
         );
         let reconcile = production(include_str!("commands/reconcile_outputs.rs"));
         assert_eq!(direct_opens(reconcile), 0);
-        assert_eq!(
-            reconcile
-                .matches("reconcile_outputs_with(ctx.wallet.storage(), ")
-                .count(),
-            1
-        );
+        // The pass's one call in the command is handed the context's store.
+        let handed: Vec<&str> = reconcile.split("reconcile_after_close(").skip(1).collect();
+        assert_eq!(handed.len(), 1);
+        assert!(handed[0].trim_start().starts_with("ctx.wallet.storage(),"));
     }
 
     /// A real SQLITE_BUSY: two connections on one file, the second asking

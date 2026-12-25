@@ -13,7 +13,7 @@
 
 use anyhow::Result;
 use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 pub mod beaten;
 pub mod beside;
@@ -82,13 +82,18 @@ pub struct Opened {
 
 /// How many of `names` are tables of the store, read on the reader.
 async fn tables_present(reader: &SqlitePool, names: &[&str]) -> Result<usize> {
+    tables_present_on(&mut *reader.acquire().await?, names).await
+}
+
+/// [`tables_present`] on `conn`: a write reads it inside its own transaction.
+async fn tables_present_on(conn: &mut SqliteConnection, names: &[&str]) -> Result<usize> {
     let mut found = 0;
     for name in names {
         let n: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
         )
         .bind(name)
-        .fetch_one(reader)
+        .fetch_one(&mut *conn)
         .await?;
         if n > 0 {
             found += 1;
