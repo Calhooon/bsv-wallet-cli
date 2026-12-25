@@ -142,30 +142,40 @@ impl std::fmt::Debug for Kept {
     }
 }
 
-/// The folder as it stands. The settings row is read on a connection that
-/// cannot write.
-fn kept(dir: &TempDir) -> Kept {
-    let at = |name: &str| dir.path().join(name);
-    let settings = tokio::runtime::Runtime::new()
+/// The one value `sql` answers, read on a connection that cannot write.
+fn read_one<T>(dir: &TempDir, sql: &'static str) -> T
+where
+    T: for<'r> sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite> + Send + Unpin,
+{
+    let db = dir.path().join("wallet.db");
+    tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(async {
-            use sqlx::{ConnectOptions, Connection, Row};
+            use sqlx::{ConnectOptions, Connection};
             let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
-                .filename(at("wallet.db"))
+                .filename(db)
                 .read_only(true)
                 .connect()
                 .await
                 .expect("open");
-            let row = sqlx::query(
-                "SELECT storage_identity_key || '|' || storage_name || '|' || chain || '|' \
-                 || CAST(updated_at AS TEXT) FROM settings",
-            )
-            .fetch_one(&mut conn)
-            .await
-            .expect("the settings row");
+            let read = sqlx::query_scalar(sql)
+                .fetch_one(&mut conn)
+                .await
+                .expect("the read");
             conn.close().await.expect("close");
-            row.get::<String, _>(0)
-        });
+            read
+        })
+}
+
+/// The folder as it stands. The settings row is read on a connection that
+/// cannot write.
+fn kept(dir: &TempDir) -> Kept {
+    let at = |name: &str| dir.path().join(name);
+    let settings = read_one(
+        dir,
+        "SELECT storage_identity_key || '|' || storage_name || '|' || chain || '|' \
+         || CAST(updated_at AS TEXT) FROM settings",
+    );
     Kept {
         store: std::fs::read(at("wallet.db")).expect("the store"),
         journal: std::fs::read(at("wallet.db-wal")).unwrap_or_default(),
@@ -229,26 +239,10 @@ fn another_wallets_older_store() -> TempDir {
 
 /// The index make-available restores is on the file (1) or not (0).
 fn restored_index(dir: &TempDir) -> i64 {
-    let db = dir.path().join("wallet.db");
-    tokio::runtime::Runtime::new()
-        .expect("runtime")
-        .block_on(async {
-            use sqlx::{ConnectOptions, Connection};
-            let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
-                .filename(&db)
-                .read_only(true)
-                .connect()
-                .await
-                .expect("open");
-            let n = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_transactions_updated_at'",
-            )
-            .fetch_one(&mut conn)
-            .await
-            .expect("count");
-            conn.close().await.expect("close");
-            n
-        })
+    read_one(
+        dir,
+        "SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_transactions_updated_at'",
+    )
 }
 
 /// The commands that open a wallet's context, beside [`OPENERS`]'s: each
