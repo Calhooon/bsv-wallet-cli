@@ -522,7 +522,7 @@ class Case(unittest.TestCase):
                      equivalents=[no_review])
 
     def test_the_committed_equivalents_read_whole(self):
-        # The tree's own record: six entries, each from a batch PR with its review's verdict.
+        # The tree's own record: five entries, each from a batch PR with its review's verdict.
         sys.path.insert(0, os.path.dirname(SCRIPT))
         try:
             import mutants_score
@@ -531,7 +531,7 @@ class Case(unittest.TestCase):
         entries, refusal = mutants_score.load_equivalents(
             os.path.join(os.path.dirname(HERE), "docs", "scoreboard", "equivalents.json"))
         self.assertEqual(refusal, [])
-        self.assertEqual(len(entries), 6)
+        self.assertEqual(len(entries), 5)
         self.assertEqual(sorted({e["pr"] for e in entries.values()}), [434, 467, 475])
         for name, e in entries.items():
             self.assertTrue(e["review"].startswith("VERDICT merge"), name)
