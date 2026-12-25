@@ -306,8 +306,11 @@ pub async fn open_shared(
 }
 
 /// Record this version's first open of `store`, once a store
-/// ([`refusal_hold::beaten::mark_first_open`]): run at every open that may
-/// spend, right after the chain word's check. One read once it is on record.
+/// ([`refusal_hold::beaten::mark_first_open`]): run by the writers alone, at
+/// their open and before they act: `init`, `serve`, `daemon`, each tenant of
+/// `serve-fleet`, `tick`, `tracker-tick`, and every command that spends,
+/// receives or settles (`main`'s `open_to_write`). A command that reads, or
+/// a dry run, never does. One read once it is on record.
 ///
 /// # Errors
 ///

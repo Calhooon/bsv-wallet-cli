@@ -42,9 +42,9 @@ pub fn status_word(wire: &str) -> &str {
 pub async fn run(ctx: &WalletContext, label: Option<&str>, only: Only) -> Result<()> {
     let prepared = super::prepared::read(ctx).await?;
     let pool = ctx.wallet.storage().pool();
-    let holds = crate::refusal_hold::open_holds(pool).await?;
-    let (_, sats) = crate::store::refusal_hold::open_sum(pool).await?;
     let now = super::prepared::now();
+    let holds = crate::store::refusal_hold::beside::listed_holds(pool, now).await?;
+    let (_, sats) = crate::store::refusal_hold::open_sum(pool).await?;
     let alone = match only {
         Only::Prepared => Some(super::prepared::list(&prepared, now, ctx.json_output)),
         Only::Held => Some(super::held::list(&holds, sats, now, ctx.json_output)),

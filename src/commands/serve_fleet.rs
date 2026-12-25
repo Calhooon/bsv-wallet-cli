@@ -291,6 +291,7 @@ pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>
         let ctx = WalletContext::load_with(db_str, key, testnet, false, config)
             .await
             .with_context(|| format!("loading wallet {}", e.dir.display()))?;
+        crate::store::first_open(ctx.wallet.storage()).await?;
         eprintln!(
             "[serve-fleet] {} → port {} (identity {}…)",
             e.dir.display(),

@@ -46,10 +46,9 @@ async fn a_held_received_payment_is_in_neither_sum() {
         .await
         .unwrap();
     let sums = || async {
+        let beside = crate::store::refusal_hold::beside::Beside::default();
         (
-            crate::store::refusal_hold::default_basket_sats(storage.pool())
-                .await
-                .unwrap(),
+            beside.basket_sats(storage.pool()).await.unwrap(),
             crate::store::refusal_hold::basket_beside_holds(storage.pool())
                 .await
                 .unwrap(),

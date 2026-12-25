@@ -267,3 +267,88 @@ async fn a_fault_writing_the_row_is_logged_and_the_action_stands() {
     assert_eq!(logged.len(), 1, "{:?}", markers.all());
     assert_eq!(logged[0].txid.as_deref(), Some(txid.as_str()));
 }
+
+/// A wallet of two mined coins, 50,000 and 30,000, the first an input of our
+/// refused payment, whose hold is open, and its column set back to spendable.
+async fn with_a_held_coin() -> (Ctx, String) {
+    let root = PrivateKey::random();
+    let coins = [(700_000, 50_000), (700_001, 30_000)];
+    let (ctx, txids) = crate::commands::send::genesis_tests::wallet(&root, &coins).await;
+    let storage = ctx.wallet.storage();
+    let user: i64 = sqlx::query_scalar("SELECT user_id FROM outputs WHERE txid = ?")
+        .bind(&txids[0])
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    let refused = "e7".repeat(32);
+    let row = crate::test_support::holds::refused_payment(storage, user, &refused, "ref-e7").await;
+    for (sql, held) in [
+        (
+            "UPDATE outputs SET spendable = 0, spent_by = ?1 WHERE txid = ?2",
+            false,
+        ),
+        (
+            "UPDATE outputs SET spendable = 1, spent_by = NULL WHERE txid = ?2 AND ?1 > 0",
+            true,
+        ),
+    ] {
+        if held {
+            crate::test_support::holds::hold_open(storage, &refused).await;
+        }
+        sqlx::query(sql)
+            .bind(row)
+            .bind(&txids[0])
+            .execute(storage.writer())
+            .await
+            .unwrap();
+    }
+    (ctx, txids[0].clone())
+}
+
+/// `drain` and an unscoped `split` are sized beside the holds: what they ask
+/// for the gate then admits, and the held coin is left where it was.
+#[tokio::test]
+async fn a_drain_and_a_split_are_sized_beside_a_held_coin() {
+    for road in ["drain", "split"] {
+        let (ctx, held) = with_a_held_coin().await;
+        let done = match road {
+            "drain" => crate::commands::drain::run(&ctx, &elsewhere(), AllowPending::Off).await,
+            _ => crate::commands::split::run(&ctx, 2, AllowPending::Off, &[]).await,
+        };
+        done.unwrap_or_else(|e| panic!("{road}: {e:#}"));
+        assert_eq!(ctx.wallet.services().call_count("post_beef"), 1, "{road}");
+        let spent: Option<i64> = sqlx::query_scalar("SELECT spent_by FROM outputs WHERE txid = ?")
+            .bind(&held)
+            .fetch_one(ctx.wallet.storage().pool())
+            .await
+            .unwrap();
+        assert_eq!(spent, None, "{road} left the held coin");
+    }
+}
+
+/// `drain` looks at a beaten payment's hold before it sizes: at the depth the
+/// coin that comes back is drained with the rest.
+#[tokio::test]
+async fn a_drain_looks_at_the_beaten_holds_before_it_sizes() {
+    let (ctx, coin) = with_a_held_coin().await;
+    let storage = ctx.wallet.storage();
+    crate::store::first_open(storage).await.unwrap();
+    let contested = "e8".repeat(32);
+    let inputs = [(contested.as_str(), 0), (coin.as_str(), 0)];
+    let refused = "e7".repeat(32);
+    let theirs = crate::test_support::holds::beaten(storage, &refused, &inputs, 800_000).await;
+    let block = crate::commands::split::genesis_tests::header(800_000, &theirs, false);
+    ctx.wallet.services().set_header_for_height(block);
+    crate::commands::drain::run(&ctx, &elsewhere(), AllowPending::Off)
+        .await
+        .expect("drained");
+    let sent: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM outputs WHERE spent_by = \
+         (SELECT transaction_id FROM transactions WHERE is_outgoing = 1 AND status <> 'failed' \
+          ORDER BY transaction_id DESC LIMIT 1)",
+    )
+    .fetch_one(storage.pool())
+    .await
+    .unwrap();
+    assert_eq!(sent, 2, "both coins drained");
+}

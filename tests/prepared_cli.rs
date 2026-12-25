@@ -30,6 +30,9 @@ use bsv_wallet_toolbox::{StorageSqlx, Wallet, WalletStorageWriter};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
+#[path = "prepared_cli/reads.rs"]
+mod reads;
+
 /// Each of the wallet's coins.
 const COIN: i64 = 100_000;
 /// The prepared payment's one output.

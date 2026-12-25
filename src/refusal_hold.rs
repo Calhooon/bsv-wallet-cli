@@ -19,7 +19,7 @@
 //!    path our header does not carry ends nothing. The coins stay spent by
 //!    the payment.
 //! 2. `competitor`: another transaction beat the payment, and its checked
-//!    proof is at the spend depth ([`crate::competitor_depth::judge`]).
+//!    proof is at the spend depth ([`crate::competitor_depth::Judge`]).
 //!
 //! A payment beaten by a competitor (its request `doubleSpend`, the word the
 //! library's competitor door writes) is held by the road `beaten`, whatever
@@ -42,9 +42,7 @@ use anyhow::Result;
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
 use crate::config::RefusedPaymentCoins;
-pub use crate::store::refusal_hold::{
-    held_outpoints, is_held, open_holds, OpenHold, Opened, Opening,
-};
+pub use crate::store::refusal_hold::{is_held, open_holds, OpenHold, Opened, Opening};
 use crate::tracker_host::TickOptions;
 
 pub mod beaten;
@@ -527,7 +525,9 @@ async fn reopen_posted_after_release(
 /// (the module's list). The same read names every hold the operator ended,
 /// whenever it ended (the hold's whole life): one whose payment is alive again
 /// is opened again ahead of them ([`reopen_posted_after_release`]), and a
-/// payment found beaten since is held first ([`beaten::open`]). A
+/// payment found beaten since is held first ([`beaten::open`]). Ahead of
+/// both, a hold that ended on a competitor's block now gone is opened again
+/// ([`crate::competitor_depth::watch`]). A
 /// store without the record's tables answers an empty report and creates
 /// none; a store with no live hold asks the tracker nothing.
 ///
@@ -558,6 +558,7 @@ pub async fn close_into<V: WalletServices + ?Sized>(
     now: i64,
     report: &mut CloseReport,
 ) -> Result<()> {
+    crate::competitor_depth::watch(storage, services, opts, now).await?;
     beaten::open(storage, now).await?;
     let read = crate::store::refusal_hold::holds_to_close(storage.pool());
     let (mut holds, released) = read.await?;
@@ -604,7 +605,7 @@ pub async fn close_into<V: WalletServices + ?Sized>(
             }
         }
     }
-    if !report.ended.is_empty() {
+    if report.open > 0 || !report.ended.is_empty() {
         report.open_satoshis = open_satoshis(storage).await?;
     }
     Ok(())
@@ -618,7 +619,9 @@ async fn open_satoshis(storage: &StorageSqlx) -> Result<i64> {
 
 /// A held payment `failed` by another road, or gone: when a beaten payment of
 /// ours it is built on took it down, it waits for that one's competitor and
-/// ends with it; anything else is a breach.
+/// ends with it; one beaten itself before this version first opened the store,
+/// whose hold is left what it was, waits for its own. Anything else is a
+/// breach.
 async fn close_breached<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
@@ -628,21 +631,23 @@ async fn close_breached<V: WalletServices + ?Sized>(
     report: &mut CloseReport,
 ) -> Result<()> {
     let pool = storage.pool();
-    let Some(root) = crate::store::refusal_hold::dead_root_of(pool, &hold.txid).await? else {
+    let beaten = hold.req_status.as_deref() == Some("doubleSpend");
+    let root = if beaten {
+        Some(hold.txid.clone())
+    } else {
+        crate::store::refusal_hold::dead_root_of(pool, &hold.txid).await?
+    };
+    let Some(root) = root else {
         log_breach(hold);
         report.breaches.push(hold.txid.clone());
         return Ok(());
     };
-    if is_held(pool, &root).await? {
+    if !beaten && is_held(pool, &root).await? {
         return Ok(());
     }
     let at = u64::try_from(now).unwrap_or(0);
-    let asked = [root.clone()];
-    let judged = crate::competitor_depth::judge(storage, services, opts, &asked, at).await?;
-    let lets_go = judged
-        .get(&root)
-        .and_then(|s| beaten::lets_go(*s, opts))
-        .is_some();
+    let mut judge = crate::competitor_depth::Judge::begin(storage, services, opts, at).await?;
+    let lets_go = beaten::lets_go(judge.stands(&root).await, opts).is_some();
     if lets_go && end_under_root(storage, &hold.txid, &root, now).await? {
         report.ended(hold, EndedBy::Competitor);
     }

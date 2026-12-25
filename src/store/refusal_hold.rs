@@ -16,6 +16,7 @@ use bsv_wallet_toolbox::StorageSqlx;
 use sqlx::SqlitePool;
 
 pub mod beaten;
+pub mod beside;
 mod released;
 mod upgrade;
 #[cfg(test)]
@@ -138,28 +139,6 @@ pub async fn is_held(reader: &SqlitePool, txid: &str) -> Result<bool> {
             .fetch_optional(reader)
             .await?;
     Ok(found.is_some())
-}
-
-/// Every outpoint an open hold lists, `(source txid, vout)`, each once.
-///
-/// # Errors
-///
-/// A failed read.
-pub async fn held_outpoints(reader: &SqlitePool) -> Result<Vec<(String, u32)>> {
-    if !readable(reader).await? {
-        return Ok(Vec::new());
-    }
-    let rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT DISTINCT i.source_txid, i.vout FROM refusal_hold_inputs i \
-         JOIN refusal_holds h ON h.txid = i.txid \
-         WHERE h.ended_at IS NULL ORDER BY i.source_txid, i.vout",
-    )
-    .fetch_all(reader)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(txid, vout)| Some((txid, u32::try_from(vout).ok()?)))
-        .collect())
 }
 
 /// A hold's row as [`open_holds`] and [`holds_to_close`] read it: the
@@ -467,52 +446,40 @@ pub async fn dead_root_of(reader: &SqlitePool, txid: &str) -> Result<Option<Stri
 
 /// End `txid`'s open hold, `ended_by` one of `proof`, `competitor` or
 /// `operator`. Answers whether an open hold was ended; the inputs' rows
-/// stay as the record of what it held.
+/// stay as the record of what it held. A beaten payment's own `proof` locks
+/// again, in the same write, what the still failed payments built on it spend
+/// ([`beaten::lock_the_failed`]).
 ///
 /// # Errors
 ///
 /// A failed write, or an `ended_by` the table's check refuses.
 pub async fn end(storage: &StorageSqlx, txid: &str, ended_by: &str, now: i64) -> Result<bool> {
     ensure_schema(storage).await?;
+    let mut tx = storage.write_tx().await?;
     let ended = sqlx::query(
         "UPDATE refusal_holds SET ended_at = ?, ended_by = ? WHERE txid = ? AND ended_at IS NULL",
     )
     .bind(now)
     .bind(ended_by)
     .bind(txid)
-    .execute(&mut *crate::store::writer(storage).await?)
+    .execute(&mut *tx)
     .await?
-    .rows_affected();
-    Ok(ended > 0)
-}
-
-/// The default basket's spendable sum, read from the store: the rows
-/// `bsv-wallet balance` counts, which the error line at the share reads
-/// beside the held sum ([`crate::refusal_hold::alarm_at_share`]). The toolbox's `list_outputs` (0.12.0) lists an output when
-/// `spendable = 1` and its creating transaction is `completed`, `unproven`,
-/// `nosend` or `sending`, in the named basket (`is_deleted = 0`), but leaves
-/// out a received payment no broadcaster has taken (`sending`, not ours),
-/// which is held; it asks
-/// nothing of `spent_by`, so neither does this. The repair passes read it
-/// before and after they write, so the line they print is the balance's
-/// own move, never a sum of the rows they touched (#53).
-///
-/// # Errors
-///
-/// A failed read.
-pub async fn default_basket_sats(pool: &SqlitePool) -> Result<u64> {
-    let sats: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(o.satoshis), 0) FROM outputs o \
-         JOIN transactions t ON t.transaction_id = o.transaction_id \
-         JOIN output_baskets b ON b.basket_id = o.basket_id \
-         WHERE o.spendable = 1 \
-           AND t.status IN ('completed', 'unproven', 'nosend', 'sending') \
-           AND NOT (t.status = 'sending' AND t.is_outgoing = 0) \
-           AND b.name = 'default' AND b.is_deleted = 0",
-    )
-    .fetch_one(pool)
-    .await?;
-    Ok(sats.max(0) as u64)
+    .rows_affected()
+        > 0;
+    if ended && ended_by == "proof" {
+        let coins = beaten::lock_the_failed(&mut tx, txid).await?;
+        if coins > 0 {
+            tracing::warn!(
+                marker = "beaten_family_locked_again",
+                txid,
+                coins,
+                "a beaten payment is proven after all: coins that failed payments built on it \
+                 spend are locked again until the re-check frees them"
+            );
+        }
+    }
+    tx.commit().await?;
+    Ok(ended)
 }
 
 /// The store's word for the transaction `txid`, `None` with no row.
@@ -595,33 +562,17 @@ pub async fn open_hold_of(
     .await?)
 }
 
-/// The default basket's spendable sum ([`default_basket_sats`]) less every
-/// coin an open hold lists: the basket beside the held sum, so a held input
-/// whose column a library step flipped back is counted once, as held. A
-/// store without the record's tables answers the plain sum.
+/// The default basket's spendable sum beside the holds: a coin a hold keeps is
+/// not in it, whatever its column reads ([`beside::Beside::basket_sats`]).
 ///
 /// # Errors
 ///
 /// A failed read.
 pub async fn basket_beside_holds(reader: &SqlitePool) -> Result<u64> {
-    if !readable(reader).await? {
-        return default_basket_sats(reader).await;
-    }
-    let sats: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(o.satoshis), 0) FROM outputs o \
-         JOIN transactions t ON t.transaction_id = o.transaction_id \
-         JOIN output_baskets b ON b.basket_id = o.basket_id \
-         WHERE o.spendable = 1 \
-           AND t.status IN ('completed', 'unproven', 'nosend', 'sending') \
-           AND NOT (t.status = 'sending' AND t.is_outgoing = 0) \
-           AND b.name = 'default' AND b.is_deleted = 0 \
-           AND NOT EXISTS (SELECT 1 FROM refusal_hold_inputs i \
-             JOIN refusal_holds h ON h.txid = i.txid AND h.ended_at IS NULL \
-             WHERE i.source_txid = t.txid AND i.vout = o.vout)",
-    )
-    .fetch_one(reader)
-    .await?;
-    Ok(u64::try_from(sats).unwrap_or(0))
+    beside::Beside::read(reader)
+        .await?
+        .basket_sats(reader)
+        .await
 }
 
 /// End `txid`'s open hold by the operator's `release-held`, and write the

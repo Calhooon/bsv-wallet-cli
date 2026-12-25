@@ -3,16 +3,18 @@ use bsv_sdk::script::templates::P2PKH;
 use bsv_sdk::transaction::Beef;
 use bsv_sdk::wallet::{
     Counterparty, CreateActionArgs, CreateActionOptions, CreateActionOutput, InternalizeActionArgs,
-    InternalizeOutput, KeyDeriver, ListOutputsArgs, Protocol, SecurityLevel, WalletInterface,
-    WalletPayment,
+    InternalizeOutput, KeyDeriver, Protocol, SecurityLevel, WalletInterface, WalletPayment,
 };
 use bsv_sdk::Txid;
 use bsv_wallet_cli::receive_door::{take_in, TakenIn};
 
 use crate::context::WalletContext;
+use crate::store::refusal_hold::beside::Beside;
 
 const DEFAULT_DERIVATION_PREFIX: &str = "SfKxPIJNgdI=";
 const DEFAULT_DERIVATION_SUFFIX: &str = "NaGLC6fMH50=";
+/// How many outputs an unscoped split is sized from: the listing's own page.
+const SIZED_FROM: usize = 10;
 const BRC29_PROTOCOL: &str = "3241645161d8";
 
 pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
@@ -31,6 +33,16 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
         anyhow::bail!("Split count must be at least 2");
     }
 
+    // The holds a 0.15 process left are healed first, when there are any, and
+    // a beaten payment's hold is looked at once more: ahead of the size, which
+    // counts no coin a hold keeps.
+    ctx.heal_before_spend().await;
+    // A coin whose transaction drew no accepting word is not selected.
+    crate::spend_gate::busy_as_json(
+        crate::spend_guard::run(ctx.wallet.storage()).await,
+        ctx.json_output,
+    )?;
+
     // The coins split does not spend (#634): a coin whose creator the
     // wallet's own records place below the Genesis height of the chain the
     // door judges by, or the unmined change of a spend of one. The door's
@@ -48,32 +60,12 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
     };
 
     let (total_sats, utxo_count) = if from.is_empty() {
-        // Get current outputs to find total balance
-        let list = ctx
-            .wallet
-            .list_outputs(
-                ListOutputsArgs {
-                    basket: "default".to_string(),
-                    tags: None,
-                    tag_query_mode: None,
-                    include: None,
-                    include_custom_instructions: None,
-                    include_tags: None,
-                    include_labels: None,
-                    limit: None,
-                    offset: None,
-                    seek_permission: None,
-                },
-                Some("bsv-wallet-cli"),
-            )
-            .await?;
-
-        let all = (
-            list.outputs.iter().map(|o| o.satoshis).sum::<u64>(),
-            list.outputs.len(),
-        );
+        // The outputs the split is sized from: a page of those no hold keeps.
+        let kept = Beside::read(ctx.wallet.storage().pool()).await?;
+        let mut list = super::balance::unheld(ctx, &kept).await?;
+        list.truncate(SIZED_FROM);
+        let all = (list.iter().map(|o| o.satoshis).sum::<u64>(), list.len());
         let left = list
-            .outputs
             .iter()
             .filter(|o| {
                 let outpoint = o.outpoint.to_string();
@@ -214,14 +206,6 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
         }),
     };
 
-    // The holds a 0.15 process left are healed first, when there are any, and
-    // a beaten payment's hold is looked at once more.
-    ctx.heal_before_spend().await;
-    // A coin whose transaction drew no accepting word is not selected.
-    crate::spend_gate::busy_as_json(
-        crate::spend_guard::run(ctx.wallet.storage()).await,
-        ctx.json_output,
-    )?;
     // The spend gate (R1 (b), R3 (b)): only offerable coins are allocated; a
     // refusal lists every coin held back.
     let result = crate::spend_gate::refused_as_json(

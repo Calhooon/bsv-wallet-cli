@@ -94,8 +94,17 @@ async fn main() -> Result<()> {
         .with(BackstopLayer::logging().with_filter(BackstopFilter))
         .init();
 
-    // The wallet the configuration names, for the commands that open one.
+    // The wallet the configuration names, for the commands that open one: to
+    // read it, or to spend, receive or settle (a dry run reads).
     let open = || context::WalletContext::load(&config, cli.json);
+    let open_to_write = || context::WalletContext::load_to_write(&config, cli.json);
+    let open_for = |execute: bool| async move {
+        if execute {
+            open_to_write().await
+        } else {
+            open().await
+        }
+    };
     match &cli.command {
         Commands::Init { key, force } => {
             commands::init::run(&cli.db, key.as_deref(), *force, &config).await?;
@@ -123,7 +132,7 @@ async fn main() -> Result<()> {
             from,
         } => {
             let allow_pending = word(allow_pending, coins)?;
-            let ctx = open().await?;
+            let ctx = open_to_write().await?;
             commands::send::run(&ctx, address, *satoshis, allow_pending, &named_coins(from)?)
                 .await?;
         }
@@ -138,7 +147,7 @@ async fn main() -> Result<()> {
             coins,
         } => {
             let allow_pending = word(allow_pending, coins)?;
-            let ctx = open().await?;
+            let ctx = open_to_write().await?;
             commands::gift_send::run(&ctx, recipient, *satoshis, unlock, *fee_utxo, allow_pending)
                 .await?;
         }
@@ -147,7 +156,7 @@ async fn main() -> Result<()> {
             commands::gift_inspect::run(&ctx, txid).await?;
         }
         Commands::GiftClaim { txid, force } => {
-            let ctx = open().await?;
+            let ctx = open_to_write().await?;
             commands::gift_claim::run(&ctx, txid, *force).await?;
         }
         Commands::Drain {
@@ -156,15 +165,15 @@ async fn main() -> Result<()> {
             coins,
         } => {
             let allow_pending = word(allow_pending, coins)?;
-            let ctx = open().await?;
+            let ctx = open_to_write().await?;
             commands::drain::run(&ctx, address, allow_pending).await?;
         }
         Commands::Fund { beef_hex, vout } => {
-            let ctx = open().await?;
+            let ctx = open_to_write().await?;
             commands::fund::run(&ctx, beef_hex, *vout).await?;
         }
         Commands::Receive { txid, vout } => {
-            let ctx = open().await?;
+            let ctx = open_to_write().await?;
             commands::receive::run(&ctx, txid, *vout).await?;
         }
         Commands::Outputs { basket, tag } => {
@@ -185,7 +194,7 @@ async fn main() -> Result<()> {
             commands::actions::run(&ctx, label.as_deref(), only).await?;
         }
         Commands::AbortAction { action } => {
-            commands::prepared::abort(&open().await?, action).await?;
+            commands::prepared::abort(&open_to_write().await?, action).await?;
         }
         Commands::Origins { all } => {
             commands::origins::list(&open().await?, *all).await?;
@@ -215,14 +224,14 @@ async fn main() -> Result<()> {
             commands::origins::revoke(&open().await?, originator, &reach).await?;
         }
         Commands::Sync { reconcile_spent } => {
-            let ctx = open().await?;
+            let ctx = open_to_write().await?;
             commands::sync::run(&ctx, *reconcile_spent).await?;
         }
         Commands::Tick => {
             commands::tick::run(&config, cli.json).await?;
         }
         Commands::TrackerTick => {
-            let ctx = open().await?;
+            let ctx = open_to_write().await?;
             commands::tracker_tick::run(&ctx).await?;
         }
         Commands::Daemon { allow_no_token } => {
@@ -231,7 +240,7 @@ async fn main() -> Result<()> {
         }
         Commands::Serve { allow_no_token } => {
             server::refuse_open_bind_for(&config.server, *allow_no_token)?;
-            let ctx = open().await?;
+            let ctx = open_to_write().await?;
             commands::serve::run(ctx, cli.port).await?;
         }
         Commands::ServeFleet {
@@ -249,7 +258,7 @@ async fn main() -> Result<()> {
             from,
         } => {
             let allow_pending = word(allow_pending, coins)?;
-            let ctx = open().await?;
+            let ctx = open_to_write().await?;
             commands::split::run(&ctx, *count, allow_pending, &named_coins(from)?).await?;
         }
         Commands::Services => {
@@ -275,14 +284,14 @@ async fn main() -> Result<()> {
             commands::export_beefs::run(&ctx, to.clone()).await?;
         }
         Commands::CleanupAbandoned { execute } => {
-            let ctx = open().await?;
+            let ctx = open_for(*execute).await?;
             commands::cleanup_abandoned::run(&ctx, *execute).await?;
         }
         Commands::ReconcileBroadcasts {
             execute,
             max_probes,
         } => {
-            let ctx = open().await?;
+            let ctx = open_for(*execute).await?;
             commands::reconcile_broadcasts::run(&ctx, *execute, *max_probes).await?;
         }
         Commands::ReleaseHeld { txid, all, execute } => {
@@ -290,13 +299,13 @@ async fn main() -> Result<()> {
                 (Some(txid), false) => commands::release_held::Target::One(txid.clone()),
                 _ => commands::release_held::Target::All,
             };
-            commands::release_held::run(&open().await?, &target, *execute).await?;
+            commands::release_held::run(&open_for(*execute).await?, &target, *execute).await?;
         }
         Commands::ReconcileOutputs {
             execute,
             max_chain_checks,
         } => {
-            let ctx = open().await?;
+            let ctx = open_for(*execute).await?;
             commands::reconcile_outputs::run(&ctx, *execute, *max_chain_checks).await?;
         }
         Commands::RepairChain { execute, unchecked } => {
@@ -307,7 +316,7 @@ async fn main() -> Result<()> {
             all,
             execute,
         } => {
-            let ctx = open().await?;
+            let ctx = open_for(*execute).await?;
             commands::reproof::run(&ctx, *since_height, *all, *execute).await?;
         }
     }

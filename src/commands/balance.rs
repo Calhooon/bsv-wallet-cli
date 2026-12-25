@@ -1,26 +1,37 @@
 use anyhow::Result;
-use bsv_wallet_toolbox::{ListOutputsArgs, WalletInterface};
+use bsv_sdk::wallet::WalletOutput;
+use bsv_wallet_toolbox::{ListOutputsArgs, WalletInterface, WalletServices};
 
 use crate::context::WalletContext;
 use crate::store::refusal_hold::beaten::Sums;
+use crate::store::refusal_hold::beside::Beside;
 
-/// `balance`: the default basket's spendable sum. With an open refusal
-/// hold the sats an open hold lists are not in it, even where a library
-/// step set a held input's column back to spendable, and a line names them
-/// ([`held_lines`]): one line for refused payments, one for beaten ones; with
-/// none every answer is as before.
+/// `balance`: the default basket's spendable sum. A coin a hold keeps is not
+/// in it, even where a library step set a held input's column back to
+/// spendable, and a line names the held sum ([`held_lines`]): one line for
+/// refused payments, one for beaten ones; with none every answer is as before.
+/// A payment beaten since the last writer ran counts with the held
+/// ([`Beside`]). It reads alone.
 pub async fn run(ctx: &WalletContext) -> Result<()> {
-    let mut balance: u64 = 0;
-    let mut offset: i32 = 0;
-    let storage = ctx.wallet.storage();
-    crate::refusal_hold::beaten::open(storage, chrono::Utc::now().timestamp()).await?;
-    let pool = storage.pool();
-    let held: std::collections::HashSet<(String, u32)> = crate::refusal_hold::held_outpoints(pool)
-        .await?
-        .into_iter()
-        .collect();
-    let holds = crate::store::refusal_hold::beaten::sums(pool).await?;
+    let kept = Beside::read(ctx.wallet.storage().pool()).await?;
+    let balance = unheld(ctx, &kept).await?.iter().map(|o| o.satoshis).sum();
+    println!("{}", answer(balance, kept.sums(), ctx.json_output));
+    Ok(())
+}
 
+/// The outputs of the default basket the wallet lists and no hold of `kept`
+/// keeps, in the listing's order: what `balance` adds up, and what `drain` and
+/// `split` size a spend from.
+///
+/// # Errors
+///
+/// A failed listing.
+pub async fn unheld<S: WalletServices + Send + Sync + 'static>(
+    ctx: &WalletContext<S>,
+    kept: &Beside,
+) -> Result<Vec<WalletOutput>> {
+    let mut unheld = Vec::new();
+    let mut offset: i32 = 0;
     loop {
         let args = ListOutputsArgs {
             basket: "default".to_string(),
@@ -34,42 +45,22 @@ pub async fn run(ctx: &WalletContext) -> Result<()> {
             offset: Some(offset),
             seek_permission: None,
         };
-
-        let result = ctx
+        let listed = ctx
             .wallet
             .list_outputs(args, Some("bsv-wallet-cli"))
             .await?;
-
-        balance += counted(
-            result.outputs.iter().map(|o| {
-                let at = (o.outpoint.txid.to_string(), o.outpoint.vout);
-                (at, o.satoshis)
-            }),
-            &held,
+        offset += listed.outputs.len() as i32;
+        let last = listed.outputs.is_empty() || offset >= listed.total_outputs as i32;
+        unheld.extend(
+            listed
+                .outputs
+                .into_iter()
+                .filter(|o| !kept.keeps(&o.outpoint.txid.to_string(), o.outpoint.vout)),
         );
-
-        offset += result.outputs.len() as i32;
-        if result.outputs.is_empty() || offset >= result.total_outputs as i32 {
-            break;
+        if last {
+            return Ok(unheld);
         }
     }
-
-    println!("{}", answer(balance, holds, ctx.json_output));
-    Ok(())
-}
-
-/// The sats of `listed` (each output's outpoint and sats) that no open
-/// hold lists: a held input a library step set back to spendable is never
-/// counted.
-#[must_use]
-pub fn counted(
-    listed: impl Iterator<Item = ((String, u32), u64)>,
-    held: &std::collections::HashSet<(String, u32)>,
-) -> u64 {
-    listed
-        .filter(|(at, _)| !held.contains(at))
-        .map(|(_, sats)| sats)
-        .sum()
 }
 
 /// What `balance` prints for `balance` sats beside `holds` (the open
@@ -115,9 +106,9 @@ pub fn held_lines(holds: Sums) -> Vec<String> {
     lines
 }
 
-// The default basket's spendable sum, read from the store: the rows
-// [`run`] counts (`store::refusal_hold::default_basket_sats`).
-pub(crate) use crate::store::refusal_hold::default_basket_sats;
+// The default basket's spendable sum, read from the store: the rows [`run`]
+// counts.
+pub(crate) use crate::store::refusal_hold::basket_beside_holds;
 
 /// The basket name a repair pass reports a row under; a row in no basket
 /// reads `(no basket)`.

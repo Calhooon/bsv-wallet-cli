@@ -3,12 +3,10 @@
 //! none every answer is as before. The start line of `serve` and `daemon`
 //! names the open holds. Real SQLite (the record's own tables), no service.
 
-use std::collections::HashSet;
-
 use serde_json::json;
 
 use super::{add_to_listing, list, mark, total};
-use crate::commands::balance::{answer, counted};
+use crate::commands::balance::answer;
 use crate::refusal_hold::{OpenHold, Road, UPGRADE_REASON};
 use crate::store::refusal_hold::beaten::Sums;
 
@@ -114,22 +112,6 @@ fn balance_names_the_beaten_payments_on_their_own_line() {
         "      held: 4000 sats in 2 input(s) since 1h 5m: another transaction beat it and is not \
          SPEND_DEPTH blocks deep yet; bsv-wallet release-held cc"
     );
-}
-
-/// Row 8: a held input whose column a library step set back to spendable
-/// is listed by the door and never counted in `balance`'s `satoshis`.
-#[test]
-fn balance_never_counts_an_input_of_an_open_hold_whose_column_flipped() {
-    let listed = || {
-        vec![
-            (("11".repeat(32), 0), 5_000_u64),
-            (("22".repeat(32), 1), 3_000_u64),
-        ]
-        .into_iter()
-    };
-    assert_eq!(counted(listed(), &HashSet::new()), 8_000);
-    let held: HashSet<(String, u32)> = [("11".repeat(32), 0)].into_iter().collect();
-    assert_eq!(counted(listed(), &held), 3_000);
 }
 
 /// T37: the start line names the open holds, and with none logs nothing.
