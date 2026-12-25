@@ -937,11 +937,12 @@ mod tests {
         assert!(unanswered.is_empty(), "{unanswered:#?}");
     }
 
-    /// A queue of three rows whose middle row's stored body is `bad`: the
-    /// page is all three, the bad row's payload `null` and the others'
-    /// whole; the bad row is named at warn by its id and never by its
-    /// bytes; and an `ack` deletes it with the rest.
-    async fn a_bad_row_fails_alone(bad: &[u8]) {
+    /// A queue of three rows whose middle row's stored body is `bad` and
+    /// its stored time `at`: the page is all three, the bad row's payload
+    /// `null`, its time shown with what is not text replaced, and the
+    /// others' whole; the bad row is named at warn by its id and never by
+    /// its bytes; and an `ack` deletes it with the rest.
+    async fn a_bad_row_fails_alone(bad: &[u8], at: &[u8]) {
         let (state, dir) = test_state(false, None).await;
         // The lines logged at warn or above, as the relay's own subscriber
         // would write them.
@@ -959,14 +960,16 @@ mod tests {
 
         let good = serde_json::json!({"txid": "ee".repeat(32), "txStatus": "MINED"});
         let good_stored = good.to_string();
-        for body in [good_stored.as_bytes(), bad, good_stored.as_bytes()] {
-            // `CAST`: the column holds text, as the relay's own insert
-            // writes it, whatever the bytes are.
+        let good_row = (TIME.as_bytes(), good_stored.as_bytes());
+        for (time, body) in [good_row, (at, bad), good_row] {
+            // `CAST`: the columns hold text, as the relay's own insert
+            // writes them, whatever the bytes are.
             sqlx::query(
                 "INSERT INTO payloads (token, received_at, body) \
-                 VALUES (?, '2026-12-25T00:00:00Z', CAST(? AS TEXT))",
+                 VALUES (?, CAST(? AS TEXT), CAST(? AS TEXT))",
             )
             .bind(tok)
+            .bind(time)
             .bind(body)
             .execute(&pool)
             .await
@@ -983,6 +986,7 @@ mod tests {
             .collect();
         let null = serde_json::Value::Null;
         assert_eq!(rows, [(1, &good), (2, &null), (3, &good)]);
+        assert_eq!(page[1]["receivedAt"], *String::from_utf8_lossy(at));
 
         let logged = std::fs::read_to_string(&log).unwrap();
         let named: Vec<&str> = logged
@@ -1011,52 +1015,23 @@ mod tests {
         assert_eq!(left, 0, "an ack deletes the bad row with the rest");
     }
 
+    /// The time the relay's own insert would have written.
+    const TIME: &str = "2026-12-25T00:00:00Z";
+
     #[tokio::test]
     async fn a_stored_row_that_is_not_json_fails_alone() {
-        a_bad_row_fails_alone(br#"{"txid": a-stored-secret"#).await;
+        a_bad_row_fails_alone(br#"{"txid": a-stored-secret"#, TIME.as_bytes()).await;
     }
 
     #[tokio::test]
     async fn a_stored_row_that_is_not_text_fails_alone() {
-        a_bad_row_fails_alone(&[0xff, 0xfe, b'{', b'}']).await;
+        a_bad_row_fails_alone(&[0xff, 0xfe, b'{', b'}'], TIME.as_bytes()).await;
     }
 
-    /// A row whose `received_at` is not text. The page read that column as
-    /// a string, so one such row failed every pull of its token with 500
-    /// and the puller's cursor never passed it. It is read as its bytes:
-    /// the page is whole, the row's payload with it, its time shown with
-    /// what is not text replaced, and an `ack` deletes it.
+    /// The page read a row's time as a string, so a row whose time was not
+    /// text failed every pull of its token as a body that was not text did.
     #[tokio::test]
-    async fn a_stored_row_whose_time_is_not_text_is_returned_with_its_page() {
-        let (state, _dir) = test_state(false, None).await;
-        let pool = state.pool.clone();
-        let router = make_relay_router(state);
-        let tok = "c0ffee00c0ffee00c0ffee00c0ffee00";
-        let _ = send(&router, pull_req(tok, 0, None)).await;
-
-        let good = serde_json::json!({"txid": "ee".repeat(32), "txStatus": "MINED"});
-        let times: [&[u8]; 2] = [&[0xff, 0xfe], b"2026-12-25T00:00:00Z"];
-        for at in times {
-            sqlx::query(
-                "INSERT INTO payloads (token, received_at, body) VALUES (?, CAST(? AS TEXT), ?)",
-            )
-            .bind(tok)
-            .bind(at)
-            .bind(good.to_string())
-            .execute(&pool)
-            .await
-            .unwrap();
-        }
-
-        let (status, page) = send(&router, pull_req(tok, 0, None)).await;
-        assert_eq!(status, StatusCode::OK, "{page}");
-        let shown = serde_json::json!([
-            {"id": 1, "receivedAt": "\u{fffd}\u{fffd}", "payload": good},
-            {"id": 2, "receivedAt": "2026-12-25T00:00:00Z", "payload": good},
-        ]);
-        assert_eq!(page, shown);
-
-        let (status, page) = send(&router, pull_req(tok, 2, Some(2))).await;
-        assert_eq!((status, page), (StatusCode::OK, serde_json::json!([])));
+    async fn a_stored_row_whose_time_is_not_text_fails_alone() {
+        a_bad_row_fails_alone(br#"{"txid": a-stored-secret"#, &[0xff, 0xfe]).await;
     }
 }
