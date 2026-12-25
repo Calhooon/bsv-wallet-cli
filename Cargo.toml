@@ -40,7 +40,7 @@ tokio = { version = "1", features = ["full"] }
 clap = { version = "4", features = ["derive"] }
 dotenvy = "0.15"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -52,6 +52,11 @@ sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 axum-server = { version = "0.7", features = ["tls-rustls"], optional = true }
 reqwest = { version = "0.12", features = ["json"] }
+# The relay's own serving loop (src/relay/serve.rs) and its admin bearer's
+# comparison (src/relay.rs): both already in the lock, by axum and by the
+# signing crates, at these versions.
+hyper-util = { version = "0.1.20", features = ["server-auto", "service", "tokio"] }
+subtle = "2.6.1"
 
 [features]
 default = []

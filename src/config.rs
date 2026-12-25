@@ -737,6 +737,11 @@ pub struct RelaySettings {
     pub require_register: bool,
     /// `RUST_LOG`, as set: the log filter, else `info`.
     pub rust_log: Option<String>,
+    /// What a token, a request and a connection may cost
+    /// ([`crate::relay::RelayLimits`], the relay's `RELAY_MAX_*`,
+    /// `RELAY_TOKEN_*`, `RELAY_ROW_*`, `RELAY_*_TIMEOUT_SECS` and
+    /// `RELAY_CONN_MAX_SECS`).
+    pub limits: crate::relay::RelayLimits,
 }
 
 impl RelaySettings {
@@ -773,6 +778,7 @@ impl RelaySettings {
                 v == "1" || v.eq_ignore_ascii_case("true")
             }),
             rust_log: raw.get("RUST_LOG").map(str::to_string),
+            limits: crate::relay::RelayLimits::read(&raw),
         };
         let refused = raw.into_refused();
         if refused.is_empty() {
