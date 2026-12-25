@@ -4,6 +4,10 @@
 use super::*;
 
 /// A store migrated at `db` on `chain`, as `init` writes it.
+/// The root key's identity the opens name: these stores hold no wallet yet,
+/// so any is taken.
+const KEY: &str = "02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
 async fn initialised(db: &str, chain: bsv_wallet_toolbox::Chain) {
     use bsv_wallet_toolbox::WalletStorageWriter;
     let options = bsv_wallet_toolbox::storage::sqlx::StorageSqlxOptions {
@@ -50,8 +54,8 @@ async fn open_shared_refuses_a_store_of_another_chain_by_name() {
         let db = dir.path().join("wallet.db");
         let db = db.to_str().unwrap();
         initialised(db, written).await;
-        open_shared(db, options_on(written)).await.expect("its own chain");
-        let err = open_shared(db, options_on(asked)).await.err().expect("refused");
+        open_shared(db, KEY, options_on(written)).await.expect("its own chain");
+        let err = open_shared(db, KEY, options_on(asked)).await.err().expect("refused");
         assert_eq!(
             err.downcast_ref::<ChainMismatch>(),
             Some(&ChainMismatch {
@@ -81,7 +85,7 @@ async fn a_legacy_testnet_word_is_the_test_chain() {
         .await
         .unwrap();
     pool.close().await;
-    let (store, _) = open_shared(db, options_on(Chain::Test)).await.unwrap();
+    let (store, _) = open_shared(db, KEY, options_on(Chain::Test)).await.unwrap();
     assert_eq!(require_chain(&store, db, Chain::Test), Ok(()));
     assert!(require_chain(&store, db, Chain::Main).is_err());
 }

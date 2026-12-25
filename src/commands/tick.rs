@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use crate::config::Config;
 use crate::services_env;
-use crate::store::shared::not_opened;
+use crate::store::shared::{not_opened, require_wallet_of};
 
 pub async fn run(config: &Config, json: bool) -> Result<()> {
-    let _root_key = PrivateKey::from_hex(config.wallet.root_key()?)?;
+    let root_key = PrivateKey::from_hex(config.wallet.root_key()?)?;
 
     let chain = config.chain();
     let db = &config.wallet.db;
@@ -18,6 +18,9 @@ pub async fn run(config: &Config, json: bool) -> Result<()> {
     let storage = StorageSqlx::open_with_options(db, config.wallet.storage_options())
         .await
         .map_err(not_opened(db))?;
+    // `tick` builds no wallet, so nothing else would judge its key: a store
+    // that holds another wallet is refused before anything is written.
+    require_wallet_of(&storage, db, &root_key.public_key().to_hex()).await?;
     storage.make_available().await?;
     crate::store::require_chain(&storage, db, chain)?;
     crate::store::first_open(&storage).await?;

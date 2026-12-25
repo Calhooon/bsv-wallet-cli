@@ -8,8 +8,12 @@
 //! its file, before any service is built, so nothing reaches the network.
 //! The second user is written to the file by SQL, as a version that shared
 //! stores left it; this wallet has no door that makes one.
+//!
+//! "Nothing is written" is read off the file: its bytes, and those of the
+//! journal beside it, before the command and after ([`Kept`]).
 
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 #[path = "support/cli.rs"]
@@ -55,12 +59,119 @@ fn a_store_of(bytes: &[&str]) -> TempDir {
     dir
 }
 
-/// Runs `cmd`, which must exit non-zero, and answers what it said.
+/// How long a refused command may take to exit. One that started a task
+/// before it refused (a monitor, a server) never does.
+const BOUND: Duration = Duration::from_secs(60);
+
+/// Runs `cmd`, which must exit non-zero within [`BOUND`], and answers what
+/// it said. A command still running at the bound is ended and fails the
+/// test: a task was left running.
 fn refused(cmd: &mut Command) -> String {
-    let out = cmd.output().expect("run");
-    let said = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(!out.status.success(), "{cmd:?} must fail: {said}");
+    let said = tempfile::NamedTempFile::new().expect("a file for stderr");
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(said.reopen().expect("stderr"))
+        .spawn()
+        .expect("run");
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break Some(status);
+        }
+        if started.elapsed() > BOUND {
+            child.kill().expect("end it");
+            child.wait().expect("ended");
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let said = std::fs::read_to_string(said.path()).expect("stderr");
+    let status = status.unwrap_or_else(|| panic!("{cmd:?} was still running at the bound: {said}"));
+    assert!(!status.success(), "{cmd:?} must fail: {said}");
     said
+}
+
+/// The commands that open a store under a root key: `serve`, `daemon`, a
+/// tenant of `serve-fleet` (with and without `--daemon`), a context
+/// (`balance`, `actions`) and the file alone (`tick`).
+const OPENERS: [&[&str]; 7] = [
+    &["serve"],
+    &["daemon"],
+    &["serve-fleet", "--wallet", ".:3999"],
+    &["serve-fleet", "--daemon", "--wallet", ".:3999"],
+    &["balance"],
+    &["actions"],
+    &["tick"],
+];
+
+/// `command` on the wallet of `dir`, refused: what it said.
+fn refused_at(dir: &TempDir, command: &[&str]) -> String {
+    refused(
+        wallet(dir)
+            .args(["--db", "wallet.db", "--port", "3999"])
+            .args(command),
+    )
+}
+
+/// What a wallet folder holds, byte for byte: the store's file, the journal
+/// beside it (absent and empty are one: a reader makes an empty one), the
+/// settings row and `.env`.
+#[derive(PartialEq)]
+struct Kept {
+    store: Vec<u8>,
+    journal: Vec<u8>,
+    settings: String,
+    env: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let sum = |bytes: &[u8]| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut hasher);
+            format!("{} bytes, {:016x}", bytes.len(), hasher.finish())
+        };
+        f.debug_struct("Kept")
+            .field("store", &sum(&self.store))
+            .field("journal", &sum(&self.journal))
+            .field("settings", &self.settings)
+            .field("env", &self.env.as_deref().map(sum))
+            .finish()
+    }
+}
+
+/// The folder as it stands. The settings row is read on a connection that
+/// cannot write.
+fn kept(dir: &TempDir) -> Kept {
+    let at = |name: &str| dir.path().join(name);
+    let settings = tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async {
+            use sqlx::{ConnectOptions, Connection, Row};
+            let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(at("wallet.db"))
+                .read_only(true)
+                .connect()
+                .await
+                .expect("open");
+            let row = sqlx::query(
+                "SELECT storage_identity_key || '|' || storage_name || '|' || chain || '|' \
+                 || CAST(updated_at AS TEXT) FROM settings",
+            )
+            .fetch_one(&mut conn)
+            .await
+            .expect("the settings row");
+            conn.close().await.expect("close");
+            row.get::<String, _>(0)
+        });
+    Kept {
+        store: std::fs::read(at("wallet.db")).expect("the store"),
+        journal: std::fs::read(at("wallet.db-wal")).unwrap_or_default(),
+        settings,
+        env: std::fs::read(at(".env")).ok(),
+    }
 }
 
 /// `serve`, `daemon`, a tenant of `serve-fleet` (with and without
@@ -73,23 +184,11 @@ fn refused(cmd: &mut Command) -> String {
 fn a_store_of_two_users_is_not_opened_and_the_person_is_told_what_to_do() {
     // `init` makes the file and no user: the two are the sharing version's.
     let dir = a_store_of(&["5e", "6f"]);
+    let before = kept(&dir);
 
-    for command in [
-        vec!["serve"],
-        vec!["daemon"],
-        vec!["serve-fleet", "--wallet", ".:3999"],
-        vec!["serve-fleet", "--daemon", "--wallet", ".:3999"],
-        vec!["balance"],
-        vec!["actions"],
-        vec!["tick"],
-        vec!["ui"],
-        vec!["repair-chain"],
-    ] {
-        let said = refused(
-            wallet(&dir)
-                .args(["--db", "wallet.db", "--port", "3999"])
-                .args(&command),
-        );
+    let keyless: [&[&str]; 2] = [&["ui"], &["repair-chain"]];
+    for command in OPENERS.into_iter().chain(keyless) {
+        let said = refused_at(&dir, command);
         for words in [
             "holds more than one wallet",
             "this version opens only a database that holds one",
@@ -101,26 +200,92 @@ fn a_store_of_two_users_is_not_opened_and_the_person_is_told_what_to_do() {
             assert!(said.contains(words), "{command:?}: {words:?} in: {said}");
         }
         assert!(!said.contains("listening on"), "{command:?}: {said}");
+        assert_eq!(kept(&dir), before, "{command:?}: nothing in it was changed");
     }
     assert_eq!(on_the_file(&dir, None), 2, "the file's users as they were");
 }
 
+/// The words of a root key that is not the store's.
+const ANOTHER: [&str; 5] = [
+    "holds another wallet than the one the root key given for it names",
+    "nothing was written",
+    "ROOT_KEY",
+    "--db",
+    // The library's own refusal, as the cause.
+    "Shared store: ",
+];
+
 /// A root key that is not the store's (the store holds one user, another
-/// wallet's): before, the store took the second identity in; now the wallet
-/// is not built, the person reads which two settings to check, and the
-/// store still holds its one user.
+/// wallet's): before, the store took the second identity in; now every
+/// command that names a root key is refused before it writes anything or
+/// starts anything. `daemon` and a tenant of `serve-fleet --daemon` opened
+/// the store, ran the holds' upgrade pass and started the monitor before
+/// the wallet was built and refused; `tick` builds no wallet and ran its
+/// pass on the other wallet's store. Each exits non-zero within the bound
+/// (no task left running), says which two settings to check, and leaves
+/// the file, its journal, its settings row and `.env` byte for byte as
+/// they were. The marker of this version's first open is taken off the
+/// file first, as on a store an earlier version made: a command that wrote
+/// it before it judged the key would show here.
 #[test]
-fn another_root_key_on_a_store_is_refused_and_adds_no_user() {
+fn another_root_key_on_a_store_is_refused_with_nothing_written_or_started() {
     let dir = a_store_of(&["5e"]);
-    let said = refused(wallet(&dir).args(["--db", "wallet.db", "balance"]));
-    for words in [
-        "holds another wallet than the one the root key given for it names",
-        "nothing was written",
-        "ROOT_KEY",
-        "--db",
-        "Shared store: ",
-    ] {
-        assert!(said.contains(words), "{words:?} in: {said}");
+    on_the_file(&dir, Some("DELETE FROM refusal_hold_meta"));
+    let before = kept(&dir);
+
+    let writers: [&[&str]; 4] = [
+        &["tracker-tick"],
+        &["reconcile-broadcasts", "--execute"],
+        &["cleanup-abandoned", "--execute"],
+        &["send", "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2", "1000"],
+    ];
+    for command in OPENERS.into_iter().chain(writers) {
+        let said = refused_at(&dir, command);
+        for words in ANOTHER {
+            assert!(said.contains(words), "{command:?}: {words:?} in: {said}");
+        }
+        for started in ["listening on", "Monitor started"] {
+            assert!(!said.contains(started), "{command:?}: {said}");
+        }
+        assert_eq!(kept(&dir), before, "{command:?}: nothing was written");
+    }
+    assert_eq!(on_the_file(&dir, None), 1, "no second user");
+}
+
+/// `init` on a store that holds another key's wallet. `init` adds no user,
+/// so the library's refusal of a second one was never met: it rewrote the
+/// store's `storage_identity_key`, overwrote `.env` under `--force` (or
+/// wrote one where there was none) and printed "Wallet initialized!", and
+/// every later command refused the key it had just written. Now it is
+/// refused before anything is written, with a new key and with one given:
+/// the file, its settings row and `.env` are byte for byte as they were,
+/// and no `.env` is made where there was none.
+#[test]
+fn init_on_a_store_of_another_keys_wallet_is_refused_and_writes_nothing() {
+    let dir = a_store_of(&["5e"]);
+    let given = "11".repeat(32);
+    for with_env in [true, false] {
+        if !with_env {
+            std::fs::remove_file(dir.path().join(".env")).expect("take .env away");
+        }
+        let before = kept(&dir);
+        assert_eq!(before.env.is_some(), with_env);
+        for key in [None, Some(given.as_str())] {
+            let mut cmd = wallet(&dir);
+            cmd.args(["--db", "wallet.db", "init", "--force"]);
+            if let Some(key) = key {
+                cmd.args(["--key", key]);
+            }
+            let out = cmd.output().expect("run init");
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(!out.status.success(), "init must fail: {said}");
+            for words in ANOTHER {
+                assert!(said.contains(words), "{words:?} in: {said}");
+            }
+            let printed = String::from_utf8_lossy(&out.stdout);
+            assert!(!printed.contains("Wallet initialized"), "{printed}");
+            assert_eq!(kept(&dir), before, ".env {with_env}, key {key:?}");
+        }
     }
     assert_eq!(on_the_file(&dir, None), 1, "no second user");
 }

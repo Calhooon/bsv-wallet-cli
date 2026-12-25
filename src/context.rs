@@ -13,7 +13,7 @@ use bsv_wallet_toolbox::{
 
 use crate::config::Config;
 use crate::services_env;
-use crate::store::shared::{another_wallets, not_opened};
+use crate::store::shared::{another_wallets, not_opened, require_wallet_of};
 
 /// `S` is the services: the toolbox's `Services` in every command (the
 /// default); a test hands a mock.
@@ -60,7 +60,8 @@ impl WalletContext {
     ) -> Result<Self> {
         let root_key = PrivateKey::from_hex(root_key_hex)?;
         let chain = if testnet { Chain::Test } else { Chain::Main };
-        let (storage, services) = open_store(config, chain, db).await?;
+        let identity_key = root_key.public_key().to_hex();
+        let (storage, services) = open_store(config, chain, db, &identity_key).await?;
         WalletContext::on_store(root_key, storage, services, chain, json, db, config).await
     }
 }
@@ -142,15 +143,19 @@ impl<S: WalletServices + Send + Sync + 'static> WalletContext<S> {
 /// The store at `db`, migrated, and the configured services for `chain`,
 /// the services' chain tracker wired into the store for merkle proof
 /// validation (Layer 1). Its chain word is asked in
-/// [`WalletContext::on_store`].
+/// [`WalletContext::on_store`]. A store that holds another wallet than
+/// `identity_key`'s is refused as soon as it is open, before it is made
+/// available ([`require_wallet_of`]).
 pub async fn open_store(
     config: &Config,
     chain: Chain,
     db: &str,
+    identity_key: &str,
 ) -> Result<(StorageSqlx, Services)> {
     let storage = StorageSqlx::open_with_options(db, config.wallet.storage_options())
         .await
         .map_err(not_opened(db))?;
+    require_wallet_of(&storage, db, identity_key).await?;
     storage.make_available().await?;
 
     // Shared services config (CHAINTRACKS_URL, ARC_URL, ARC_MODE,
