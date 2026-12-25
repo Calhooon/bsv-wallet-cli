@@ -35,7 +35,7 @@
     },
     "json": {
       "code": "SEND_WITH_NOT_SUPPORTED",
-      "message": "createAction: noSendChange is not supported: this wallet cannot yet spend a prepared payment's change. Nothing was built or sent: a prepared (noSend) transaction of this wallet whose change is named, if any, was not sent and is still reserved under its txid. abortAction with its txid as the reference frees its coins; at the wallet's command line, bsv-wallet actions --prepared lists the prepared payments and bsv-wallet abort-action <txid> aborts one. Abort only a payment that was not handed over: a prepared transaction handed to someone else can still be posted by them"
+      "message": "createAction: noSendChange is not supported: this wallet does not yet spend a prepared payment's change before that payment is sent. Nothing was built or sent, and every prepared payment is as it was. Send the prepared payment first (options.sendWith naming its txid): its change is then this wallet's to spend without being named"
     }
   }
 }

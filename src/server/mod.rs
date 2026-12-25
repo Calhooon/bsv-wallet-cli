@@ -421,6 +421,9 @@ pub fn make_router_owing(wallet: WalletState, config: ServerConfig, owed: HealOw
         .layer(axum::Extension(spending_lock))
         .layer(axum::Extension(verifier))
         .layer(axum::Extension(gate))
+        .layer(axum::Extension(
+            crate::spend_gate::send_with::Deferred::default(),
+        ))
         .layer(axum::Extension(owed))
         .layer(TraceLayer::new_for_http())
         .layer(DefaultBodyLimit::max(BODY_CAP))

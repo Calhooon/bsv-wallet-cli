@@ -164,21 +164,20 @@ pub struct McCreateActionOptions {
     /// inputBEEF is proof-incomplete).
     #[serde(default)]
     pub trust_self: Option<String>,
-    /// The txids of prepared (`noSend`) actions to send now (#147): read
-    /// only to refuse a non-empty list by name
-    /// (`handlers::refuse_send_with`); absent or `[]` is the call as before.
-    /// Never passed to the wallet.
+    /// The txids of prepared (`noSend`) actions to send now (#147), each
+    /// judged by the spend gate first; absent or `[]` sends none.
     #[serde(default)]
-    pub send_with: Option<serde_json::Value>,
+    pub send_with: Option<Vec<String>>,
     /// The change outpoints of a prepared (`noSend`) action to chain from
-    /// (#147): refused by name as `sendWith` is; absent or `[]` is the call
-    /// as before.
+    /// (#147): read only to refuse a non-empty list by name
+    /// (`handlers::refuse_no_send_change`); absent or `[]` is the call as
+    /// before.
     #[serde(default)]
     pub no_send_change: Option<serde_json::Value>,
 }
 
 /// MetaNet Client response for createAction
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McCreateActionRes {
     #[serde(skip_serializing_if = "Option::is_none")]
