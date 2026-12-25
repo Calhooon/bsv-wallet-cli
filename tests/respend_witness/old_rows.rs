@@ -157,6 +157,14 @@ async fn a_posted_replacement_stays_and_unreadable_bytes_end_nothing() {
         .unwrap();
     }
     sweep(s, &silent(&f)).await;
+    // The coin is given back while the posted replacement still stands (the
+    // library's rollback on an unspent hint): the payment's own bytes name
+    // the coins the replacement spends, so the guard takes it out again.
+    sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE output_id = ?")
+        .bind(f.coin)
+        .execute(s.writer())
+        .await
+        .unwrap();
     bsv_wallet_cli::spend_guard::run(s).await.unwrap();
     assert_eq!(coin_state(&f, f.coin).await, (false, Some(f.phantom_row)));
 }

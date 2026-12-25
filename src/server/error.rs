@@ -68,10 +68,10 @@ pub enum Kind {
     /// #145): this wallet holds no privileged key, so the call is refused,
     /// never answered with the everyday key.
     PrivilegedNotSupported,
-    /// A `createAction` naming a non-empty `sendWith` or `noSendChange`
-    /// (#147): the wallet below this host does not yet answer the call, so
-    /// it is refused before anything is built, stored or posted; the
-    /// prepared action it names is left as it was.
+    /// A `createAction` naming a non-empty `noSendChange` (#147): the wallet
+    /// library does not use it yet, so it is refused before anything is
+    /// built, stored or posted. The code is the one the door has answered
+    /// since it refused `sendWith` too.
     SendWithNotSupported,
 }
 
@@ -377,6 +377,7 @@ impl AppError {
             | T::InvalidBeef { .. }
             | T::SpendRefused { .. }
             | T::ValidationError(_)
+            | T::TransactionRefused(_)
             | T::InvalidArgument(_) => Kind::Validation,
             T::UnspendableCoin { .. }
             | T::FailedAncestor { .. }

@@ -172,3 +172,22 @@ async fn a_not_judged_input_is_answered_by_its_cause() {
         assert_eq!(body, json!({"code": code, "message": display}));
     }
 }
+
+/// The store's refusal of a signed transaction itself (`TransactionRefused`)
+/// is the caller's 400 in the library's words, as `ValidationError` is, bare
+/// and through the wallet interface.
+#[tokio::test]
+async fn a_refused_transaction_is_a_validation_error() {
+    let refused = || bsv_wallet_toolbox::Error::TransactionRefused("a bad transaction".into());
+    let display = refused().to_string();
+    for served in [
+        AppError::from(refused()),
+        AppError::from(bsv_sdk::Error::from(refused())),
+        AppError::from(anyhow::Error::new(refused())),
+    ] {
+        let message = served.served_message();
+        assert!(message.ends_with(&display), "{message}");
+        let expected = (StatusCode::BAD_REQUEST, "VALIDATION_ERROR");
+        served_as(served, expected, &message).await;
+    }
+}

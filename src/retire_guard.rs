@@ -281,6 +281,24 @@ mod tests {
         pool
     }
 
+    /// A request being looked at again (`unfail`) reads as proof evidence
+    /// with no proof link and no stored proof; another word does not.
+    #[tokio::test]
+    async fn a_request_under_unfail_reads_as_proof_present() {
+        let pool = pool().await;
+        for (seed, status, present) in [("a", "unfail", true), ("b", "invalid", false)] {
+            let txid = seed.repeat(64);
+            sqlx::query("INSERT INTO proven_tx_reqs (txid, status) VALUES (?, ?)")
+                .bind(&txid)
+                .bind(status)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let read = proof_present(&pool, &txid).await.unwrap();
+            assert_eq!(read, present, "{status}");
+        }
+    }
+
     #[tokio::test]
     async fn a_request_past_the_post_or_an_accepting_row_is_taken_and_a_refusal_alone_is_not() {
         let pool = pool().await;
