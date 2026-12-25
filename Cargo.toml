@@ -13,6 +13,10 @@ repository = "https://github.com/Calhooon/bsv-wallet-cli"
 homepage = "https://github.com/Calhooon/bsv-wallet-cli"
 keywords = ["bsv", "bitcoin", "wallet", "brc-100"]
 categories = ["command-line-utilities", "cryptography::cryptocurrencies"]
+# True while a dependency below is a git branch with no version: such a package
+# cannot be published, and deny.toml admits the edge in a private package only.
+# This line leaves with the git edges at the cut.
+publish = false
 
 [lib]
 name = "bsv_wallet_cli"
