@@ -125,12 +125,8 @@ async fn main() -> Result<()> {
             commands::send::run(&ctx, address, *satoshis, allow_pending, &named_coins(from)?)
                 .await?;
         }
-        Commands::Respend { txid, cancel } => {
-            // The word before anything: no store is opened without it.
-            let said = respend::said(*cancel)?;
-            let ctx = open().await?;
-            commands::respend::run(&ctx, txid, said).await?;
-        }
+        // Refused before the store is opened.
+        Commands::Respend { txid, .. } => anyhow::bail!(respend::refusal(txid)),
         Commands::GiftSend {
             recipient,
             satoshis,

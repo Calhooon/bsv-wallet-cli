@@ -23,28 +23,10 @@ use chrono::Utc;
 
 pub(crate) struct Fixture {
     pub(crate) wallet: Wallet<StorageSqlx, MockWalletServices>,
-    pub(crate) root: PrivateKey,
     pub(crate) phantom: String,
     pub(crate) coin: i64,
     pub(crate) phantom_row: i64,
     pub(crate) change: i64,
-    pub(crate) funding: String,
-}
-
-/// The header service's view of the funding block: the header at 870,800
-/// carries the funding proof's root, so the spend gate's read of the
-/// respend's inputs (0.11.0, #29) finds the coin mined.
-pub(crate) fn headed(services: &MockWalletServices, funding: &str) {
-    services.set_header_for_height(bsv_wallet_toolbox::services::BlockHeader {
-        version: 1,
-        previous_hash: "00".repeat(32),
-        merkle_root: funding.to_string(),
-        time: 1_700_000_000,
-        bits: 0x1d00_ffff,
-        nonce: 0,
-        hash: String::new(),
-        height: 870_800,
-    });
 }
 
 pub(crate) fn status_source(
@@ -148,9 +130,7 @@ pub(crate) async fn fixture() -> Fixture {
         .await
         .unwrap();
     let services = status_source("", "unknown", BroadcastStatus::Unknown);
-    let wallet = Wallet::new(Some(root.clone()), storage, services)
-        .await
-        .unwrap();
+    let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
     let result = wallet
         .create_action(
             CreateActionArgs {
@@ -192,12 +172,10 @@ pub(crate) async fn fixture() -> Fixture {
     .unwrap();
     Fixture {
         wallet,
-        root,
         phantom,
         coin,
         phantom_row,
         change,
-        funding: funding.id(),
     }
 }
 
@@ -313,25 +291,69 @@ pub(crate) fn proof_services(
     )
 }
 
-/// The phantom once accepted by the network's marker (a shared memory
-/// marker, not a broadcaster endpoint, so the phantom check does not ask it
-/// to answer now) and unknown to the status source now, under the funding
-/// block's header: the services a respend is built and posted on. The
-/// marker says `accepted`: a recorded `seen` refuses the cancel (#660,
-/// R10; `cancel.rs`).
-pub(crate) async fn accepted_once_absent_now(f: &Fixture) -> MockWalletServices {
-    f.wallet
-        .storage()
-        .record_broadcast_status(
-            &f.phantom,
-            bsv_wallet_toolbox::BROADCAST_PROVIDER_NETWORK,
-            bsv_wallet_toolbox::BROADCAST_STATUS_ACCEPTED,
-        )
-        .await
-        .unwrap();
-    let absent = status_source(&f.phantom, "unknown", BroadcastStatus::Unknown);
-    headed(&absent, &f.funding);
-    absent
+/// A replacement as an older version left it.
+pub(crate) struct Replacement {
+    pub(crate) txid: String,
+    pub(crate) row: i64,
+    pub(crate) raw: Vec<u8>,
+}
+
+/// Signed, its row and link written, stopped before its hand-over: no
+/// proof request.
+pub(crate) const UNSENT: &str = "unsigned";
+/// Handed over and posted: its proof request made.
+pub(crate) const POSTED: &str = "sending";
+
+/// Plant a replacement of `f`'s payment as 0.19.0-beta.10's `respend` wrote
+/// it, in `status` ([`UNSENT`] or [`POSTED`]): the spend of the payment's
+/// exact inputs back to one change output, its row, its output and its link,
+/// and its txid queued as a competitor on the payment's request. Its script
+/// is a stub: nothing here executes it.
+pub(crate) async fn plant_replacement(f: &Fixture, status: &str) -> Replacement {
+    let s = f.wallet.storage();
+    let paid: Vec<u8> =
+        sqlx::query_scalar("SELECT raw_tx FROM transactions WHERE transaction_id=?")
+            .bind(f.phantom_row)
+            .fetch_one(s.pool())
+            .await
+            .unwrap();
+    let mut tx = Transaction::new();
+    for input in Transaction::from_binary(&paid).unwrap().inputs() {
+        let source = input.get_source_txid().unwrap();
+        let mut input = TransactionInput::new(source, input.source_output_index);
+        input.unlocking_script = Some(UnlockingScript::from_hex("00").unwrap());
+        tx.inputs_mut().push(input);
+    }
+    tx.outputs_mut().push(TransactionOutput {
+        satoshis: Some(99_900),
+        locking_script: LockingScript::from_hex("51").unwrap(),
+        change: false,
+    });
+    let (txid, raw, now) = (tx.id(), tx.to_binary(), Utc::now());
+    let row: i64 = sqlx::query_scalar("INSERT INTO transactions (user_id,status,reference,is_outgoing,satoshis,version,lock_time,description,input_beef,txid,raw_tx,created_at,updated_at) SELECT user_id,?,?,1,-100,1,0,'Deliberate replacement spend',input_beef,?,?,?,? FROM transactions WHERE transaction_id=? RETURNING transaction_id")
+        .bind(status).bind(format!("respend-{txid}")).bind(&txid).bind(&raw).bind(now).bind(now).bind(f.phantom_row).fetch_one(s.writer()).await.unwrap();
+    sqlx::query("INSERT INTO outputs (user_id,transaction_id,basket_id,vout,satoshis,locking_script,txid,type,spendable,change,provided_by,purpose,output_description,created_at,updated_at) SELECT user_id,?,basket_id,0,99900,x'51',?,'P2PKH',0,1,'storage','change','Replacement change',?,? FROM outputs WHERE output_id=?")
+        .bind(row).bind(&txid).bind(now).bind(now).bind(f.coin).execute(s.writer()).await.unwrap();
+    if status == POSTED {
+        sqlx::query("INSERT INTO proven_tx_reqs (txid,status,attempts,history,notify,raw_tx,created_at,updated_at) VALUES (?,'sending',0,'{}','{}',?,?,?)")
+            .bind(&txid).bind(&raw).bind(now).bind(now).execute(s.writer()).await.unwrap();
+    }
+    for sql in [
+        "CREATE TABLE respend_links (phantom_id INTEGER PRIMARY KEY REFERENCES transactions(transaction_id), replacement_id INTEGER NOT NULL UNIQUE REFERENCES transactions(transaction_id), settled INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'cancel', word_at TEXT, said_at INTEGER)",
+        "INSERT INTO respend_links (phantom_id,replacement_id,word_at,said_at) VALUES (?,?,'announced',1764000000)",
+    ] {
+        let query = sqlx::query(sql);
+        let query = if sql.starts_with("INSERT") {
+            query.bind(f.phantom_row).bind(row)
+        } else {
+            query
+        };
+        query.execute(s.writer()).await.unwrap();
+    }
+    let queued = sqlx::query("UPDATE proven_tx_reqs SET history=json_set(history,'$.competitorsQueued',json_array(?)) WHERE txid=?")
+        .bind(&txid).bind(&f.phantom).execute(s.writer()).await.unwrap();
+    assert_eq!(queued.rows_affected(), 1);
+    Replacement { txid, row, raw }
 }
 
 /// Our headers: the block at 870,900 whose root is `root`.

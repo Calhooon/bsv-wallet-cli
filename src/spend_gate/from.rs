@@ -93,7 +93,7 @@ async fn assessment_from<V: WalletServices + ?Sized>(
     check_action_scope(coins, opts).await?;
     let named = resolve(coins, from).await?;
     let inputs: Vec<_> = from.iter().cloned().map(NamedInput::from).collect();
-    let held = assess_named(coins, services, opts, &inputs, &[], None, true).await?;
+    let held = assess_named(coins, services, opts, &inputs, &[], true).await?;
     reject_held(held)?;
     let mut assessment = assess_inner(coins, services, opts, None, false)
         .await

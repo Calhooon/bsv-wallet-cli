@@ -93,11 +93,6 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         16,
         "the relay binary's own database, not the wallet's",
     ),
-    (
-        "src/respend.rs",
-        38,
-        "the deliberate competitor's reads and writes",
-    ),
     ("src/retire_guard.rs", 12, "the retire guard's reads"),
     (
         "src/server/broadcast_follow_up.rs",

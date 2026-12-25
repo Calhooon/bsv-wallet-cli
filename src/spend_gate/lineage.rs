@@ -52,8 +52,7 @@
 //! initial creators (one read of the headers, so a candidate that is also
 //! a judged coin's creator is read once). The allocation's door and `createAction`'s
 //! named inputs re-read once what faulted in that call (#59), candidates
-//! and creators together (`read_batch`); `respend`'s exact inputs read once
-//! (`retry = false`). [`Lineage::dead`] derives the dead set after each
+//! and creators together (`read_batch`). [`Lineage::dead`] derives the dead set after each
 //! door's reading. A proof that checks makes it `mined` for the walk as for
 //! the door, and it is not dead; a proof the headers could not check (the
 //! header service silent) or whose root does not match leaves the stored

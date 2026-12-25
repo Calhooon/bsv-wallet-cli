@@ -587,7 +587,7 @@ pub async fn run_sweep(
     absence_minutes: i64,
 ) -> Result<SweepReport> {
     if execute {
-        crate::respend::settle_proven(storage, services).await?;
+        crate::respend::settle_proven(storage).await?;
     }
     let mut poison = Vec::new();
     let mut kept_announced = Vec::new();

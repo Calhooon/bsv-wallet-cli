@@ -191,7 +191,6 @@ async fn a_named_inputs_status_hold_maps_to_its_record_or_creator_clause() {
             &gate,
             &[(built.txid.clone(), built.vout).into()],
             &[],
-            None,
             false,
         )
         .await
@@ -332,7 +331,6 @@ async fn coin_checks(checks: &mut Checks<'_>, built: &Built) {
             opts,
             &coin,
             &[],
-            None,
             false,
         )
         .await

@@ -32,7 +32,6 @@ pub mod reconcile_outputs;
 pub mod release_held;
 pub mod repair_chain;
 pub mod reproof;
-pub mod respend;
 pub mod send;
 pub mod serve;
 pub mod serve_fleet;

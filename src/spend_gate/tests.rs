@@ -877,12 +877,11 @@ async fn the_offer_holds_a_lost_coin_by_its_record() {
 }
 
 /// #165, a named input: the lost coin is held `lost`, the consumed coin
-/// `spent by` its spender (and passes as the respend's own, `reserved_to`
-/// that spender), the spendable coin passes.
+/// `spent by` its spender, the spendable coin passes.
 #[tokio::test]
 async fn a_named_lost_coin_is_held_by_its_record_a_consumed_one_by_its_lock() {
     let w = lost_coins().await;
-    let named = |coin: &(String, i64), reserved_to: Option<i64>| {
+    let named = |coin: &(String, i64)| {
         let coins = [(coin.0.clone(), 0u32).into()];
         let (storage, services) = (&w.storage, &w.services);
         async move {
@@ -892,7 +891,6 @@ async fn a_named_lost_coin_is_held_by_its_record_a_consumed_one_by_its_lock() {
                 &opts(1, false),
                 &coins,
                 &[],
-                reserved_to,
                 false,
             )
             .await
@@ -903,26 +901,56 @@ async fn a_named_lost_coin_is_held_by_its_record_a_consumed_one_by_its_lock() {
         }
     };
     assert_eq!(
-        named(&w.lost, None).await,
+        named(&w.lost).await,
         vec![(
             "lost".to_string(),
             "lost: the store marks it not spendable".to_string()
         )]
     );
     assert_eq!(
-        named(&w.consumed, None).await,
+        named(&w.consumed).await,
         vec![(
             "locked".to_string(),
             format!("spent by {} (unproven)", w.spender)
         )]
     );
-    let reserved: i64 = sqlx::query_scalar("SELECT spent_by FROM outputs WHERE output_id = ?")
-        .bind(w.consumed.1)
-        .fetch_one(w.storage.pool())
-        .await
-        .unwrap();
-    assert!(named(&w.consumed, Some(reserved)).await.is_empty());
-    assert!(named(&w.spendable, None).await.is_empty());
+    assert!(named(&w.spendable).await.is_empty());
+}
+
+/// The rule each action of the user `user_id` was created under, by txid;
+/// a template not yet signed has none (see [`ActionRules`]).
+async fn rules_of(storage: &StorageSqlx, user_id: i64) -> Result<HashMap<String, String>> {
+    Ok(action_rules(storage, user_id).await?.by_txid)
+}
+
+/// Label the action `transaction_id` with `rule`'s label inside the
+/// caller's open transaction, as the toolbox does for one through the door.
+async fn label_in(
+    conn: &mut sqlx::SqliteConnection,
+    user_id: i64,
+    transaction_id: i64,
+    rule: &str,
+) -> Result<()> {
+    if rule != RECEIVED_PENDING {
+        anyhow::bail!("no label for the rule {rule:?}");
+    }
+    let label_id: i64 = sqlx::query_scalar(
+        "INSERT INTO tx_labels (user_id, label) VALUES (?, ?) \
+         ON CONFLICT(label, user_id) DO UPDATE SET is_deleted = 0 RETURNING tx_label_id",
+    )
+    .bind(user_id)
+    .bind(RECEIVED_PENDING_LABEL)
+    .fetch_one(&mut *conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO tx_labels_map (tx_label_id, transaction_id) VALUES (?, ?) \
+         ON CONFLICT(tx_label_id, transaction_id) DO UPDATE SET is_deleted = 0",
+    )
+    .bind(label_id)
+    .bind(transaction_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Marks a coin lost: the store's `spendable = 0`, no spender.
@@ -1203,7 +1231,6 @@ async fn a_named_input_the_gate_would_hold_is_refused() {
         &opts(1, true).with_allow_received(true),
         &[(received.clone(), 0).into()],
         &[],
-        None,
         false,
     )
     .await
@@ -1287,7 +1314,6 @@ async fn a_named_input_the_callers_beef_carries_is_left_to_the_toolbox() {
         &opts(1, true),
         &[NamedInput::from(&named_input(&carried_txid.to_string()))],
         &carried,
-        None,
         false,
     )
     .await
@@ -1300,7 +1326,6 @@ async fn a_named_input_the_callers_beef_carries_is_left_to_the_toolbox() {
             &opts(1, true),
             &[(carried_txid.to_string(), 0).into()],
             &[],
-            None,
             false
         )
         .await,
@@ -1792,8 +1817,7 @@ async fn a_template_under_the_word_carries_its_label_and_keeps_it_aborted() {
 /// F4 of the #44 CLI review: a caller's own copy of the rule's label, in
 /// any case or padding, without `allowPending`, is stripped before the
 /// door: the action is stored without it, the listing shows no
-/// `underRule`, and no rule is recorded, so nothing (a respend's
-/// `allow_received` among them) reads it as granted. Under the door's word
+/// `underRule`, and no rule is recorded, so nothing reads it as granted. Under the door's word
 /// the label is written once.
 #[tokio::test]
 async fn a_forged_rule_label_is_stripped_and_grants_nothing() {
@@ -3006,7 +3030,6 @@ async fn named_under_word(
         gate,
         &[(txid.to_string(), 0).into()],
         &[],
-        None,
         false,
     )
     .await
