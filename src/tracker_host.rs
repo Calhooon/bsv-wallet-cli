@@ -160,6 +160,7 @@ use crate::proof_length::{self, SubjectRefusal};
 use anyhow::Result;
 use bsv_sdk::transaction::{Beef, MerklePath};
 use bsv_sdk::wallet::{InternalizeActionArgs, WalletInterface};
+use bsv_sdk::Txid;
 use bsv_tracker::{
     decode_envelope, ChainEnvelope, ChainEvent, CheckError, Clock, Evidence, Header, HeaderError,
     Headers, Height, Hint, HintSource, HintStatus, HostAction, Input, NodeVerdict, Params, Proof,
@@ -632,9 +633,7 @@ impl TrackedRow {
     /// the tier a `stale` word stands on, its status before its proof
     /// (ruling 7b (b): the payment reads "confirming").
     fn tier(&self) -> &'static str {
-        let params = Params {
-            age_threshold: DEFAULT_AGE_SECS,
-        };
+        let params = Params::new(DEFAULT_AGE_SECS, u64::from(DEFAULT_SPEND_DEPTH));
         let mut state = State::new(self.txid.clone());
         if self.built {
             let _ = state.step(&params, &NoHeaders, Input::Host(HostAction::Build));
@@ -768,7 +767,7 @@ impl TrackedRow {
 
     fn proof_height(&self) -> Option<Height> {
         let path = MerklePath::from_hex(self.bump.as_deref()?).ok()?;
-        path.compute_root(Some(&self.txid)).ok()?;
+        path.compute_root(Some(Txid::from_hex(&self.txid).ok()?)).ok()?;
         Some(path.block_height)
     }
 
@@ -812,7 +811,7 @@ impl TrackedRow {
 
 /// Every label [`word_label`] produces, one per variant of the crate's
 /// [`Word`]: a stored word outside them is not one the host wrote.
-pub const WORD_LABELS: [&str; 9] = [
+pub const WORD_LABELS: [&str; 10] = [
     "unknown",
     "built",
     "announced",
@@ -822,6 +821,7 @@ pub const WORD_LABELS: [&str; 9] = [
     "rejected",
     "conflicted",
     "abandoned",
+    "handed",
 ];
 
 /// A stored word, when it is one [`word_label`] produces.
@@ -841,6 +841,7 @@ pub fn word_label(word: &Word) -> &'static str {
         Word::Rejected { .. } => "rejected",
         Word::Conflicted { .. } => "conflicted",
         Word::Abandoned => "abandoned",
+        Word::Handed => "handed",
     }
 }
 
@@ -1035,9 +1036,9 @@ async fn load_stored(
     storage: &StorageSqlx,
     txid: &str,
 ) -> Result<Option<std::result::Result<TrackedRow, HeldRow>>> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {ROW_COLUMNS} FROM tracker_states WHERE txid = ?"
-    ))
+    )))
     .bind(txid.to_ascii_lowercase())
     .fetch_optional(storage.pool())
     .await?;
@@ -1667,9 +1668,7 @@ impl TickOptions {
     }
 
     fn params(&self) -> Params {
-        Params {
-            age_threshold: self.age_threshold,
-        }
+        Params::new(self.age_threshold, u64::from(self.spend_depth))
     }
 }
 
@@ -1892,12 +1891,12 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     report.moved_from = moved_from;
 
     let (mut rows, held_as_stored) = readable(
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {ROW_COLUMNS} FROM tracker_states \
              WHERE word IN ('unknown', 'built', 'handed', 'announced', 'seen', 'stale') \
                 OR (word = 'mined' AND ? IS NOT NULL AND height >= ?) \
              ORDER BY txid"
-        ))
+        )))
         .bind(moved_from.map(|h| h as i64))
         .bind(moved_from.map(|h| h as i64))
         .fetch_all(storage.pool())
@@ -2681,6 +2680,12 @@ impl CheckRecord {
             Some(CheckError::RootMismatch(_)) => "root",
             Some(CheckError::Unavailable(_)) => "unavailable",
             Some(CheckError::Headers(_)) => "headers",
+            Some(
+                CheckError::AmbiguousLength
+                | CheckError::LengthMismatch { .. }
+                | CheckError::Unmeasured,
+            ) => "length",
+            Some(_) => "fault",
         };
         Check {
             txid: row.txid.clone(),
@@ -2906,11 +2911,12 @@ async fn owed_records<V: WalletServices + ?Sized>(
 /// transaction needs no parent, so the door can check this one whatever
 /// the stored BEEF carried of its ancestry (#638).
 fn proven_record(stored: &str, txid: &str, bump: &str) -> Result<String> {
+    let id = Txid::from_hex(txid)?;
     let mut args = stored_follow_up::read(stored)?;
     let held = Beef::from_binary(&args.tx)
         .map_err(|e| anyhow::anyhow!("the stored BEEF does not parse: {e}"))?;
     let raw = held
-        .find_txid(txid)
+        .find_txid(id)
         .and_then(|held| {
             held.raw_tx()
                 .map(<[u8]>::to_vec)
@@ -2922,7 +2928,7 @@ fn proven_record(stored: &str, txid: &str, bump: &str) -> Result<String> {
     let mut beef = Beef::new();
     let index = beef.merge_bump(path);
     beef.merge_raw_tx(raw, Some(index))?;
-    args.tx = beef.to_binary_atomic(txid)?;
+    args.tx = beef.to_binary_atomic(id)?;
     Ok(serde_json::to_string(&args)?)
 }
 
@@ -3021,7 +3027,7 @@ pub(crate) async fn held_raws(storage: &StorageSqlx, txid: &str) -> Result<Vec<V
         .flatten()
         .filter_map(|bytes| {
             let beef = Beef::from_binary(&bytes).ok()?;
-            let entry = beef.find_txid(txid)?;
+            let entry = beef.find_txid(Txid::from_hex(txid).ok()?)?;
             entry
                 .raw_tx()
                 .map(<[u8]>::to_vec)
@@ -3739,22 +3745,22 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
         | ChainEvent::SplitResolved {
             fork_height: from, ..
         } => Some(
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "{named} WHERE word = 'mined' AND height >= ? ORDER BY txid"
-            ))
+            )))
             .bind(i64::from(*from))
             .fetch_all(storage.pool())
             .await?,
         ),
         ChainEvent::Tip { .. } => Some(
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "{named} WHERE word = 'mined' AND chain <> '[]' ORDER BY txid"
-            ))
+            )))
             .fetch_all(storage.pool())
             .await?,
         ),
         ChainEvent::Invalidated { block_hash } => Some(
-            sqlx::query(&format!("{named} WHERE header_hash = ? ORDER BY txid"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("{named} WHERE header_hash = ? ORDER BY txid")))
                 .bind(block_hash)
                 .fetch_all(storage.pool())
                 .await?,

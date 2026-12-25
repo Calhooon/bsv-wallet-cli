@@ -167,7 +167,8 @@ async fn creator_before_genesis(
         if let Some(mut beef) =
             input_beef.and_then(|bytes| bsv_sdk::transaction::Beef::from_binary(&bytes).ok())
         {
-            if beef.find_txid(&t).is_none() && beef.merge_raw_tx(raw.clone(), None).is_err() {
+            if store_txid(&t).and_then(|id| beef.find_txid(id)).is_none()
+                && beef.merge_raw_tx(raw.clone(), None).is_err() {
                 continue;
             }
             if let Some(spend) = beef.to_binary().ok().and_then(|bytes| {
@@ -180,7 +181,7 @@ async fn creator_before_genesis(
             continue;
         };
         for input in tx.inputs() {
-            let Some(prev) = input.source_txid.as_ref().map(|t| t.to_ascii_lowercase()) else {
+            let Some(prev) = input.source_txid.map(|t| t.to_string()) else {
                 continue;
             };
             match proof_height(pool, &prev).await? {
@@ -195,6 +196,12 @@ async fn creator_before_genesis(
     Ok(None)
 }
 
+/// A stored txid as the key library's type; a text that is none names no
+/// transaction, so a lookup by it is a miss, as it was by text.
+fn store_txid(txid: &str) -> Option<bsv_sdk::Txid> {
+    bsv_sdk::Txid::from_hex(txid).ok()
+}
+
 /// The height the wallet's own records prove `txid` at: its proof record
 /// (`proven_txs.height`), else a BUMP of its stored BEEF that proves it.
 async fn proof_height(pool: &sqlx::SqlitePool, txid: &str) -> Result<Option<u64>> {
@@ -206,9 +213,10 @@ async fn proof_height(pool: &sqlx::SqlitePool, txid: &str) -> Result<Option<u64>
         .and_then(|(_, beef)| beef)
         .and_then(|bytes| bsv_sdk::transaction::Beef::from_binary(&bytes).ok())
         .and_then(|beef| {
-            beef.bumps
+            let id = store_txid(txid)?;
+            beef.bumps()
                 .iter()
-                .find(|b| b.contains(txid))
+                .find(|b| b.contains(id))
                 .map(|b| u64::from(b.block_height))
         }))
 }

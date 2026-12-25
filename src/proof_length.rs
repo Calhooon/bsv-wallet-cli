@@ -125,9 +125,9 @@ pub fn bind(txid: &str, subject: Option<&Subject>, path: MerklePath) -> Result<P
     match subject.map_or(Err(SubjectRefusal::NotRead), |found| {
         found.as_deref().map_err(|refusal| *refusal)
     }) {
-        Ok(_raw) => {
+        Ok(raw) => {
             with_logged(|logged| logged.forget(txid));
-            Proof::new(txid.to_string(), path)
+            Proof::new(raw, path)
         }
         Err(refusal) => {
             if !with_logged(|logged| logged.newly(txid, refusal)) {
@@ -195,11 +195,11 @@ pub fn screen_beef(beef: &[u8]) -> Result<(), ProvenSixtyFour> {
 ///
 /// [`ProvenSixtyFour`], naming the entry.
 pub fn screen_parsed(beef: &Beef) -> Result<(), ProvenSixtyFour> {
-    for entry in &beef.txs {
+    for entry in beef.txs() {
         // Path-carrying: the entry names a BUMP, or a BUMP of the bundle
         // holds its txid at level 0, as any leaf (`MerklePath::contains`).
         let carried = entry.bump_index().is_some()
-            || beef.bumps.iter().any(|bump| bump.contains(&entry.txid()));
+            || beef.bumps().iter().any(|bump| bump.contains(entry.txid()));
         if !carried {
             continue;
         }
@@ -208,7 +208,9 @@ pub fn screen_parsed(beef: &Beef) -> Result<(), ProvenSixtyFour> {
             .map(<[u8]>::len)
             .or_else(|| entry.tx().map(|tx| tx.to_binary().len()));
         if len == Some(SIXTY_FOUR) {
-            return Err(ProvenSixtyFour { txid: entry.txid() });
+            return Err(ProvenSixtyFour {
+                txid: entry.txid().to_string(),
+            });
         }
     }
     Ok(())
