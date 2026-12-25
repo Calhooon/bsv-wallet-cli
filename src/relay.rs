@@ -36,7 +36,7 @@
 //! |-------|------|----------|
 //! | `GET /health` | none | `{"healthy":true}` |
 //! | `POST /arc-callback` | the callback token (Bearer or `X-CallbackToken`): none is 401 `NO_TOKEN`, one not registered is 401 `UNKNOWN_TOKEN` | the body is read, 2,097,152 bytes at most, parsed as JSON and queued for that token (1,000,000 bytes at most as stored) |
-//! | `GET /pull?token=&after=&ack=` | the token in the query (registered at its first pull unless `RELAY_REQUIRE_REGISTER`) | delete `id <= ack`, then return the payloads with `id > after` (max 100) |
+//! | `GET /pull?token=&after=&ack=` | the token in the query (registered at its first pull unless `RELAY_REQUIRE_REGISTER`) | delete `id <= ack`, then return the payloads with `id > after` (max 100); a stored payload that does not parse fails that row alone: it is returned as `null`, logged at warn by its id, and deleted by an `ack` as any other |
 //! | `POST /register` | the `RELAY_ADMIN_TOKEN` bearer: 404 `REGISTER_DISABLED` when none is set, 401 `UNAUTHORIZED` when the caller's is not it | the body is read, 2,097,152 bytes at most, and its `{"token": "..."}` registered |
 //!
 //! # The body's bound
@@ -329,7 +329,9 @@ async fn pull(State(state): State<RelayState>, Query(q): Query<PullQuery>) -> Re
         }
     }
 
-    let rows: Result<Vec<(i64, String, String)>, sqlx::Error> = sqlx::query_as(
+    // The body as its bytes: a row whose body is not text fails in
+    // `stored_payload`, alone, and not in the read of the whole page.
+    let rows: Result<Vec<(i64, String, Vec<u8>)>, sqlx::Error> = sqlx::query_as(
         "SELECT id, received_at, body FROM payloads WHERE token = ? AND id > ? ORDER BY id LIMIT 100",
     )
     .bind(&q.token)
@@ -342,8 +344,7 @@ async fn pull(State(state): State<RelayState>, Query(q): Query<PullQuery>) -> Re
             let items: Vec<serde_json::Value> = rows
                 .into_iter()
                 .map(|(id, received_at, body)| {
-                    let payload: serde_json::Value =
-                        serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+                    let payload = stored_payload(id, &body);
                     json!({"id": id, "receivedAt": received_at, "payload": payload})
                 })
                 .collect();
@@ -358,6 +359,27 @@ async fn pull(State(state): State<RelayState>, Query(q): Query<PullQuery>) -> Re
             )
         }
     }
+}
+
+/// A stored row's payload, parsed. Every row was JSON when the relay stored
+/// it; one that no longer parses fails alone. Its payload is `null`, the
+/// answer such a row has always had, so the puller's cursor passes it and
+/// its `ack` deletes it, and the rest of the page is returned. The row is
+/// named at warn by its id, its length and where the parse stopped, never
+/// by its bytes.
+fn stored_payload(id: i64, body: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(body).unwrap_or_else(|e| {
+        tracing::warn!(
+            marker = "relay_stored_payload_unparsed",
+            id,
+            len = body.len(),
+            kind = ?e.classify(),
+            line = e.line(),
+            column = e.column(),
+            "relay: a stored payload does not parse; returned as null"
+        );
+        serde_json::Value::Null
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -910,5 +932,89 @@ mod tests {
         }
         server.abort();
         assert!(unanswered.is_empty(), "{unanswered:#?}");
+    }
+
+    /// A queue of three rows whose middle row's stored body is `bad`: the
+    /// page is all three, the bad row's payload `null` and the others'
+    /// whole; the bad row is named at warn by its id and never by its
+    /// bytes; and an `ack` deletes it with the rest.
+    async fn a_bad_row_fails_alone(bad: &[u8]) {
+        let (state, dir) = test_state(false, None).await;
+        // The lines logged at warn or above, as the relay's own subscriber
+        // would write them.
+        let log = dir.path().join("relay.log");
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(std::sync::Arc::new(std::fs::File::create(&log).unwrap()))
+            .finish();
+        let _capture = tracing::subscriber::set_default(subscriber);
+        let pool = state.pool.clone();
+        let router = make_relay_router(state);
+        let tok = "c0ffee00c0ffee00c0ffee00c0ffee00";
+        let _ = send(&router, pull_req(tok, 0, None)).await;
+
+        let good = serde_json::json!({"txid": "ee".repeat(32), "txStatus": "MINED"});
+        let good_stored = good.to_string();
+        for body in [good_stored.as_bytes(), bad, good_stored.as_bytes()] {
+            // `CAST`: the column holds text, as the relay's own insert
+            // writes it, whatever the bytes are.
+            sqlx::query(
+                "INSERT INTO payloads (token, received_at, body) \
+                 VALUES (?, '2026-12-25T00:00:00Z', CAST(? AS TEXT))",
+            )
+            .bind(tok)
+            .bind(body)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let (status, page) = send(&router, pull_req(tok, 0, None)).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let rows: Vec<(i64, &serde_json::Value)> = page
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["id"].as_i64().unwrap(), &row["payload"]))
+            .collect();
+        let null = serde_json::Value::Null;
+        assert_eq!(rows, [(1, &good), (2, &null), (3, &good)]);
+
+        let logged = std::fs::read_to_string(&log).unwrap();
+        let named: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains("marker=\"relay_stored_payload_unparsed\""))
+            .collect();
+        assert_eq!(named.len(), 1, "{logged}");
+        assert!(
+            named[0].contains(" WARN ") && named[0].contains(" id=2 "),
+            "{logged}"
+        );
+        let bytes = String::from_utf8_lossy(bad);
+        // A field may be written as it is or with its quotes escaped.
+        let escaped = bytes.escape_debug().to_string();
+        assert!(
+            !logged.contains(&*bytes) && !logged.contains(&escaped),
+            "the log holds the row's bytes: {logged}"
+        );
+
+        let (status, page) = send(&router, pull_req(tok, 3, Some(3))).await;
+        assert_eq!((status, page), (StatusCode::OK, serde_json::json!([])));
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payloads")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "an ack deletes the bad row with the rest");
+    }
+
+    #[tokio::test]
+    async fn a_stored_row_that_is_not_json_fails_alone() {
+        a_bad_row_fails_alone(br#"{"txid": a-stored-secret"#).await;
+    }
+
+    #[tokio::test]
+    async fn a_stored_row_that_is_not_text_fails_alone() {
+        a_bad_row_fails_alone(&[0xff, 0xfe, b'{', b'}']).await;
     }
 }
