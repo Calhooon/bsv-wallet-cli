@@ -28,6 +28,22 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Ahead of everything that builds or publishes (every job needs this
+      # one). `cargo publish` drops a dependency's `git` and resolves the crate
+      # from the registry, which holds other code than the lock's commit.
+      - name: No committed lock holds a git source
+        run: |
+          set -euo pipefail
+          # git grep answers 0 on a match, 1 on none, more on a fault.
+          code=0
+          rows="$(git grep -n '^source = "git+' -- 'Cargo.lock' '*/Cargo.lock')" || code=$?
+          if [ "$code" -ne 1 ]; then
+            echo "$rows"
+            echo "::error::a committed Cargo.lock holds a git source (or the locks could not be read); a release resolves every crate from the registry: pin published versions first"
+            exit 1
+          fi
+          echo "no committed Cargo.lock holds a git source"
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:

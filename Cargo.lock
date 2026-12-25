@@ -414,7 +414,7 @@ dependencies = [
 [[package]]
 name = "bsv-tracker"
 version = "0.9.0-beta.11"
-source = "git+https://github.com/Calhooon/bsv-tracker?rev=8536a667caa0c27069445afb7c4ca3c35db45388#8536a667caa0c27069445afb7c4ca3c35db45388"
+source = "git+https://github.com/Calhooon/bsv-tracker?branch=beta#78d5d010f9676f3300bbf319a7b07c478cef506b"
 dependencies = [
  "bsv-rs",
  "serde",
@@ -470,7 +470,7 @@ dependencies = [
 [[package]]
 name = "bsv-wallet-toolbox-rs"
 version = "0.14.0-beta.10"
-source = "git+https://github.com/Calhooon/bsv-wallet-toolbox-rs?rev=249910023bc82137ad631fb4cd1bfbb4b6be2c9d#249910023bc82137ad631fb4cd1bfbb4b6be2c9d"
+source = "git+https://github.com/Calhooon/bsv-wallet-toolbox-rs?branch=beta#249910023bc82137ad631fb4cd1bfbb4b6be2c9d"
 dependencies = [
  "argon2",
  "async-trait",
