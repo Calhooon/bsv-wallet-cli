@@ -298,6 +298,18 @@ pub async fn retire_rejected_broadcast(
     services: &dyn WalletServices,
     txid: &str,
 ) -> Option<RetireOutcome> {
+    // The retire writes `invalid` over the word that a payment was beaten:
+    // its hold is opened first, or nothing is retired.
+    let now = chrono::Utc::now().timestamp();
+    if let Err(e) = crate::refusal_hold::beaten::open(storage, now).await {
+        tracing::error!(
+            marker = "post_broadcast_follow_up_write_failed",
+            txid = %txid,
+            error = %e,
+            "absent broadcast not retired: the holds of beaten payments could not be read"
+        );
+        return None;
+    }
     match storage
         .retire_undeliverable_txid(services, txid, "invalid")
         .await

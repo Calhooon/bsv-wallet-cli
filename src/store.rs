@@ -300,8 +300,22 @@ pub async fn open_shared(
     let store = bsv_wallet_toolbox::StorageSqlx::open_with_options(db, options).await?;
     store.make_available().await?;
     require_chain(&store, db, chain)?;
+    first_open(&store).await?;
     let monitors = std::sync::Arc::new(store.clone());
     Ok((store, monitors))
+}
+
+/// Record this version's first open of `store`, once a store
+/// ([`refusal_hold::beaten::mark_first_open`]): run at every open that may
+/// spend, right after the chain word's check. One read once it is on record.
+///
+/// # Errors
+///
+/// A failed read or write: the store is then not opened.
+pub async fn first_open(store: &bsv_wallet_toolbox::StorageSqlx) -> Result<()> {
+    let now = chrono::Utc::now().timestamp();
+    refusal_hold::beaten::mark_first_open(store, now).await?;
+    Ok(())
 }
 
 /// One connection of the store's writer, for this crate's single-statement

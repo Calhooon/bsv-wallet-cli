@@ -1,65 +1,434 @@
-//! A competitor's proof frees coins only at this wallet's spend depth.
+//! How deep the competitor of a beaten payment stands.
 //!
-//! A payment of ours is beaten when another transaction spends one of its
-//! inputs and is mined. One block is not the end of it: that block can still
-//! be replaced, and our payment can still be mined in the next. So whatever
-//! frees a coin because a competitor won (the hold's close step,
-//! `cleanup-abandoned`, the sweep's retire and its re-check of locked inputs,
-//! the spend gate's offer of a coin the wallet library opened again) first
-//! asks here whether the competitor's own proof, checked
-//! against the headers of the moment, is `SPEND_DEPTH` deep. A tip or a
-//! header that could not be read is not a yes.
+//! A payment of ours is beaten when another transaction (its competitor)
+//! spends one of its inputs and is mined. One block is not the end of it:
+//! that block can still be replaced, and our payment can still be mined in
+//! the next. Until the competitor is `SPEND_DEPTH` blocks deep, a hold of road
+//! `beaten` keeps every coin the payment and all that is built on it spent
+//! ([`crate::store::refusal_hold::beaten`]).
+//!
+//! [`judge`] is the one place that says how deep: the competitor's checked
+//! proof, kept on the payment's tracker row ([`crate::tracker_host::beaten`]),
+//! against our own tip and header. It is run by the holds' close step, over
+//! the payments an open hold concerns and no others. Where the row keeps no
+//! proof it asks for one: each named competitor's path, and its bytes only
+//! when a path came. An ask that brings no proof waits ten minutes
+//! (`TRACKER_AGE_SECS`), then twice as long, up to 64 times it; after
+//! [`MAX_ASKS_PER_TX`] of them (106 and a half hours at the default) it asks
+//! no more. A read that failed is no answer and no ask: it is made again ten
+//! minutes later.
 
 use std::collections::HashMap;
 
 use anyhow::Result;
 use bsv_sdk::transaction::MerklePath;
-use bsv_tracker::Headers;
+use bsv_tracker::{Headers, Height, Timestamp};
+use bsv_wallet_toolbox::services::traits::{GetMerklePathResult, ProviderVerdict};
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
-use crate::store::competitors::{self, Contested, Family};
+use crate::store::competitors::inputs_of;
+use crate::store::refusal_hold::beaten as holds;
+use crate::tracker_host::beaten::{self as kept, Beaten, CompetitorProof};
 use crate::tracker_host::{
-    open_split_floor, read_creators, HeaderSnapshot, TickOptions, DEFAULT_SPEND_DEPTH,
+    backoff, open_split_floor, HeaderSnapshot, TickOptions, DEFAULT_AGE_SECS, DEFAULT_SPEND_DEPTH,
+    MAX_ASKS_PER_TX,
 };
 
-/// Which of `competitors` (a txid, its merkle path) stand mined at the
-/// spend depth, by one read of the headers.
-async fn deep<V: WalletServices + ?Sized>(
-    storage: &StorageSqlx,
-    services: &V,
-    opts: &TickOptions,
-    competitors: &[(String, Option<Vec<u8>>)],
-) -> Result<HashMap<String, bool>> {
-    if competitors.is_empty() {
-        return Ok(HashMap::new());
-    }
-    Ok(read_creators(storage, services, opts, competitors)
-        .await?
-        .into_iter()
-        .map(|(txid, r)| {
-            let at_depth = r.word == "mined" && r.fault.is_none() && r.offered();
-            (txid, at_depth)
-        })
-        .collect())
+/// How many payments one pass asks about.
+const ASKED_A_PASS: usize = 20;
+
+/// Where the competitor of a beaten payment stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stands {
+    /// Its checked proof is at the spend depth.
+    AtDepth,
+    /// Its checked proof is short of the depth, or its header was not read.
+    Short,
+    /// No proof of it stands, and it is asked for again.
+    Unproven,
+    /// No proof of it stands, and the asking is over.
+    NeverFound,
 }
 
-/// Whether a recorded competitor of the payment `txid` stands at the spend
-/// depth. A payment with none on record answers `false`.
+/// Judge the competitor of each of `payments` at `now`, asking for a proof
+/// where none stands. A payment whose record could not be read or written is
+/// logged and reads [`Stands::Short`]: nothing is concluded of it.
 ///
 /// # Errors
 ///
-/// A failed read of the store.
-pub async fn beaten_at_depth<V: WalletServices + ?Sized>(
+/// A failed read of the open splits.
+pub async fn judge<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
     opts: &TickOptions,
-    txid: &str,
-) -> Result<bool> {
-    let Some(contested) = competitors::of(storage.pool(), txid).await? else {
-        return Ok(false);
+    payments: &[String],
+    now: Timestamp,
+) -> Result<HashMap<String, Stands>> {
+    let mut found = HashMap::new();
+    if payments.is_empty() {
+        return Ok(found);
+    }
+    let mut judge = Judge {
+        storage,
+        services,
+        opts,
+        now,
+        floor: open_split_floor(storage).await?,
+        headers: HeaderSnapshot::take(services, []).await,
+        asks_left: ASKED_A_PASS,
     };
-    let readings = deep(storage, services, opts, &contested.competitors).await?;
-    Ok(readings.values().any(|at_depth| *at_depth))
+    for payment in payments {
+        let stands = match judge.payment(payment).await {
+            Ok(stands) => stands,
+            Err(e) => {
+                tracing::warn!(
+                    marker = "beaten_not_judged",
+                    txid = %payment,
+                    error = %e,
+                    "how deep the transaction that beat this payment is could not be read: its hold stands"
+                );
+                Stands::Short
+            }
+        };
+        found.insert(payment.clone(), stands);
+    }
+    Ok(found)
+}
+
+/// One pass's reads, shared by the payments it judges.
+struct Judge<'a, V: ?Sized> {
+    storage: &'a StorageSqlx,
+    services: &'a V,
+    opts: &'a TickOptions,
+    now: Timestamp,
+    floor: Option<Height>,
+    headers: HeaderSnapshot,
+    asks_left: usize,
+}
+
+/// What a look at a stored proof found.
+enum Look {
+    Deep,
+    Short,
+    /// The header or the tip was not read.
+    Unread,
+    /// Our header at its height carries another root.
+    Replaced,
+}
+
+/// What asking for a competitor brought.
+enum Asked {
+    Found(CompetitorProof),
+    /// Every name was answered, and none with a proof that stands.
+    Nothing,
+    /// A source could not look, or a header was not read.
+    Fault,
+}
+
+impl<V: WalletServices + ?Sized> Judge<'_, V> {
+    async fn payment(&mut self, txid: &str) -> Result<Stands> {
+        let mut row = kept::read(self.storage, txid).await?;
+        if row.next_at.is_some_and(|at| at > self.now) {
+            return Ok(match row.proof {
+                Some(_) => Stands::Short,
+                None => Stands::Unproven,
+            });
+        }
+        let mut dropped = false;
+        if let Some(proof) = &row.proof {
+            match self.look(proof).await {
+                Look::Deep => return Ok(Stands::AtDepth),
+                Look::Short | Look::Unread => return Ok(Stands::Short),
+                Look::Replaced => {
+                    tracing::warn!(
+                        marker = "beaten_competitor_replaced",
+                        txid,
+                        competitor = %proof.txid,
+                        height = proof.height,
+                        "the block that held the transaction that beat this payment was replaced; it is asked for again"
+                    );
+                    row = Beaten {
+                        competitors: row.competitors,
+                        ..Beaten::default()
+                    };
+                    dropped = true;
+                }
+            }
+        }
+        let (inputs, mut names) = holds::subject(self.storage.pool(), txid).await?;
+        names.extend(row.competitors.iter().cloned());
+        names.sort();
+        names.dedup();
+        let asked = match self.in_the_store(&names, &inputs).await? {
+            Some(proof) => Asked::Found(proof),
+            None if row.asks >= MAX_ASKS_PER_TX => return Ok(Stands::NeverFound),
+            None if self.asks_left == 0 => {
+                if dropped {
+                    self.keep(txid, &row, dropped).await?;
+                }
+                return Ok(Stands::Unproven);
+            }
+            None => {
+                self.asks_left -= 1;
+                self.ask(&names, &inputs).await
+            }
+        };
+        let stands = self.record(txid, &mut row, asked).await?;
+        self.keep(txid, &row, dropped).await?;
+        Ok(stands)
+    }
+
+    /// Write on `row` what asking brought, and where the competitor stands
+    /// by it.
+    async fn record(&mut self, txid: &str, row: &mut Beaten, asked: Asked) -> Result<Stands> {
+        match asked {
+            Asked::Found(proof) => {
+                let stands = match self.look(&proof).await {
+                    Look::Deep => Stands::AtDepth,
+                    _ => Stands::Short,
+                };
+                let theirs = hex::decode(&proof.raw).ok().and_then(|raw| inputs_of(&raw));
+                holds::taken(self.storage, txid, &theirs.unwrap_or_default()).await?;
+                row.proof = Some(proof);
+                row.asks = 0;
+                row.next_at = None;
+                return Ok(stands);
+            }
+            Asked::Fault => row.next_at = Some(self.now.saturating_add(DEFAULT_AGE_SECS)),
+            Asked::Nothing => {
+                let pause = backoff(self.opts.age_threshold, row.asks);
+                row.asks = row.asks.saturating_add(1);
+                row.next_at = Some(self.now.saturating_add(pause));
+            }
+        }
+        if row.asks < MAX_ASKS_PER_TX {
+            return Ok(Stands::Unproven);
+        }
+        row.next_at = None;
+        tracing::warn!(
+            marker = "beaten_competitor_never_found",
+            txid,
+            asks = row.asks,
+            "the transaction that beat this payment was asked for {MAX_ASKS_PER_TX} times and no proof of it was found; it is asked for no more"
+        );
+        Ok(Stands::NeverFound)
+    }
+
+    async fn keep(&mut self, txid: &str, row: &Beaten, dropped: bool) -> Result<()> {
+        let (storage, services, opts) = (self.storage, self.services, self.opts);
+        let kept = (row, dropped);
+        kept::keep(
+            storage,
+            services,
+            &mut self.headers,
+            opts,
+            txid,
+            kept,
+            self.now,
+        )
+        .await
+    }
+
+    /// Where `proof` stands against our tip and our header at its height.
+    async fn look(&mut self, proof: &CompetitorProof) -> Look {
+        let Some(root) = root_of(proof) else {
+            return Look::Replaced;
+        };
+        self.headers.extend(self.services, [proof.height]).await;
+        match self.headers.header_at(proof.height) {
+            Ok(Some(header)) if header.merkle_root.eq_ignore_ascii_case(&root) => {
+                if self.headers.tip().is_none() {
+                    Look::Unread
+                } else if at_depth(&self.headers, proof.height, self.floor, self.opts) {
+                    Look::Deep
+                } else {
+                    Look::Short
+                }
+            }
+            Ok(Some(_)) => Look::Replaced,
+            Ok(None) | Err(_) => Look::Unread,
+        }
+    }
+
+    /// The proof of one of `names` the wallet library holds, when it stands:
+    /// a read of the store and of one header, never an ask.
+    async fn in_the_store(
+        &mut self,
+        names: &[String],
+        inputs: &[(String, i64)],
+    ) -> Result<Option<CompetitorProof>> {
+        for name in names {
+            let Some((raw, path)) = holds::proven(self.storage.pool(), name).await? else {
+                continue;
+            };
+            if let Ok(path) = MerklePath::from_binary(&path) {
+                if let Asked::Found(proof) = self.check(name, &raw, path, inputs).await {
+                    return Ok(Some(proof));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Ask for each of `names`: its path, then its bytes when a path came.
+    /// With no header service nothing can be checked, so nothing is asked.
+    async fn ask(&mut self, names: &[String], inputs: &[(String, i64)]) -> Asked {
+        if self.services.get_chain_tracker().await.is_err() {
+            return Asked::Nothing;
+        }
+        let mut answer = Asked::Nothing;
+        for name in names {
+            match self.ask_one(name, inputs).await {
+                Asked::Nothing => {}
+                Asked::Fault => answer = Asked::Fault,
+                found @ Asked::Found(_) => return found,
+            }
+        }
+        answer
+    }
+
+    async fn ask_one(&mut self, name: &str, inputs: &[(String, i64)]) -> Asked {
+        let path = match self.services.get_merkle_path(name, false).await {
+            Err(_) => return Asked::Fault,
+            Ok(said) => match &said.merkle_path {
+                Some(hex) => match MerklePath::from_hex(hex) {
+                    Ok(path) => path,
+                    Err(_) => return Asked::Nothing,
+                },
+                None if nobody_looked(&said) => return Asked::Fault,
+                None => return Asked::Nothing,
+            },
+        };
+        match self.services.get_raw_tx(name, false).await {
+            Err(_) => Asked::Fault,
+            Ok(said) => match &said.raw_tx {
+                Some(raw) => self.check(name, raw, path, inputs).await,
+                None if said.could_not_look => Asked::Fault,
+                None => Asked::Nothing,
+            },
+        }
+    }
+
+    /// `raw` under `path` as the proof of a competitor: the bytes hash to
+    /// `name`, are not 64 long, spend one of `inputs` (what our payment
+    /// spends, by our bytes), and our header at the path's height carries its
+    /// root.
+    async fn check(
+        &mut self,
+        name: &str,
+        raw: &[u8],
+        path: MerklePath,
+        inputs: &[(String, i64)],
+    ) -> Asked {
+        let Ok(proof) = bsv_tracker::Proof::new(raw, path) else {
+            return Asked::Nothing;
+        };
+        let theirs = inputs_of(raw).unwrap_or_default();
+        if !proof.txid().eq_ignore_ascii_case(name) || !theirs.iter().any(|at| inputs.contains(at))
+        {
+            return Asked::Nothing;
+        }
+        let height = proof.height();
+        self.headers.extend(self.services, [height]).await;
+        let Ok(Some(header)) = self.headers.header_at(height) else {
+            return Asked::Fault;
+        };
+        let Ok(path) = proof.path().to_hex() else {
+            return Asked::Nothing;
+        };
+        let found = CompetitorProof {
+            txid: proof.txid().to_string(),
+            raw: hex::encode(raw),
+            path,
+            height,
+            header_hash: header.hash,
+        };
+        match root_of(&found) {
+            Some(root) if root.eq_ignore_ascii_case(&header.merkle_root) => Asked::Found(found),
+            _ => Asked::Nothing,
+        }
+    }
+}
+
+/// The root `proof`'s path gives its transaction.
+fn root_of(proof: &CompetitorProof) -> Option<String> {
+    let path = MerklePath::from_hex(&proof.path).ok()?;
+    let root = path.compute_root(Some(proof.txid.parse().ok()?)).ok()?;
+    Some(root.to_string())
+}
+
+/// No source answered the ask for a path: each one faulted, or the ask itself
+/// did. A source's clean "no proof" is an answer whatever the others said.
+fn nobody_looked(said: &GetMerklePathResult) -> bool {
+    let verdicts = said.provider_verdicts();
+    let answered = verdicts.iter().any(|v| {
+        matches!(
+            v,
+            ProviderVerdict::NotMined { .. } | ProviderVerdict::Refuted { .. }
+        )
+    });
+    let faulted = verdicts
+        .iter()
+        .any(|v| matches!(v, ProviderVerdict::Fault { .. }));
+    !answered && (faulted || said.error.is_some())
+}
+
+/// Whether a block at `height` is `SPEND_DEPTH` deep under our tip, below no
+/// open split.
+fn at_depth(
+    headers: &HeaderSnapshot,
+    height: Height,
+    floor: Option<Height>,
+    opts: &TickOptions,
+) -> bool {
+    let depth = headers.tip().map_or(0, |(tip, _)| {
+        (u64::from(tip) + 1).saturating_sub(u64::from(height))
+    });
+    floor.is_none_or(|floor| floor > height)
+        && depth >= u64::from(opts.spend_depth.max(DEFAULT_SPEND_DEPTH))
+}
+
+/// Keep `names`, which a chain index gave as mined spends of an input of
+/// `payment`, on its row beside the ones it is asked for by already.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn name<V: WalletServices + ?Sized>(
+    storage: &StorageSqlx,
+    services: &V,
+    opts: &TickOptions,
+    payment: &str,
+    names: &[String],
+    now: i64,
+) -> Result<()> {
+    let mut row = kept::read(storage, payment).await?;
+    let known = row.competitors.len();
+    row.competitors.extend(names.iter().cloned());
+    row.competitors.sort();
+    row.competitors.dedup();
+    if row.competitors.len() == known {
+        return Ok(());
+    }
+    let mut headers = HeaderSnapshot::take(services, []).await;
+    let now = u64::try_from(now).unwrap_or(0);
+    let kept = (&row, false);
+    kept::keep(storage, services, &mut headers, opts, payment, kept, now).await
+}
+
+/// Log each payment held again because its competitor's block was replaced.
+pub(crate) fn log_held_again(payments: &[String]) {
+    for txid in payments {
+        tracing::warn!(
+            marker = "refusal_held",
+            txid = %txid,
+            road = "beaten",
+            reopened = true,
+            "payment held again: the block of the transaction that beat it was replaced; its \
+             coins, and those of what was built on it, wait until that transaction is mined \
+             again and SPEND_DEPTH blocks deep, or this payment is"
+        );
+    }
 }
 
 /// Whether `spender`, which a chain index named and the wallet library bound
@@ -96,98 +465,13 @@ pub async fn spender_at_depth<V: WalletServices + ?Sized>(
         return Ok(false);
     };
     let height = path.block_height;
-    if open_split_floor(storage)
-        .await?
-        .is_some_and(|floor| floor <= height)
-    {
-        return Ok(false);
-    }
+    let floor = open_split_floor(storage).await?;
     let headers = HeaderSnapshot::take(services, [height]).await;
     let stands = matches!(
         headers.header_at(height),
         Ok(Some(header)) if header.merkle_root.eq_ignore_ascii_case(&root.to_string())
     );
-    let depth = headers.tip().map_or(0, |(tip, _)| {
-        (u64::from(tip) + 1).saturating_sub(u64::from(height))
-    });
-    Ok(stands && depth >= u64::from(opts.spend_depth.max(DEFAULT_SPEND_DEPTH)))
-}
-
-/// The payments beaten by a competitor that is not at the spend depth, with
-/// everything built on them. Until it is, that competitor's block can be
-/// replaced and all of them mined, so none of their coins is offered, opened
-/// or freed, and none of them is retired.
-#[derive(Debug, Clone, Default)]
-pub struct Shallow {
-    /// Each outpoint such a payment or a descendant of it spends, with the
-    /// beaten payment's txid.
-    pub coins: HashMap<(String, i64), String>,
-    /// Each such payment and descendant, with the beaten payment's txid.
-    pub members: HashMap<String, String>,
-}
-
-impl Shallow {
-    /// The beaten payment that `origin` or one of `members` is, or is built
-    /// on, if any.
-    #[must_use]
-    pub fn beaten_among(&self, origin: &str, members: &[String]) -> Option<String> {
-        std::iter::once(origin)
-            .chain(members.iter().map(String::as_str))
-            .find_map(|txid| self.members.get(txid))
-            .cloned()
-    }
-}
-
-/// Every [`Shallow`] payment of the store, its competitor judged now by its
-/// own checked proof against our tip and header, below no open split. A
-/// competitor whose proof is gone from the store is not at any depth. The
-/// headers are read only where something is left to free.
-///
-/// # Errors
-///
-/// A failed read of the store.
-pub async fn shallow<V: WalletServices + ?Sized>(
-    storage: &StorageSqlx,
-    services: &V,
-    opts: &TickOptions,
-) -> Result<Shallow> {
-    let pool = storage.pool();
-    let mut open: Vec<(Contested, Family)> = Vec::new();
-    let mut asked: Vec<(String, Option<Vec<u8>>)> = Vec::new();
-    for payment in competitors::beaten(pool).await? {
-        if payment.competitors.is_empty() && !payment.proof_gone {
-            continue;
-        }
-        let mut family = competitors::family(pool, &payment.txid).await?;
-        family.coins.extend(payment.inputs.iter().cloned());
-        if !competitors::unsettled(pool, &family).await? {
-            continue;
-        }
-        for (txid, path) in &payment.competitors {
-            if !asked.iter().any(|(t, _)| t == txid) {
-                asked.push((txid.clone(), path.clone()));
-            }
-        }
-        open.push((payment, family));
-    }
-    let readings = deep(storage, services, opts, &asked).await?;
-    let mut found = Shallow::default();
-    for (payment, family) in open {
-        let beaten = payment
-            .competitors
-            .iter()
-            .any(|(t, _)| readings.get(t) == Some(&true));
-        if beaten {
-            continue;
-        }
-        for at in family.coins {
-            found.coins.insert(at, payment.txid.clone());
-        }
-        for txid in family.members {
-            found.members.insert(txid, payment.txid.clone());
-        }
-    }
-    Ok(found)
+    Ok(stands && at_depth(&headers, height, floor, opts))
 }
 
 #[cfg(test)]

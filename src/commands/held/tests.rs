@@ -10,6 +10,7 @@ use serde_json::json;
 use super::{add_to_listing, list, mark, total};
 use crate::commands::balance::{answer, counted};
 use crate::refusal_hold::{OpenHold, Road, UPGRADE_REASON};
+use crate::store::refusal_hold::beaten::Sums;
 
 const NOW: i64 = 1_800_000_000;
 
@@ -30,13 +31,17 @@ fn hold(txid: &str, road: Road, reason: &str, sats: i64) -> OpenHold {
 /// base's bytes; with holds, the line, the keys, the mark and the total.
 #[test]
 fn balance_and_actions_show_the_hold_only_when_open() {
-    assert_eq!(answer(7_000, (0, 0), false), "7000 satoshis");
-    assert_eq!(answer(7_000, (0, 0), true), r#"{"satoshis":7000}"#);
+    assert_eq!(answer(7_000, Sums::default(), false), "7000 satoshis");
+    assert_eq!(answer(7_000, Sums::default(), true), r#"{"satoshis":7000}"#);
+    let refused = Sums {
+        refused: (2, 9_000),
+        ..Sums::default()
+    };
     assert_eq!(
-        answer(7_000, (2, 9_000), false),
+        answer(7_000, refused, false),
         "7000 satoshis\nheld by 2 refused payment(s): 9000 satoshis (bsv-wallet actions --held)"
     );
-    let v: serde_json::Value = serde_json::from_str(&answer(7_000, (2, 9_000), true)).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&answer(7_000, refused, true)).unwrap();
     assert_eq!(
         v,
         json!({"satoshis": 7000, "heldByRefusedPayments": {"count": 2, "satoshis": 9000}})
@@ -44,10 +49,10 @@ fn balance_and_actions_show_the_hold_only_when_open() {
 
     let listing = json!({"totalActions": 1, "actions": [{"txid": "aa", "satoshis": -1}]});
     let mut shown = listing.clone();
-    add_to_listing(&mut shown, &[], NOW);
+    add_to_listing(&mut shown, &[], 0, NOW);
     assert_eq!(shown, listing, "no hold: the door's listing unchanged");
-    assert_eq!(total(&[]), None);
-    assert_eq!(list(&[], NOW, false), "No refused payment is held.");
+    assert_eq!(total(&[], 0), None);
+    assert_eq!(list(&[], 0, NOW, false), "No refused payment is held.");
 
     let a = hold(
         "aa",
@@ -66,9 +71,12 @@ fn balance_and_actions_show_the_hold_only_when_open() {
         format!("      held: 5000 sats in 2 input(s) since 1h 5m: {UPGRADE_REASON}; bsv-wallet release-held bb")
     );
     let holds = [a, b];
-    assert_eq!(total(&holds).unwrap(), "held: 2 payment(s), 9000 sats");
-    assert!(list(&holds, NOW, false).ends_with("held: 2 payment(s), 9000 sats"));
-    add_to_listing(&mut shown, &holds, NOW);
+    assert_eq!(
+        total(&holds, 9_000).unwrap(),
+        "held: 2 payment(s), 9000 sats"
+    );
+    assert!(list(&holds, 9_000, NOW, false).ends_with("held: 2 payment(s), 9000 sats"));
+    add_to_listing(&mut shown, &holds, 9_000, NOW);
     assert_eq!(shown["actions"][0]["held"]["road"], "daemon");
     assert_eq!(
         shown["actions"][0]["satoshis"], -1,
@@ -77,6 +85,34 @@ fn balance_and_actions_show_the_hold_only_when_open() {
     assert_eq!(
         shown["heldTotal"],
         json!({"payments": 2, "heldSatoshis": 9000})
+    );
+}
+
+/// Ruling D: a beaten payment's sats have their own line and their own key,
+/// beside the refused ones', and its mark says what it waits for.
+#[test]
+fn balance_names_the_beaten_payments_on_their_own_line() {
+    let both = Sums {
+        refused: (2, 9_000),
+        beaten: (1, 4_000),
+    };
+    assert_eq!(
+        answer(7_000, both, false),
+        "7000 satoshis\nheld by 2 refused payment(s): 9000 satoshis (bsv-wallet actions --held)\n\
+         held by 1 beaten payment(s): 4000 satoshis, until the transaction that beat each is \
+         SPEND_DEPTH blocks deep (bsv-wallet actions --held)"
+    );
+    let v: serde_json::Value = serde_json::from_str(&answer(7_000, both, true)).unwrap();
+    assert_eq!(
+        v,
+        json!({"satoshis": 7000, "heldByRefusedPayments": {"count": 2, "satoshis": 9000},
+               "heldByBeatenPayments": {"count": 1, "satoshis": 4000}})
+    );
+    let c = hold("cc", Road::Beaten, "the reason", 4_000);
+    assert_eq!(
+        mark(&c, NOW),
+        "      held: 4000 sats in 2 input(s) since 1h 5m: another transaction beat it and is not \
+         SPEND_DEPTH blocks deep yet; bsv-wallet release-held cc"
     );
 }
 
@@ -126,6 +162,20 @@ async fn serve_start_logs_the_open_holds() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(
         lines[0].message.as_deref(),
-        Some("1 refused payment(s) held, 5000 sats: bsv-wallet actions --held")
+        Some("1 refused or beaten payment(s) held, 5000 sats: bsv-wallet actions --held")
     );
+}
+
+/// Ruling B: before a release of a beaten payment's hold the dry run says
+/// that it or its competitor may still be mined, and what follows.
+#[test]
+fn the_dry_run_of_a_beaten_hold_says_what_may_still_be_mined() {
+    use crate::commands::release_held::dry_answer;
+    use crate::refusal_hold::release::{BEATEN_WARNING, RELEASE_WARNING};
+    let beaten = dry_answer(&Ok(hold("cc", Road::Beaten, "beaten", 4_000)), NOW);
+    assert!(beaten.text.contains(BEATEN_WARNING) && !beaten.refused);
+    assert_eq!(beaten.json["warning"], BEATEN_WARNING);
+    assert!(BEATEN_WARNING.contains("this payment or the one that beat it may still be mined"));
+    let refused = dry_answer(&Ok(hold("aa", Road::Daemon, "refused", 4_000)), NOW);
+    assert_eq!(refused.json["warning"], RELEASE_WARNING);
 }

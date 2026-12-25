@@ -668,10 +668,10 @@ pub struct Refusal {
     #[serde(skip)]
     pub headers_fault: Option<String>,
     /// The open refusal holds ([`crate::refusal_hold`]): how many, and the
-    /// satoshis they hold. `None` with no hold open; the funds' message then
-    /// names nothing more.
+    /// satoshis they hold, a coin once. `None` with no hold open; the funds'
+    /// message then names nothing more.
     #[serde(skip)]
-    pub refusal_holds: Option<Box<(usize, u64)>>,
+    pub refusal_holds: Option<Box<crate::store::refusal_hold::beaten::Sums>>,
 }
 
 /// Offerable coins left out of an offer by its cap ([`OFFER_CAP`]): how
@@ -765,12 +765,23 @@ impl Refusal {
                 c.coins, c.satoshis, c.cap
             )?;
         }
-        if let Some((payments, sats)) = self.refusal_holds.as_deref() {
-            write!(
-                f,
-                "; {sats} sats are held by {payments} refused payment(s) until their proof or the \
-                 operator (bsv-wallet actions --held)"
-            )?;
+        if let Some(sums) = self.refusal_holds.as_deref() {
+            let ((payments, sats), beaten) = (sums.all(), sums.beaten.0);
+            if beaten == 0 {
+                write!(
+                    f,
+                    "; {sats} sats are held by {payments} refused payment(s) until their proof or \
+                     the operator (bsv-wallet actions --held)"
+                )?;
+            } else {
+                write!(
+                    f,
+                    "; {sats} sats are held by {payments} payment(s) refused or beaten, {beaten} \
+                     of them beaten by another transaction that is not SPEND_DEPTH blocks deep \
+                     yet (bsv-wallet actions --held; with no daemon running, bsv-wallet \
+                     tracker-tick looks again)"
+                )?;
+            }
         }
         write!(f, ")")
     }
@@ -1361,9 +1372,16 @@ const LOST: &str = "lost: the store marks it not spendable";
 /// it is never offered while the hold of `holder` is open.
 /// A hold of road `upgrade` (a payment already `failed` before the hold
 /// setting) ends by the operator's `bsv-wallet release-held` or its own
-/// proof alone: the close step asks it nothing else.
-fn refusal_held_reason((holder, upgrade): &(String, bool)) -> String {
-    if *upgrade {
+/// proof alone: the close step asks it nothing else. One of road `beaten`
+/// ends once the transaction that beat `holder` is at the spend depth.
+fn refusal_held_reason((holder, road): &(String, String)) -> String {
+    use crate::refusal_hold::Road;
+    if *road == Road::Beaten.as_str() {
+        format!(
+            "held: an input of payment {holder}, or of one built on it; another transaction beat \
+             {holder} and is not at this wallet's spend depth yet (SPEND_DEPTH)"
+        )
+    } else if *road == Road::Upgrade.as_str() {
         format!(
             "held: an input of refused payment {holder}, held since the upgrade (retired before \
              the hold setting; its inputs were waiting for the re-check), until bsv-wallet \
@@ -1380,46 +1398,23 @@ fn refusal_held_reason((holder, upgrade): &(String, bool)) -> String {
 /// The word of a coin an open refusal hold lists.
 const REFUSAL_HELD: &str = "held";
 
-/// The inputs of the open refusal holds, by outpoint, with the holding
-/// payment's txid and whether its hold is of road `upgrade`; empty (and no table read but `sqlite_master`) when no
-/// hold is on record.
-type RefusalHeld = HashMap<(String, i64), (String, bool)>;
-
-/// The coins this wallet keeps back whatever their columns read: the inputs
-/// of the open refusal holds, and those of a payment beaten by a competitor
-/// short of the spend depth, or of a payment built on it
-/// ([`crate::competitor_depth`]).
-struct Withheld {
-    refusals: RefusalHeld,
-    beaten: HashMap<(String, i64), String>,
-}
+/// The coins the open refusal holds keep back whatever their columns read
+/// ([`crate::store::refusal_hold::kept_now`]).
+struct Withheld(crate::store::refusal_hold::Kept);
 
 impl Withheld {
-    async fn read<V: WalletServices + ?Sized>(
-        storage: &StorageSqlx,
-        services: &V,
-        tick: &TickOptions,
-    ) -> Result<Self> {
-        Ok(Self {
-            refusals: crate::store::refusal_hold::held_inputs(storage.pool()).await?,
-            beaten: crate::competitor_depth::shallow(storage, services, tick)
-                .await?
-                .coins,
-        })
+    async fn read(storage: &StorageSqlx) -> Result<Self> {
+        let now = chrono::Utc::now().timestamp();
+        let (kept, opened) = crate::store::refusal_hold::kept_now(storage, now).await?;
+        crate::refusal_hold::beaten::log(&opened);
+        Ok(Self(kept))
     }
 
     /// Why the coin at `txid`.`vout` is kept back, if it is.
     fn reason(&self, txid: &str, vout: i64) -> Option<String> {
-        let at = (txid.to_string(), vout);
-        self.refusals.get(&at).map(refusal_held_reason).or_else(|| {
-            self.beaten.get(&at).map(|payment| {
-                format!(
-                    "held: an input of payment {payment}, or of one built on it; another \
-                     transaction beat {payment} and is not at this wallet's spend depth yet \
-                     (SPEND_DEPTH)"
-                )
-            })
-        })
+        self.0
+            .get(&(txid.to_ascii_lowercase(), vout))
+            .map(refusal_held_reason)
     }
 }
 
@@ -1508,7 +1503,7 @@ async fn assess_inner<V: WalletServices + ?Sized>(
     opts.pull_feed_at_use().await;
     let all = candidates(coins).await?;
     let tick = opts.tick();
-    let withheld = Withheld::read(storage, services, &tick).await?;
+    let withheld = Withheld::read(storage).await?;
     let judged =
         |c: &&Candidate| c.record_hold().is_none() && withheld.reason(&c.txid, c.vout).is_none();
     let lineage = lineage_of(
@@ -1737,9 +1732,7 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
             }
         }
     }
-    let withheld = Withheld::read(storage, services, &opts.tick())
-        .await
-        .map_err(GateError::Gate)?;
+    let withheld = Withheld::read(storage).await.map_err(GateError::Gate)?;
     let record_hold = |txid: &str, vout: u32, r: &SqliteRow| {
         named_record_hold(r, frozen.contains(&(txid.to_string(), i64::from(vout)))).or_else(|| {
             withheld
@@ -1912,7 +1905,16 @@ pub async fn heal_if_held(storage: &StorageSqlx) -> Result<u64> {
 /// the coins a 0.15 process held. Logged either way, never the command's
 /// error: a coin left held is only not offered, and the gate's refusal
 /// stays true.
-pub async fn heal_before_spend(storage: &StorageSqlx) {
+///
+/// Then one round of the close step for the holds of beaten payments, when
+/// one is open ([`crate::refusal_hold::beaten::close_before_spend`]), so that
+/// the same user gets back the coins of a payment whose competitor is deep
+/// enough by now.
+pub async fn heal_before_spend<V: WalletServices + ?Sized>(
+    storage: &StorageSqlx,
+    services: &V,
+    tick: &TickOptions,
+) {
     match heal_if_held(storage).await {
         Ok(0) => {}
         Ok(n) => tracing::info!(
@@ -1924,6 +1926,7 @@ pub async fn heal_before_spend(storage: &StorageSqlx) {
             "spend gate: the holds a 0.15 process left were not healed"
         ),
     }
+    crate::refusal_hold::beaten::close_before_spend(storage, services, tick).await;
 }
 
 /// The action's labels for one offer (#627): when the offer holds a
@@ -2316,9 +2319,10 @@ async fn refusal(
     };
     // A failed read of the holds' sum leaves the clause out and is logged:
     // it never turns the 402 into a 500.
-    let refusal_holds = match crate::store::refusal_hold::open_sum(coins.storage.pool()).await {
-        Ok((0, _)) => None,
-        Ok(sum) => Some(Box::new(sum)),
+    let sums = crate::store::refusal_hold::beaten::sums(coins.storage.pool()).await;
+    let refusal_holds = match sums {
+        Ok(sums) if sums.all().0 == 0 => None,
+        Ok(sums) => Some(Box::new(sums)),
         Err(fault) => {
             tracing::warn!(error = %fault, "refusal holds: the held sum was not read; the 402 names none");
             None

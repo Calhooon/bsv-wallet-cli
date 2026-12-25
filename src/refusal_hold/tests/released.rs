@@ -84,8 +84,10 @@ async fn released(storage: &StorageSqlx, t: &str) {
 
 /// Whether the gate's hold list (the map place 4 reads) names `coin`.
 async fn the_gate_holds(storage: &StorageSqlx, coin: &(String, i64)) -> bool {
-    let held = crate::store::refusal_hold::held_inputs(storage.pool());
-    held.await.unwrap().contains_key(coin)
+    let (kept, _) = crate::store::refusal_hold::kept_now(storage, NOW)
+        .await
+        .unwrap();
+    kept.contains_key(coin)
 }
 
 /// `(spendable, spent_by)` of `coin`'s output.

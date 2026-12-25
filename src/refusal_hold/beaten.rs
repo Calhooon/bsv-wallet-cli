@@ -1,0 +1,122 @@
+//! The holds of beaten payments (road `beaten`) at the close step: opened when
+//! a payment is found beaten, ended when [`crate::competitor_depth`] says the
+//! transaction that beat it is deep enough.
+
+use anyhow::Result;
+use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
+
+use super::{open_holds, word_of, CloseReport, EndedBy, OpenHold, Road, Word};
+use crate::config::RefusedPaymentCoins;
+use crate::tracker_host::TickOptions;
+
+/// Open the hold of each payment found beaten that has none, and log it. A
+/// payment beaten before this version first opened the store gets none.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn open(storage: &StorageSqlx, now: i64) -> Result<()> {
+    log(&crate::store::refusal_hold::beaten::open_beaten(storage, now).await?);
+    Ok(())
+}
+
+/// One line at warn for each payment just held because it was beaten.
+pub fn log(opened: &[crate::store::refusal_hold::beaten::Beaten]) {
+    for held in opened {
+        tracing::warn!(
+            marker = "refusal_held",
+            txid = %held.txid,
+            road = Road::Beaten.as_str(),
+            held_inputs = held.coins,
+            held_satoshis = held.satoshis,
+            "payment held: another transaction beat it and is not SPEND_DEPTH blocks deep yet; \
+             its coins, and those of what was built on it, wait until it is"
+        );
+    }
+}
+
+/// The close step for the holds of beaten payments: each ends `competitor`
+/// once its competitor's checked proof is at the spend depth. Where no proof
+/// was found and the asking is over, it stays open for the operator, or under
+/// `REFUSED_PAYMENT_COINS=release` it ends.
+pub(super) async fn close<V: WalletServices + ?Sized>(
+    storage: &StorageSqlx,
+    services: &V,
+    opts: &TickOptions,
+    now: i64,
+    holds: Vec<OpenHold>,
+    report: &mut CloseReport,
+) -> Result<()> {
+    if holds.is_empty() {
+        return Ok(());
+    }
+    let payments: Vec<String> = holds.iter().map(|h| h.txid.clone()).collect();
+    crate::store::refusal_hold::beaten::list_again(storage, &payments).await?;
+    let at = u64::try_from(now).unwrap_or(0);
+    let judged = crate::competitor_depth::judge(storage, services, opts, &payments, at).await?;
+    for hold in holds {
+        let Some(why) = judged.get(&hold.txid).and_then(|s| lets_go(*s, opts)) else {
+            continue;
+        };
+        let by = EndedBy::Competitor;
+        if crate::store::refusal_hold::end(storage, &hold.txid, by.as_str(), now).await? {
+            tracing::warn!(
+                marker = "refusal_hold_ended",
+                txid = %hold.txid,
+                road = Road::Beaten.as_str(),
+                ended_by = by.as_str(),
+                "beaten payment's hold ended: {why}"
+            );
+            report.ended(&hold, by);
+        }
+    }
+    Ok(())
+}
+
+/// Why a beaten payment's coins are let go where its competitor `stands`,
+/// `None` while they are not.
+pub(super) fn lets_go(
+    stands: crate::competitor_depth::Stands,
+    opts: &TickOptions,
+) -> Option<&'static str> {
+    use crate::competitor_depth::Stands;
+    match stands {
+        Stands::AtDepth => Some("the transaction that beat it is SPEND_DEPTH blocks deep"),
+        Stands::NeverFound if opts.refused_coins == RefusedPaymentCoins::Release => {
+            Some("its proof was not found again (REFUSED_PAYMENT_COINS=release)")
+        }
+        Stands::NeverFound | Stands::Short | Stands::Unproven => None,
+    }
+}
+
+/// One round of the close step for the holds of beaten payments alone, ahead
+/// of a spending command's gate (`send`, `split`, `drain`, `gift-send`): a
+/// person who runs no daemon gets back what the chain has settled since. Never
+/// the command's error: what could not be looked at stays held.
+pub async fn close_before_spend<V: WalletServices + ?Sized>(
+    storage: &StorageSqlx,
+    services: &V,
+    opts: &TickOptions,
+) {
+    let round = async {
+        let now = chrono::Utc::now().timestamp();
+        open(storage, now).await?;
+        let mut holds = open_holds(storage.pool()).await?;
+        holds.retain(|h| word_of(h) == Word::Beaten);
+        close(
+            storage,
+            services,
+            opts,
+            now,
+            holds,
+            &mut CloseReport::default(),
+        )
+        .await
+    };
+    if let Err(e) = round.await {
+        tracing::warn!(
+            error = %e,
+            "the holds of beaten payments were not looked at before this spend; they stand"
+        );
+    }
+}

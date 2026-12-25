@@ -2,20 +2,24 @@ use anyhow::Result;
 use bsv_wallet_toolbox::{ListOutputsArgs, WalletInterface};
 
 use crate::context::WalletContext;
+use crate::store::refusal_hold::beaten::Sums;
 
 /// `balance`: the default basket's spendable sum. With an open refusal
 /// hold the sats an open hold lists are not in it, even where a library
 /// step set a held input's column back to spendable, and a line names them
-/// ([`held_line`]); with none every answer is as before.
+/// ([`held_lines`]): one line for refused payments, one for beaten ones; with
+/// none every answer is as before.
 pub async fn run(ctx: &WalletContext) -> Result<()> {
     let mut balance: u64 = 0;
     let mut offset: i32 = 0;
-    let pool = ctx.wallet.storage().pool();
+    let storage = ctx.wallet.storage();
+    crate::refusal_hold::beaten::open(storage, chrono::Utc::now().timestamp()).await?;
+    let pool = storage.pool();
     let held: std::collections::HashSet<(String, u32)> = crate::refusal_hold::held_outpoints(pool)
         .await?
         .into_iter()
         .collect();
-    let holds = crate::store::refusal_hold::open_sum(pool).await?;
+    let holds = crate::store::refusal_hold::beaten::sums(pool).await?;
 
     loop {
         let args = ListOutputsArgs {
@@ -69,31 +73,46 @@ pub fn counted(
 }
 
 /// What `balance` prints for `balance` sats beside `holds` (the open
-/// holds' count and sum): with none, `N satoshis` or `{"satoshis":N}` as
-/// before; with one or more, the held line after, or `--json`'s
-/// `heldByRefusedPayments`.
+/// holds' counts and sums): with none, `N satoshis` or `{"satoshis":N}` as
+/// before; with one or more, the held lines after, or `--json`'s
+/// `heldByRefusedPayments` and `heldByBeatenPayments`.
 #[must_use]
-pub fn answer(balance: u64, holds: (usize, u64), json_output: bool) -> String {
-    let (count, sats) = holds;
+pub fn answer(balance: u64, holds: Sums, json_output: bool) -> String {
     if json_output {
         let mut value = serde_json::json!({ "satoshis": balance });
-        if count > 0 {
-            value["heldByRefusedPayments"] = serde_json::json!({"count": count, "satoshis": sats});
+        for (key, (count, sats)) in [
+            ("heldByRefusedPayments", holds.refused),
+            ("heldByBeatenPayments", holds.beaten),
+        ] {
+            if count > 0 {
+                value[key] = serde_json::json!({"count": count, "satoshis": sats});
+            }
         }
         return value.to_string();
     }
-    match held_line(holds) {
-        Some(line) => format!("{balance} satoshis\n{line}"),
-        None => format!("{balance} satoshis"),
-    }
+    let mut lines = vec![format!("{balance} satoshis")];
+    lines.extend(held_lines(holds));
+    lines.join("\n")
 }
 
-/// The held line, only when a hold is open.
+/// The held lines, each only when a hold of its kind is open.
 #[must_use]
-pub fn held_line((count, sats): (usize, u64)) -> Option<String> {
-    (count > 0).then(|| {
-        format!("held by {count} refused payment(s): {sats} satoshis (bsv-wallet actions --held)")
-    })
+pub fn held_lines(holds: Sums) -> Vec<String> {
+    let mut lines = Vec::new();
+    let (count, sats) = holds.refused;
+    if count > 0 {
+        lines.push(format!(
+            "held by {count} refused payment(s): {sats} satoshis (bsv-wallet actions --held)"
+        ));
+    }
+    let (count, sats) = holds.beaten;
+    if count > 0 {
+        lines.push(format!(
+            "held by {count} beaten payment(s): {sats} satoshis, until the transaction that beat \
+             each is SPEND_DEPTH blocks deep (bsv-wallet actions --held)"
+        ));
+    }
+    lines
 }
 
 // The default basket's spendable sum, read from the store: the rows

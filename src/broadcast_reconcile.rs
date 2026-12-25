@@ -413,6 +413,9 @@ pub async fn run_pass(
     opts: &ReconcileOptions,
 ) -> Result<ReconcileBroadcastsReport> {
     let mut report = ReconcileBroadcastsReport::default();
+    if opts.execute {
+        crate::refusal_hold::beaten::open(storage, Utc::now().timestamp()).await?;
+    }
 
     // 1. Verdicts pushed by Arcade.
     if let Some(sse) = &opts.sse {
@@ -497,7 +500,6 @@ pub async fn run_pass(
     let act = RetireAct {
         execute: opts.execute,
         absence_minutes: opts.absence_minutes,
-        tick: &opts.tick,
     };
     let mut covered: HashSet<String> = HashSet::new();
     for (root, reason) in roots {
@@ -519,15 +521,13 @@ pub async fn run_pass(
                 report.kept_announced.push((root, taken));
             }
             Guarded::Unanswered(why) => log_unanswered(&root, &why),
-            Guarded::BelowDepth { members, payment } => {
-                covered.extend(members);
-                log_below_depth(&root, &payment);
-            }
         }
     }
 
     // 4. Kept-locked inputs.
-    report.locked = recheck_locked(storage, services, opts.max_locked_checks, &act).await?;
+    report.locked = storage
+        .recheck_locked_inputs(services, opts.max_locked_checks, opts.execute)
+        .await?;
 
     Ok(report)
 }
@@ -585,20 +585,21 @@ pub struct SweepReport {
 }
 
 /// See [`SweepReport`]. `absence_minutes` is `BROADCAST_ABSENCE_MINUTES`
-/// (default [`DEFAULT_ABSENCE_MINUTES`]); `tick` carries the spend depth.
+/// (default [`DEFAULT_ABSENCE_MINUTES`]). A payment found beaten is held
+/// before anything is retired or re-checked
+/// ([`crate::refusal_hold::beaten::open`]).
 pub async fn run_sweep(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
     execute: bool,
     absence_minutes: i64,
-    tick: &TickOptions,
 ) -> Result<SweepReport> {
     let act = RetireAct {
         execute,
         absence_minutes,
-        tick,
     };
     if execute {
+        crate::refusal_hold::beaten::open(storage, Utc::now().timestamp()).await?;
         crate::respend::settle_proven(storage).await?;
     }
     let mut poison = Vec::new();
@@ -626,13 +627,11 @@ pub async fn run_sweep(
                 kept_announced.push((root, taken));
             }
             Guarded::Unanswered(why) => log_unanswered(&root, &why),
-            Guarded::BelowDepth { members, payment } => {
-                covered.extend(members);
-                log_below_depth(&root, &payment);
-            }
         }
     }
-    let locked = recheck_locked(storage, services, DEFAULT_MAX_LOCKED_CHECKS, &act).await?;
+    let locked = storage
+        .recheck_locked_inputs(services, DEFAULT_MAX_LOCKED_CHECKS, execute)
+        .await?;
     Ok(SweepReport {
         poison,
         kept_announced,
@@ -651,53 +650,14 @@ pub(crate) enum Guarded {
     /// the set, or holds one as an orphan. Which, in words. Asked again at
     /// the next pass.
     Unanswered(String),
-    /// Nothing written: `payment` was beaten by a competitor short of the
-    /// spend depth, and the set holds it or something built on it
-    /// ([`crate::competitor_depth::Shallow`]).
-    BelowDepth {
-        members: Vec<String>,
-        payment: String,
-    },
 }
 
 /// How a retire is run.
-pub(crate) struct RetireAct<'a> {
+pub(crate) struct RetireAct {
     /// Written, or only reported.
     pub(crate) execute: bool,
     /// `BROADCAST_ABSENCE_MINUTES`.
     pub(crate) absence_minutes: i64,
-    /// The spend depth a competitor is judged at.
-    pub(crate) tick: &'a TickOptions,
-}
-
-/// One root of a family whose competitor is not deep enough to free a coin.
-fn log_below_depth(root: &str, payment: &str) {
-    tracing::info!(
-        marker = "retire_competitor_below_depth",
-        root = %root,
-        payment = %payment,
-        "not retired: the transaction that beat this payment is not at SPEND_DEPTH yet, and its block can still be replaced"
-    );
-}
-
-/// The locked-input re-checks. The coins of a payment beaten by a competitor
-/// short of the spend depth, and of what was built on it, are put off first,
-/// so no explorer's word opens one (the re-check's own bookkeeping, written on
-/// a dry run too, as its adoption of locked inputs is).
-async fn recheck_locked(
-    storage: &StorageSqlx,
-    services: &dyn WalletServices,
-    limit: usize,
-    act: &RetireAct<'_>,
-) -> Result<LockedInputReport> {
-    let shallow = crate::competitor_depth::shallow(storage, services, act.tick).await?;
-    if !shallow.coins.is_empty() {
-        storage.adopt_locked_inputs().await?;
-        crate::store::competitors::put_off(storage, shallow.coins.keys()).await?;
-    }
-    Ok(storage
-        .recheck_locked_inputs(services, limit, act.execute)
-        .await?)
 }
 
 /// One root whose sources did not all answer: the pass goes on to the next.
@@ -745,7 +705,7 @@ pub(crate) async fn retire_never_announced(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
     origin: &str,
-    act: &RetireAct<'_>,
+    act: &RetireAct,
 ) -> Result<Guarded> {
     let since = Utc::now();
     match guarded_retire(storage, services, origin, act).await {
@@ -779,14 +739,12 @@ async fn guarded_retire(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
     origin: &str,
-    act: &RetireAct<'_>,
+    act: &RetireAct,
 ) -> Result<Guarded> {
     let &RetireAct {
         execute,
         absence_minutes,
-        tick,
     } = act;
-    let shallow = crate::competitor_depth::shallow(storage, services, tick).await?;
     let dry = storage
         .retire_poisoned_chain_from(services, origin, "invalid", false, absence_minutes)
         .await?;
@@ -794,10 +752,6 @@ async fn guarded_retire(
         // The root, the climb (each a descendant of the root) and the
         // descendants: every transaction of the set that is still retirable.
         let mut members = dry.retirable_txids();
-        if let Some(payment) = shallow.beaten_among(origin, &members) {
-            members.push(origin.to_string());
-            return Ok(Guarded::BelowDepth { members, payment });
-        }
         if let Some(taken) =
             crate::retire_guard::first_taken(storage.pool(), members.iter().map(String::as_str))
                 .await?
@@ -953,7 +907,7 @@ pub async fn run_served_pass<C: bsv_tracker::Clock>(
     };
     let tick = crate::tracker_host::tick(storage, services, clock, tracker).await?;
     let holds = close_holds(storage, services, clock, tracker).await;
-    let sweep = run_sweep(storage, services, true, absence_minutes, tracker).await?;
+    let sweep = run_sweep(storage, services, true, absence_minutes).await?;
     let guard = crate::spend_guard::run(storage).await?;
     Ok(ServedPassReport {
         sse_events,
@@ -2044,6 +1998,7 @@ mod tests {
         let opts = TickOptions {
             age_threshold: 600,
             max_asks: 20,
+            refused_coins: crate::config::RefusedPaymentCoins::Hold,
             spend_depth: crate::tracker_host::DEFAULT_SPEND_DEPTH,
             feed_held: false,
             monitor_runs: false,
@@ -2406,18 +2361,13 @@ mod tests {
             ]))
             .build();
         let (markers, _guard) = crate::test_support::Markers::capture();
-        let tick = TickOptions::default();
-        let report = run_sweep(&storage, &services, true, 30, &tick)
-            .await
-            .unwrap();
+        let report = run_sweep(&storage, &services, true, 30).await.unwrap();
         assert_eq!(report.poison.len(), 1, "the second root was still read");
         assert_eq!(tx_status(&storage, &txid(0xa2)).await, "sending", "kept");
         assert_eq!(tx_status(&storage, &txid(0xa4)).await, "failed", "retired");
         let lines = markers.named("retire_status_source_unanswered");
         assert_eq!(lines.len(), 1, "{lines:?}");
-        run_sweep(&storage, &services, true, 30, &tick)
-            .await
-            .unwrap();
+        run_sweep(&storage, &services, true, 30).await.unwrap();
         assert_eq!(
             tx_status(&storage, &txid(0xa2)).await,
             "failed",

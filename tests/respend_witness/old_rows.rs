@@ -17,15 +17,9 @@ const ENDED: &str = "respend_unsent_replacement_ended";
 const KEPT: &str = "respend_unsent_replacement_kept";
 
 async fn sweep(storage: &StorageSqlx, services: &dyn WalletServices) {
-    bsv_wallet_cli::broadcast_reconcile::run_sweep(
-        storage,
-        services,
-        true,
-        ABSENCE,
-        &bsv_wallet_cli::tracker_host::TickOptions::default(),
-    )
-    .await
-    .expect("the sweep runs to its end");
+    bsv_wallet_cli::broadcast_reconcile::run_sweep(storage, services, true, ABSENCE)
+        .await
+        .expect("the sweep runs to its end");
 }
 
 /// The mock status sources: every one silent about `f`'s payment.
@@ -80,15 +74,9 @@ async fn an_unsent_replacement_is_ended_and_the_pass_runs_to_its_end() {
     let before = words(&f).await;
     let services = silent(&f);
     let (lines, guard) = capture_markers();
-    let report = bsv_wallet_cli::broadcast_reconcile::run_sweep(
-        s,
-        &services,
-        true,
-        ABSENCE,
-        &bsv_wallet_cli::tracker_host::TickOptions::default(),
-    )
-    .await
-    .expect("the sweep runs to its end");
+    let report = bsv_wallet_cli::broadcast_reconcile::run_sweep(s, &services, true, ABSENCE)
+        .await
+        .expect("the sweep runs to its end");
     assert_eq!(report.locked.due, 1, "the sweep's last step ran");
     bsv_wallet_cli::spend_guard::run(s).await.unwrap();
     assert_eq!(state(&f, &old).await, ("failed".into(), 1));

@@ -199,10 +199,9 @@ async fn the_librarys_chain_retire_restores_a_held_input_and_the_gate_still_hold
     services.set_tip_header(crate::tracker_host::tests::header_with_hash(
         MINED_AT, &coin, 0,
     ));
-    let sweep =
-        crate::broadcast_reconcile::run_sweep(&storage, &services, true, 30, &opts(1, true).tick())
-            .await
-            .unwrap();
+    let sweep = crate::broadcast_reconcile::run_sweep(&storage, &services, true, 30)
+        .await
+        .unwrap();
     let restored: u32 = sweep.poison.iter().map(|p| p.restored).sum();
     assert_eq!(
         restored, 1,
@@ -261,6 +260,7 @@ async fn a_beaten_payments_other_input_is_offered_only_at_the_spend_depth() {
     const BEATEN_AT: u32 = 950;
     let identity = "02".to_string() + &"ab".repeat(32);
     let (storage, coin, refused) = a_flipped_input(&identity, false).await;
+    crate::store::first_open(&storage).await.unwrap();
     let contested = fixture_txid(0xe4);
     let inputs = [(contested.as_str(), 0), (coin.as_str(), 0)];
     let competitor =
@@ -272,6 +272,10 @@ async fn a_beaten_payments_other_input_is_offered_only_at_the_spend_depth() {
     for (tip, offered) in [(BEATEN_AT, 0), (BEATEN_AT + 1, 6_000)] {
         let services = headers_with(&competitor, BEATEN_AT, tip);
         services.set_header_for_height(super::header(MINED_AT, &coin, 0));
+        let now = chrono::Utc::now().timestamp();
+        crate::refusal_hold::close_ended(&storage, &services, &opts(2, true).tick(), now)
+            .await
+            .unwrap();
         let coins = UserCoins::new(&storage, user);
         let a = assess(coins, &services, &opts(2, true), None)
             .await
