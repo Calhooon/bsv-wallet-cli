@@ -36,7 +36,9 @@
 //! a process and again only when the payment's words change
 //! ([`crate::log_once`]).
 //! A row the upgrade pass held (road `upgrade`) was `failed` before it was
-//! held, so that word alone is no breach for it.
+//! held, so that word alone is no breach for it. One whose payment has been
+//! recorded beaten since (its request `doubleSpend`) is judged as any other
+//! road's: it waits for its competitor and ends with it at the depth.
 
 use anyhow::Result;
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
@@ -440,7 +442,8 @@ enum Word {
     Ends(EndedBy),
     /// The payment is live: the tracker's checked word decides.
     Live,
-    /// It stays open, nothing to say (an upgrade row's `failed`).
+    /// It stays open, nothing to say (an upgrade row's `failed`, its
+    /// request not `doubleSpend`).
     Stays,
     /// Another transaction beat it: how deep that one is decides.
     Beaten,
@@ -452,7 +455,14 @@ fn word_of(hold: &OpenHold) -> Word {
     match (hold.tx_status.as_deref(), hold.req_status.as_deref()) {
         (Some("completed"), _) => Word::Ends(EndedBy::Proof),
         (Some(_), _) if hold.road == Road::Beaten.as_str() => Word::Beaten,
-        (Some("failed"), _) if hold.road == Road::Upgrade.as_str() => Word::Stays,
+        // An upgrade row was failed before it was held. Recorded beaten
+        // since, it is no longer only that: [`close_breached`] judges it by
+        // its competitor, as it judges every other road's.
+        (Some("failed"), request)
+            if hold.road == Road::Upgrade.as_str() && request != Some("doubleSpend") =>
+        {
+            Word::Stays
+        }
         (Some("failed") | None, _) => Word::Breach,
         (Some(_), _) => Word::Live,
     }
@@ -641,8 +651,8 @@ async fn open_satoshis(storage: &StorageSqlx) -> Result<i64> {
 /// A held payment `failed` by another road, or gone: when a beaten payment of
 /// ours it is built on took it down, it waits for that one's competitor and
 /// ends with it; one beaten itself before this version first opened the store,
-/// whose hold is left what it was, waits for its own. Anything else is a
-/// breach.
+/// whose hold is left what it was (the upgrade pass's too), waits for its
+/// own. Anything else is a breach.
 async fn close_breached<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
