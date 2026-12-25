@@ -121,9 +121,15 @@ async fn a_payment_with_no_record_of_its_post_is_held() {
 /// Bitails left unanswered: (storage, G's coin, T's row).
 async fn held_unanswered(t: &str) -> (StorageSqlx, i64, i64) {
     let (storage, coin, t_row) = held_unposted(t, "sending", "unsent", Road::CreateAction).await;
-    let said = [(ARCADE, Said::Refused), (BITAILS, Said::Faulted)];
-    posted(&storage, t, NOW - 2 * AGE, &said).await;
+    left_unanswered(&storage, t).await;
     (storage, coin, t_row)
+}
+
+/// `t`'s one post, twenty minutes ago: Arcade refused it and Bitails left it
+/// unanswered.
+async fn left_unanswered(storage: &StorageSqlx, t: &str) {
+    let said = [(ARCADE, Said::Refused), (BITAILS, Said::Faulted)];
+    posted(storage, t, NOW - 2 * AGE, &said).await;
 }
 
 /// `release-held --execute <t>` is refused `refusal`, and the store is as it
@@ -133,6 +139,12 @@ async fn refused_and_untouched(storage: &StorageSqlx, t: &str, refusal: &Refusal
     let verdict = release(storage, t).await;
     assert_eq!(verdict, Verdict::Refused(refusal.clone()));
     assert_eq!(snapshot(storage, false).await, before, "nothing written");
+}
+
+/// `release-held --execute <t>` releases it.
+async fn assert_lets_go(storage: &StorageSqlx, t: &str) {
+    let verdict = release(storage, t).await;
+    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
 }
 
 /// The dry run of `release-held <t>`: its one answer.
@@ -163,8 +175,7 @@ async fn release_held_waits_for_an_unanswered_offer_one_age_after_the_unanswered
     assert_kept(&storage, &t, "sending", coin, t_row).await;
 
     offered_again_naming(&storage, &t, NOW - AGE, &still).await;
-    let verdict = release(&storage, &t).await;
-    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+    assert_lets_go(&storage, &t).await;
     assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("operator"));
     assert_eq!(tx_status(&storage, &t).await, "failed");
 
@@ -190,8 +201,7 @@ async fn release_held_runs_once_the_silent_broadcaster_has_refused() {
     let (storage, _, _) = held_unanswered(&t).await;
     let now_refused = [(ARCADE, Said::Refused), (BITAILS, Said::Refused)];
     offered_again_naming(&storage, &t, NOW - 2 * AGE + 60, &now_refused).await;
-    let verdict = release(&storage, &t).await;
-    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+    assert_lets_go(&storage, &t).await;
 }
 
 /// A later offer's refusal that names no transaction may be about an
@@ -206,8 +216,7 @@ async fn release_held_does_not_read_an_unnamed_refusal_as_the_payments() {
     let refusal = Refusal::PostUnanswered(BITAILS.to_string(), Some(NOW - 2 * AGE), 600);
     refused_and_untouched(&storage, &t, &refusal).await;
     offered_again(&storage, &t, NOW - AGE, &refusals).await;
-    let verdict = release(&storage, &t).await;
-    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+    assert_lets_go(&storage, &t).await;
 }
 
 /// The guard fails closed: a live held payment whose request is gone, whose
@@ -273,11 +282,7 @@ async fn an_offer_one_age_after_the_hold_opened_lifts_the_wait_of_an_unrecorded_
                 let refusal = Refusal::PostUnanswered(name.to_string(), Some(opened), 600);
                 refused_and_untouched(&storage, &t, &refusal).await;
             } else {
-                let verdict = release(&storage, &t).await;
-                assert!(
-                    matches!(verdict, Verdict::Released(_)),
-                    "{said:?}: {verdict:?}"
-                );
+                assert_lets_go(&storage, &t).await;
             }
         }
     }
@@ -293,11 +298,9 @@ async fn release_held_of_a_payment_already_failed_waits_for_no_offer() {
         for silent in [true, false] {
             let (storage, _, _) = held_unposted(&t, "failed", "invalid", road).await;
             if silent {
-                let said = [(ARCADE, Said::Refused), (BITAILS, Said::Faulted)];
-                posted(&storage, &t, NOW - 2 * AGE, &said).await;
+                left_unanswered(&storage, &t).await;
             }
-            let verdict = release(&storage, &t).await;
-            assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+            assert_lets_go(&storage, &t).await;
         }
     }
 }
