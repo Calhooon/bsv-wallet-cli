@@ -39,7 +39,9 @@ use anyhow::Result;
 use bsv_wallet_toolbox::{PoisonOutcome, StorageSqlx, WalletServices};
 
 use super::{EndedBy, OpenHold, Road};
-use crate::broadcast_reconcile::{classify, retire_never_announced, unanswered, Guarded, Probe};
+use crate::broadcast_reconcile::{
+    classify, retire_never_announced, unanswered, Guarded, Probe, RetireAct,
+};
 use crate::broadcast_verify::{
     BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
@@ -76,6 +78,9 @@ pub enum Refusal {
     Seen(String),
     /// Not absent everywhere at this moment: the verifier's words.
     NotAbsent(String),
+    /// It is built on this payment, which another transaction beat, and that
+    /// one is not at the spend depth yet.
+    BelowDepth(String),
     /// A status source did not answer for it (or holds it as an orphan):
     /// which, in words. The library retires nothing until every one answers.
     Unanswered(String),
@@ -91,6 +96,7 @@ impl Refusal {
             Self::Taken(_) => "taken",
             Self::Seen(_) => "seen",
             Self::NotAbsent(_) => "not_absent",
+            Self::BelowDepth(_) => "below_depth",
             Self::Unanswered(_) => "not_answered",
         }
     }
@@ -123,6 +129,12 @@ impl Refusal {
                 "release-held refused: {txid} is not absent everywhere at this moment ({words}). \
                  Its hold stays; run release-held again when the broadcaster's own negative and \
                  every voting chain index's clean 404 meet"
+            ),
+            Self::BelowDepth(payment) => format!(
+                "release-held refused: {txid} is built on payment {payment}, which another \
+                 transaction beat, and that one is not at this wallet's spend depth yet \
+                 (SPEND_DEPTH): its block can still be replaced. Its hold stays; run \
+                 release-held again when it is"
             ),
             Self::Unanswered(words) => format!(
                 "release-held refused: whether {txid} is still on the network could not be read \
@@ -298,8 +310,15 @@ impl Releaser<'_> {
     /// [`claim_request`]: crate::store::refusal_hold::claim_request
     async fn retire(&self, txid: &str) -> Result<Option<Refusal>> {
         let (storage, services) = (self.storage, self.services);
-        let dry = retire_never_announced(storage, services, txid, false, self.absence_minutes);
-        match dry.await? {
+        let dry = RetireAct {
+            execute: false,
+            absence_minutes: self.absence_minutes,
+            tick: self.tick,
+        };
+        match retire_never_announced(storage, services, txid, &dry).await? {
+            Guarded::BelowDepth { payment, .. } => {
+                return Ok(Some(Refusal::BelowDepth(payment)));
+            }
             Guarded::Kept { taken, .. } => return Ok(Some(taken_in_the_set(&taken))),
             Guarded::Unanswered(why) => return Ok(Some(Refusal::Unanswered(why))),
             Guarded::Ran(poison) if poison.outcome != PoisonOutcome::Retired => {
