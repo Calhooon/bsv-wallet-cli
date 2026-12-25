@@ -301,7 +301,7 @@ pub async fn open_shared(
     let chain = options.chain;
     let store = bsv_wallet_toolbox::StorageSqlx::open_with_options(db, options)
         .await
-        .map_err(|e| shared::not_opened(db, e))?;
+        .map_err(shared::not_opened(db))?;
     store.make_available().await?;
     require_chain(&store, db, chain)?;
     first_open(&store).await?;

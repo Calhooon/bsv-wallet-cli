@@ -51,6 +51,7 @@ use serde::Serialize;
 
 use crate::config::Config;
 use crate::store::chain::command_line;
+use crate::store::shared::not_opened;
 
 /// How many stored proofs each sample reads: the newest, then (only when
 /// none of those is on the service) the oldest.
@@ -571,7 +572,7 @@ pub async fn open_unasked(config: &Config, db: &str) -> Result<StorageSqlx> {
     }
     let storage = StorageSqlx::open_with_options(db, config.wallet.storage_options())
         .await
-        .map_err(|e| crate::store::shared::not_opened(db, e))?;
+        .map_err(not_opened(db))?;
     storage.make_available().await?;
     Ok(storage)
 }

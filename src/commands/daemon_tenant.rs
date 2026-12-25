@@ -167,7 +167,7 @@ pub async fn start(
         chain,
     )
     .await
-    .map_err(|e| crate::store::shared::another_wallets(db, e))?;
+    .map_err(crate::store::shared::another_wallets(db))?;
     let wallet_state = server::make_wallet_state(wallet);
 
     let arcade_token = arcade_rt.as_ref().map(|rt| rt.callback_token.clone());

@@ -33,20 +33,18 @@ pub fn another(db: &str) -> String {
     )
 }
 
-/// The error of an open of the store at `db`: the library's refusal of a
-/// store of several wallets in [`several`]'s words, the library's own as
-/// its cause; any other error as it is.
-#[must_use]
-pub fn not_opened(db: &str, e: Error) -> anyhow::Error {
-    worded(e, || several(db))
+/// For the error of an open of the store at `db`: the library's refusal
+/// of a store of several wallets in [`several`]'s words, the library's own
+/// as its cause; any other error as it is.
+pub fn not_opened(db: &str) -> impl FnOnce(Error) -> anyhow::Error + '_ {
+    move |e| worded(e, || several(db))
 }
 
-/// The error of a wallet built on the store at `db`: the library's refusal
-/// of another identity in [`another`]'s words, the library's own as its
-/// cause; any other error as it is.
-#[must_use]
-pub fn another_wallets(db: &str, e: Error) -> anyhow::Error {
-    worded(e, || another(db))
+/// For the error of a wallet built on the store at `db`: the library's
+/// refusal of another identity in [`another`]'s words, the library's own as
+/// its cause; any other error as it is.
+pub fn another_wallets(db: &str) -> impl FnOnce(Error) -> anyhow::Error + '_ {
+    move |e| worded(e, || another(db))
 }
 
 fn worded(e: Error, words: impl FnOnce() -> String) -> anyhow::Error {

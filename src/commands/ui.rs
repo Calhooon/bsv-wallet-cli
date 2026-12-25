@@ -61,7 +61,7 @@ async fn open(db_path: &str, chain: bsv_wallet_toolbox::Chain) -> Result<AppStat
     }
     let store = StorageSqlx::open(db_path)
         .await
-        .map_err(|e| bsv_wallet_cli::store::shared::not_opened(db_path, e))?;
+        .map_err(bsv_wallet_cli::store::shared::not_opened(db_path))?;
     bsv_wallet_cli::store::chain::require_chain_if_made(&store, db_path, chain).await?;
     let pool = read_only_pool(db_path).await?;
     Ok(AppState {

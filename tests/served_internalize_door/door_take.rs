@@ -43,8 +43,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::transaction::Beef;
-use bsv_wallet_toolbox::services::mock::MockWalletServices;
-use bsv_wallet_toolbox::{MonitorStorage, StorageSqlx};
+use bsv_wallet_toolbox::{services::mock::MockWalletServices, StorageSqlx};
 use serde_json::{json, Value};
 
 use crate::seal::seal_network;
@@ -139,7 +138,7 @@ async fn proven_subject(height: u32, roots: &[(u32, Option<&str>)], gate: Option
         .collect();
     let (wallet, app) = served_rooted(&paid.root, Some(&roots), posts.clone()).await;
     if let Some(gate) = gate {
-        MonitorStorage::set_max_acceptable_proof_height(wallet.storage(), gate)
+        bsv_wallet_toolbox::MonitorStorage::set_max_acceptable_proof_height(wallet.storage(), gate)
             .await
             .expect("the proof gate");
     }
