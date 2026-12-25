@@ -292,12 +292,12 @@ async fn covering<'e, E: sqlx::Executor<'e, Database = Sqlite>>(
             "SELECT {GRANT_COLUMNS} FROM origin_grants \
              WHERE originator = ? AND kind = 'certificate' ORDER BY grant_id"
         );
-        sqlx::query_as(&sql).bind(key).fetch_all(executor).await?
+        sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(key).fetch_all(executor).await?
     } else {
         let sql = format!(
             "SELECT {GRANT_COLUMNS} FROM origin_grants WHERE originator = ? AND kind = ? AND key = ?"
         );
-        sqlx::query_as(&sql)
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(key)
             .bind(power.kind().as_str())
             .bind(power.key())
@@ -316,7 +316,7 @@ async fn covering<'e, E: sqlx::Executor<'e, Database = Sqlite>>(
 
 async fn pending_row(conn: &mut SqliteConnection, pending_id: i64) -> Result<Option<PendingRow>> {
     let sql = format!("SELECT {PENDING_COLUMNS} FROM origin_pending WHERE pending_id = ?");
-    let row: Option<PendingTuple> = sqlx::query_as(&sql)
+    let row: Option<PendingTuple> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(pending_id)
         .fetch_optional(conn)
         .await?;
@@ -384,7 +384,7 @@ async fn upsert(conn: &mut SqliteConnection, g: &Granting<'_>, now: i64) -> Resu
             granted_at = excluded.granted_at, expiry = excluded.expiry, revoked_at = NULL \
          RETURNING {GRANT_COLUMNS}"
     );
-    let row: GrantTuple = sqlx::query_as(&sql)
+    let row: GrantTuple = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(&originator)
         .bind(&raw)
         .bind(kind)
@@ -441,7 +441,7 @@ pub async fn revoke(
         Reach::Power(p) => (Some(p.kind().as_str()), Some(p.key())),
     };
     let mut tx = storage.write_tx().await?;
-    let rows: Vec<GrantTuple> = sqlx::query_as(&sql)
+    let rows: Vec<GrantTuple> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(now)
         .bind(&key)
         .bind(kind)
@@ -710,12 +710,12 @@ async fn listed(
 ) -> Result<Listing> {
     ensure(storage).await?;
     let sql = format!("SELECT {GRANT_COLUMNS} FROM origin_grants ORDER BY originator, kind, key");
-    let grants: Vec<GrantTuple> = sqlx::query_as(&sql).fetch_all(storage.pool()).await?;
+    let grants: Vec<GrantTuple> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).fetch_all(storage.pool()).await?;
     let sql = format!(
         "SELECT {PENDING_COLUMNS} FROM origin_pending \
          WHERE ({pending_where}) AND {INSIDE} ORDER BY pending_id"
     );
-    let pending: Vec<PendingTuple> = sqlx::query_as(&sql)
+    let pending: Vec<PendingTuple> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(bound)
         .bind(now)
         .bind(WINDOW)

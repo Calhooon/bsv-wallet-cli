@@ -509,7 +509,7 @@ fn review_body(review: &bsv_sdk::wallet::ReviewActionsRefusal) -> serde_json::Va
         "reviewActionResults": results, "sendWithResults": review.send_with_results,
     });
     if let Some(txid) = &review.txid {
-        body["txid"] = json!(hex::encode(txid));
+        body["txid"] = json!(txid.to_string());
     }
     if let Some(tx) = &review.tx {
         body["tx"] = json!(tx);

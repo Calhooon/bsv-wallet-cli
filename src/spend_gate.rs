@@ -230,7 +230,7 @@ impl<'a> UserCoins<'a> {
 
     /// The shared read for named inputs, scope, offers, locks and respend.
     /// Every caller adds its selection after the mandatory owner filter.
-    fn query(self) -> QueryBuilder<'static, Sqlite> {
+    fn query(self) -> QueryBuilder<Sqlite> {
         let mut query = QueryBuilder::new(
             "SELECT o.output_id, t.txid, o.vout, o.satoshis, o.spent_by, o.spendable, \
                     o.change, o.provided_by, t.is_outgoing, t.status, b.name AS basket, \
@@ -1683,7 +1683,7 @@ impl<'a> From<&'a bsv_sdk::wallet::CreateActionInput> for NamedInput<'a> {
     fn from(input: &'a bsv_sdk::wallet::CreateActionInput) -> Self {
         Self {
             outpoint: (
-                bsv_sdk::primitives::to_hex(&input.outpoint.txid),
+                input.outpoint.txid.to_string(),
                 input.outpoint.vout,
             ),
             unlocking_script: input.unlocking_script.as_deref(),
@@ -2064,7 +2064,7 @@ pub async fn create_action<V: WalletServices + Send + Sync + 'static>(
 /// and gets no row.
 pub(crate) async fn signed(storage: &StorageSqlx, made: &CreateActionResult) {
     if let Some(txid) = made.txid.as_ref() {
-        crate::tracker_host::signed_word(storage, &bsv_sdk::primitives::to_hex(txid)).await;
+        crate::tracker_host::signed_word(storage, &txid.to_string()).await;
     }
 }
 
@@ -2104,10 +2104,10 @@ fn carried_txids(input_beef: Option<&[u8]>) -> Vec<String> {
     input_beef
         .and_then(|b| bsv_sdk::transaction::Beef::from_binary(b).ok())
         .map(|beef| {
-            beef.txs
+            beef.txs()
                 .iter()
                 .filter(|t| t.tx().is_some())
-                .map(bsv_sdk::transaction::BeefTx::txid)
+                .map(|t| t.txid().to_string())
                 .collect()
         })
         .unwrap_or_default()

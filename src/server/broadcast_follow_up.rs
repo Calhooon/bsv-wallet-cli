@@ -268,7 +268,7 @@ pub async fn apply_presence_report(
 /// drew no accepting word.
 pub fn sending(
     send_with_results: Option<&[bsv_sdk::wallet::SendWithResult]>,
-    txid: &[u8; 32],
+    txid: &bsv_sdk::Txid,
 ) -> bool {
     send_with_results.is_some_and(|rs| {
         rs.iter()
