@@ -104,7 +104,9 @@ pub async fn require_wallet_of_configured(
 /// with nothing made available and nothing started: `serve-fleet` judges
 /// every tenant this way before it opens any tenant's store to serve, so
 /// one tenant's wrong key (or store of several wallets) leaves every
-/// other tenant's store as it was.
+/// other tenant's store as it was. A tenant whose file is not there yet is
+/// not opened: it holds no wallet to judge, and the open would make the
+/// file before a later tenant is refused.
 ///
 /// # Errors
 ///
@@ -114,6 +116,9 @@ pub async fn judge(
     identity_key: &str,
     options: bsv_wallet_toolbox::storage::sqlx::StorageSqlxOptions,
 ) -> anyhow::Result<()> {
+    if !std::path::Path::new(db).is_file() {
+        return Ok(());
+    }
     let store = StorageSqlx::open_with_options(db, options)
         .await
         .map_err(not_opened(db))?;
