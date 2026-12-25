@@ -106,7 +106,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "src/spend_gate.rs",
-        21,
+        15,
         "the spend gate's reads of its own proof records (#89 moves them)",
     ),
     ("src/spend_guard.rs", 17, "the spend guard's reads"),
