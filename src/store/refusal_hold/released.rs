@@ -6,7 +6,7 @@
 //! with the test builds' seam in the retire.
 
 use anyhow::Result;
-use bsv_wallet_toolbox::StorageSqlx;
+use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
 use sqlx::SqlitePool;
 
 use super::{hold_of, hold_rows, readable, OpenHold};
@@ -54,7 +54,7 @@ pub async fn reopen_released(storage: &StorageSqlx, txid: &str, now: i64) -> Res
     )
     .bind(now)
     .bind(txid)
-    .execute(&mut *crate::store::writer(storage).await?)
+    .write_on(storage)
     .await?
     .rows_affected();
     Ok(reopened > 0)

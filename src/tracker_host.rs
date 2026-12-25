@@ -169,7 +169,7 @@ use bsv_tracker::{
     ProofFetcher, Reask, State, Timestamp, Tracker, TxId, Word,
 };
 use bsv_wallet_toolbox::services::PostBeefResult;
-use bsv_wallet_toolbox::{BroadcastStatus, StorageSqlx, WalletServices};
+use bsv_wallet_toolbox::{BroadcastStatus, StorageSqlx, WalletServices, WriteOne};
 use serde::{Deserialize, Serialize};
 use sqlx::Row as _;
 
@@ -888,7 +888,9 @@ pub(crate) async fn ensure_tables(storage: &StorageSqlx) -> Result<()> {
     {
         return Ok(());
     }
-    let mut writer = crate::store::writer(storage).await?;
+    // One write: the tables, and each column a later version added with
+    // the read that says it is missing.
+    let mut writer = storage.write_tx().await?;
     // Added with the dead row's reports (0.19.0, #328).
     crate::store::ensure_adopt_checks(&mut writer).await?;
     for sql in [
@@ -946,6 +948,7 @@ pub(crate) async fn ensure_tables(storage: &StorageSqlx) -> Result<()> {
             sqlx::query(sql).execute(&mut *writer).await?;
         }
     }
+    writer.commit().await?;
     Ok(())
 }
 
@@ -1079,14 +1082,22 @@ async fn store_row(
     state: &State,
     now: Timestamp,
 ) -> Result<()> {
-    store_row_in(
-        &mut *crate::store::writer(storage).await?,
-        row,
-        state,
-        now,
-        None,
-    )
-    .await
+    store_word(storage, None, row, state, now).await
+}
+
+/// [`store_row`], with `kept_word` written in place of the state's word
+/// ([`store_word_in`]): the one statement, one write of the store.
+async fn store_word(
+    storage: &StorageSqlx,
+    kept_word: Option<&str>,
+    row: &TrackedRow,
+    state: &State,
+    now: Timestamp,
+) -> Result<()> {
+    let mut tx = storage.write_tx().await?;
+    store_word_in(&mut *tx, kept_word, row, state, now, None).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// The live hash that settled a proof checked on a deactivated header.
@@ -1796,7 +1807,7 @@ async fn write_ring(storage: &StorageSqlx, ring: &[(Height, String)]) -> Result<
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .bind(serde_json::to_string(ring)?)
-    .execute(&mut *crate::store::writer(storage).await?)
+    .write_on(storage)
     .await?;
     Ok(())
 }
@@ -1938,7 +1949,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
          WHERE txid IS NOT NULL AND status IN ('unproven', 'sending')",
     )
     .bind(now as i64)
-    .execute(&mut *crate::store::writer(storage).await?)
+    .write_on(storage)
     .await?;
     report.adopted = adopted.rows_affected() as usize;
 
@@ -2633,8 +2644,7 @@ async fn adopt_proven<V: WalletServices + ?Sized>(
             check.report(report, proof_stands(&row), &mut checks);
             row.bump = None;
             row.pause(params.age_threshold, now);
-            let mut writer = crate::store::writer(storage).await?;
-            store_word_in(&mut *writer, Some(&word), &row, &state, now, None).await?;
+            store_word(storage, Some(&word), &row, &state, now).await?;
             continue;
         }
         match fault {
@@ -2829,12 +2839,12 @@ impl Check {
 /// with its backoff (`asks`, `next_at`), or none when the record goes.
 type CheckWrite = (TxId, Option<(String, u32, Option<Timestamp>)>);
 
-/// Write the pass's check records (`tracker_adopt_checks`) on one writer.
+/// Write the pass's check records (`tracker_adopt_checks`) in one write.
 async fn store_checks(storage: &StorageSqlx, records: Vec<CheckWrite>) -> Result<()> {
     if records.is_empty() {
         return Ok(());
     }
-    let mut writer = crate::store::writer(storage).await?;
+    let mut writer = storage.write_tx().await?;
     for (txid, write) in records {
         match write {
             Some((state, asks, next_at)) => {
@@ -2844,6 +2854,7 @@ async fn store_checks(storage: &StorageSqlx, records: Vec<CheckWrite>) -> Result
             None => crate::store::drop_adopt_check(&mut writer, &txid).await?,
         }
     }
+    writer.commit().await?;
     Ok(())
 }
 
@@ -2961,8 +2972,9 @@ async fn owed_records<V: WalletServices + ?Sized>(
         // A try is counted whether or not the record reads, so a record
         // that never will is named a bounded number of times.
         let tally = serde_json::to_string(&tally.tried(age_threshold, now))?;
-        crate::store::set_owed_tries(&mut *crate::store::writer(storage).await?, &txid, &tally)
-            .await?;
+        let mut tx = storage.write_tx().await?;
+        crate::store::set_owed_tries(&mut tx, &txid, &tally).await?;
+        tx.commit().await?;
         match proven_record(&args, &txid, &bump) {
             Ok(args) => report.on_accept.push((txid, args)),
             Err(e) => report.faults.push(format!(
@@ -3007,8 +3019,10 @@ fn proven_record(stored: &str, txid: &str, bump: &str) -> Result<String> {
 ///
 /// The store's fault when the row could not be written.
 pub async fn record_made(storage: &StorageSqlx, txid: &str) -> Result<()> {
-    let mut writer = crate::store::writer(storage).await?;
-    crate::store::drop_owed_record(&mut writer, &txid.to_ascii_lowercase()).await
+    let mut tx = storage.write_tx().await?;
+    crate::store::drop_owed_record(&mut tx, &txid.to_ascii_lowercase()).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Hand one stored record to the wallet's door: whether it is made for good
@@ -3477,7 +3491,7 @@ async fn ensure_frozen(storage: &StorageSqlx) -> Result<()> {
             frozen_at INTEGER NOT NULL, \
             PRIMARY KEY (txid, vout))",
     )
-    .execute(&mut *crate::store::writer(storage).await?)
+    .write_on(storage)
     .await?;
     Ok(())
 }
@@ -4098,7 +4112,7 @@ pub(crate) mod tests {
         .bind(crate::test_support::fixture_raw(txid))
         .bind(Utc::now())
         .bind(Utc::now())
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
     }
@@ -4149,7 +4163,7 @@ pub(crate) mod tests {
         .bind(&raw)
         .bind(Utc::now())
         .bind(Utc::now())
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap()
         .last_insert_rowid();
@@ -4165,7 +4179,7 @@ pub(crate) mod tests {
         .bind(proven)
         .bind(Utc::now())
         .bind(Utc::now())
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap()
         .last_insert_rowid();
@@ -4180,7 +4194,7 @@ pub(crate) mod tests {
         .bind(txid)
         .bind(Utc::now())
         .bind(Utc::now())
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
     }
@@ -4863,7 +4877,7 @@ pub(crate) mod tests {
         .bind(txid)
         .bind(path_of(txid, height))
         .bind(serde_json::json!([reorg.to_string()]).to_string())
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
         crate::test_support::store_subject(storage, txid).await;
@@ -5160,7 +5174,7 @@ pub(crate) mod tests {
         sqlx::query("UPDATE tracker_states SET verdict = ? WHERE txid = ?")
             .bind(serde_json::to_string(&before.verdict).unwrap())
             .bind(&txid)
-            .execute(storage.writer())
+            .write_on(&storage)
             .await
             .unwrap();
         let before_word = word(&storage, &txid).await;
@@ -5268,7 +5282,7 @@ pub(crate) mod tests {
         )
         .bind(basket)
         .bind(txid)
-        .execute(storage.writer())
+        .write_on(storage)
         .await
         .unwrap();
         user
@@ -5558,7 +5572,7 @@ pub(crate) mod tests {
         sqlx::query("UPDATE tracker_states SET chain = ?, reask = 'recheck' WHERE txid = ?")
             .bind(serde_json::json!([reorg_at_900(&sibling, &txid).to_string()]).to_string())
             .bind(&txid)
-            .execute(storage.writer())
+            .write_on(&storage)
             .await
             .unwrap();
         services.set_header_for_height(header(900, &txid, 7));
@@ -5831,7 +5845,7 @@ pub(crate) mod tests {
             sqlx::query("UPDATE tracker_states SET chain = ?, reask = 'recheck' WHERE txid = ?")
                 .bind(serde_json::json!([kept.to_string()]).to_string())
                 .bind(&txid)
-                .execute(storage.writer())
+                .write_on(&storage)
                 .await
                 .unwrap();
             let before = load_row(&storage, &txid).await.unwrap().unwrap();
@@ -5969,7 +5983,7 @@ pub(crate) mod tests {
     async fn store_open_splits(storage: &StorageSqlx, splits: &serde_json::Value) {
         sqlx::query("INSERT INTO tracker_meta (key, value) VALUES ('open_splits', ?)")
             .bind(splits.to_string())
-            .execute(&mut *crate::store::writer(storage).await.unwrap())
+            .write_on(storage)
             .await
             .unwrap();
     }
@@ -6154,7 +6168,7 @@ pub(crate) mod tests {
             sqlx::query("UPDATE tracker_states SET word = ?, bump = 'not-hex' WHERE txid = ?")
                 .bind(stored)
                 .bind(&txid)
-                .execute(storage.writer())
+                .write_on(&storage)
                 .await
                 .unwrap();
             let services = MockWalletServices::builder().build();
@@ -6298,7 +6312,7 @@ pub(crate) mod tests {
         // header at 900 carries, one whose header at 950 carries another.
         sqlx::query("UPDATE transactions SET status = 'completed' WHERE txid = ?")
             .bind(&earlier)
-            .execute(storage.writer())
+            .write_on(&storage)
             .await
             .unwrap();
         let checks = crate::test_support::fixture_txid(0xd3);

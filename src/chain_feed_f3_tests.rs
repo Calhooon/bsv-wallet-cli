@@ -110,10 +110,10 @@ async fn a_pull_at_use_past_the_whole_pulls_bound_is_cut_and_read_again() {
     u.shared.lock().unwrap().pages.push_back(again);
 
     // The store's one writer held past the bound, then let go.
-    let held = crate::store::writer(&u.storage).await.unwrap();
+    let held = u.storage.write_tx().await.unwrap();
     let release = async {
         tokio::time::sleep(Duration::from_millis(1_600)).await;
-        drop(held);
+        held.rollback().await.unwrap();
     };
     let pull = async {
         let started = Instant::now();

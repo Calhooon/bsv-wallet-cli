@@ -123,8 +123,8 @@ pub async fn judge(
         .await
         .map_err(not_opened(db))?;
     let judged = require_wallet_of(&store, db, identity_key).await;
-    store.writer().close().await;
-    store.pool().close().await;
+    // Nothing of this store is in flight: its one read has returned.
+    store.close().await;
     judged
 }
 

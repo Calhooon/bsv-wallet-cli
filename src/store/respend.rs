@@ -12,7 +12,7 @@
 //! left as they are and not read.
 
 use anyhow::Result;
-use bsv_wallet_toolbox::StorageSqlx;
+use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
 use sqlx::{FromRow, SqlitePool};
 
 /// An unsettled replacement and its bytes.
@@ -157,7 +157,7 @@ pub async fn reserve(
         .bind(txid)
         .bind(i64::from(*vout))
         .bind(phantom_id)
-        .execute(&mut *super::writer(storage).await?)
+        .write_on(storage)
         .await?;
     }
     Ok(())
@@ -179,7 +179,7 @@ pub async fn close_unsent(storage: &StorageSqlx) -> Result<()> {
          (SELECT t.transaction_id FROM transactions t WHERE t.status = 'failed' \
           AND NOT EXISTS (SELECT 1 FROM proven_tx_reqs r WHERE r.txid = t.txid))",
     )
-    .execute(&mut *super::writer(storage).await?)
+    .write_on(storage)
     .await?;
     Ok(())
 }

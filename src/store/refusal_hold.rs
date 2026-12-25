@@ -12,7 +12,7 @@
 //! lock: a store written before the hold record opens unchanged.
 
 use anyhow::Result;
-use bsv_wallet_toolbox::StorageSqlx;
+use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
 use sqlx::SqlitePool;
 
 pub mod beaten;
@@ -703,7 +703,7 @@ pub async fn claim_request(storage: &StorageSqlx, txid: &str) -> Result<Claim> {
         sqlx::query("UPDATE proven_tx_reqs SET status = 'invalid' WHERE txid = ? AND status = ?")
             .bind(txid)
             .bind(&prior)
-            .execute(&mut *crate::store::writer(storage).await?)
+            .write_on(storage)
             .await?
             .rows_affected();
     if claimed > 0 {
@@ -725,7 +725,7 @@ pub async fn unclaim_request(storage: &StorageSqlx, txid: &str, prior: &str) -> 
     sqlx::query("UPDATE proven_tx_reqs SET status = ? WHERE txid = ? AND status = 'invalid'")
         .bind(prior)
         .bind(txid)
-        .execute(&mut *crate::store::writer(storage).await?)
+        .write_on(storage)
         .await?;
     Ok(())
 }

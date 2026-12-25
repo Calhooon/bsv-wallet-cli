@@ -8,6 +8,7 @@
 
 use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::services::{BoundSpender, UtxoVerdict};
+use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{BlockHeader, Chain, GetMerklePathResult, StorageSqlx};
 
 use super::{
@@ -108,7 +109,7 @@ async fn cleanup_holds_what_is_built_on_a_payment_beaten_below_the_depth() {
     sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE transaction_id = ?")
         .bind(child_row)
         .bind(t_row)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let g = insert_tx(&storage, user, &source, "completed").await;
@@ -187,7 +188,7 @@ async fn the_repair_passes_balance_lines_leave_a_held_coin_out() {
     crate::test_support::holds::hold_open(&storage, &t).await;
     sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE output_id = ?")
         .bind(coin)
-        .execute(storage.writer())
+        .write_on(&storage)
         .await
         .unwrap();
     let (held, change): (i64, i64) = sqlx::query_as(
@@ -206,7 +207,7 @@ async fn the_repair_passes_balance_lines_leave_a_held_coin_out() {
     assert_eq!(report.balance_after, Some(change));
 
     let outputs = crate::commands::reconcile_outputs::reconcile_outputs_with(
-        storage.writer(),
+        &storage,
         true,
         0,
         |_, _| async { InputSpend::Unknown },

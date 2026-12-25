@@ -39,6 +39,7 @@ use crate::commands::balance::{
 use crate::commands::cleanup_abandoned::{probe_input_spend, stored_locking_script, InputSpend};
 use crate::context::WalletContext;
 use bsv_wallet_cli::respend::own_transaction;
+use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
 
 #[derive(Default, Debug, Clone)]
 pub struct OutputsReport {
@@ -87,8 +88,59 @@ struct SpendableOutput {
     vout: u32,
 }
 
+/// A live transaction of ours that is `txid`: its row's id.
+async fn our_live<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
+    on: E,
+    txid: &str,
+) -> Result<Option<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT transaction_id FROM transactions WHERE lower(txid) = ? \
+         AND status IN ('completed', 'unproven', 'sending')",
+    )
+    .bind(txid.to_ascii_lowercase())
+    .fetch_optional(on)
+    .await?)
+}
+
+/// Phase (b)'s link of the candidate `output_id`, which a confirmed
+/// transaction `txid` spends: that spender's row when it is a live
+/// transaction of ours, and whether this pass turned the coin off. Every
+/// candidate read `spendable = 1`; the UPDATE is guarded on it, so a row
+/// counts only if this pass turned it off. An execute run reads the
+/// spender's row and writes the link from it in one write; a dry run reads.
+async fn link_spent(
+    store: &StorageSqlx,
+    execute: bool,
+    output_id: i64,
+    txid: &str,
+) -> Result<(Option<i64>, bool)> {
+    if !execute {
+        return Ok((our_live(store.pool(), txid).await?, true));
+    }
+    let mut tx = store.write_tx().await?;
+    let ours = our_live(&mut *tx, txid).await?;
+    let linked = sqlx::query(
+        "UPDATE outputs SET spendable = 0, spent_by = ?, \
+         updated_at = CURRENT_TIMESTAMP \
+         WHERE output_id = ? AND spendable = 1 AND spent_by IS NULL",
+    )
+    .bind(ours)
+    .bind(output_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok((ours, linked.rows_affected() == 1))
+}
+
+/// The pass over `store`: every read on its reader, and each write one
+/// write of the store that reads, as it begins, whether the store still
+/// holds one wallet (#767). Phase (a)'s updates carry their own guard (each
+/// asks again, in its `WHERE`, what the read before it found), so each is
+/// one statement (`write_on`); phase (b)'s link is written from the read of
+/// its spender's row, so the two are one `write_tx`. No transaction is held
+/// across a probe's network await.
 pub async fn reconcile_outputs_with<I, IF>(
-    pool: &sqlx::SqlitePool,
+    store: &StorageSqlx,
     execute: bool,
     max_chain_checks: usize,
     input_spend: I,
@@ -97,6 +149,7 @@ where
     I: Fn(String, u32) -> IF,
     IF: Future<Output = InputSpend>,
 {
+    let pool = store.pool();
     let mut report = OutputsReport {
         balance_before: basket_beside_holds(pool).await?,
         ..OutputsReport::default()
@@ -150,7 +203,7 @@ where
                 )
                 .bind(tx_id)
                 .bind(output_id)
-                .execute(pool)
+                .write_on(store)
                 .await?
                 .rows_affected()
                     == 1
@@ -171,7 +224,7 @@ where
                 )
                 .bind(tx_id)
                 .bind(output_id)
-                .execute(pool)
+                .write_on(store)
                 .await?
                 .rows_affected()
                     == 1;
@@ -212,27 +265,7 @@ where
                 confirmed: true,
             } => {
                 // A live tx of ours the DB lacked bytes for? Re-link, don't discard.
-                let ours: Option<(i64,)> = sqlx::query_as(
-                    "SELECT transaction_id FROM transactions WHERE lower(txid) = ? \
-                     AND status IN ('completed', 'unproven', 'sending')",
-                )
-                .bind(txid.to_ascii_lowercase())
-                .fetch_optional(pool)
-                .await?;
-                // Every candidate read `spendable = 1`; the UPDATE is
-                // guarded on it, so a row counts only if this pass turned it off.
-                let turned_off = !execute
-                    || sqlx::query(
-                        "UPDATE outputs SET spendable = 0, spent_by = ?, \
-                         updated_at = CURRENT_TIMESTAMP \
-                         WHERE output_id = ? AND spendable = 1 AND spent_by IS NULL",
-                    )
-                    .bind(ours.map(|(tx_id,)| tx_id))
-                    .bind(c.output_id)
-                    .execute(pool)
-                    .await?
-                    .rows_affected()
-                        == 1;
+                let (ours, turned_off) = link_spent(store, execute, c.output_id, &txid).await?;
                 if !turned_off {
                     continue;
                 }
@@ -263,18 +296,15 @@ where
 
 pub async fn run(ctx: &WalletContext, execute: bool, max_chain_checks: usize) -> Result<()> {
     // The context's store, never a second open of the file (D2 of the #44
-    // delta review): its writer, the one connection every write in this
-    // process queues on. Every statement below is a single autocommit and
-    // no connection is held across a probe's network await.
-    let pool = ctx.wallet.storage().writer().clone();
-    let report = reconcile_outputs_with(&pool, execute, max_chain_checks, |src, vout| {
-        let pool = &pool;
-        async move {
-            let script = stored_locking_script(pool, &src, vout).await;
-            probe_input_spend(ctx.wallet.services(), &src, vout, script.as_deref()).await
-        }
-    })
-    .await?;
+    // delta review): its reads on its reader, its writes the store's own
+    // (`reconcile_outputs_with`).
+    let pool = ctx.wallet.storage().pool();
+    let probe = |src: String, vout| async move {
+        let script = stored_locking_script(pool, &src, vout).await;
+        probe_input_spend(ctx.wallet.services(), &src, vout, script.as_deref()).await
+    };
+    let report =
+        reconcile_outputs_with(ctx.wallet.storage(), execute, max_chain_checks, probe).await?;
 
     println!(
         "Phase (a) DB consistency: {} live tx(s) parsed; {} output(s) ({} sats) spent by a live tx of ours but shown unspent{}",
@@ -358,15 +388,17 @@ mod tests {
     use bsv_sdk::script::{LockingScript, UnlockingScript};
     use bsv_sdk::transaction::{Transaction, TransactionInput, TransactionOutput};
 
-    async fn fixture() -> (sqlx::SqlitePool, String, Vec<u8>) {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    /// A store over hand-made tables (no migration), as the pass reads and
+    /// writes one: its reader and its own writes.
+    async fn fixture() -> (StorageSqlx, String, Vec<u8>) {
+        let store = StorageSqlx::in_memory().await.unwrap();
         sqlx::query(
             "CREATE TABLE transactions (
                 transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 txid TEXT NOT NULL, status TEXT NOT NULL, raw_tx BLOB, created_at TEXT,
                 is_outgoing INTEGER NOT NULL DEFAULT 1)",
         )
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         sqlx::query(
@@ -376,7 +408,7 @@ mod tests {
                 spent_by INTEGER, satoshis INTEGER NOT NULL DEFAULT 0, vout INTEGER NOT NULL DEFAULT 0,
                 basket_id INTEGER, updated_at TEXT)",
         )
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         sqlx::query(
@@ -384,13 +416,13 @@ mod tests {
                 basket_id INTEGER PRIMARY KEY, name TEXT NOT NULL,
                 is_deleted INTEGER NOT NULL DEFAULT 0)",
         )
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         sqlx::query(
             "INSERT INTO output_baskets (basket_id, name) VALUES (1, 'default'), (2, 'protocol')",
         )
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         // Parent tx 1 (`cd…`, completed) with output vout 0 = output 1, shown
@@ -400,11 +432,11 @@ mod tests {
             "INSERT INTO transactions (transaction_id, txid, status) VALUES (1, ?, 'completed')",
         )
         .bind(&parent_txid)
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         sqlx::query("INSERT INTO outputs (output_id, transaction_id, spendable, spent_by, satoshis, vout, basket_id) VALUES (1, 1, 1, NULL, 5000, 0, 1)")
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
         // A real child tx spending parent:0.
@@ -421,13 +453,13 @@ mod tests {
             .unwrap(),
             change: true,
         });
-        (pool, child.id(), child.to_binary())
+        (store, child.id(), child.to_binary())
     }
 
-    async fn lock(pool: &sqlx::SqlitePool, output_id: i64) -> (i64, Option<i64>) {
+    async fn lock(store: &StorageSqlx, output_id: i64) -> (i64, Option<i64>) {
         sqlx::query_as("SELECT spendable, spent_by FROM outputs WHERE output_id = ?")
             .bind(output_id)
-            .fetch_one(pool)
+            .fetch_one(store.pool())
             .await
             .unwrap()
     }
@@ -437,23 +469,23 @@ mod tests {
     /// child's own bytes, no network asked.
     #[tokio::test]
     async fn phase_a_relinks_an_input_of_a_live_tx_the_db_shows_unspent() {
-        let (pool, child_txid, child_raw) = fixture().await;
+        let (store, child_txid, child_raw) = fixture().await;
         sqlx::query("INSERT INTO transactions (transaction_id, txid, status, raw_tx) VALUES (2, ?, 'completed', ?)")
             .bind(&child_txid)
             .bind(&child_raw)
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
         let probed = std::cell::Cell::new(0u32);
-        let dry = reconcile_outputs_with(&pool, false, 100, |_s, _v| {
+        let dry = reconcile_outputs_with(&store, false, 100, |_s, _v| {
             probed.set(probed.get() + 1);
             async { InputSpend::Unspent }
         })
         .await
         .unwrap();
         assert_eq!((dry.relinked_count, dry.relinked_sats), (1, 5000));
-        assert_eq!(lock(&pool, 1).await, (1, None), "dry run touches nothing");
-        let wet = reconcile_outputs_with(&pool, true, 100, |_s, _v| {
+        assert_eq!(lock(&store, 1).await, (1, None), "dry run touches nothing");
+        let wet = reconcile_outputs_with(&store, true, 100, |_s, _v| {
             probed.set(probed.get() + 1);
             async { InputSpend::Unspent }
         })
@@ -462,7 +494,7 @@ mod tests {
         assert!(wet.applied);
         assert_eq!(wet.relinked_count, 1);
         assert_eq!(
-            lock(&pool, 1).await,
+            lock(&store, 1).await,
             (0, Some(2)),
             "spent by the live child"
         );
@@ -480,8 +512,8 @@ mod tests {
     /// Phase (b): a coin the chain says a CONFIRMED stranger spent is gone.
     #[tokio::test]
     async fn phase_b_relinquishes_a_coin_spent_by_a_confirmed_stranger() {
-        let (pool, _, _) = fixture().await;
-        let r = reconcile_outputs_with(&pool, true, 100, |_s, _v| async {
+        let (store, _, _) = fixture().await;
+        let r = reconcile_outputs_with(&store, true, 100, |_s, _v| async {
             InputSpend::SpentBy {
                 txid: "98".repeat(32),
                 confirmed: true,
@@ -491,7 +523,7 @@ mod tests {
         .unwrap();
         assert_eq!((r.relinquished_count, r.relinquished_sats), (1, 5000));
         assert_eq!(
-            lock(&pool, 1).await,
+            lock(&store, 1).await,
             (0, None),
             "unspendable, unlocked: gone"
         );
@@ -501,16 +533,16 @@ mod tests {
     /// DB lacks — re-linked, never discarded.
     #[tokio::test]
     async fn phase_b_relinks_when_the_confirmed_spender_is_ours() {
-        let (pool, child_txid, _) = fixture().await;
+        let (store, child_txid, _) = fixture().await;
         sqlx::query(
             "INSERT INTO transactions (transaction_id, txid, status) VALUES (2, ?, 'completed')",
         )
         .bind(&child_txid)
-        .execute(&pool)
+        .write_on(&store)
         .await
         .unwrap();
         let spender = child_txid.to_ascii_uppercase();
-        let r = reconcile_outputs_with(&pool, true, 100, move |_s, _v| {
+        let r = reconcile_outputs_with(&store, true, 100, move |_s, _v| {
             let t = spender.clone();
             async move {
                 InputSpend::SpentBy {
@@ -523,30 +555,30 @@ mod tests {
         .unwrap();
         assert_eq!(r.relinked_from_chain_count, 1);
         assert_eq!(r.relinquished_count, 0);
-        assert_eq!(lock(&pool, 1).await, (0, Some(2)));
+        assert_eq!(lock(&store, 1).await, (0, Some(2)));
     }
 
     /// Phase (b): unspent stays spendable; unknown and an unconfirmed
     /// competitor are untouched and reported.
     #[tokio::test]
     async fn phase_b_keeps_unspent_and_never_moves_an_unknown() {
-        let (pool, _, _) = fixture().await;
-        let r = reconcile_outputs_with(&pool, true, 100, |_s, _v| async { InputSpend::Unspent })
+        let (store, _, _) = fixture().await;
+        let r = reconcile_outputs_with(&store, true, 100, |_s, _v| async { InputSpend::Unspent })
             .await
             .unwrap();
         assert_eq!(r.unspent_count, 1);
-        assert_eq!(lock(&pool, 1).await, (1, None));
-        let r = reconcile_outputs_with(&pool, true, 100, |_s, _v| async { InputSpend::Unknown })
+        assert_eq!(lock(&store, 1).await, (1, None));
+        let r = reconcile_outputs_with(&store, true, 100, |_s, _v| async { InputSpend::Unknown })
             .await
             .unwrap();
         assert_eq!(r.unknown_count, 1);
         assert_eq!(r.unknown, vec![format!("{}.0", "cd".repeat(32))]);
         assert_eq!(
-            lock(&pool, 1).await,
+            lock(&store, 1).await,
             (1, None),
             "an unknown never moves money"
         );
-        let r = reconcile_outputs_with(&pool, true, 100, |_s, _v| async {
+        let r = reconcile_outputs_with(&store, true, 100, |_s, _v| async {
             InputSpend::SpentBy {
                 txid: "98".repeat(32),
                 confirmed: false,
@@ -555,22 +587,22 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(r.unknown_count, 1);
-        assert_eq!(lock(&pool, 1).await, (1, None));
+        assert_eq!(lock(&store, 1).await, (1, None));
     }
 
     /// The chain-check bound: at most `max` probes per pass, and the report
     /// says more remain.
     #[tokio::test]
     async fn phase_b_is_bounded_per_pass() {
-        let (pool, _, _) = fixture().await;
+        let (store, _, _) = fixture().await;
         for vout in 1..=4 {
             sqlx::query("INSERT INTO outputs (transaction_id, spendable, spent_by, satoshis, vout) VALUES (1, 1, NULL, 10, ?)")
                 .bind(vout)
-                .execute(&pool)
+                .write_on(&store)
                 .await
                 .unwrap();
         }
-        let r = reconcile_outputs_with(&pool, false, 2, |_s, _v| async { InputSpend::Unspent })
+        let r = reconcile_outputs_with(&store, false, 2, |_s, _v| async { InputSpend::Unspent })
             .await
             .unwrap();
         assert_eq!(r.chain_checked, 2);
@@ -596,16 +628,16 @@ mod tests {
     /// own basket.
     #[tokio::test]
     async fn a_relinquished_output_in_another_basket_leaves_the_balance_where_it_was() {
-        let (pool, _, _) = fixture().await;
+        let (store, _, _) = fixture().await;
         sqlx::query("UPDATE outputs SET basket_id = 2 WHERE output_id = 1")
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
         sqlx::query("INSERT INTO outputs (transaction_id, spendable, spent_by, satoshis, vout, basket_id) VALUES (1, 1, NULL, 700, 1, 1)")
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
-        let r = reconcile_outputs_with(&pool, true, 100, |s, v| async move {
+        let r = reconcile_outputs_with(&store, true, 100, |s, v| async move {
             if v == 0 {
                 spent_by_a_stranger(s, v).await
             } else {
@@ -636,32 +668,33 @@ mod tests {
     /// the re-linked sats, and still gets its `spent_by` link.
     #[tokio::test]
     async fn a_phase_a_row_already_off_is_named_apart_and_still_linked() {
-        let (pool, child_txid, child_raw) = fixture().await;
+        let (store, child_txid, child_raw) = fixture().await;
         sqlx::query("UPDATE outputs SET spendable = 0 WHERE output_id = 1")
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
         sqlx::query("INSERT INTO transactions (transaction_id, txid, status, raw_tx) VALUES (2, ?, 'completed', ?)")
             .bind(&child_txid)
             .bind(&child_raw)
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
-        let dry = reconcile_outputs_with(&pool, false, 100, |_s, _v| async { InputSpend::Unspent })
-            .await
-            .unwrap();
+        let dry =
+            reconcile_outputs_with(&store, false, 100, |_s, _v| async { InputSpend::Unspent })
+                .await
+                .unwrap();
         assert_eq!((dry.relinked_count, dry.relinked_sats), (0, 0));
         assert_eq!((dry.already_off_count, dry.already_off_sats), (1, 5000));
         assert!(dry.turned_off.is_empty());
         assert_eq!(dry.balance_after, None, "a dry run reads the balance once");
-        let wet = reconcile_outputs_with(&pool, true, 100, |_s, _v| async { InputSpend::Unspent })
+        let wet = reconcile_outputs_with(&store, true, 100, |_s, _v| async { InputSpend::Unspent })
             .await
             .unwrap();
         assert_eq!((wet.relinked_count, wet.relinked_sats), (0, 0));
         assert_eq!((wet.already_off_count, wet.already_off_sats), (1, 5000));
         assert!(wet.turned_off.is_empty());
         assert_eq!(delta(&wet), Some(0));
-        assert_eq!(lock(&pool, 1).await, (0, Some(2)), "linked to its spender");
+        assert_eq!(lock(&store, 1).await, (0, Some(2)), "linked to its spender");
     }
 
     /// #53: the measured delta is the default-basket rows the pass turned
@@ -669,18 +702,18 @@ mod tests {
     /// relinquish, beside a protocol-basket relinquish).
     #[tokio::test]
     async fn the_measured_delta_equals_the_default_basket_rows_turned_off() {
-        let (pool, child_txid, child_raw) = fixture().await;
+        let (store, child_txid, child_raw) = fixture().await;
         sqlx::query("INSERT INTO transactions (transaction_id, txid, status, raw_tx) VALUES (2, ?, 'completed', ?)")
             .bind(&child_txid)
             .bind(&child_raw)
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
         sqlx::query("INSERT INTO outputs (transaction_id, spendable, spent_by, satoshis, vout, basket_id) VALUES (1, 1, NULL, 1200, 1, 1), (1, 1, NULL, 300, 2, 2), (1, 1, NULL, 50, 3, 1)")
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
-        let r = reconcile_outputs_with(&pool, true, 100, |s, v| async move {
+        let r = reconcile_outputs_with(&store, true, 100, |s, v| async move {
             if v == 3 {
                 InputSpend::Unspent
             } else {
@@ -705,24 +738,25 @@ mod tests {
     /// under another txid. No coin moves.
     #[tokio::test]
     async fn phase_a_bytes_that_do_not_hash_to_the_rows_txid_move_no_coin() {
-        let (pool, child_txid, child_raw) = fixture().await;
+        let (store, child_txid, child_raw) = fixture().await;
         let planted = "ab".repeat(32);
         assert_ne!(planted, child_txid);
         sqlx::query("INSERT INTO transactions (transaction_id, txid, status, raw_tx) VALUES (2, ?, 'completed', ?)")
             .bind(&planted)
             .bind(&child_raw)
-            .execute(&pool)
+            .write_on(&store)
             .await
             .unwrap();
         for execute in [false, true] {
-            let r =
-                reconcile_outputs_with(&pool, execute, 100, |_s, _v| async { InputSpend::Unknown })
-                    .await
-                    .unwrap();
+            let r = reconcile_outputs_with(&store, execute, 100, |_s, _v| async {
+                InputSpend::Unknown
+            })
+            .await
+            .unwrap();
             assert_eq!(r.relinked_count + r.already_off_count, 0);
             assert!(r.turned_off.is_empty(), "nothing counted turned off");
         }
-        assert_eq!(lock(&pool, 1).await, (1, None), "the coin stays offered");
+        assert_eq!(lock(&store, 1).await, (1, None), "the coin stays offered");
     }
 
     /// R9 (#660), phase (b): the relinquish reads the wallet library's
@@ -732,19 +766,19 @@ mod tests {
     #[tokio::test]
     async fn phase_b_moves_a_coin_only_on_a_spender_bound_by_bytes_outpoint_and_root() {
         for case in crate::test_support::lost_bound::cases() {
-            let (pool, _, _) = fixture().await;
-            let r = reconcile_outputs_with(&pool, true, 100, |src, vout| {
+            let (store, _, _) = fixture().await;
+            let r = reconcile_outputs_with(&store, true, 100, |src, vout| {
                 crate::commands::cleanup_abandoned::probe_case(&case, src, vout)
             })
             .await
             .unwrap();
             if case.honest {
                 assert_eq!(r.relinquished_count, 1, "{}", case.name);
-                assert_eq!(lock(&pool, 1).await, (0, None), "{}", case.name);
+                assert_eq!(lock(&store, 1).await, (0, None), "{}", case.name);
             } else {
                 assert_eq!(r.relinquished_count, 0, "{}", case.name);
                 assert_eq!(r.unknown_count, 1, "{}", case.name);
-                assert_eq!(lock(&pool, 1).await, (1, None), "{}", case.name);
+                assert_eq!(lock(&store, 1).await, (1, None), "{}", case.name);
             }
         }
     }
