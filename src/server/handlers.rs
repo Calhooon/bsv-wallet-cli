@@ -1207,6 +1207,24 @@ pub async fn verify_hmac(
 // Batch 4: Transaction Workflow
 // =============================================================================
 
+/// The gate's judgment of the payments a `signAction` sends beside its own
+/// (#147), before anything is signed.
+async fn admit_signed_with(
+    wallet: &WalletState,
+    gate: &crate::spend_gate::GateOptions,
+    named: &[bsv_sdk::Txid],
+) -> Result<(), AppError> {
+    if named.is_empty() {
+        return Ok(());
+    }
+    let coins = crate::spend_gate::UserCoins::from_wallet(wallet)
+        .await
+        .map_err(|e| AppError::from_pre_door(e, "spend gate"))?;
+    send_with::admit_named(coins, wallet.services(), gate, named)
+        .await
+        .map_err(AppError::from_gate_error)
+}
+
 /// POST /signAction
 ///
 /// The payments sent with the signed one (its own `sendWith`, else the one
@@ -1223,14 +1241,7 @@ pub async fn sign_action(
     let reference = args.reference.clone();
     let named = args.options.as_ref().and_then(|o| o.send_with.clone());
     let named = named.unwrap_or_else(|| deferred.of(&reference));
-    if !named.is_empty() {
-        let coins = crate::spend_gate::UserCoins::from_wallet(&wallet)
-            .await
-            .map_err(|e| AppError::from_pre_door(e, "spend gate"))?;
-        send_with::admit_named(coins, wallet.services(), &gate, &named)
-            .await
-            .map_err(AppError::from_gate_error)?;
-    }
+    admit_signed_with(&wallet, &gate, &named).await?;
     let result = wallet
         .sign_action(args, Some(&originator))
         .await
