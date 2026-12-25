@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use bsv_sdk::transaction::Beef;
+use bsv_sdk::Txid;
 use std::collections::HashSet;
 
 /// Reads a stranger's BEEF through bsv-rs's streaming reader (the toolbox's
@@ -17,20 +18,20 @@ pub fn ensure_atomic(beef_bytes: &[u8]) -> Result<Vec<u8>> {
     refuse_invalid_bytes(beef_bytes)?;
     let mut beef = Beef::from_binary(beef_bytes)?;
     let target_txid = match &beef.atomic_txid {
-        Some(t) => t.clone(),
+        Some(t) => *t,
         None => find_leaf_txid(&beef)?,
     };
-    Ok(beef.to_binary_atomic(&target_txid)?)
+    Ok(beef.to_binary_atomic(target_txid)?)
 }
 
-pub fn find_leaf_txid(beef: &Beef) -> Result<String> {
-    let beef_txids: HashSet<String> = beef.txs.iter().map(|t| t.txid()).collect();
-    let referenced: HashSet<String> = beef
-        .txs
+pub fn find_leaf_txid(beef: &Beef) -> Result<Txid> {
+    let beef_txids: HashSet<Txid> = beef.txs().iter().map(|t| t.txid()).collect();
+    let referenced: HashSet<Txid> = beef
+        .txs()
         .iter()
-        .flat_map(|t| t.input_txids.iter().cloned())
+        .flat_map(|t| t.input_txids().iter().copied())
         .collect();
-    let leaves: Vec<String> = beef_txids.difference(&referenced).cloned().collect();
+    let leaves: Vec<Txid> = beef_txids.difference(&referenced).copied().collect();
     match leaves.len() {
         1 => Ok(leaves
             .into_iter()

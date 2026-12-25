@@ -38,7 +38,7 @@ pub async fn run(ctx: &WalletContext) -> Result<()> {
 
         balance += counted(
             result.outputs.iter().map(|o| {
-                let at = (hex::encode(o.outpoint.txid), o.outpoint.vout);
+                let at = (o.outpoint.txid.to_string(), o.outpoint.vout);
                 (at, o.satoshis)
             }),
             &held,

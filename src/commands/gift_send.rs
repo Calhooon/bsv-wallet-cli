@@ -7,7 +7,7 @@
 //! network refuses to confirm any spend until the unlock time (`gift-claim`).
 
 use anyhow::{anyhow, Result};
-use bsv_sdk::primitives::{hash160, to_hex};
+use bsv_sdk::primitives::hash160;
 use bsv_sdk::transaction::Beef;
 use bsv_sdk::wallet::{CreateActionArgs, CreateActionOptions, CreateActionOutput};
 use bsv_wallet_cli::gift::covenant::build_locking_script;
@@ -187,7 +187,7 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
     let txid = result
         .txid
         .ok_or_else(|| anyhow!("wallet returned no txid"))?;
-    let txid_hex = to_hex(&txid);
+    let txid_hex = txid.to_string();
 
     // Same loud-failure bar as `send`/`drain`: a gift whose broadcast was
     // silently dropped must not print a claimable txid + exit 0.
@@ -199,7 +199,7 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
     let beef_hex = result.beef.as_ref().and_then(|b| {
         Beef::from_binary(b)
             .ok()
-            .and_then(|mut beef| beef.to_binary_atomic(&txid_hex).ok().map(hex::encode))
+            .and_then(|mut beef| beef.to_binary_atomic(txid).ok().map(hex::encode))
     });
 
     if ctx.json_output {

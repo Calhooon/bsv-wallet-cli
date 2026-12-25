@@ -1,11 +1,12 @@
 use anyhow::{anyhow, bail, Context, Result};
-use bsv_sdk::primitives::{to_hex, PrivateKey};
+use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::script::templates::P2PKH;
 use bsv_sdk::transaction::Beef;
 use bsv_sdk::wallet::{
     CreateActionArgs, CreateActionOptions, CreateActionOutput, InternalizeActionArgs,
     InternalizeOutput, WalletInterface, WalletPayment,
 };
+use bsv_sdk::Txid;
 
 use bsv_wallet_toolbox::WalletServices;
 
@@ -146,7 +147,7 @@ pub async fn run<S: WalletServices + Send + Sync + 'static>(
     let txid = result
         .txid
         .context("create_action returned no txid for a signed, sent spend")?;
-    let txid_hex = to_hex(&txid);
+    let txid_hex = txid.to_string();
 
     // Fail loudly if the broadcast was silently dropped. `create_action` returns
     // Ok with a txid even when ARC rejected the tx with error 465 ("fee too low"
@@ -162,7 +163,7 @@ pub async fn run<S: WalletServices + Send + Sync + 'static>(
     let beef_hex = result.beef.as_ref().and_then(|beef_bytes| {
         Beef::from_binary(beef_bytes)
             .ok()
-            .and_then(|mut beef| beef.to_binary_atomic(&txid_hex).ok().map(hex::encode))
+            .and_then(|mut beef| beef.to_binary_atomic(txid).ok().map(hex::encode))
     });
 
     // The reference's second step (#38): the wallet internalizes its own
@@ -245,7 +246,10 @@ async fn keep_own_payment<S: WalletServices + Send + Sync + 'static>(
     let atomic = hex::decode(beef_hex)?;
     let tx = Beef::from_binary(&atomic)
         .ok()
-        .and_then(|beef| beef.find_atomic_transaction(txid_hex))
+        .and_then(|beef| {
+            let id = Txid::from_hex(txid_hex).ok()?;
+            beef.find_atomic_transaction(id).ok().flatten()
+        })
         .ok_or_else(|| anyhow!("send {txid_hex}: the BEEF does not hold the transaction"))?;
     let vout = tx
         .outputs()

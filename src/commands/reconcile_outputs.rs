@@ -121,15 +121,15 @@ where
             let Ok(src) = input.get_source_txid() else {
                 continue;
             };
-            if src.chars().all(|c| c == '0') {
+            if src.is_null() {
                 continue;
             }
-            let hit = sqlx::query(&format!(
+            let hit = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT o.output_id, o.satoshis, o.spendable, {BASKET_NAME_SQL} AS basket \
                  FROM outputs o JOIN transactions p ON p.transaction_id = o.transaction_id \
                  WHERE lower(p.txid) = ? AND o.vout = ? AND o.spent_by IS NULL"
-            ))
-            .bind(src.to_ascii_lowercase())
+            )))
+            .bind(src.to_string())
             .bind(i64::from(input.source_output_index))
             .fetch_optional(pool)
             .await?;
@@ -183,13 +183,13 @@ where
     }
 
     // ── (b) chain check of what still reads spendable ──
-    let candidates: Vec<SpendableOutput> = sqlx::query(&format!(
+    let candidates: Vec<SpendableOutput> = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT o.output_id, o.satoshis, o.vout, p.txid AS src, {BASKET_NAME_SQL} AS basket \
          FROM outputs o JOIN transactions p ON p.transaction_id = o.transaction_id \
          WHERE o.spendable = 1 AND o.spent_by IS NULL \
            AND p.status IN ('completed', 'unproven') \
          ORDER BY o.output_id ASC LIMIT ?"
-    ))
+    )))
     .bind((max_chain_checks + 1) as i64)
     .fetch_all(pool)
     .await?

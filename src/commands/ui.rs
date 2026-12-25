@@ -173,10 +173,10 @@ async fn list_tables(State(state): State<Arc<AppState>>) -> Json<Vec<TableInfo>>
     let mut tables = Vec::new();
     for row in rows {
         let name: String = row.get("name");
-        let count_row = sqlx::query(&format!(
+        let count_row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) as cnt FROM \"{}\"",
             name.replace('"', "")
-        ))
+        )))
         .fetch_one(&state.pool)
         .await;
         let count = count_row.map(|r| r.get::<i64, _>("cnt")).unwrap_or(0);
@@ -235,7 +235,7 @@ async fn table_data(
         format!("SELECT * FROM \"{safe_name}\" LIMIT {limit} OFFSET {offset}")
     };
 
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .fetch_all(&state.pool)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -287,10 +287,12 @@ async fn table_schema(
     Path(name): Path<String>,
 ) -> Json<Vec<ColumnInfo>> {
     let safe_name = name.replace('"', "");
-    let rows = sqlx::query(&format!("PRAGMA table_info(\"{safe_name}\")"))
-        .fetch_all(&state.pool)
-        .await
-        .unwrap_or_default();
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA table_info(\"{safe_name}\")"
+    )))
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
 
     let columns: Vec<ColumnInfo> = rows
         .iter()
@@ -380,7 +382,7 @@ async fn stats(State(state): State<Arc<AppState>>) -> Json<WalletStats> {
     let proven_tx_count = query_i64(&state.pool, "SELECT COUNT(*) as v FROM proven_txs").await;
     let certificate_count = query_i64(&state.pool, "SELECT COUNT(*) as v FROM certificates").await;
 
-    let basket_rows = sqlx::query(&basket_sql)
+    let basket_rows = sqlx::query(sqlx::AssertSqlSafe(basket_sql))
         .fetch_all(&state.pool)
         .await
         .unwrap_or_default();
@@ -454,7 +456,11 @@ async fn query(State(state): State<Arc<AppState>>, Json(req): Json<QueryReq>) ->
         });
     }
 
-    match sqlx::query(sql).fetch_all(&state.pool).await {
+    // The caller's own text, on the read-only pool above.
+    match sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
+        .fetch_all(&state.pool)
+        .await
+    {
         Ok(rows) => {
             let columns: Vec<String> = rows
                 .first()
@@ -554,17 +560,19 @@ async fn build_filter_where(pool: &SqlitePool, table: &str, filter: &str) -> Str
 }
 
 async fn get_column_names(pool: &SqlitePool, table: &str) -> Vec<String> {
-    sqlx::query(&format!("PRAGMA table_info(\"{table}\")"))
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-        .iter()
-        .map(|r| r.get("name"))
-        .collect()
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA table_info(\"{table}\")"
+    )))
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+    .iter()
+    .map(|r| r.get("name"))
+    .collect()
 }
 
 async fn query_i64(pool: &SqlitePool, sql: &str) -> i64 {
-    sqlx::query(sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
         .fetch_one(pool)
         .await
         .map(|r| r.get::<i64, _>("v"))
@@ -572,7 +580,7 @@ async fn query_i64(pool: &SqlitePool, sql: &str) -> i64 {
 }
 
 async fn query_string(pool: &SqlitePool, sql: &str) -> String {
-    sqlx::query(sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
         .fetch_one(pool)
         .await
         .map(|r| r.get::<String, _>("v"))

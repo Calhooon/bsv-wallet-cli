@@ -168,7 +168,8 @@ async fn creator_before_genesis(
             input_beef.and_then(|bytes| bsv_sdk::transaction::Beef::from_binary(&bytes).ok())
         {
             if store_txid(&t).and_then(|id| beef.find_txid(id)).is_none()
-                && beef.merge_raw_tx(raw.clone(), None).is_err() {
+                && beef.merge_raw_tx(raw.clone(), None).is_err()
+            {
                 continue;
             }
             if let Some(spend) = beef.to_binary().ok().and_then(|bytes| {

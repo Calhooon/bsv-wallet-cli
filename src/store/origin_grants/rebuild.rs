@@ -53,7 +53,9 @@ async fn rebuild_pending(conn: &mut SqliteConnection, aside: &str) -> Result<u64
         format!("ALTER TABLE origin_pending RENAME TO {aside}"),
         "DROP INDEX IF EXISTS origin_pending_open".to_string(),
     ] {
-        sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *conn).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *conn)
+            .await?;
     }
     create(conn).await?;
     let carried = sqlx::query(sqlx::AssertSqlSafe(format!(

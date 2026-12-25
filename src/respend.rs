@@ -233,10 +233,7 @@ pub async fn build_and_post(
             .find_txid(id)
             .and_then(|t| t.tx())
             .context("respend refused: input ancestry unavailable")?;
-        if tx.merkle_path.is_none()
-            && beef
-                .find_txid(id)
-                .is_some_and(|t| t.bump_index().is_none())
+        if tx.merkle_path.is_none() && beef.find_txid(id).is_some_and(|t| t.bump_index().is_none())
         {
             for input in tx.inputs() {
                 pending.push(input.get_source_txid()?);
@@ -661,7 +658,12 @@ pub async fn settle_proven(storage: &StorageSqlx, _services: &dyn WalletServices
         let inputs: Vec<(String, u32)> = own
             .inputs()
             .iter()
-            .map(|input| Ok((input.get_source_txid()?.to_string(), input.source_output_index)))
+            .map(|input| {
+                Ok((
+                    input.get_source_txid()?.to_string(),
+                    input.source_output_index,
+                ))
+            })
             .collect::<bsv_sdk::Result<_>>()?;
         for (source, vout) in inputs {
             sqlx::query("UPDATE outputs SET spent_by=?,spendable=0 WHERE (spent_by=? OR spent_by IS NULL) AND txid=? AND vout=? AND user_id=(SELECT user_id FROM transactions WHERE transaction_id=?)")

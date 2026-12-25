@@ -102,7 +102,7 @@ fn print_text(
     );
     for action in &result.actions {
         println!("{}", line(action, rules)?);
-        let txid = hex::encode(action.txid);
+        let txid = action.txid.to_string();
         if let Some(p) = prepared.iter().find(|p| p.txid == txid) {
             println!("{}", super::prepared::mark(p, now));
         }
@@ -130,21 +130,21 @@ fn line(
     let status = serde_json::to_value(action.status)?;
     let status = status.as_str().unwrap_or_default();
     // A template not yet signed is listed with an all-zero txid.
-    let rule = if action.txid == [0u8; 32] {
+    let rule = if action.txid.is_null() {
         rules.by_template.get(&crate::spend_gate::template_key(
             status,
             &action.description,
             action.satoshis,
         ))
     } else {
-        rules.by_txid.get(&hex::encode(action.txid))
+        rules.by_txid.get(&action.txid.to_string())
     }
     .map(|r| format!(" | under {r}"))
     .unwrap_or_default();
     Ok(format!(
         "  {} | {} | {} | {} sats | {}{}",
         direction,
-        hex::encode(&action.txid[..4]),
+        &action.txid.to_string()[..8],
         status_word(status),
         action.satoshis,
         action.description,
