@@ -10,7 +10,10 @@
 //! `sendWaitingHint` is the library's later offer of a payment still waiting
 //! (its pass under `daemon`, once under `tick`; `serve` makes none): its
 //! `words` name each broadcaster as `provider` with its `txids`, or carry one
-//! `error` when that post failed.
+//! `error` when that post failed. A provider's `txids` list every
+//! transaction of the bundle it answered for, an ancestor's among them, so
+//! an entry is read as the payment's only when it names the payment's
+//! `txid`; one that names none is silence about it.
 //!
 //! A broadcaster's answer is one of three ([`Answer`]). Only a definitive
 //! refusal says it keeps nothing. A fault, a timeout, a word about another
@@ -76,7 +79,7 @@ fn post_of(note: &Value, txid: &str) -> Option<Post> {
         PROCESS_POST => note
             .get("words")
             .and_then(|words| serde_json::from_value::<Vec<PostBeefResult>>(words.clone()).ok()),
-        SEND_WAITING => note.get("words").and_then(|words| offered(words, txid)),
+        SEND_WAITING => note.get("words").and_then(offered),
         _ => return None,
     };
     let at = note
@@ -105,7 +108,9 @@ fn post_of(note: &Value, txid: &str) -> Option<Post> {
 
 /// A later offer's `words` as the library's own results; `None` when they do
 /// not read, or when the post failed (an entry that names no `provider`).
-fn offered(words: &Value, txid: &str) -> Option<Vec<PostBeefResult>> {
+/// Each of a provider's `txids` keeps the `txid` it names, and none (the
+/// empty text) where it names none: it may be about an ancestor.
+fn offered(words: &Value) -> Option<Vec<PostBeefResult>> {
     let entries = words.as_array()?;
     let text = |of: &Value, key: &str| of.get(key).and_then(Value::as_str).map(str::to_string);
     let flag = |of: &Value, key: &str| of.get(key).and_then(Value::as_bool).unwrap_or(false);
@@ -119,7 +124,7 @@ fn offered(words: &Value, txid: &str) -> Option<Vec<PostBeefResult>> {
             .flatten()
             .map(|one| {
                 json!({
-                    "txid": txid,
+                    "txid": text(one, "txid").unwrap_or_default(),
                     "status": text(one, "status").unwrap_or_default(),
                     "double_spend": flag(one, "doubleSpend"),
                     "orphan_mempool": flag(one, "orphanMempool"),
@@ -211,7 +216,47 @@ impl Unanswered {
 /// answered counts as silence from every broadcaster the history names.
 #[must_use]
 pub fn unanswered(history: &str, txid: &str) -> Vec<Unanswered> {
-    let posts = posts(history, txid);
+    silences(&posts(history, txid))
+}
+
+/// [`unanswered`] for a live payment held since `opened_at` (unix seconds):
+/// it fails closed. A hold opens after a post, so a history that does not
+/// read, or that records no post made by then, has lost what was answered:
+/// that post reads as one nobody answered, made when the hold opened. Like
+/// any other silence it ends by an offer made an age threshold later
+/// ([`Unanswered::asked_again_after`]), whatever that offer was answered.
+#[must_use]
+pub fn unanswered_since_held(history: &str, txid: &str, opened_at: i64) -> Vec<Unanswered> {
+    let mut posts = posts(history, txid);
+    // A post whose note carries no time is on record all the same.
+    let lost = posts
+        .iter()
+        .all(|post| post.at.is_some_and(|at| at > opened_at));
+    if !lost {
+        return silences(&posts);
+    }
+    let asked_again = posts.last().map_or(Some(opened_at), |post| post.at);
+    let unrecorded = Post {
+        at: Some(opened_at),
+        answers: Vec::new(),
+    };
+    posts.insert(0, unrecorded);
+    let mut silent = silences(&posts);
+    if silent.is_empty() {
+        // Every broadcaster a later offer names refused it; who received the
+        // unrecorded post is not known.
+        silent.push(Unanswered {
+            broadcaster: NOBODY.to_string(),
+            since: Some(opened_at),
+            asked_again,
+        });
+    }
+    silent
+}
+
+/// The silences over `posts` (oldest first), one for each broadcaster whose
+/// last answer is silence.
+fn silences(posts: &[Post]) -> Vec<Unanswered> {
     let mut names: Vec<&str> = Vec::new();
     for (name, _) in posts.iter().flat_map(|post| &post.answers) {
         if !names.contains(&name.as_str()) {
@@ -296,7 +341,17 @@ mod tests {
         read.ok().map(|at| at.timestamp())
     }
 
-    /// A `sendWaitingHint` note at `minute`: the library's second form.
+    /// A `sendWaitingHint` note at `minute` whose entries name the payment.
+    fn offer_naming(minute: u32, words: &[(&str, &str, bool)]) -> Value {
+        let mut note = offer(minute, words);
+        for word in note["words"].as_array_mut().unwrap() {
+            word["txids"][0]["txid"] = json!(T);
+        }
+        note
+    }
+
+    /// A `sendWaitingHint` note at `minute`: the library's second form, whose
+    /// entries name no transaction.
     fn offer(minute: u32, words: &[(&str, &str, bool)]) -> Value {
         let words: Vec<Value> = words
             .iter()
@@ -363,7 +418,7 @@ mod tests {
         // for a later offer one broadcaster left unanswered.
         let later = history(&[
             process_post(0, &[refused("arcade"), refused("bitails")]),
-            offer(5, &[("arcade", "465", false), ("bitails", "error", true)]),
+            offer_naming(5, &[("arcade", "465", false), ("bitails", "error", true)]),
         ]);
         assert!(!every_broadcaster_refused(&later, T));
     }
@@ -400,7 +455,7 @@ mod tests {
         for (minute, enough) in [(9, false), (11, true)] {
             let again = history(&[
                 process_post(0, &[refused("arcade"), faulted("bitails")]),
-                offer(
+                offer_naming(
                     minute,
                     &[("arcade", "465", false), ("bitails", "error", true)],
                 ),
@@ -420,7 +475,7 @@ mod tests {
         // Bitails answered a refusal at the later offer: nobody is silent.
         let answered = history(&[
             process_post(0, &[refused("arcade"), faulted("bitails")]),
-            offer(11, &[("arcade", "465", false), ("bitails", "465", false)]),
+            offer_naming(11, &[("arcade", "465", false), ("bitails", "465", false)]),
         ]);
         assert!(unanswered(&answered, T).is_empty());
         assert!(every_broadcaster_refused(&answered, T));
@@ -461,12 +516,77 @@ mod tests {
         // Named later: bitails was silent at the failed post too.
         let named = history(&[
             failed(0),
-            offer(12, &[("arcade", "465", false), ("bitails", "error", true)]),
+            offer_naming(12, &[("arcade", "465", false), ("bitails", "error", true)]),
         ]);
         let silent = unanswered(&named, T);
         assert_eq!(silent.len(), 1);
         assert_eq!(silent[0].broadcaster, "bitails");
         assert_eq!((silent[0].since, silent[0].asked_again), (at(0), at(12)));
+    }
+
+    #[test]
+    fn a_later_offers_entry_that_names_no_transaction_is_silence() {
+        // An ancestor's refusal reads as every entry of the form does: with
+        // no txid. Bitails is as silent as it was, and arcade's later word
+        // is not known to be about the payment either.
+        let refusals = [("arcade", "465", false), ("bitails", "465", false)];
+        let first = process_post(0, &[refused("arcade"), faulted("bitails")]);
+        let once = history(&[first.clone(), offer(9, &refusals)]);
+        assert!(!every_broadcaster_refused(&once, T));
+        let silent = unanswered(&once, T);
+        assert_eq!(silent.len(), 2, "{silent:?}");
+        assert_eq!((silent[1].since, silent[1].asked_again), (at(0), at(9)));
+        assert!(silent.iter().all(|s| !s.asked_again_after(600)));
+        // It counts as an offer that went unanswered.
+        let later = history(&[first, offer(9, &refusals), offer(20, &refusals)]);
+        let silent = unanswered(&later, T);
+        assert!(silent.iter().all(|s| s.asked_again_after(600)));
+        // An entry that names another transaction says no more.
+        let mut other = offer_naming(9, &[("bitails", "465", false)]);
+        other["words"][0]["txids"][0]["txid"] = json!(OTHER);
+        let read = posts(&history(&[other]), T);
+        assert_eq!(read[0].answers, vec![("bitails".into(), Answer::Silent)]);
+    }
+
+    #[test]
+    fn a_held_payment_with_no_post_on_record_is_unanswered_since_the_hold_opened() {
+        let opened = at(10).unwrap();
+        let renamed = json!({"what": "aLaterName", "when": when(9), "words": []});
+        for lost in [
+            String::new(),
+            "not json".into(),
+            "{}".into(),
+            history(&[renamed]),
+        ] {
+            let silent = unanswered_since_held(&lost, T, opened);
+            let nobody = Unanswered {
+                broadcaster: NOBODY.into(),
+                since: at(10),
+                asked_again: at(10),
+            };
+            assert_eq!(silent, vec![nobody], "{lost}");
+        }
+        // The first post gone and a later offer on record, unanswered or
+        // refused: it counts from the hold's opening, one age on.
+        for (status, fault) in [("error", true), ("465", false)] {
+            for (minute, enough) in [(19, false), (20, true)] {
+                let offered = history(&[offer_naming(minute, &[("bitails", status, fault)])]);
+                let silent = unanswered_since_held(&offered, T, opened);
+                assert_eq!(silent.len(), 1, "{offered}");
+                assert_eq!(
+                    (silent[0].since, silent[0].asked_again),
+                    (at(10), at(minute))
+                );
+                assert_eq!(silent[0].asked_again_after(600), enough, "{offered}");
+            }
+        }
+        // A post made before the hold is the record, and is read as it is.
+        let refused_all = history(&[process_post(9, &[refused("arcade")])]);
+        assert!(unanswered_since_held(&refused_all, T, opened).is_empty());
+        let mut timeless = process_post(9, &[faulted("bitails")]);
+        timeless.as_object_mut().unwrap().remove("when");
+        let silent = unanswered_since_held(&history(&[timeless]), T, opened);
+        assert_eq!((silent.len(), silent[0].since), (1, None));
     }
 
     #[test]

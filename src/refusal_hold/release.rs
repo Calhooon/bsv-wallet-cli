@@ -16,7 +16,8 @@
 //!    own answers ([`unanswered_post`]): while a broadcaster that received
 //!    the bytes has given no written answer, and no later offer made one age
 //!    threshold after that post has gone unanswered too, refused
-//!    `post_unanswered`.
+//!    `post_unanswered`. For a live payment alone: one already `failed` is
+//!    never offered again, so it has no such offer to wait for.
 //! 4. The definitive absence asked again now
 //!    ([`BroadcastVerifier::verify_report`], read as place 1 reads it):
 //!    anything but the broadcaster's own negative beside every voting chain
@@ -55,7 +56,7 @@ use crate::broadcast_reconcile::{
 use crate::broadcast_verify::{
     BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
-use crate::server::post_word::answers::{self, Unanswered};
+use crate::server::post_word::answers::{self, Unanswered, NOBODY};
 use crate::store::refusal_hold::Claim;
 use crate::tracker_host::TickOptions;
 
@@ -74,12 +75,19 @@ pub const RELEASE_ASKING: &str = "After a release the wallet goes on asking for 
 /// the release.
 #[must_use]
 pub fn unanswered_warning(silent: &[Unanswered]) -> String {
+    let who = names(silent);
+    let who = if who == NOBODY {
+        "This wallet has no record of what a broadcaster answered when this payment was posted, \
+         and one may still hold it"
+            .to_string()
+    } else {
+        format!("{who} received this payment and never answered, and may still hold it")
+    };
     format!(
-        "{} received this payment and never answered, and may still hold it. If it is mined \
+        "{who}. If it is mined \
          after the release, the wallet takes it back, and a payment made meanwhile with a freed \
          coin is beaten. If you pay the same person again with other coins and this one is mined \
-         too, they have been paid twice.",
-        names(silent)
+         too, they have been paid twice."
     )
 }
 
@@ -89,18 +97,30 @@ fn names(silent: &[Unanswered]) -> String {
     names.join(", ")
 }
 
-/// The broadcasters that received `txid`'s bytes and have given no written
-/// answer, as the wallet library's notes on the payment's request record
-/// each post ([`answers::unanswered`]). None for a payment whose request is
-/// gone or whose history records no post: what the store cannot say is not
-/// read as an unanswered post. Reads only, and creates no table.
+/// Whether the held payment is failed already: retired, or ended by a
+/// competitor. The wallet never offers such a payment again.
+fn already_failed(hold: &OpenHold) -> bool {
+    hold.tx_status.as_deref() == Some("failed")
+}
+
+/// The broadcasters that received the held payment's bytes and have given no
+/// written answer, as the wallet library's notes on its request record each
+/// post. For a live payment a request that is gone, or a history that does
+/// not read or records no post, is a post nobody answered, made when the hold
+/// opened ([`answers::unanswered_since_held`]); for one already failed it
+/// says nothing ([`answers::unanswered`]). Reads only, and creates no table.
 ///
 /// # Errors
 ///
 /// A failed read.
-pub async fn unanswered_post(storage: &StorageSqlx, txid: &str) -> Result<Vec<Unanswered>> {
-    let found = crate::store::request_history(storage.pool(), txid).await?;
-    Ok(found.map_or_else(Vec::new, |(history, _)| answers::unanswered(&history, txid)))
+pub async fn unanswered_post(storage: &StorageSqlx, hold: &OpenHold) -> Result<Vec<Unanswered>> {
+    let found = crate::store::request_history(storage.pool(), &hold.txid).await?;
+    let history = found.map(|(history, _)| history).unwrap_or_default();
+    Ok(if already_failed(hold) {
+        answers::unanswered(&history, &hold.txid)
+    } else {
+        answers::unanswered_since_held(&history, &hold.txid, hold.opened_at)
+    })
 }
 
 /// What the dry run prints after [`RELEASE_WARNING`]: a release cannot be
@@ -228,15 +248,27 @@ impl Refusal {
                  each one answers"
             ),
             Self::PostUnanswered(who, since, age) => {
-                let at = since
+                let when = since
                     .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
-                    .map(|at| format!(" at {}", at.format("%Y-%m-%dT%H:%M:%SZ")))
-                    .unwrap_or_default();
+                    .map(|at| at.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+                let (why, after, still) = if who == NOBODY {
+                    let why = format!(
+                        "this wallet has no record of what a broadcaster answered when {txid} \
+                         was posted, and one may still hold it"
+                    );
+                    let after = when.unwrap_or_else(|| "that post".to_string());
+                    (why, after, String::new())
+                } else {
+                    let at = when.map(|at| format!(" at {at}")).unwrap_or_default();
+                    let why = format!(
+                        "{who} received {txid}{at} and never answered, and may still hold it"
+                    );
+                    (why, "that post".to_string(), format!(", still with no answer from {who}"))
+                };
                 format!(
-                    "release-held refused: {who} received {txid}{at} and never answered, and may \
-                     still hold it. Its hold stays. It can be released once the payment has been \
-                     offered again at least {age} seconds after that post, still with no answer \
-                     from {who}: `bsv-wallet daemon` offers it again on its schedule and \
+                    "release-held refused: {why}. Its hold stays. It can be released once the \
+                     payment has been offered again at least {age} seconds after \
+                     {after}{still}: `bsv-wallet daemon` offers it again on its schedule and \
                      `bsv-wallet tick` once when an offer is due; `serve` never offers it. Then \
                      run release-held again"
                 )
@@ -332,7 +364,7 @@ impl Releaser<'_> {
         // retired again: its request is claimed as the retire's is and the
         // payment read again ([`Self::claim_failed`]), and its hold ends on
         // the fresh definitive absence.
-        let already = hold.tx_status.as_deref() == Some("failed");
+        let already = already_failed(&hold);
         let refusal = if already {
             self.claim_failed(&txid).await?
         } else {
@@ -381,19 +413,22 @@ impl Releaser<'_> {
         }
         // Its word came from a competitor, not from an absence: a
         // broadcaster may have taken it, and an index may know it.
-        let ended_by_a_competitor = beaten && hold.tx_status.as_deref() == Some("failed");
+        let ended_by_a_competitor = beaten && already_failed(hold);
         if !ended_by_a_competitor
             && crate::retire_guard::broadcaster_took(self.storage.pool(), txid).await?
         {
             return Ok(Some(Refusal::Taken(self.taken_words(hold).await?)));
         }
-        // Whatever road held it: a broadcaster that never answered its post
-        // may still hold it.
-        if let Some(refusal) = self.post_unanswered(txid).await? {
-            return Ok(Some(refusal));
-        }
         if ended_by_a_competitor {
             return Ok(None);
+        }
+        // Whatever road held it: a broadcaster that never answered the post
+        // of a live payment may still hold it. One already failed is never
+        // offered again, so nothing could lift the wait.
+        if !already_failed(hold) {
+            if let Some(refusal) = self.post_unanswered(hold).await? {
+                return Ok(Some(refusal));
+            }
         }
         let presence = self.verifier.verify_report(txid).await;
         let words = presence_words(&presence);
@@ -404,16 +439,16 @@ impl Releaser<'_> {
         })
     }
 
-    /// The guard on a payment whose post a broadcaster never answered: it
+    /// The guard on a live payment whose post a broadcaster never answered: it
     /// is not released until one age threshold (`TRACKER_AGE_SECS`) has
     /// passed since the unanswered post and an offer made since then has
     /// gone unanswered by that broadcaster too
     /// ([`Unanswered::asked_again_after`]). A broadcaster that has answered
     /// a definitive refusal since is no longer silent, and one that took the
     /// payment is refused `taken` ahead of this.
-    async fn post_unanswered(&self, txid: &str) -> Result<Option<Refusal>> {
+    async fn post_unanswered(&self, hold: &OpenHold) -> Result<Option<Refusal>> {
         let age = self.tick.age_threshold;
-        let mut waiting = unanswered_post(self.storage, txid).await?;
+        let mut waiting = unanswered_post(self.storage, hold).await?;
         waiting.retain(|silent| !silent.asked_again_after(age));
         // The post the wait runs from: the latest of theirs.
         let since = waiting.iter().filter_map(|silent| silent.since).max();

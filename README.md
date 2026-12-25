@@ -951,7 +951,10 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
    that post and that broadcaster has still not answered. `bsv-wallet daemon`
    makes those offers on its schedule, and `bsv-wallet tick` one when it is
    due; `serve` makes none. A broadcaster that has since answered a definitive
-   refusal is no longer waited for;
+   refusal is no longer waited for, when the record of that offer names the
+   payment. A live payment with no post on record that reads is waited for in
+   the same way, from the moment its hold opened. A payment already failed is
+   never offered again, and is not waited for;
 4. the definitive absence is asked again, and anything short of it is
    refused (`seen`, `not_absent`);
    so is a status source of the wallet library that does not answer at

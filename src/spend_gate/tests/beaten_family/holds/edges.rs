@@ -250,6 +250,10 @@ async fn upgrade_hold_beaten_before() -> Family {
     );
     let opened = crate::refusal_hold::open(&storage, &family.parent, road, reason, now).await;
     assert!(opened.unwrap().is_some(), "the upgrade pass's hold");
+    // A broadcaster never answered its post: nothing offers a failed payment
+    // again, so that silence must not keep the hold.
+    let silent = [("Bitails", crate::test_support::posts::Said::Faulted)];
+    crate::test_support::posts::posted(&storage, &family.parent, now - 1_200, &silent).await;
     family.beaten_by_the_library().await;
     family.open_the_columns().await;
     first_open(&storage).await;

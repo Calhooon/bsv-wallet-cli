@@ -26,7 +26,9 @@
  *      coin stays spent by it, and `balance` still names the hold. The dry
  *      run of step 3 names them too. Then the wallet offers the payment
  *      again (`bsv-wallet tick`, the wallet library's pass, once: the stub
- *      refuses it and the two are silent again), which the library records;
+ *      refuses it and the two are silent again), which the library records.
+ *      Its record of a later offer names no transaction, so no answer in it
+ *      is read as the payment's: a second offer follows, one age later;
  *   5. with that offer made one age threshold after the unanswered post
  *      (`TRACKER_AGE_SECS` set to one second for the command) the wait is
  *      over, and the release meets the next refusal, `not_answered`, naming
@@ -212,20 +214,28 @@ module.exports = {
       // The wallet offers the payment again: the wallet library's pass, once (`tick`). Its schedule
       // is brought due in C's store; the stub's broadcaster refuses the offer and the two behind
       // the wall are silent again. The library records the offer on the payment's request.
-      sql(walletC, `UPDATE proven_tx_reqs SET created_at = datetime(created_at, '-1 hour'), history = json_set(history, '$.offers.lastAt', '2026-01-01T00:00:00Z') WHERE txid = '${txid}'`);
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      await stub('/reject', { count: 1 });
-      const ticked = run(walletC, ['tick']);
-      const offered = await stub('/reject');
-      await stub('/reject', { count: 0 });
-      assert(offered.rejectNext === 0, `the pass offered the payment again and the stub refused it (tick exit ${ticked.status}): ${ticked.stdout} ${ticked.stderr}`);
-      const offers = sql(walletC, `SELECT COUNT(*) FROM proven_tx_reqs r, json_each(r.history, '$.notes') n WHERE r.txid = '${txid}' AND json_extract(n.value, '$.what') = 'sendWaitingHint'`);
-      assert(offers === '1', `the library recorded the offer on the request: ${offers}`);
-      untouched('offered again');
-
-      // 5. One age threshold after the unanswered post that offer went unanswered too: the wait
-      // is over, and the release is refused while a status source does not answer.
       const age = { TRACKER_AGE_SECS: '1' };
+      for (const nth of [1, 2]) {
+        sql(walletC, `UPDATE proven_tx_reqs SET created_at = datetime(created_at, '-1 hour'), history = json_set(history, '$.offers.lastAt', '2026-01-01T00:00:00Z') WHERE txid = '${txid}'`);
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        await stub('/reject', { count: 1 });
+        const ticked = run(walletC, ['tick']);
+        const offered = await stub('/reject');
+        await stub('/reject', { count: 0 });
+        assert(offered.rejectNext === 0, `offer ${nth}: the pass offered the payment again and the stub refused it (tick exit ${ticked.status}): ${ticked.stdout} ${ticked.stderr}`);
+        const offers = sql(walletC, `SELECT COUNT(*) FROM proven_tx_reqs r, json_each(r.history, '$.notes') n WHERE r.txid = '${txid}' AND json_extract(n.value, '$.what') = 'sendWaitingHint'`);
+        assert(offers === String(nth), `the library recorded offer ${nth} on the request: ${offers}`);
+        untouched(`offered again (${nth})`);
+        if (nth === 1) {
+          // The refusal in that record names no transaction, so the stub's broadcaster is
+          // waited for too, from this offer on: the next one lifts it.
+          const unnamed = run(walletC, ['--json', 'release-held', txid, '--execute'], age);
+          assert(parseCliJson(unnamed.stdout).holds[0].refused === 'post_unanswered', `a refusal that names no transaction lifts nothing: ${unnamed.stdout}`);
+        }
+      }
+
+      // 5. One age threshold after the unanswered posts an offer went unanswered too: the wait
+      // is over, and the release is refused while a status source does not answer.
       const refused = run(walletC, ['release-held', txid, '--execute'], age);
       console.log(`       release-held --execute, offered again: exit ${refused.status}: ${refused.stdout}`);
       assert(refused.status !== 0, `release-held --execute exits non-zero with a source down: ${refused.stdout}`);
