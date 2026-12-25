@@ -12,13 +12,15 @@
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::StorageSqlx;
 
-use super::{ended, held, opts, payment, row_of, set_req, set_tx, NOW};
+use super::{ended, held, locked_input, opts, payment, row_of, set_req, set_tx, NOW};
 use crate::broadcast_verify::BroadcastVerifier;
 use crate::refusal_hold::release::{Refusal, Releaser, Verdict};
 use crate::refusal_hold::{close_ended, end, CloseReport, EndedBy};
 use crate::store::refusal_hold::seam::{self, At};
+use crate::test_support::holds::beaten;
 use crate::test_support::{fixture_txid, Fixture, Markers};
-use crate::tracker_host::tests::wallet_storage;
+use crate::tracker_host::tests::{header, header_with_hash, wallet_storage};
+use crate::tracker_host::TickOptions;
 
 /// The broadcaster's own negative.
 const REJECTED: &str = r#"{"txid":"x","txStatus":"REJECTED"}"#;
@@ -49,17 +51,26 @@ async fn release_over(
     services: &MockWalletServices,
     t: &str,
 ) -> anyhow::Result<Verdict> {
+    release_at(storage, services, &opts(), t).await
+}
+
+/// [`release_over`] under the pass's options `tick`.
+async fn release_at(
+    storage: &StorageSqlx,
+    services: &MockWalletServices,
+    tick: &TickOptions,
+    t: &str,
+) -> anyhow::Result<Verdict> {
     let (b, c) = (
         answering(t, 200, REJECTED).await,
         answering(t, 404, NOT_FOUND).await,
     );
     let verifier = BroadcastVerifier::explicit(true, &b.base, Some(&c.base));
-    let tick = opts();
     let releaser = Releaser {
         storage,
         services,
         verifier: &verifier,
-        tick: &tick,
+        tick,
         absence_minutes: 30,
     };
     releaser.release(t, NOW).await
@@ -212,6 +223,49 @@ async fn release_held_keeps_the_hold_while_a_status_source_does_not_answer() {
     let row = row_of(&storage, &t).await;
     assert_eq!(column(&storage, &coin).await, (0, Some(row)));
     released(&storage, &t).await;
+}
+
+/// A held payment built on one a competitor beat, at `SPEND_DEPTH` 2: while
+/// the competitor's block is the tip the release is refused `below_depth`,
+/// naming the beaten payment, and the hold, the payment and its coin are as
+/// they were; one block on, it is released. The store's first open is on
+/// record before the payment is beaten: one beaten before it is left as it
+/// was, with no hold of the road.
+#[tokio::test]
+async fn release_held_is_refused_until_the_competitor_is_at_the_spend_depth() {
+    let (storage, t, coin) = a_hold(0x86).await;
+    crate::store::first_open(&storage).await.unwrap();
+    let parent = payment(&storage, 0x87, "sending", "unsent", 1_000).await;
+    locked_input(&storage, &parent, 0, 3_000, &t).await;
+    let contested = fixture_txid(0x88);
+    let competitor = beaten(&storage, &parent, &[(&contested, 0)], 900).await;
+    let two = TickOptions {
+        spend_depth: 2,
+        ..opts()
+    };
+    let tip_at = |tip: u32, root: &str| {
+        let services = MockWalletServices::new();
+        services.set_header_for_height(header(900, &competitor, 0));
+        services.set_tip_header(header_with_hash(tip, root, 0));
+        services
+    };
+
+    let short = tip_at(900, &competitor);
+    let verdict = release_at(&storage, &short, &two, &t).await.unwrap();
+    let Verdict::Refused(refusal) = verdict else {
+        panic!("released one block short of the depth: {verdict:?}");
+    };
+    assert_eq!(refusal.code(), "below_depth");
+    let message = refusal.message(&t);
+    assert!(message.contains(&parent), "{message}");
+    assert_eq!(ended(&storage, &t).await.1, None, "the hold stands");
+    assert_eq!(request(&storage, &t).await.0, "unsent");
+    let row = row_of(&storage, &t).await;
+    assert_eq!(column(&storage, &coin).await, (0, Some(row)));
+
+    let deep = tip_at(901, &"0c".repeat(32));
+    let verdict = release_at(&storage, &deep, &two, &t).await.unwrap();
+    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
 }
 
 /// Write `t`'s request and transaction live, as the send loop's accepting
