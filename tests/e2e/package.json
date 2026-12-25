@@ -5,6 +5,7 @@
     "node": "20 || 22 || 24"
   },
   "dependencies": {
+    "@bsv/sdk": "2.1.4",
     "playwright": "^1.58.0"
   }
 }
