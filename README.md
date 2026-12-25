@@ -851,15 +851,50 @@ run on, they also list the payments it would hold and their sum
 (`reconcile-broadcasts --json`: `upgradePass`), so the pass can be read on a
 copy of a store before an upgrade.
 
-The served pass's close step ends a hold on its proof or a competitor's
-checked proof that is `SPEND_DEPTH` deep (one block short of it, that block
-can still be replaced: the hold stays open). The operator reads the holds with `bsv-wallet actions` (a
+The served pass's close step ends a hold on its proof. The operator reads the holds with `bsv-wallet actions` (a
 mark under each held payment and a total), `bsv-wallet actions --held` (every
 open hold, from the oldest) and `bsv-wallet balance` (`held by M refused
 payment(s): S satoshis (bsv-wallet actions --held)` after the balance; the
-held sats are not in it); `serve` and `daemon` warn `refusal_holds_open` at
-start, and `GET /health` names the open holds and their share of the default
-basket.
+held sats are not in it; a beaten payment's are on a line of their own, below); `serve` and `daemon` warn `refusal_holds_open` at
+start, and `GET /health` lists the open holds, each with its road, and their
+share of the default basket.
+
+### A beaten payment
+
+A payment is beaten when another transaction (its competitor) spends one of its
+inputs and is mined. The competitor's block can still be replaced, and then the
+beaten payment can be mined after all. So while the competitor's checked proof
+is less than `SPEND_DEPTH` blocks deep, a hold of road `beaten` keeps every coin
+of yours that the payment, and everything built on it, spent. None of them is
+offered to a spend or counted in `balance`, whatever else in the wallet marks
+them spendable. At the depth the hold ends by itself.
+
+- `balance` names them on their own line, `held by M beaten payment(s): S
+  satoshis, until the transaction that beat each is SPEND_DEPTH blocks deep`
+  (`--json`: `heldByBeatenPayments`). A coin two holds keep is counted once.
+- When the competitor's block is replaced, before or after the hold ended, the
+  hold stands (or opens again) and the competitor is asked for again. After a
+  replaced block the hold is not judged for ten minutes.
+- With no daemon running, `send`, `split`, `drain` and `gift-send` look once at
+  these holds before they choose coins; `bsv-wallet tracker-tick` looks without
+  spending.
+- A payment that was beaten under an earlier version is left as it is: its
+  coins read after the upgrade what they read before, and no hold opens for it.
+
+What the wallet asks for, and how often. An ask starts only from an open
+`beaten` hold with no proof of the competitor on record (or, for a payment held
+as refused, from the beaten payment of an earlier version it was built on). It
+is one request for a merkle path per competitor named on that payment, and one
+for the bytes when a path came. An ask that finds none is made again after 10
+minutes, then after twice as long each time, up to 64 times that: 16 asks at
+most, 106 and a half hours in all at the default `TRACKER_AGE_SECS`, and at most
+20 payments a pass. A source that fails is no answer; it is asked again ten
+minutes later. It is never a pass over coins or outpoints, never an ask per
+block, and never an ask about a payment that is not beaten.
+
+When all 16 asks find no proof, the wallet logs `beaten_competitor_never_found`
+once at warn and asks no more. Under `REFUSED_PAYMENT_COINS=hold` the hold stays
+open, and `release-held` is the way out; under `release` it ends there.
 
 `bsv-wallet release-held <txid>` (or `--all`) prints the hold and what
 releasing it means, and writes nothing. `--execute` releases at that moment:
@@ -870,8 +905,7 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
    the broadcast memory's accepting row when the record has one);
 4. the definitive absence is asked again, and anything short of it is
    refused (`seen`, `not_absent`);
-   so is a payment beaten by, or built on one beaten by, a transaction not
-   yet `SPEND_DEPTH` deep (`below_depth`); so is a status source of the wallet library that does not answer at
+   so is a status source of the wallet library that does not answer at
    steps 4 and 5 (`not_answered`, naming it): nothing is retired until
    every one has answered, and the hold stands;
 5. the payment is retired as `release` would have retired it, its coins
@@ -889,6 +923,14 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
    again the same way, so what is released reads `failed` and `invalid`;
    its hold ends `operator` on the fresh definitive absence, the note
    saying the payment was already failed (`retireAlreadyMade`).
+
+A beaten payment's hold, and a refused one whose coin such a hold keeps too, is
+refused `below_depth` before step 2 while the competitor's checked proof stands
+short of `SPEND_DEPTH`. It is refused `not_answered` until an ask for that proof
+was answered. When no proof stands the release is yours to make, and skips steps
+3 and 4 for a payment already `failed`: this payment or its competitor may still
+be mined, and if either is after the coins are spent again, the later spend
+fails.
 
 Two of the retire's own answers are reported by the nearest code: a store
 that holds no transaction of that txid to retire is `not_absent`, and a
