@@ -1,0 +1,113 @@
+//! What the row of a beaten payment keeps of its competitor (the `beaten`
+//! kind of the row's stored verdict): the names it is asked for by, its
+//! checked proof, and how often and when next it is asked for.
+//! [`crate::competitor_depth`] judges by it; the replay feeds it to the
+//! tracker by the crate's own door for a competitor's evidence.
+
+use anyhow::Result;
+use bsv_sdk::transaction::MerklePath;
+use bsv_tracker::{CheckError, Height, Proof, Timestamp, TxId};
+use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    ensure_tables, load_row, store_row, HeaderSnapshot, StoredVerdict, TickOptions, TrackedRow,
+};
+
+/// A competitor's proof as the row keeps it. The bytes are kept with the
+/// path: the crate measures a competitor by its own bytes, never by a length
+/// it is told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompetitorProof {
+    /// The competitor.
+    pub txid: TxId,
+    /// Its bytes, in hex.
+    pub raw: String,
+    /// Its merkle path, in hex.
+    pub path: String,
+    /// Its block's height.
+    pub height: Height,
+    /// The hash of our header at that height when the proof was checked.
+    pub header_hash: String,
+}
+
+impl CompetitorProof {
+    /// The proof for the crate's door, built from the bytes.
+    ///
+    /// # Errors
+    ///
+    /// What the crate says of bytes or a path that prove nothing.
+    pub fn proof(&self) -> std::result::Result<Proof, CheckError> {
+        let bad = |e: String| CheckError::InvalidProof(e);
+        let raw = hex::decode(&self.raw).map_err(|e| bad(e.to_string()))?;
+        let path = MerklePath::from_hex(&self.path).map_err(|e| bad(e.to_string()))?;
+        Proof::new(&raw, path)
+    }
+}
+
+/// What the row keeps of the competitors of a beaten payment.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Beaten {
+    /// The competitors a chain index named, beside those on the request.
+    #[serde(default)]
+    pub competitors: Vec<TxId>,
+    /// The one whose proof checked, while its block stands.
+    #[serde(default)]
+    pub proof: Option<CompetitorProof>,
+    /// How many times it was asked for and answered with no proof.
+    #[serde(default)]
+    pub asks: u32,
+    /// Not looked at before this time.
+    #[serde(default)]
+    pub next_at: Option<Timestamp>,
+}
+
+/// What the row of `txid` keeps of its competitors; empty with no row, or
+/// one that keeps nothing of them.
+///
+/// # Errors
+///
+/// A failed read, or a row held as stored (its hints do not read).
+pub async fn read(storage: &StorageSqlx, txid: &str) -> Result<Beaten> {
+    ensure_tables(storage).await?;
+    Ok(
+        match load_row(storage, txid).await?.and_then(|r| r.verdict) {
+            Some(StoredVerdict::Beaten(kept)) => kept,
+            _ => Beaten::default(),
+        },
+    )
+}
+
+/// Keep `kept` on the row of `txid`, a new one when it has none, and write
+/// the word its replay gives against `headers`: `conflicted` while the
+/// competitor's proof checks, else the word of its hints, whose own re-ask
+/// then looks for the payment's own proof. When the proof is `dropped` that
+/// re-ask starts over.
+///
+/// # Errors
+///
+/// A failed read or write, or a row held as stored.
+pub async fn keep<V: WalletServices + ?Sized>(
+    storage: &StorageSqlx,
+    services: &V,
+    headers: &mut HeaderSnapshot,
+    opts: &TickOptions,
+    txid: &str,
+    (kept, dropped): (&Beaten, bool),
+    now: Timestamp,
+) -> Result<()> {
+    let mut row = match load_row(storage, txid).await? {
+        Some(row) => row,
+        None => TrackedRow::new(txid),
+    };
+    row.verdict = Some(StoredVerdict::Beaten(kept.clone()));
+    if dropped {
+        row.asks = 0;
+        row.next_ask_at = None;
+    }
+    headers.extend(services, row.heights()).await;
+    let (state, _) = row.replay(&opts.params(), headers);
+    store_row(storage, &row, &state, now).await
+}

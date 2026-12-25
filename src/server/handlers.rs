@@ -1295,18 +1295,18 @@ pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
             .await
             .map_err(abort_pre_check_fault)?
     {
-        let upgrade = match &refused {
+        let road = match &refused {
             crate::retire_guard::AbortRefusal::Held(txid) => {
                 crate::store::refusal_hold::open_hold_of(wallet.storage().pool(), txid)
                     .await
                     .map_err(abort_pre_check_fault)?
-                    .is_some_and(|(_, road, _)| road == crate::refusal_hold::Road::Upgrade.as_str())
+                    .map(|(_, road, _)| road)
             }
-            crate::retire_guard::AbortRefusal::Taken(_) => false,
+            crate::retire_guard::AbortRefusal::Taken(_) => None,
         };
         return Err(AppError::new(
             Kind::Conflict,
-            abort_refusal_text(&refused, upgrade),
+            abort_refusal_text(&refused, road.as_deref()),
         ));
     }
     wallet
@@ -1315,15 +1315,23 @@ pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
         .map_err(AppError::from)
 }
 
-/// The 409's text for an abort the host refuses; `upgrade` when the held
-/// payment's hold is of road `upgrade`.
-fn abort_refusal_text(refused: &crate::retire_guard::AbortRefusal, upgrade: bool) -> String {
+/// The 409's text for an abort the host refuses; `road` the held payment's
+/// hold's.
+fn abort_refusal_text(refused: &crate::retire_guard::AbortRefusal, road: Option<&str>) -> String {
+    use crate::refusal_hold::Road;
     match refused {
         crate::retire_guard::AbortRefusal::Taken(txid) => format!(
             "Invalid operation: a broadcaster took transaction {txid}; it is not aborted. It stays, \
              re-asked, until a proof, a node verdict or a competitor's checked proof decides it"
         ),
-        crate::retire_guard::AbortRefusal::Held(txid) if upgrade => format!(
+        crate::retire_guard::AbortRefusal::Held(txid) if road == Some(Road::Beaten.as_str()) => {
+            format!(
+                "Invalid operation: transaction {txid} is held: another transaction beat it and is \
+                 not at this wallet's spend depth yet (SPEND_DEPTH); it is not aborted. Its coins \
+                 come free when that one is"
+            )
+        }
+        crate::retire_guard::AbortRefusal::Held(txid) if road == Some(Road::Upgrade.as_str()) => format!(
             "Invalid operation: transaction {txid} is held since the upgrade: retired before the \
              hold setting; its inputs were waiting for the re-check; it is not aborted. It stays \
              until bsv-wallet release-held, or its own proof"

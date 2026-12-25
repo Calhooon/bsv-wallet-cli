@@ -41,11 +41,13 @@ pub fn status_word(wire: &str) -> &str {
 /// ([`super::held`]). `Only::Held` (`--held`) lists the open holds alone.
 pub async fn run(ctx: &WalletContext, label: Option<&str>, only: Only) -> Result<()> {
     let prepared = super::prepared::read(ctx).await?;
-    let holds = crate::refusal_hold::open_holds(ctx.wallet.storage().pool()).await?;
+    let pool = ctx.wallet.storage().pool();
+    let holds = crate::refusal_hold::open_holds(pool).await?;
+    let (_, sats) = crate::store::refusal_hold::open_sum(pool).await?;
     let now = super::prepared::now();
     let alone = match only {
         Only::Prepared => Some(super::prepared::list(&prepared, now, ctx.json_output)),
-        Only::Held => Some(super::held::list(&holds, now, ctx.json_output)),
+        Only::Held => Some(super::held::list(&holds, sats, now, ctx.json_output)),
         Only::All => None,
     };
     if let Some(listing) = alone {
@@ -77,10 +79,10 @@ pub async fn run(ctx: &WalletContext, label: Option<&str>, only: Only) -> Result
     if ctx.json_output {
         let mut shown = crate::server::handlers::with_rules(serde_json::to_value(&result)?, &rules);
         super::prepared::add_to_listing(&mut shown, &prepared, now);
-        super::held::add_to_listing(&mut shown, &holds, now);
+        super::held::add_to_listing(&mut shown, &holds, sats, now);
         println!("{}", serde_json::to_string_pretty(&shown)?);
     } else {
-        print_text(&result, &rules, &prepared, &holds, now)?;
+        print_text(&result, &rules, &prepared, (&holds, sats), now)?;
     }
 
     Ok(())
@@ -92,7 +94,7 @@ fn print_text(
     result: &bsv_sdk::wallet::ListActionsResult,
     rules: &crate::spend_gate::ActionRules,
     prepared: &[crate::store::HeldBy],
-    holds: &[crate::refusal_hold::OpenHold],
+    (holds, sats): (&[crate::refusal_hold::OpenHold], u64),
     now: i64,
 ) -> Result<()> {
     println!(
@@ -113,7 +115,7 @@ fn print_text(
     if let Some(total) = super::prepared::total(prepared) {
         println!("{total}");
     }
-    if let Some(total) = super::held::total(holds) {
+    if let Some(total) = super::held::total(holds, sats) {
         println!("{total}");
     }
     Ok(())

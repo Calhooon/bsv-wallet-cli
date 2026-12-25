@@ -242,7 +242,6 @@ pub async fn reconcile<V: WalletServices>(
     let verifier = BroadcastVerifier::single_pass(chain, config);
     let pool = storage.pool();
     let tick = &crate::tracker_host::TickOptions::from_config(config);
-    let shallow = &crate::competitor_depth::shallow(storage, services, tick).await?;
     reconcile_with(
         storage,
         crate::refusal_hold::HoldingAt(
@@ -259,20 +258,7 @@ pub async fn reconcile<V: WalletServices>(
         |src: String, vout: u32| async move {
             let script = stored_locking_script(pool, &src, vout).await;
             let answer = probe_input_spend(services, &src, vout, script.as_deref()).await;
-            match at_the_depth(storage, services, tick, answer).await {
-                // Lost to a transaction deep enough, whatever else is open.
-                lost @ InputWord::Chain(InputSpend::SpentBy {
-                    confirmed: true, ..
-                }) => lost,
-                // A coin of a payment beaten by one that is not, or of what
-                // was built on it: nothing of it is freed.
-                answer => match shallow.coins.get(&(src, i64::from(vout))) {
-                    Some(payment) => InputWord::BelowDepth {
-                        txid: payment.clone(),
-                    },
-                    None => answer,
-                },
-            }
+            at_the_depth(storage, services, tick, answer).await
         },
     )
     .await
@@ -304,6 +290,38 @@ async fn at_the_depth<V: WalletServices>(
             InputWord::BelowDepth { txid }
         }
     }
+}
+
+/// Hold `payment`, whose coins `answers` name mined spends short of the
+/// depth, with all that is built on it; and keep the names a chain index gave
+/// on its row, where the proof is asked for.
+async fn hold_the_beaten(
+    storage: &StorageSqlx,
+    proof: Option<(&dyn WalletServices, &crate::tracker_host::TickOptions)>,
+    payment: &str,
+    answers: &[(TrackedInput, InputWord)],
+    now: i64,
+) -> Result<()> {
+    let (mut coins, mut names) = (Vec::new(), Vec::new());
+    for (input, answer) in answers {
+        match answer {
+            InputWord::BelowDepth { txid } if !txid.eq_ignore_ascii_case(payment) => {
+                coins.push((
+                    input.source_txid.to_ascii_lowercase(),
+                    i64::from(input.vout),
+                ));
+                names.push(txid.to_ascii_lowercase());
+            }
+            _ => {}
+        }
+    }
+    let opened =
+        crate::store::refusal_hold::beaten::open_seen(storage, payment, &coins, now).await?;
+    crate::refusal_hold::beaten::log(&opened);
+    if let Some((services, tick)) = proof {
+        crate::competitor_depth::name(storage, services, tick, payment, &names, now).await?;
+    }
+    Ok(())
 }
 
 /// The locking script of one of our own outpoints, from our own rows: the
@@ -595,6 +613,11 @@ where
             probe(txid.clone()).await
         };
         let verdict = verdict_for(&txid, &spends, &presence, age_minutes, absence_minutes);
+        if execute && verdict == Verdict::ConflictBelowDepth {
+            // Ahead of anything this pass frees: what is built on this
+            // payment may be among the rows it retires.
+            hold_the_beaten(storage, proof, &txid, &answers, now).await?;
+        }
         if held {
             if verdict != Verdict::DeadConflict {
                 report.held_open.push(txid.clone());
@@ -637,22 +660,6 @@ where
         }
         if verdict.is_dead() {
             dead.push((tx_id, txid, answers));
-        }
-    }
-
-    // What is built on a payment kept for a competitor's depth is kept too:
-    // both are mined if that competitor's block is replaced.
-    for payment in report.conflict_below_depth.clone() {
-        let family = crate::store::competitors::family(pool, &payment).await?;
-        for (_, txid, _) in dead.extract_if(.., |(_, txid, _)| family.members.contains(txid)) {
-            for list in [
-                &mut report.abandoned,
-                &mut report.conflicted,
-                &mut held_conflicted,
-            ] {
-                list.retain(|t| *t != txid);
-            }
-            report.conflict_below_depth.push(txid);
         }
     }
 
@@ -1042,7 +1049,7 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
     }
     for txid in &report.conflict_below_depth {
         println!(
-            "    keep (an input of it, or of a payment it is built on, is spent by another mined tx that is not at SPEND_DEPTH yet: nothing is freed before it is): {}",
+            "    keep (an input of it is spent by another mined tx that is not at SPEND_DEPTH yet: its coins, and those of what is built on it, are held until it is): {}",
             txid
         );
     }
@@ -1089,7 +1096,6 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
         let act = crate::broadcast_reconcile::RetireAct {
             execute,
             absence_minutes: report.absence_minutes,
-            tick: &crate::tracker_host::TickOptions::from_config(&ctx.config),
         };
         let poison = match crate::broadcast_reconcile::retire_never_announced(
             ctx.wallet.storage(),
@@ -1104,12 +1110,6 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
                 println!(
                     "    the unproven descendants of {} are kept: a broadcaster took {}",
                     txid, taken
-                );
-                continue;
-            }
-            crate::broadcast_reconcile::Guarded::BelowDepth { payment, .. } => {
-                println!(
-                    "    the unproven descendants of {txid} are kept: the transaction that beat {payment} is not at SPEND_DEPTH yet"
                 );
                 continue;
             }
@@ -1951,6 +1951,12 @@ mod tests {
         assert_eq!(lock(&pool, 1).await, (0, Some(1)), "the input stays locked");
         assert_eq!(lock(&pool, 2).await.0, 1, "its own output is untouched");
         assert_eq!(tx_state(&pool, 1).await.0, "sending");
+        let holds = crate::refusal_hold::open_holds(store.pool()).await.unwrap();
+        assert_eq!(holds.len(), 1, "{holds:?}");
+        assert_eq!(
+            (holds[0].road.as_str(), holds[0].held_satoshis),
+            ("beaten", 0)
+        );
     }
 
     /// B4: a received payment is never this sweep's: held (`sending`) or taken

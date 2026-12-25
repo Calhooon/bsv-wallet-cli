@@ -70,6 +70,7 @@ impl<S: WalletServices + Send + Sync + 'static> WalletContext<S> {
         config: &Arc<Config>,
     ) -> Result<Self> {
         crate::store::require_chain(&storage, db, chain)?;
+        crate::store::first_open(&storage).await?;
         let identity_key = root_key.public_key().to_hex();
         let wallet = Wallet::with_chain(
             Some(root_key.clone()),

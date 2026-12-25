@@ -775,8 +775,7 @@ mod tests {
             assert!(known_outpoints(&ctx).await.unwrap().is_empty());
 
             run_from(&ctx, false, &explorers, &services).await.unwrap();
-            let tick = bsv_wallet_cli::tracker_host::TickOptions::default();
-            crate::broadcast_reconcile::run_sweep(storage, &services, true, 30, &tick)
+            crate::broadcast_reconcile::run_sweep(storage, &services, true, 30)
                 .await
                 .unwrap();
             let unspent = |_src, _vout| async { InputSpend::Unspent };

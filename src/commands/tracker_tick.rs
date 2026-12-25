@@ -13,19 +13,19 @@ pub async fn run(ctx: &WalletContext) -> Result<()> {
         "tracker-tick",
         ctx.wallet.services().chaintracks.is_some(),
     )?;
-    let mut report = tracker_host::tick(
-        ctx.wallet.storage(),
-        ctx.wallet.services(),
-        &SystemClock,
-        &TickOptions::from_config(&ctx.config),
-    )
-    .await?;
+    let opts = TickOptions::from_config(&ctx.config);
+    let (storage, services) = (ctx.wallet.storage(), ctx.wallet.services());
+    let mut report = tracker_host::tick(storage, services, &SystemClock, &opts).await?;
+    // The holds' close step reads the words the pass just wrote, as the
+    // daemon's does.
+    let now = chrono::Utc::now().timestamp();
+    let holds = crate::refusal_hold::close_ended(storage, services, &opts, now).await?;
     tracker_host::record_accepted(ctx.wallet.storage(), &ctx.wallet, &mut report).await;
     if ctx.json_output {
         println!("{}", serde_json::to_string(&report)?);
         return Ok(());
     }
-    println!("{}", report.summary());
+    println!("{}{}", report.summary(), holds.clause(0));
     for txid in &report.mined {
         println!("  mined:     {txid}");
     }

@@ -18,7 +18,7 @@
     },
     "json": {
       "code": "ERR_HEALTH",
-      "message": "error returned from database: (code: 1) no such column: held_satoshis"
+      "message": "error returned from database: (code: 1) no such column: ended_at"
     }
   }
 }

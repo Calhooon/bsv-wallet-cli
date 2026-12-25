@@ -4,6 +4,12 @@
 //! 1. The close step ([`super::close_ended`]): a proof present (the store's
 //!    `completed` or the tracker's checked `mined` word) closes the row
 //!    `proof` and frees nothing.
+//!    A hold of road `beaten` whose competitor's checked proof stands is
+//!    refused `below_depth` here, live or failed, as is a refused payment
+//!    whose coin the open hold of a beaten one keeps too; `not_answered`
+//!    before an ask for that proof was answered. With no proof standing the
+//!    operator may release it: a payment already `failed` skips steps 3 and
+//!    4, which ask about an absence that is not its reason.
 //! 2. The request reads `sending` (a post in flight): refused.
 //! 3. A broadcaster took it since it was held
 //!    ([`crate::retire_guard::broadcaster_took`]): refused.
@@ -58,6 +64,23 @@ pub const RELEASE_WARNING: &str = "Anyone who holds this payment's bytes can sti
 pub const RELEASE_FINAL: &str = "A release cannot be undone: the payment is failed by it, \
      and its one way back is its own proof.";
 
+/// What the dry run prints for the hold of a beaten payment, in place of
+/// [`RELEASE_WARNING`].
+pub const BEATEN_WARNING: &str = "Another transaction beat this payment. While a proof of that \
+     one stands short of SPEND_DEPTH blocks this command refuses, and once it is that deep the \
+     hold ends by itself. Where no proof of it stands, this payment or the one that beat it may \
+     still be mined: if either is after these coins are spent again, the later spend fails.";
+
+/// The words before a release for a hold of `road`.
+#[must_use]
+pub fn warning(road: &str) -> &'static str {
+    if road == Road::Beaten.as_str() {
+        BEATEN_WARNING
+    } else {
+        RELEASE_WARNING
+    }
+}
+
 /// The dry run's last line.
 pub const DRY_RUN_LINE: &str = "dry run: nothing written; add --execute to release";
 
@@ -78,9 +101,13 @@ pub enum Refusal {
     Seen(String),
     /// Not absent everywhere at this moment: the verifier's words.
     NotAbsent(String),
-    /// It is built on this payment, which another transaction beat, and that
-    /// one is not at the spend depth yet.
+    /// This payment (it, or one whose hold keeps a coin of it too) was
+    /// beaten by another transaction, and that one is not at the spend depth
+    /// yet.
     BelowDepth(String),
+    /// It was beaten, and no answered ask for the proof of the transaction
+    /// that beat it is on record since.
+    NotAsked,
     /// A status source did not answer for it (or holds it as an orphan):
     /// which, in words. The library retires nothing until every one answers.
     Unanswered(String),
@@ -97,7 +124,7 @@ impl Refusal {
             Self::Seen(_) => "seen",
             Self::NotAbsent(_) => "not_absent",
             Self::BelowDepth(_) => "below_depth",
-            Self::Unanswered(_) => "not_answered",
+            Self::Unanswered(_) | Self::NotAsked => "not_answered",
         }
     }
 
@@ -130,11 +157,20 @@ impl Refusal {
                  Its hold stays; run release-held again when the broadcaster's own negative and \
                  every voting chain index's clean 404 meet"
             ),
+            Self::BelowDepth(payment) if payment.eq_ignore_ascii_case(txid) => format!(
+                "release-held refused: another transaction beat {txid}, and that one is not at \
+                 this wallet's spend depth yet (SPEND_DEPTH): its block can still be replaced. \
+                 Its hold stays, and ends by itself when it is"
+            ),
             Self::BelowDepth(payment) => format!(
-                "release-held refused: {txid} is built on payment {payment}, which another \
-                 transaction beat, and that one is not at this wallet's spend depth yet \
+                "release-held refused: a coin of {txid} is held by payment {payment} too, which \
+                 another transaction beat, and that one is not at this wallet's spend depth yet \
                  (SPEND_DEPTH): its block can still be replaced. Its hold stays; run \
                  release-held again when it is"
+            ),
+            Self::NotAsked => format!(
+                "release-held refused: whether the transaction that beat {txid} is mined has not \
+                 been answered yet. Its hold stays; run release-held again in ten minutes"
             ),
             Self::Unanswered(words) => format!(
                 "release-held refused: whether {txid} is still on the network could not be read \
@@ -247,8 +283,7 @@ impl Releaser<'_> {
             return Ok(Verdict::Refused(Refusal::NoHold));
         }
         let found = if already {
-            "the payment was already failed when this run found it, and its hold is ended on \
-             the fresh definitive absence"
+            "the payment was already failed when this run found it"
         } else {
             "the payment is retired"
         };
@@ -259,7 +294,8 @@ impl Releaser<'_> {
             held_inputs = hold.held_inputs,
             held_satoshis = hold.held_satoshis,
             retire_already_made = made,
-            "refused payment's hold ended by the operator (bsv-wallet release-held): {found}; \
+            road = %hold.road,
+            "held payment's hold ended by the operator (bsv-wallet release-held): {found}; \
              its coins are returned on the retire's rules"
         );
         Ok(Verdict::Released(hold))
@@ -269,8 +305,17 @@ impl Releaser<'_> {
     /// anything short of the definitive absence asked again now.
     async fn before_the_retire(&self, hold: &OpenHold) -> Result<Option<Refusal>> {
         let txid = hold.txid.as_str();
+        let beaten = hold.road == Road::Beaten.as_str();
+        if let Some(refusal) = self.short_of_the_depth(txid, beaten).await? {
+            return Ok(Some(refusal));
+        }
         if hold.req_status.as_deref() == Some("sending") {
             return Ok(Some(Refusal::Sending));
+        }
+        if beaten && hold.tx_status.as_deref() == Some("failed") {
+            // Its word came from a competitor, not from an absence: a
+            // broadcaster may have taken it, and an index may know it.
+            return Ok(None);
         }
         if crate::retire_guard::broadcaster_took(self.storage.pool(), txid).await? {
             return Ok(Some(Refusal::Taken(self.taken_words(hold).await?)));
@@ -282,6 +327,22 @@ impl Releaser<'_> {
             Probe::Chain(_) | Probe::Absent | Probe::Held => Some(Refusal::Seen(words)),
             Probe::Refused | Probe::Inconclusive => Some(Refusal::NotAbsent(words)),
         })
+    }
+
+    /// Nothing is released while a competitor's checked proof stands short of
+    /// the depth: this payment's own, or that of a beaten payment whose open
+    /// hold keeps a coin of this one too. Nor before one was asked for.
+    async fn short_of_the_depth(&self, txid: &str, beaten: bool) -> Result<Option<Refusal>> {
+        if beaten {
+            let row = crate::tracker_host::beaten::read(self.storage, txid).await?;
+            if row.proof.is_some() {
+                return Ok(Some(Refusal::BelowDepth(txid.to_string())));
+            }
+            return Ok((row.asks == 0).then_some(Refusal::NotAsked));
+        }
+        let pool = self.storage.pool();
+        let other = crate::store::refusal_hold::beaten::holds_a_coin_of(pool, txid).await?;
+        Ok(other.map(Refusal::BelowDepth))
     }
 
     /// What took a held payment: the broadcast memory's accepting row when
@@ -313,12 +374,8 @@ impl Releaser<'_> {
         let dry = RetireAct {
             execute: false,
             absence_minutes: self.absence_minutes,
-            tick: self.tick,
         };
         match retire_never_announced(storage, services, txid, &dry).await? {
-            Guarded::BelowDepth { payment, .. } => {
-                return Ok(Some(Refusal::BelowDepth(payment)));
-            }
             Guarded::Kept { taken, .. } => return Ok(Some(taken_in_the_set(&taken))),
             Guarded::Unanswered(why) => return Ok(Some(Refusal::Unanswered(why))),
             Guarded::Ran(poison) if poison.outcome != PoisonOutcome::Retired => {
