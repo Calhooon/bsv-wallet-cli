@@ -12,6 +12,8 @@ use crate::spend_gate::tests::{assess, opts, UserCoins};
 use crate::test_support::coins::storage_for;
 use crate::tracker_host::tests::FixedClock;
 
+mod edges;
+
 /// What every store's first open under this version writes.
 async fn first_open(storage: &StorageSqlx) {
     crate::store::first_open(storage).await.unwrap();
@@ -363,10 +365,20 @@ async fn a_competitor_never_found_ends_the_hold_under_release_alone() {
     }
 }
 
-/// `release-held --execute` on `family`'s payment at `now`. The verifier's
-/// loopback port has no listener: an ask of it would refuse `not_absent`.
+/// `release-held --execute` on `family`'s payment at `now`.
 async fn release(
     family: &Family,
+    services: &MockWalletServices,
+    now: i64,
+) -> crate::refusal_hold::release::Verdict {
+    release_of(family, &family.parent, services, now).await
+}
+
+/// `release-held --execute` on `payment` of `family`'s store. The verifier's
+/// loopback port has no listener: an ask of it would refuse `not_absent`.
+async fn release_of(
+    family: &Family,
+    payment: &str,
     services: &MockWalletServices,
     now: i64,
 ) -> crate::refusal_hold::release::Verdict {
@@ -381,7 +393,7 @@ async fn release(
         tick: &tick,
         absence_minutes: 30,
     };
-    releaser.release(&family.parent, now).await.unwrap()
+    releaser.release(payment, now).await.unwrap()
 }
 
 /// Ruling B. `release-held` of a beaten payment: refused `below_depth` while

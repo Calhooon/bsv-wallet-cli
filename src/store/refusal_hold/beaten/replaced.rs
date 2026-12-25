@@ -1,0 +1,207 @@
+//! The chain under a beaten payment's hold moved: a competitor's block was
+//! replaced, so the hold it ended is open again; or our own payment is proven
+//! after all, so what a failed payment built on it spends is locked again.
+
+use anyhow::Result;
+use bsv_wallet_toolbox::StorageSqlx;
+use sqlx::{SqliteConnection, SqlitePool};
+
+use super::{open_in, Member, FAMILIES};
+use crate::store::competitors::inputs_of;
+use crate::store::refusal_hold::tables_present;
+
+/// What the chain replaced: every block from a height, or the block of a hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Replaced {
+    /// Every block at or above this height.
+    From(u32),
+    /// The block of this hash.
+    Block(String),
+}
+
+/// Open again, in the caller's write, every hold of the road a competitor
+/// ended whose competitor's block is `replaced`, and look at each payment so
+/// concerned again no sooner than `look_at`: a header service behind the
+/// others must not end the hold on the old block. Answers the payments held
+/// again.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn open_again_on(
+    conn: &mut SqliteConnection,
+    replaced: &Replaced,
+    now: i64,
+    look_at: i64,
+) -> Result<Vec<String>> {
+    let (from, hash) = match replaced {
+        Replaced::From(height) => (Some(i64::from(*height)), None),
+        Replaced::Block(hash) => (None, Some(hash.as_str())),
+    };
+    let concerned: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT h.txid, h.ended_at IS NOT NULL FROM refusal_holds h \
+           JOIN tracker_states s ON s.txid = h.txid \
+         WHERE h.road = 'beaten' AND h.held_inputs > 0 AND (h.ended_at IS NULL OR h.ended_by = 'competitor') \
+           AND json_valid(s.verdict) AND s.verdict ->> '$.kind' = 'beaten' \
+           AND (s.verdict ->> '$.proof.height' >= ?1 OR s.verdict ->> '$.proof.headerHash' = ?2)",
+    )
+    .bind(from)
+    .bind(hash)
+    .fetch_all(&mut *conn)
+    .await?;
+    if concerned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let all: Vec<String> = concerned.iter().map(|(txid, _)| txid.clone()).collect();
+    let ended: Vec<String> = concerned
+        .into_iter()
+        .filter_map(|(txid, ended)| ended.then_some(txid))
+        .collect();
+    hold_again(conn, &all, &ended, now, look_at).await?;
+    Ok(ended)
+}
+
+/// Open again the holds of `ended`, and look at each of `all` no sooner than
+/// `look_at`; the block its competitor is in is watched from the start again.
+async fn hold_again(
+    conn: &mut SqliteConnection,
+    all: &[String],
+    ended: &[String],
+    now: i64,
+    look_at: i64,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE tracker_states SET verdict = \
+           json_set(verdict, '$.nextAt', ?2, '$.settled', json('false')) \
+         WHERE txid IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(serde_json::to_string(all)?)
+    .bind(look_at)
+    .execute(&mut *conn)
+    .await?;
+    if !ended.is_empty() {
+        open_in(conn, ended, now).await?;
+    }
+    Ok(())
+}
+
+/// The payments whose hold of the road a competitor's checked proof ended and
+/// whose competitor's block is still watched: a reorganisation can reach it
+/// ([`crate::competitor_depth::watch`]). None on a store without the tables.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn watched(reader: &SqlitePool) -> Result<Vec<String>> {
+    if tables_present(reader, &["refusal_holds", "tracker_states"]).await? < 2 {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT h.txid FROM refusal_holds h JOIN tracker_states s ON s.txid = h.txid \
+         WHERE h.road = 'beaten' AND h.held_inputs > 0 AND h.ended_by = 'competitor' \
+           AND CASE WHEN json_valid(s.verdict) THEN s.verdict ->> '$.kind' = 'beaten' \
+                 AND s.verdict -> '$.proof' <> 'null' \
+                 AND COALESCE(s.verdict ->> '$.settled', 0) = 0 ELSE 0 END \
+         ORDER BY h.txid",
+    )
+    .fetch_all(reader)
+    .await?)
+}
+
+/// Open again the hold of `payment`, which a competitor ended, and look at it
+/// no sooner than `look_at`. Answers whether it was opened: not when another
+/// process already did.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn open_replaced(
+    storage: &StorageSqlx,
+    payment: &str,
+    now: i64,
+    look_at: i64,
+) -> Result<bool> {
+    let mut tx = storage.write_tx().await?;
+    let ended: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM refusal_holds WHERE txid = ? AND road = 'beaten' \
+         AND ended_by = 'competitor'",
+    )
+    .bind(payment)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if ended.is_none() {
+        return Ok(false);
+    }
+    let payment = [payment.to_string()];
+    hold_again(&mut tx, &payment, &payment, now, look_at).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Our payment `payment` is proven, and its hold of the road ends in the
+/// caller's write. Its own inputs are the wallet library's to mark. What was
+/// built on it and stays `failed` can be mined again now, so each coin such a
+/// member spends that a road has opened since is locked by it again, due for
+/// the wallet library's re-check of a failed payment's inputs. Answers how
+/// many were locked.
+pub(in crate::store::refusal_hold) async fn lock_the_failed(
+    conn: &mut SqliteConnection,
+    payment: &str,
+) -> Result<usize> {
+    let road: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM refusal_holds WHERE txid = ? AND road = 'beaten'")
+            .bind(payment)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if road.is_none() {
+        return Ok(0);
+    }
+    let members: Vec<Member> = sqlx::query_as(FAMILIES)
+        .bind(serde_json::to_string(&[payment])?)
+        .fetch_all(&mut *conn)
+        .await?;
+    let spends: Vec<(i64, String, i64)> = members
+        .iter()
+        .filter_map(|(_, id, raw, _)| Some((*id, inputs_of(raw.as_deref()?)?)))
+        .flat_map(|(id, spent)| spent.into_iter().map(move |(txid, vout)| (id, txid, vout)))
+        .collect();
+    let opened: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT o.output_id, MIN(m.transaction_id) FROM json_each(?1) j \
+           CROSS JOIN transactions m ON m.transaction_id = j.value ->> 0 AND m.status = 'failed' \
+           CROSS JOIN transactions s ON s.txid = j.value ->> 1 AND s.status <> 'failed' \
+           CROSS JOIN outputs o ON o.transaction_id = s.transaction_id AND o.vout = j.value ->> 2 \
+           LEFT JOIN transactions p ON p.transaction_id = o.spent_by \
+         WHERE o.spendable = 1 AND (p.status IS NULL OR p.status = 'failed') \
+         GROUP BY o.output_id",
+    )
+    .bind(serde_json::to_string(&spends)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let checks: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'locked_input_checks'",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    for (output, member) in &opened {
+        sqlx::query(
+            "UPDATE outputs SET spendable = 0, spent_by = ?2, updated_at = CURRENT_TIMESTAMP \
+             WHERE output_id = ?1",
+        )
+        .bind(output)
+        .bind(member)
+        .execute(&mut *conn)
+        .await?;
+        if checks.is_some() {
+            sqlx::query(
+                "INSERT INTO locked_input_checks (output_id, attempts, next_check_at) \
+                 VALUES (?, 0, CURRENT_TIMESTAMP) \
+                 ON CONFLICT(output_id) DO UPDATE SET attempts = 0, last_verdict = NULL, \
+                   next_check_at = excluded.next_check_at",
+            )
+            .bind(output)
+            .execute(&mut *conn)
+            .await?;
+        }
+    }
+    Ok(opened.len())
+}

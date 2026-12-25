@@ -3,10 +3,12 @@
 //! is built on it (its family) spend, whatever those coins' columns read.
 //!
 //! A payment is beaten when its request reads `doubleSpend` and names a
-//! competitor. The first open of a store by this version ([`mark_first_open`])
-//! gives every payment beaten until then a row already ended, in the write
-//! that records the open: such a payment is left as it is, and a payment
-//! beaten one second later has no such row, so no clock is compared.
+//! competitor. The first open of a store by a writer of this version
+//! ([`mark_first_open`]) gives every payment beaten until then a row already
+//! ended, in the write that records the open: such a payment is left as it is,
+//! and a payment beaten one second later has no such row, so no clock is
+//! compared. One a refused payment's hold already kept has its name written
+//! down instead, and that hold stays what it was.
 
 use std::collections::HashSet;
 
@@ -14,14 +16,24 @@ use anyhow::Result;
 use bsv_wallet_toolbox::StorageSqlx;
 use sqlx::{SqliteConnection, SqlitePool};
 
+use super::beside::Beside;
 use super::{ensure_schema, readable, TABLES};
 use crate::store::competitors::{inputs_of, queued};
+
+mod replaced;
+
+pub(super) use replaced::lock_the_failed;
+pub use replaced::{open_again_on, open_replaced, watched, Replaced};
 
 /// The road's word.
 pub const BEATEN: &str = "beaten";
 
 /// The key in `refusal_hold_meta` of the first open's record.
 const FIRST_OPEN: &str = "beaten_from";
+
+/// The key in `refusal_hold_meta`, before a txid, of a payment beaten before
+/// the first open whose hold of another road was open then.
+const BEATEN_BEFORE_KEY: &str = "beaten_before:";
 
 /// Why a hold of the road stands.
 pub const BEATEN_REASON: &str =
@@ -37,14 +49,17 @@ const NO_COIN: &str =
 /// The payments that need a hold of the road and have none: `doubleSpend`,
 /// a competitor named (or a hold of another road open), and no row of the
 /// road that is open, that a competitor ended or that the operator released.
-/// The first column is 1, on a row of its own, when the store's first open is
-/// not on record.
+/// A payment written down as beaten before the first open needs none. The
+/// first column is 1, on a row of its own, when the store's first open is not
+/// on record.
 const NEED_A_HOLD: &str = "SELECT 1, '' WHERE NOT EXISTS \
        (SELECT 1 FROM refusal_hold_meta WHERE key = 'beaten_from') \
      UNION ALL \
      SELECT 0, r.txid FROM proven_tx_reqs r \
        LEFT JOIN refusal_holds h ON h.txid = r.txid \
      WHERE r.status = 'doubleSpend' \
+       AND NOT EXISTS (SELECT 1 FROM refusal_hold_meta m \
+                       WHERE m.key = 'beaten_before:' || r.txid) \
        AND (h.txid IS NULL OR (h.road <> 'beaten' AND h.ended_at IS NULL) \
             OR h.ended_by = 'proof' OR (h.road <> 'beaten' AND h.ended_by = 'operator')) \
        AND ((h.txid IS NOT NULL AND h.ended_at IS NULL) \
@@ -52,11 +67,19 @@ const NEED_A_HOLD: &str = "SELECT 1, '' WHERE NOT EXISTS \
                     THEN COALESCE(json_array_length(r.history, '$.competitorsQueued'), 0) > 0 \
                     ELSE 0 END)";
 
-/// Record this version's first open of the store, once a store: every request
-/// reading `doubleSpend` now gets a row of the road already ended, so nothing
-/// of it is ever withheld by the road. A hold already open on such a payment
-/// stays open as it stands, its inputs the ones it lists. Answers whether
-/// this call made the record.
+/// Record the first open of the store by a writer of this version, once a
+/// store: every request reading `doubleSpend` now gets a row of the road
+/// already ended, so nothing of it is ever withheld by the road. A hold
+/// already open on such a payment stays open as it stands, its road and the
+/// inputs it lists the ones it had, and the payment is written down so that
+/// the road never takes it over. Answers whether this call made the record.
+///
+/// Only a writer runs this (`init`, the servers, and each command that spends,
+/// receives or settles: [`crate::store::first_open`]), never a read. That
+/// loses nothing: a payment is recorded beaten only by a process that writes,
+/// and that process ran this at its own open, before it could. So whatever
+/// already reads `doubleSpend` when the first writer opens the store was
+/// beaten under an earlier version, however many reads came between.
 ///
 /// # Errors
 ///
@@ -78,9 +101,19 @@ pub async fn mark_first_open(storage: &StorageSqlx, now: i64) -> Result<bool> {
         > 0;
     if made {
         sqlx::query(
+            "INSERT OR IGNORE INTO refusal_hold_meta (key, value) \
+             SELECT ?1 || h.txid, ?2 FROM refusal_holds h \
+               JOIN proven_tx_reqs r ON r.txid = h.txid \
+             WHERE h.ended_at IS NULL AND h.road <> 'beaten' AND r.status = 'doubleSpend'",
+        )
+        .bind(BEATEN_BEFORE_KEY)
+        .bind(now.to_string())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
             "UPDATE refusal_holds SET road = 'beaten', reason = ?1, \
                ended_by = CASE ended_by WHEN 'proof' THEN 'competitor' ELSE ended_by END \
-             WHERE ended_by IS NOT 'competitor' \
+             WHERE ended_at IS NOT NULL AND ended_by <> 'competitor' \
                AND txid IN (SELECT txid FROM proven_tx_reqs WHERE status = 'doubleSpend')",
         )
         .bind(BEATEN_REASON)
@@ -156,6 +189,22 @@ pub(super) async fn open_needed(storage: &StorageSqlx, now: i64) -> Result<Vec<B
     let opened = open_in(&mut tx, &txids, now).await?;
     tx.commit().await?;
     Ok(opened)
+}
+
+/// The coins of the beaten payments whose hold no writer has opened yet, by
+/// the select the open itself uses: what a reader leaves out with the open
+/// holds' coins, writing nothing. None on a store whose first open is not on
+/// record: what is beaten there was beaten before it.
+pub(super) async fn due(reader: &SqlitePool) -> Result<Vec<Coin>> {
+    if super::tables_present(reader, &TABLES).await? < TABLES.len() {
+        return Ok(Vec::new());
+    }
+    let needed: Vec<(i64, String)> = sqlx::query_as(NEED_A_HOLD).fetch_all(reader).await?;
+    if needed.is_empty() || needed.iter().any(|(unmarked, _)| *unmarked == 1) {
+        return Ok(Vec::new());
+    }
+    let txids: Vec<String> = needed.into_iter().map(|(_, txid)| txid).collect();
+    coins_of(&mut *reader.acquire().await?, &txids).await
 }
 
 /// Open the hold of `payment`, whose coins `spent` a competitor took while
@@ -235,8 +284,8 @@ async fn open_in(conn: &mut SqliteConnection, txids: &[String], now: i64) -> Res
 }
 
 /// List again the coins of the open holds `txids`, so that what was built on
-/// a beaten payment after its hold opened is held with it. Reads alone unless
-/// a coin is new.
+/// a beaten payment after its hold opened is held with it, and each coin's
+/// satoshis are what would come back now. Reads alone unless something moved.
 ///
 /// # Errors
 ///
@@ -247,8 +296,8 @@ pub async fn list_again(storage: &StorageSqlx, txids: &[String]) -> Result<()> {
     }
     let mut reader = storage.pool().acquire().await?;
     let coins = coins_of(&mut reader, txids).await?;
-    let listed: HashSet<(String, String, i64)> = sqlx::query_as(
-        "SELECT txid, source_txid, vout FROM refusal_hold_inputs \
+    let listed: HashSet<Coin> = sqlx::query_as(
+        "SELECT txid, source_txid, vout, satoshis FROM refusal_hold_inputs \
          WHERE txid IN (SELECT value FROM json_each(?))",
     )
     .bind(serde_json::to_string(txids)?)
@@ -257,10 +306,7 @@ pub async fn list_again(storage: &StorageSqlx, txids: &[String]) -> Result<()> {
     .into_iter()
     .collect();
     drop(reader);
-    if coins
-        .iter()
-        .all(|(root, source, vout, _)| listed.contains(&(root.clone(), source.clone(), *vout)))
-    {
+    if coins.iter().all(|coin| listed.contains(coin)) {
         return Ok(());
     }
     let mut tx = storage.write_tx().await?;
@@ -294,16 +340,17 @@ const FAMILIES: &str = "WITH RECURSIVE fam(root, id) AS ( \
 
 /// A coin a hold lists: the beaten payment, the coin's transaction and
 /// output, and the satoshis it would bring back.
-type Coin = (String, String, i64, i64);
+pub(super) type Coin = (String, String, i64, i64);
 
 /// List for each of `txids` the coins of [`coins_of`], beside the ones its
-/// hold lists already. A coin once listed at 0 satoshis stays at 0.
+/// hold lists already, each with the satoshis it would bring back now: a coin
+/// listed at 0 counts again once what stood in its way is gone.
 async fn list_coins(conn: &mut SqliteConnection, txids: &[String]) -> Result<()> {
     let coins = coins_of(conn, txids).await?;
     sqlx::query(
         "INSERT INTO refusal_hold_inputs (txid, source_txid, vout, satoshis) \
          SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3 FROM json_each(?) WHERE true \
-         ON CONFLICT(txid, source_txid, vout) DO UPDATE SET satoshis = MIN(satoshis, excluded.satoshis)",
+         ON CONFLICT(txid, source_txid, vout) DO UPDATE SET satoshis = excluded.satoshis",
     )
     .bind(serde_json::to_string(&coins)?)
     .execute(&mut *conn)
@@ -321,7 +368,8 @@ async fn coins_of(conn: &mut SqliteConnection, txids: &[String]) -> Result<Vec<C
         .bind(serde_json::to_string(txids)?)
         .fetch_all(&mut *conn)
         .await?;
-    let taken = taken_by_the_proven(conn, &members).await?;
+    let mut taken = taken_by_the_proven(conn, &members).await?;
+    taken.extend(taken_on_the_rows(conn, txids).await?);
     let gone = serde_json::to_string(&spent_proven(conn).await?)?;
     let mut spends: HashSet<(&str, String, i64)> = HashSet::new();
     let mut family: Vec<(&str, i64)> = Vec::new();
@@ -414,6 +462,43 @@ async fn taken_by_the_proven(
         .collect())
 }
 
+/// The outpoints the tracker's rows of `txids` say their competitors take: by
+/// the bytes of the one whose proof the row keeps, else as a chain index named
+/// them. None on a store without the rows.
+async fn taken_on_the_rows(
+    conn: &mut SqliteConnection,
+    txids: &[String],
+) -> Result<HashSet<(String, i64)>> {
+    let kept: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM pragma_table_info('tracker_states') WHERE name = 'verdict'",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    if kept.is_none() {
+        return Ok(HashSet::new());
+    }
+    let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT s.verdict ->> '$.proof.raw', s.verdict -> '$.taken' FROM json_each(?) j \
+           CROSS JOIN tracker_states s ON s.txid = j.value \
+         WHERE CASE WHEN json_valid(s.verdict) \
+                    THEN s.verdict ->> '$.kind' = 'beaten' ELSE 0 END",
+    )
+    .bind(serde_json::to_string(txids)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut taken = HashSet::new();
+    for (raw, named) in rows {
+        taken.extend(
+            match raw {
+                Some(raw) => hex::decode(raw).ok().and_then(|raw| inputs_of(&raw)),
+                None => named.and_then(|named| serde_json::from_str(&named).ok()),
+            }
+            .unwrap_or_default(),
+        );
+    }
+    Ok(taken)
+}
+
 /// Write each hold's count and sum from the coins it lists.
 async fn sum_again(conn: &mut SqliteConnection, txids: &[String]) -> Result<()> {
     sqlx::query(
@@ -429,8 +514,8 @@ async fn sum_again(conn: &mut SqliteConnection, txids: &[String]) -> Result<()> 
     Ok(())
 }
 
-/// The coins `spent` are the competitor's: no sum of `payment`'s hold
-/// promises them back.
+/// The coins `spent` are the competitor's: no sum of `payment`'s hold of the
+/// road promises them back.
 ///
 /// # Errors
 ///
@@ -450,6 +535,7 @@ async fn taken_in(
 ) -> Result<()> {
     let gone = sqlx::query(
         "UPDATE refusal_hold_inputs SET satoshis = 0 WHERE txid = ?1 AND satoshis <> 0 \
+         AND EXISTS (SELECT 1 FROM refusal_holds h WHERE h.txid = ?1 AND h.road = 'beaten') \
          AND EXISTS (SELECT 1 FROM json_each(?2) j \
                      WHERE j.value ->> 0 = source_txid AND j.value ->> 1 = vout)",
     )
@@ -462,67 +548,6 @@ async fn taken_in(
         sum_again(conn, &[payment.to_string()]).await?;
     }
     Ok(())
-}
-
-/// What the chain replaced: every block from a height, or the block of a hash.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Replaced {
-    /// Every block at or above this height.
-    From(u32),
-    /// The block of this hash.
-    Block(String),
-}
-
-/// Open again, in the caller's write, every hold of the road a competitor
-/// ended whose competitor's block is `replaced`, and look at each payment so
-/// concerned again no sooner than `look_at`: a header service behind the
-/// others must not end the hold on the old block. Answers the payments held
-/// again.
-///
-/// # Errors
-///
-/// A failed read or write.
-pub async fn open_again_on(
-    conn: &mut SqliteConnection,
-    replaced: &Replaced,
-    now: i64,
-    look_at: i64,
-) -> Result<Vec<String>> {
-    let (from, hash) = match replaced {
-        Replaced::From(height) => (Some(i64::from(*height)), None),
-        Replaced::Block(hash) => (None, Some(hash.as_str())),
-    };
-    let concerned: Vec<(String, bool)> = sqlx::query_as(
-        "SELECT h.txid, h.ended_at IS NOT NULL FROM refusal_holds h \
-           JOIN tracker_states s ON s.txid = h.txid \
-         WHERE h.road = 'beaten' AND h.held_inputs > 0 AND (h.ended_at IS NULL OR h.ended_by = 'competitor') \
-           AND json_valid(s.verdict) AND s.verdict ->> '$.kind' = 'beaten' \
-           AND (s.verdict ->> '$.proof.height' >= ?1 OR s.verdict ->> '$.proof.headerHash' = ?2)",
-    )
-    .bind(from)
-    .bind(hash)
-    .fetch_all(&mut *conn)
-    .await?;
-    if concerned.is_empty() {
-        return Ok(Vec::new());
-    }
-    let all: Vec<&String> = concerned.iter().map(|(txid, _)| txid).collect();
-    sqlx::query(
-        "UPDATE tracker_states SET verdict = json_set(verdict, '$.nextAt', ?2) \
-         WHERE txid IN (SELECT value FROM json_each(?1))",
-    )
-    .bind(serde_json::to_string(&all)?)
-    .bind(look_at)
-    .execute(&mut *conn)
-    .await?;
-    let ended: Vec<String> = concerned
-        .into_iter()
-        .filter_map(|(txid, ended)| ended.then_some(txid))
-        .collect();
-    if !ended.is_empty() {
-        open_in(conn, &ended, now).await?;
-    }
-    Ok(ended)
 }
 
 /// The open holds' sums: of refused payments, and of beaten ones. How many
@@ -547,37 +572,14 @@ impl Sums {
     }
 }
 
-/// [`Sums`] of the store's open holds; none on a store without the tables.
+/// [`Sums`] of the store's holds as a reader finds them ([`Beside`]); none on
+/// a store without the tables.
 ///
 /// # Errors
 ///
 /// A failed read.
 pub async fn sums(reader: &SqlitePool) -> Result<Sums> {
-    if !readable(reader).await? {
-        return Ok(Sums::default());
-    }
-    let (refused, beaten, refused_sats, beaten_sats): (i64, i64, i64, i64) = sqlx::query_as(
-        "WITH coin AS ( \
-           SELECT MAX(h.road = 'beaten') AS beaten, MIN(i.satoshis) AS sats \
-           FROM refusal_holds h JOIN refusal_hold_inputs i ON i.txid = h.txid \
-           WHERE h.ended_at IS NULL GROUP BY i.source_txid, i.vout) \
-         SELECT (SELECT COUNT(*) FROM refusal_holds WHERE ended_at IS NULL AND road <> 'beaten'), \
-           (SELECT COUNT(*) FROM refusal_holds WHERE ended_at IS NULL AND road = 'beaten'), \
-           (SELECT COALESCE(SUM(sats), 0) FROM coin WHERE NOT beaten), \
-           (SELECT COALESCE(SUM(sats), 0) FROM coin WHERE beaten)",
-    )
-    .fetch_one(reader)
-    .await?;
-    let pair = |n: i64, s: i64| {
-        (
-            usize::try_from(n).unwrap_or(0),
-            u64::try_from(s).unwrap_or(0),
-        )
-    };
-    Ok(Sums {
-        refused: pair(refused, refused_sats),
-        beaten: pair(beaten, beaten_sats),
-    })
+    Ok(Beside::read(reader).await?.sums())
 }
 
 /// The beaten payment whose open hold keeps a coin that the hold of `txid`

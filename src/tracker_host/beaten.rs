@@ -28,7 +28,8 @@ pub struct CompetitorProof {
     pub path: String,
     /// Its block's height.
     pub height: Height,
-    /// The hash of our header at that height when the proof was checked.
+    /// The hash of our header at that height when the proof was last found to
+    /// stand.
     pub header_hash: String,
 }
 
@@ -56,6 +57,14 @@ pub struct Beaten {
     /// The one whose proof checked, while its block stands.
     #[serde(default)]
     pub proof: Option<CompetitorProof>,
+    /// The coins of the payment those a chain index named take, by its word,
+    /// while no proof is kept: a proof says it by the bytes.
+    #[serde(default)]
+    pub taken: Vec<(TxId, i64)>,
+    /// The proof's block was found standing past the reach of a
+    /// reorganisation ([`crate::competitor_depth::watch`]).
+    #[serde(default)]
+    pub settled: bool,
     /// How many times it was asked for and answered with no proof.
     #[serde(default)]
     pub asks: u32,

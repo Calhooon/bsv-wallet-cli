@@ -6,7 +6,7 @@ use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::{StorageSqlx, WalletStorageWriter};
 use sqlx::{ConnectOptions, Connection};
 
-use super::{close_ended, end, held_outpoints, is_held, open, open_holds, EndedBy, Road};
+use super::{close_ended, end, is_held, open, open_holds, EndedBy, Road};
 use crate::test_support::{fixture_txid, holds, Markers};
 use crate::tracker_host::tests::{
     header, header_with_hash, insert_tx, mined_at_900, opts, wallet_storage,
@@ -18,6 +18,14 @@ mod upgrade;
 
 const REASON: &str = "refused by the broadcaster, absent from every chain index";
 const NOW: i64 = 1_800_000_000;
+
+/// Every coin the holds keep, `(source txid, vout)`, in order.
+async fn held_outpoints(reader: &sqlx::SqlitePool) -> anyhow::Result<Vec<(String, u32)>> {
+    let kept = crate::store::refusal_hold::beside::Beside::read(reader).await?;
+    let mut coins: Vec<(String, u32)> = serde_json::from_str(&kept.outpoints()?)?;
+    coins.sort();
+    Ok(coins)
+}
 
 async fn user_of(storage: &StorageSqlx) -> i64 {
     sqlx::query_scalar("SELECT user_id FROM users LIMIT 1")

@@ -1,9 +1,9 @@
 use anyhow::{anyhow, Context, Result};
 use bsv_sdk::script::templates::P2PKH;
-use bsv_sdk::wallet::{CreateActionArgs, CreateActionOptions, CreateActionOutput, WalletInterface};
-use bsv_wallet_toolbox::ListOutputsArgs;
+use bsv_sdk::wallet::{CreateActionArgs, CreateActionOptions, CreateActionOutput};
 
 use crate::context::WalletContext;
+use crate::store::refusal_hold::beside::Beside;
 
 const FEE_RESERVE_BASE: u64 = 50;
 const FEE_RESERVE_PER_INPUT: u64 = 25;
@@ -13,7 +13,19 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
     address: &str,
     allow_pending: crate::spend_gate::AllowPending,
 ) -> Result<()> {
-    let (balance, n_outputs) = sum_spendable(ctx).await?;
+    // The holds a 0.15 process left are healed first, when there are any, and
+    // a beaten payment's hold is looked at once more: ahead of the size, which
+    // counts no coin a hold keeps.
+    ctx.heal_before_spend().await;
+    // A coin whose transaction drew no accepting word is not selected.
+    crate::spend_gate::busy_as_json(
+        crate::spend_guard::run(ctx.wallet.storage()).await,
+        ctx.json_output,
+    )?;
+    let kept = Beside::read(ctx.wallet.storage().pool()).await?;
+    let coins = super::balance::unheld(ctx, &kept).await?;
+    let balance: u64 = coins.iter().map(|o| o.satoshis).sum();
+    let n_outputs = coins.len();
     if n_outputs == 0 {
         return Err(anyhow!("wallet has no spendable outputs"));
     }
@@ -60,14 +72,6 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
         }),
     };
 
-    // The holds a 0.15 process left are healed first, when there are any, and
-    // a beaten payment's hold is looked at once more.
-    ctx.heal_before_spend().await;
-    // A coin whose transaction drew no accepting word is not selected.
-    crate::spend_gate::busy_as_json(
-        crate::spend_guard::run(ctx.wallet.storage()).await,
-        ctx.json_output,
-    )?;
     // The spend gate (R1 (b), R3 (b)): only offerable coins are allocated; a
     // refusal lists every coin held back.
     let result = crate::spend_gate::refused_as_json(
@@ -114,41 +118,4 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
     }
 
     Ok(())
-}
-
-async fn sum_spendable<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
-    ctx: &WalletContext<S>,
-) -> Result<(u64, u32)> {
-    let mut balance: u64 = 0;
-    let mut count: u32 = 0;
-    let mut offset: i32 = 0;
-    loop {
-        let res = ctx
-            .wallet
-            .list_outputs(
-                ListOutputsArgs {
-                    basket: "default".to_string(),
-                    tags: None,
-                    tag_query_mode: None,
-                    include: None,
-                    include_custom_instructions: None,
-                    include_tags: None,
-                    include_labels: None,
-                    limit: Some(100),
-                    offset: Some(offset),
-                    seek_permission: None,
-                },
-                Some("bsv-wallet-cli"),
-            )
-            .await?;
-        for o in &res.outputs {
-            balance += o.satoshis;
-            count += 1;
-        }
-        offset += res.outputs.len() as i32;
-        if res.outputs.is_empty() || offset >= res.total_outputs as i32 {
-            break;
-        }
-    }
-    Ok((balance, count))
 }

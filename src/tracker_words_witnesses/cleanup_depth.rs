@@ -173,3 +173,66 @@ async fn cleanup_holds_what_is_built_on_a_payment_beaten_below_the_depth() {
         "the taken coin counts nothing"
     );
 }
+
+/// A refused payment whose hold is open, found beaten below the depth: the
+/// pass holds it as beaten, with what is built on it, before it leaves the
+/// row as one already held.
+#[tokio::test]
+async fn cleanup_holds_as_beaten_a_payment_already_held_as_refused() {
+    let (t, competitor) = ("ab".repeat(32), "98".repeat(32));
+    let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
+    crate::test_support::holds::hold_open(&storage, &t).await;
+    let report = cleanup(&storage, &competitor, BEATEN_AT).await;
+    assert_eq!(report.held_open, std::slice::from_ref(&t));
+    assert_eq!(output_state(&storage, coin).await, (0, Some(t_row)));
+    let holds = crate::refusal_hold::open_holds(storage.pool())
+        .await
+        .unwrap();
+    let roads: Vec<(&str, &str)> = holds
+        .iter()
+        .map(|h| (h.txid.as_str(), h.road.as_str()))
+        .collect();
+    assert_eq!(roads, [(t.as_str(), "beaten")]);
+}
+
+/// The balance line of the pass: a coin an open hold keeps is in neither sum,
+/// its column reading spendable; `reconcile-outputs` prints the same one.
+#[tokio::test]
+async fn the_repair_passes_balance_lines_leave_a_held_coin_out() {
+    let t = "ac".repeat(32);
+    let (storage, coin, _) = spent_coin_fixture(&t, "sending", "unsent").await;
+    crate::test_support::holds::hold_open(&storage, &t).await;
+    sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE output_id = ?")
+        .bind(coin)
+        .execute(storage.writer())
+        .await
+        .unwrap();
+    let (held, change): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT satoshis FROM outputs WHERE output_id = ?1), \
+         (SELECT SUM(satoshis) FROM outputs WHERE output_id <> ?1 AND spendable = 1)",
+    )
+    .bind(coin)
+    .fetch_one(storage.pool())
+    .await
+    .unwrap();
+    assert!(held > 0);
+    let change = u64::try_from(change).unwrap();
+
+    let report = cleanup(&storage, &"98".repeat(32), BEATEN_AT).await;
+    assert_eq!(report.balance_before, change);
+    assert_eq!(report.balance_after, Some(change));
+
+    let outputs = crate::commands::reconcile_outputs::reconcile_outputs_with(
+        storage.writer(),
+        true,
+        0,
+        |_, _| async { InputSpend::Unknown },
+    )
+    .await
+    .unwrap();
+    assert_eq!(outputs.balance_before, change);
+    let after = crate::store::refusal_hold::basket_beside_holds(storage.pool())
+        .await
+        .unwrap();
+    assert_eq!(outputs.balance_after, Some(after));
+}

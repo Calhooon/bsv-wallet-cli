@@ -305,7 +305,10 @@ impl Releaser<'_> {
     /// anything short of the definitive absence asked again now.
     async fn before_the_retire(&self, hold: &OpenHold) -> Result<Option<Refusal>> {
         let txid = hold.txid.as_str();
-        let beaten = hold.road == Road::Beaten.as_str();
+        // Or beaten before this version first opened the store, its hold still
+        // the refused payment's.
+        let beaten =
+            hold.road == Road::Beaten.as_str() || hold.req_status.as_deref() == Some("doubleSpend");
         if let Some(refusal) = self.short_of_the_depth(txid, beaten).await? {
             return Ok(Some(refusal));
         }

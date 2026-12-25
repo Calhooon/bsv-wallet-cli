@@ -288,3 +288,23 @@ async fn a_beaten_payments_other_input_is_offered_only_at_the_spend_depth() {
         }
     }
 }
+
+/// The funds' refusal beside a beaten payment's hold: its clause says how many
+/// were beaten, what they wait for and what looks again.
+#[tokio::test]
+async fn the_402_names_a_beaten_payments_hold() {
+    let root = PrivateKey::random();
+    let (storage, coin, refused) = a_flipped_input(&root.public_key().to_hex(), false).await;
+    crate::store::first_open(&storage).await.unwrap();
+    let contested = fixture_txid(0xe4);
+    let inputs = [(contested.as_str(), 0), (coin.as_str(), 0)];
+    let theirs = crate::test_support::holds::beaten(&storage, &refused, &inputs, 950).await;
+    let services = headers_with(&theirs, 950, 950);
+    services.set_header_for_height(super::header(MINED_AT, &coin, 0));
+    let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
+    let message = refused_at_the_gate(&wallet, 9_000).await.to_string();
+    let clause = "; 6000 sats are held by 1 payment(s) refused or beaten, 1 of them beaten by \
+                  another transaction that is not SPEND_DEPTH blocks deep yet (bsv-wallet \
+                  actions --held; with no daemon running, bsv-wallet tracker-tick looks again))";
+    assert!(message.contains(clause), "{message}");
+}

@@ -8,7 +8,7 @@ use crate::broadcast_verify::{
     BroadcastVerification, BroadcastVerifier, ChainIndexAnswer, PresenceReport,
 };
 use crate::commands::balance::{
-    balance_line, default_basket_sats, tally, tally_lines, BasketTally, BASKET_NAME_SQL,
+    balance_line, basket_beside_holds, tally, tally_lines, BasketTally, BASKET_NAME_SQL,
 };
 use crate::context::WalletContext;
 
@@ -319,7 +319,8 @@ async fn hold_the_beaten(
         crate::store::refusal_hold::beaten::open_seen(storage, payment, &coins, now).await?;
     crate::refusal_hold::beaten::log(&opened);
     if let Some((services, tick)) = proof {
-        crate::competitor_depth::name(storage, services, tick, payment, &names, now).await?;
+        let named = (names.as_slice(), coins.as_slice());
+        crate::competitor_depth::name(storage, services, tick, payment, named, now).await?;
     }
     Ok(())
 }
@@ -579,7 +580,7 @@ where
     let mut report = ReconcileReport {
         absence_minutes,
         executed: execute,
-        balance_before: default_basket_sats(pool).await?,
+        balance_before: basket_beside_holds(pool).await?,
         ..ReconcileReport::default()
     };
     let rows = select_stale_unproven(pool, min_age_secs).await?;
@@ -707,7 +708,8 @@ where
         return Ok(report);
     }
     if dead.is_empty() && retire_reqs.is_empty() {
-        report.balance_after = Some(report.balance_before);
+        // A hold this pass opened may keep coins the sum counted before it.
+        report.balance_after = Some(basket_beside_holds(pool).await?);
         return Ok(report);
     }
 
@@ -806,7 +808,7 @@ where
     }
     report.reqs_retired += retire_stale_reqs(storage, &retire_reqs).await?;
     report.applied = true;
-    report.balance_after = Some(default_basket_sats(pool).await?);
+    report.balance_after = Some(basket_beside_holds(pool).await?);
     Ok(report)
 }
 
@@ -1169,7 +1171,7 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
         return Ok(());
     }
     // The descendants' retirement wrote too: read the balance after it.
-    report.balance_after = Some(default_basket_sats(ctx.wallet.storage().pool()).await?);
+    report.balance_after = Some(basket_beside_holds(ctx.wallet.storage().pool()).await?);
 
     println!();
     println!("Applied:");

@@ -75,6 +75,56 @@ impl WalletMcp {
         )]))
     }
 
+    /// The default basket's spendable sum beside the wallet's open holds, by
+    /// its `GET /health`: `listOutputs` may list a coin a hold keeps. `None`
+    /// with no hold open, or on a wallet that has no such route; else why it
+    /// could not be read.
+    async fn beside_the_holds(&self) -> Result<Option<u64>, String> {
+        let mut request = self.client.get(format!("{}/health", self.url));
+        if let Some(token) = &self.wallet_auth_token {
+            request = request.bearer_auth(token);
+        }
+        let resp = request.send().await.map_err(|e| e.to_string())?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(format!("GET /health: HTTP {}", status.as_u16()));
+        }
+        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let holds = &body["refusalHolds"];
+        if holds["open"].as_u64().unwrap_or(0) == 0 {
+            return Ok(None);
+        }
+        let sats = |key: &str| {
+            holds[key]
+                .as_u64()
+                .ok_or_else(|| format!("GET /health names no {key}"))
+        };
+        Ok(Some(
+            sats("basketSatoshis")?.saturating_sub(sats("satoshis")?),
+        ))
+    }
+
+    /// What `wallet_balance` answers for `total` listed satoshis: the basket
+    /// beside the holds, or the list's sum and a warning when they were not read.
+    async fn balance_beside(&self, total: u64) -> Value {
+        let (total, warning) = match self.beside_the_holds().await {
+            Ok(beside) => (beside.unwrap_or(total), None),
+            Err(why) => (total, Some(why)),
+        };
+        let bsv = total as f64 / 100_000_000.0;
+        let mut answer = json!({"satoshis": total, "bsv": bsv});
+        if let Some(why) = warning {
+            answer["warning"] = json!(format!(
+                "coins the wallet holds back from spending may be counted: its holds were not \
+                 read ({why})"
+            ));
+        }
+        answer
+    }
+
     /// A host route: the answer's status and body (JSON when it parses,
     /// else the text), an error for a failing status.
     async fn host(
@@ -679,7 +729,7 @@ impl WalletMcp {
     // ── Custom: Balance ────────────────────────────────────────
 
     #[tool(
-        description = "Get the wallet's spendable balance in satoshis. Sums all spendable UTXOs."
+        description = "Get the wallet's spendable balance in satoshis. Sums all spendable UTXOs but those the wallet's open holds keep."
     )]
     async fn wallet_balance(&self) -> Result<CallToolResult, ErrorData> {
         let mut total: u64 = 0;
@@ -726,10 +776,9 @@ impl WalletMcp {
             }
             offset += limit;
         }
-        let bsv = total as f64 / 100_000_000.0;
+        let answer = self.balance_beside(total).await;
         Ok(CallToolResult::success(vec![ContentBlock::text(
-            serde_json::to_string_pretty(&json!({"satoshis": total, "bsv": bsv}))
-                .unwrap_or_default(),
+            serde_json::to_string_pretty(&answer).unwrap_or_default(),
         )]))
     }
 
