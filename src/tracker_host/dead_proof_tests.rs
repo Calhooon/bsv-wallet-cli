@@ -278,13 +278,12 @@ async fn creator(
 
 async fn served_word(storage: &StorageSqlx, txid: &str) -> serde_json::Value {
     use axum::{body::Body, http::Request};
-    use bsv_sdk::primitives::PrivateKey;
     use tower::ServiceExt;
 
     let wallet = crate::test_support::test_wallet(
         storage.clone(),
         "dead-proof-test",
-        PrivateKey::from_hex(&"11".repeat(32)).unwrap(),
+        super::tests::wallet_key(),
     )
     .await;
     let config =
