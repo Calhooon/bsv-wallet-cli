@@ -866,20 +866,30 @@ inputs and is mined. The competitor's block can still be replaced, and then the
 beaten payment can be mined after all. So while the competitor's checked proof
 is less than `SPEND_DEPTH` blocks deep, a hold of road `beaten` keeps every coin
 of yours that the payment, and everything built on it, spent. None of them is
-offered to a spend or counted in `balance`, whatever else in the wallet marks
-them spendable. At the depth the hold ends by itself.
+offered to a spend or counted in `balance`, the `ui` page, the MCP's
+`wallet_balance` or what `drain` and `split` size, whatever else in the wallet
+marks them spendable. At the depth the hold ends by itself.
 
 - `balance` names them on their own line, `held by M beaten payment(s): S
   satoshis, until the transaction that beat each is SPEND_DEPTH blocks deep`
   (`--json`: `heldByBeatenPayments`). A coin two holds keep is counted once.
 - When the competitor's block is replaced, before or after the hold ended, the
   hold stands (or opens again) and the competitor is asked for again. After a
-  replaced block the hold is not judged for ten minutes.
+  replaced block the hold is not judged for ten minutes. An ended hold is looked
+  at again at each close step until the competitor's block has twelve more on it,
+  with or without the header service's feed.
+- When your own payment is mined after all, its hold ends, and a coin that a
+  failed payment built on it spent is given back only by the locked-input
+  re-check.
 - With no daemon running, `send`, `split`, `drain` and `gift-send` look once at
-  these holds before they choose coins; `bsv-wallet tracker-tick` looks without
-  spending.
+  these holds before they size the spend or choose coins, for five seconds at
+  most; what was not settled by then stays held. `bsv-wallet tracker-tick` looks
+  without spending.
 - A payment that was beaten under an earlier version is left as it is: its
   coins read after the upgrade what they read before, and no hold opens for it.
+  One already held as refused keeps that hold as it was. The first command or
+  server that writes puts the upgrade on record; `balance`, the other commands
+  that read and the dry runs write nothing.
 
 What the wallet asks for, and how often. An ask starts only from an open
 `beaten` hold with no proof of the competitor on record (or, for a payment held
