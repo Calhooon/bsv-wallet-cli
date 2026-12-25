@@ -27,7 +27,7 @@ arbitrary = { version = "1", features = ["derive"] }
 bsv-wallet-cli = { path = ".." }
 # The names the CLI's own files use, so `src/atomic_beef.rs` and
 # `src/brc29.rs` (binary-only modules) compile here unchanged by `#[path]`.
-# The root `Cargo.toml`'s exact pins, moved with them in every pin PR (the
+# The root `Cargo.toml`'s pins, spelled the same and moved with them in every pin PR (the
 # captain's, #277) and this crate's `Cargo.lock` regenerated: a pin left
 # behind puts two bsv-rs crates in this graph and a target stops building
 # (#301). CI's `build` job checks this crate and its `locks` job reads this
