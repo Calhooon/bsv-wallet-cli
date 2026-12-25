@@ -76,10 +76,10 @@ async fn tracked_row(storage: &StorageSqlx, txid: &str) -> String {
         .iter()
         .map(|c| format!("'{c}=' || quote({c})"))
         .collect();
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM tracker_states WHERE txid = ?",
         quoted.join(" || ' ' || ")
-    ))
+    )))
     .bind(txid)
     .fetch_one(storage.pool())
     .await

@@ -372,7 +372,10 @@ pub async fn busy_holder(
 ) -> sqlx::SqliteConnection {
     use sqlx::ConnectOptions;
     let mut holder = options.connect().await.unwrap();
-    sqlx::query(table).execute(&mut holder).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(table.to_string()))
+        .execute(&mut holder)
+        .await
+        .unwrap();
     holder
 }
 

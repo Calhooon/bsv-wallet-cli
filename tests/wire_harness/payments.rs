@@ -181,7 +181,7 @@ pub(crate) async fn stranger_payment(
     let (seed, at) = payment.parent_at();
     let mut parent = parent_tx(seed, 10_000, &p2pkh(&stranger.public_key().hash160()));
     parent.merkle_path = Some(bsv_sdk::transaction::MerklePath::from_coinbase_txid(
-        &parent.id(),
+        parent.id().parse().unwrap(),
         at,
     ));
     let mut child = bsv_sdk::transaction::Transaction::new();
@@ -230,7 +230,7 @@ pub(crate) async fn stranger_payment(
     beef.merge_bump(parent.merkle_path.clone().unwrap());
     beef.merge_transaction(parent.clone());
     beef.merge_transaction(child.clone());
-    let atomic = beef.to_binary_atomic(&child.id()).unwrap();
+    let atomic = beef.to_binary_atomic(child.id().parse().unwrap()).unwrap();
     (parent, atomic)
 }
 
@@ -291,7 +291,7 @@ async fn chain_payment(
     };
     let mut beef = bsv_sdk::transaction::Beef::new();
     let bump = beef.merge_bump(bsv_sdk::transaction::MerklePath::from_coinbase_txid(
-        &parent.id(),
+        parent.id().parse().unwrap(),
         at,
     ));
     beef.merge_raw_tx(parent.to_binary(), Some(bump)).unwrap();
@@ -299,7 +299,10 @@ async fn chain_payment(
         beef.merge_raw_tx(link.to_binary(), None).unwrap();
     }
     let subject = links.last().unwrap().id();
-    Some((parent, beef.to_binary_atomic(&subject).unwrap()))
+    Some((
+        parent,
+        beef.to_binary_atomic(subject.parse().unwrap()).unwrap(),
+    ))
 }
 
 /// [`Payment::HeldBadUnlock`]'s spend, carrying its own BUMP at

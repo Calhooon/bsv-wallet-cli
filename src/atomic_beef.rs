@@ -76,7 +76,10 @@ mod tests {
     /// `raw` under a one-transaction block's path, as BEEF bytes.
     fn proven_beef(raw: Vec<u8>, txid: &str) -> Vec<u8> {
         let mut beef = Beef::new();
-        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(txid, 900_000));
+        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+            txid.parse().unwrap(),
+            900_000,
+        ));
         beef.merge_raw_tx(raw, Some(bump)).unwrap();
         beef.to_binary().unwrap()
     }
@@ -109,7 +112,7 @@ mod tests {
         let atomic = ensure_atomic(&proven_beef(control, &control_id)).expect("one input");
         assert_eq!(
             Beef::from_binary(&atomic).unwrap().atomic_txid,
-            Some(control_id)
+            Some(control_id.parse().unwrap())
         );
     }
 

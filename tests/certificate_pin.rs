@@ -110,7 +110,10 @@ async fn seed(wallet: &TestWallet, root: &PrivateKey, rows: &[(u8, bool)]) {
     let issuer = PrivateKey::from_hex(&"02".repeat(32)).unwrap();
     for &(n, good) in rows {
         let mut cert = Certificate::new([6; 32], [n; 32], root.public_key(), issuer.public_key())
-            .with_revocation_outpoint(Some(Outpoint::new([0; 32], 0)));
+            .with_revocation_outpoint(Some(Outpoint::new(
+                bsv_sdk::Txid::from_display_bytes([0; 32]),
+                0,
+            )));
         cert.set_field("name", "d2lyZQ==");
         cert.sign(&issuer).unwrap();
         let signature = if good {

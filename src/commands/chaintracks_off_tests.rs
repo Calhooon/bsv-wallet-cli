@@ -61,7 +61,10 @@ fn deposit(root: &PrivateKey) -> (String, String) {
     let raw = raw_tx(&[(&"11".repeat(32), 0)], &[(1_000, script)]);
     let txid = txid_of(&raw);
     let mut beef = Beef::new();
-    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&txid, 900_000));
+    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+        txid.parse().unwrap(),
+        900_000,
+    ));
     beef.merge_raw_tx(raw, Some(bump)).unwrap();
     (beef.to_hex().unwrap(), txid)
 }

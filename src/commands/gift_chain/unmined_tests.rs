@@ -35,7 +35,7 @@ fn proof_of(raw: &[u8], height: Option<u32>) -> MockResponse<GetMerklePathResult
     MockResponse::Success(GetMerklePathResult {
         name: Some("Services".to_string()),
         merkle_path: height.and_then(|at| {
-            MerklePath::from_coinbase_txid(&txid_of(raw), at)
+            MerklePath::from_coinbase_txid(txid_of(raw).parse().unwrap(), at)
                 .to_hex()
                 .ok()
         }),
@@ -133,10 +133,11 @@ async fn held(ctx: &Claimer, claim_txid: &str) -> String {
     .unwrap();
     let mut counts = Vec::new();
     for table in ["transactions", "outputs"] {
-        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(storage.pool())
-            .await
-            .unwrap();
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(storage.pool())
+                .await
+                .unwrap();
         counts.push(format!("{table}: {count}"));
     }
     let row = row.map(|(word, record, beef)| {

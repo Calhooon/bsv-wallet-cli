@@ -112,9 +112,9 @@ async fn own_tx(storage: &StorageSqlx, user_id: i64, raw: &[u8], input_beef: &[u
 fn txids_of(beef: &[u8]) -> Vec<String> {
     Beef::from_binary(beef)
         .unwrap()
-        .txs
+        .txs()
         .iter()
-        .map(|tx| tx.txid())
+        .map(|tx| tx.txid().to_string())
         .collect()
 }
 

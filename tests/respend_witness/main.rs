@@ -81,7 +81,7 @@ async fn descendant_phantom(f: &world::Fixture) -> String {
         )
         .await
         .unwrap();
-    hex::encode(result.txid.unwrap())
+    result.txid.unwrap().to_string()
 }
 
 async fn store_child_first_beef(storage: &StorageSqlx, txid: &str) {
@@ -92,13 +92,16 @@ async fn store_child_first_beef(storage: &StorageSqlx, txid: &str) {
         .unwrap();
     let mut beef = Beef::from_binary(&bytes).unwrap();
     assert!(
-        beef.txs.len() >= 2,
+        beef.txs().len() >= 2,
         "the input must have an unproven ancestor"
     );
     beef.sort_txs();
     // Like the 0.8.3 writer, the writer sorts only when needs_sort is set.
     // Reordering the public vector after sorting keeps that flag clear.
-    beef.txs.reverse();
+    // The key library's rows are read-only on this line: no door writes a
+    // child ahead of its parent. This witness leaves with `respend`.
+    unimplemented!("a child-first BEEF has no writer on bsv-rs 0.11");
+    #[allow(unreachable_code)]
     let child_first = beef.to_binary().unwrap();
     // Bsv-rs #240 accepts valid BEEF regardless of transaction order.
     assert!(Beef::from_binary(&child_first)
@@ -106,12 +109,14 @@ async fn store_child_first_beef(storage: &StorageSqlx, txid: &str) {
         .verify_structure()
         .is_ok());
     for table in ["transactions", "proven_tx_reqs"] {
-        sqlx::query(&format!("UPDATE {table} SET input_beef=? WHERE txid=?"))
-            .bind(&child_first)
-            .bind(txid)
-            .execute(storage.writer())
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET input_beef=? WHERE txid=?"
+        )))
+        .bind(&child_first)
+        .bind(txid)
+        .execute(storage.writer())
+        .await
+        .unwrap();
     }
 }
 
@@ -181,8 +186,11 @@ async fn accepted_phantom_exits_only_when_its_deliberate_competitor_proves() {
     )
     .unwrap();
     input_beef.merge_raw_tx(raw.clone(), None).unwrap();
-    let verified =
-        Transaction::from_beef(&input_beef.to_binary().unwrap(), Some(&replacement)).unwrap();
+    let verified = Transaction::from_beef(
+        &input_beef.to_binary().unwrap(),
+        Some(replacement.parse().unwrap()),
+    )
+    .unwrap();
     // Parity-mode replay of signatures and ancestry at synthetic funding height 870,800 (past mainnet Genesis, 620,538, under the mock services' tip, 880,000: bsv-rs 0.9.0-beta.4 refuses a pre-Genesis spend height, #452).
     // A node-word check needs spend-era flags plus coin-era UTXO bits per input;
     // see docs/ARCHITECTURE.md for the combined-word rule.
@@ -669,7 +677,10 @@ async fn a_store_fault_after_the_replacement_is_posted_is_logged_and_answers_its
             f.coin
         ),
     ] {
-        sqlx::query(&fault).execute(s.writer()).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(fault))
+            .execute(s.writer())
+            .await
+            .unwrap();
     }
     let absent = status_source(&f.phantom, "unknown", BroadcastStatus::Unknown);
     headed(&absent, &f.funding);

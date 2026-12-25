@@ -4033,7 +4033,7 @@ pub(crate) mod tests {
         height: u32,
         satoshis: i64,
     ) {
-        let path = MerklePath::from_coinbase_txid(txid, height);
+        let path = MerklePath::from_coinbase_txid(txid.parse().unwrap(), height);
         let raw = crate::test_support::fixture_raw(txid);
         let proof = (txid, path.to_binary().unwrap(), raw);
         proven_coin_under(storage, user_id, txid, height, satoshis, proof).await;
@@ -4120,7 +4120,7 @@ pub(crate) mod tests {
     /// A path proving `txid` alone in a block at `height`: its root is the
     /// txid.
     pub(crate) fn path_of(txid: &str, height: u32) -> String {
-        MerklePath::from_coinbase_txid(txid, height)
+        MerklePath::from_coinbase_txid(txid.parse().unwrap(), height)
             .to_hex()
             .unwrap()
     }
@@ -4707,6 +4707,7 @@ pub(crate) mod tests {
             Word::Rejected { .. } => const { label_at(6) },
             Word::Conflicted { .. } => const { label_at(7) },
             Word::Abandoned => const { label_at(8) },
+            Word::Handed => const { label_at(9) },
         }
     }
 
@@ -4734,6 +4735,7 @@ pub(crate) mod tests {
                 competitors: vec![crate::test_support::fixture_txid(0xd5)],
             },
             Word::Abandoned,
+            Word::Handed,
         ];
         let mut hits = vec![0_usize; WORD_LABELS.len()];
         for word in &words {

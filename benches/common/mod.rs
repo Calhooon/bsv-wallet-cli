@@ -211,7 +211,7 @@ pub fn parent(n: u64, tag: u8, satoshis: u64, lock: &[u8]) -> Transaction {
     seed[..8].copy_from_slice(&n.to_le_bytes());
     seed[31] = tag;
     let mut tx = Transaction::new();
-    tx.add_input(TransactionInput::new(hex::encode(seed), 0))
+    tx.add_input(TransactionInput::new(hex::encode(seed).parse().unwrap(), 0))
         .unwrap();
     tx.add_output(TransactionOutput::new(satoshis, lock))
         .unwrap();
@@ -242,7 +242,7 @@ async fn insert_proof(
     .bind(i64::from(height))
     .bind("bb".repeat(32))
     .bind(txid)
-    .bind(MerklePath::from_coinbase_txid(txid, height).to_binary().unwrap())
+    .bind(MerklePath::from_coinbase_txid(txid.parse().unwrap(), height).to_binary().unwrap())
     .bind(raw)
     .bind(when)
     .bind(when)

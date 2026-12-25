@@ -60,11 +60,12 @@ fn tx_spending(prev: &str, script_len: usize) -> Vec<u8> {
 /// A two-leaf path at `height`: `a` at offset 0, `b` at offset 1; `txid`
 /// flags which leaf is a proven transaction.
 fn two_leaf_path(height: u32, a: (&str, bool), b: (&str, bool)) -> MerklePath {
-    let leaf = |offset, (hash, txid): (&str, bool)| MerklePathLeaf {
-        offset,
-        hash: Some(hash.to_string()),
-        txid,
-        duplicate: false,
+    let leaf = |offset, (hash, txid): (&str, bool)| {
+        if txid {
+            MerklePathLeaf::new_txid(offset, hash.parse().unwrap())
+        } else {
+            MerklePathLeaf::new(offset, hash.parse().unwrap())
+        }
     };
     MerklePath {
         block_height: height,
@@ -105,11 +106,13 @@ async fn compact_with_chaintracks_off_writes_no_unchecked_proof_into_a_stored_be
     stored.merge_raw_tx(parent.clone(), None).unwrap();
     stored.merge_raw_tx(filler, None).unwrap();
     stored.merge_raw_tx(child.clone(), None).unwrap();
-    let stored_bytes = stored.to_binary_atomic(&c).expect("atomic BEEF");
+    let stored_bytes = stored
+        .to_binary_atomic(c.parse().unwrap())
+        .expect("atomic BEEF");
     assert!(
         Beef::from_binary(&stored_bytes)
             .unwrap()
-            .find_txid(&p)
+            .find_txid(p.parse().unwrap())
             .and_then(|t| t.bump_index())
             .is_none(),
         "precondition: P rides unproven"
@@ -122,14 +125,14 @@ async fn compact_with_chaintracks_off_writes_no_unchecked_proof_into_a_stored_be
         .await
         .expect("open wallet.db");
     let proof = two_leaf_path(500, (&p, true), (&s, false));
-    let root = proof.compute_root(Some(&p)).unwrap();
+    let root = proof.compute_root(Some(p.parse().unwrap())).unwrap();
     let now = chrono::Utc::now();
     sqlx::query(
         "INSERT INTO proven_txs (txid, height, idx, block_hash, merkle_root, merkle_path, raw_tx, created_at, updated_at) VALUES (?, 500, 0, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&p)
     .bind("ab".repeat(32))
-    .bind(&root)
+    .bind(root.to_string())
     .bind(proof.to_binary().unwrap())
     .bind(&parent)
     .bind(now)
@@ -170,7 +173,10 @@ async fn compact_with_chaintracks_off_writes_no_unchecked_proof_into_a_stored_be
             .unwrap();
     let after = Beef::from_binary(&after).expect("the stored BEEF parses");
     assert!(
-        after.find_txid(&p).and_then(|t| t.bump_index()).is_none(),
+        after
+            .find_txid(p.parse().unwrap())
+            .and_then(|t| t.bump_index())
+            .is_none(),
         "no unchecked proof is written into a stored BEEF with no tracker: {stdout}"
     );
     let unchanged: Option<(i64,)> =

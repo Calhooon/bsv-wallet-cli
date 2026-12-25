@@ -16,7 +16,7 @@ pub fn anyone_lock() -> LockingScript {
 /// `satoshis` locked by [`anyone_lock`].
 pub fn spending(txid: &str, satoshis: u64) -> Transaction {
     let mut tx = Transaction::new();
-    let mut input = TransactionInput::new(txid.to_string(), 0);
+    let mut input = TransactionInput::new(txid.to_string().parse().unwrap(), 0);
     input.unlocking_script = Some(UnlockingScript::from_hex("00").unwrap());
     tx.add_input(input).unwrap();
     tx.add_output(TransactionOutput::new(satoshis, anyone_lock()))
@@ -31,12 +31,18 @@ pub fn payment_over(seed: u8, height: Option<u32>) -> (Vec<u8>, String, String) 
     let mut beef = Beef::new();
     let parent = if let Some(height) = height {
         let parent = spending(&hex::encode([seed; 32]), 10_000);
-        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&parent.id(), height));
+        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+            parent.id().parse().unwrap(),
+            height,
+        ));
         beef.merge_raw_tx(parent.to_binary(), Some(bump)).unwrap();
         parent
     } else {
         let grand = spending(&hex::encode([seed; 32]), 11_000);
-        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&grand.id(), 900_000));
+        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+            grand.id().parse().unwrap(),
+            900_000,
+        ));
         beef.merge_raw_tx(grand.to_binary(), Some(bump)).unwrap();
         let parent = spending(&grand.id(), 10_000);
         beef.merge_raw_tx(parent.to_binary(), None).unwrap();
@@ -44,6 +50,8 @@ pub fn payment_over(seed: u8, height: Option<u32>) -> (Vec<u8>, String, String) 
     };
     let payment = spending(&parent.id(), 9_000);
     beef.merge_raw_tx(payment.to_binary(), None).unwrap();
-    let bytes = beef.to_binary_atomic(&payment.id()).unwrap();
+    let bytes = beef
+        .to_binary_atomic(payment.id().parse().unwrap())
+        .unwrap();
     (bytes, parent.id(), payment.id())
 }

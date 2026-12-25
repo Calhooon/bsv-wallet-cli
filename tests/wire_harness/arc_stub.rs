@@ -38,7 +38,11 @@ fn bytes_of(body: &[u8]) -> Vec<u8> {
 /// own txid (empty for anything else, an EF among them).
 fn answered(bytes: &[u8]) -> String {
     match Beef::from_binary(bytes) {
-        Ok(beef) => beef.txs.last().map(BeefTx::txid).unwrap_or_default(),
+        Ok(beef) => beef
+            .txs()
+            .last()
+            .map(|t| t.txid().to_string())
+            .unwrap_or_default(),
         Err(_) => Transaction::from_binary(bytes)
             .as_ref()
             .map(Transaction::id)
@@ -51,7 +55,7 @@ fn answered(bytes: &[u8]) -> String {
 fn txids(body: &[u8]) -> Vec<String> {
     let bytes = bytes_of(body);
     if let Ok(beef) = Beef::from_binary(&bytes) {
-        return beef.txs.iter().map(BeefTx::txid).collect();
+        return beef.txs().iter().map(|t| t.txid().to_string()).collect();
     }
     Transaction::from_binary(&bytes)
         .or_else(|_| Transaction::from_ef(&bytes))

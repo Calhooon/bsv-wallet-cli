@@ -39,9 +39,12 @@ mod tests {
         let raw = raw_tx(&[(&"11".repeat(32), 0)], &[(1000, p2pkh([7; 20]))]);
         let txid = txid_of(&raw);
         let mut beef = Beef::new();
-        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&txid, 900_000));
+        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+            txid.parse().unwrap(),
+            900_000,
+        ));
         beef.merge_raw_tx(raw, Some(bump)).unwrap();
-        let bytes = beef.to_binary_atomic(&txid).unwrap();
+        let bytes = beef.to_binary_atomic(txid.parse().unwrap()).unwrap();
         let root = PrivateKey::from_hex(&"01".repeat(32)).unwrap();
         let storage = StorageSqlx::in_memory().await.unwrap();
         storage

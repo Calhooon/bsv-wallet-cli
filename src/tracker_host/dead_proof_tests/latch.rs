@@ -76,7 +76,7 @@ fn a_conflicted_word_stands_under_a_reorg_and_a_recheck() {
     let old = snapshot(&[(900, header(900, &competitor, 0))]);
     let _ = proven.step(&params, &old, Input::Host(HostAction::Build));
     let path = MerklePath::from_hex(&path_of(&competitor, 900)).unwrap();
-    let proof = Proof::new(competitor.clone(), path).unwrap();
+    let proof = Proof::with_stated_len(competitor.clone(), 191, path).unwrap();
     let carried = Input::Evidence(Evidence::Competitor(proof));
     assert_eq!(proven.step(&params, &old, carried), Ok(()));
     assert_eq!(proven.word(), &want);
@@ -92,7 +92,9 @@ fn the_same_reorg_takes_a_mined_word_to_stale() {
     let old = snapshot(&[(900, header(900, &txid, 0))]);
     let mut state = State::new(txid.clone());
     let path = MerklePath::from_hex(&path_of(&txid, 900)).unwrap();
-    let proof = Input::Evidence(Evidence::Proof(Proof::new(txid.clone(), path).unwrap()));
+    let proof = Input::Evidence(Evidence::Proof(
+        Proof::with_stated_len(txid.clone(), 191, path).unwrap(),
+    ));
     assert_eq!(state.step(&params, &old, proof), Ok(()));
     assert_eq!(word_label(state.word()), "mined");
     reorged(&mut state, &txid);

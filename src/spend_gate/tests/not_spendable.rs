@@ -180,7 +180,7 @@ async fn assert_refused_lost(
         Err(GateError::Refused(refusal)) => refusal,
         Ok(made) => panic!(
             "the coin was offered: txid {:?}, a template {}",
-            made.txid.map(hex::encode),
+            made.txid.map(|t| t.to_string()),
             made.signable_transaction.is_some()
         ),
         Err(other) => panic!("not the gate's refusal: {other}"),
@@ -246,7 +246,7 @@ async fn the_control_the_same_coin_spendable_is_signed_stored_sending_and_sent_b
     let made = create_action(&wallet, signed(true), "gate.local", &opts(1, true))
         .await
         .unwrap();
-    let txid = hex::encode(made.txid.expect("a signed transaction"));
+    let txid = made.txid.expect("a signed transaction").to_string();
     let after = records(wallet.storage()).await;
     println!("the control: {after:?}");
     assert_eq!(after[0], format!("tx 1 completed {coin_txid} outgoing=0"));

@@ -126,9 +126,16 @@ fn big_tx(data: usize) -> Vec<u8> {
 fn atomic_beef(raw: Vec<u8>) -> (Vec<u8>, String) {
     let txid = Transaction::from_binary(&raw).expect("a transaction").id();
     let mut beef = Beef::new();
-    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&txid, HEIGHT));
+    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+        txid.parse().unwrap(),
+        HEIGHT,
+    ));
     beef.merge_raw_tx(raw, Some(bump)).unwrap();
-    (beef.to_binary_atomic(&txid).expect("atomic"), txid)
+    (
+        beef.to_binary_atomic(txid.parse().unwrap())
+            .expect("atomic"),
+        txid,
+    )
 }
 
 fn internalize_body(tx: &[u8]) -> Vec<u8> {
@@ -320,7 +327,7 @@ fn p2pkh(key: &PublicKey) -> Vec<u8> {
 /// `script`: the `AtomicBEEF`, the child's txid and the parent's.
 async fn sweep(spender: &PrivateKey, script: &[u8]) -> (Vec<u8>, String, String) {
     let mut parent = Transaction::new();
-    let mut funding = TransactionInput::new("11".repeat(32), 0);
+    let mut funding = TransactionInput::new("11".repeat(32).parse().unwrap(), 0);
     funding.unlocking_script = Some(UnlockingScript::from_hex("00").unwrap());
     parent.add_input(funding).unwrap();
     let lock = LockingScript::from_binary(&p2pkh(&spender.public_key())).unwrap();
@@ -329,7 +336,10 @@ async fn sweep(spender: &PrivateKey, script: &[u8]) -> (Vec<u8>, String, String)
         parent.add_output(output).unwrap();
     }
     let parent_txid = parent.id();
-    parent.merkle_path = Some(MerklePath::from_coinbase_txid(&parent_txid, HEIGHT));
+    parent.merkle_path = Some(MerklePath::from_coinbase_txid(
+        parent_txid.parse().unwrap(),
+        HEIGHT,
+    ));
     let mut child = Transaction::new();
     for vout in 0..SWEPT {
         let mut input = TransactionInput::with_source_transaction(parent.clone(), vout);
@@ -345,10 +355,10 @@ async fn sweep(spender: &PrivateKey, script: &[u8]) -> (Vec<u8>, String, String)
     beef.merge_bump(parent.merkle_path.clone().unwrap());
     beef.merge_transaction(parent);
     beef.merge_transaction(child);
-    let atomic = beef.to_binary_atomic(&txid).unwrap();
+    let atomic = beef.to_binary_atomic(txid.parse().unwrap()).unwrap();
     assert!(
         matches!(
-            Transaction::from_beef(&atomic, Some(&txid)),
+            Transaction::from_beef(&atomic, Some(txid.parse().unwrap())),
             Err(bsv_sdk::Error::BeefResourceLimit(_))
         ),
         "the sweep is past the linking door's budget"

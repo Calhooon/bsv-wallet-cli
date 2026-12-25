@@ -101,7 +101,7 @@ async fn internalize_refuses_a_proven_ancestor_of_64_bytes() {
     let child = bsv_sdk::transaction::Transaction::from_binary(&child_of(&planted.txid)).unwrap();
     let mut beef = planted.beef();
     beef.merge_raw_tx(child.to_binary(), None).unwrap();
-    let tx = beef.to_binary_atomic(&child.id()).unwrap();
+    let tx = beef.to_binary_atomic(child.id().parse().unwrap()).unwrap();
     refused_at_the_doors(&planted, &planted.txid, Some(tx), None).await;
 }
 
@@ -191,7 +191,9 @@ async fn an_unproven_entry_of_64_bytes_is_left_to_the_door() {
     let before = stored(&wallet).await;
     let mut beef = Beef::new();
     beef.merge_raw_tx(planted.raw.clone(), None).unwrap();
-    let tx = beef.to_binary_atomic(&planted.txid).unwrap();
+    let tx = beef
+        .to_binary_atomic(planted.txid.parse().unwrap())
+        .unwrap();
 
     let (status, body) = internalize(&app, &tx, vec![insertion(0, "tokens")]).await;
     println!("the door's answer to an unproven entry of 64 bytes: {status} {body}");

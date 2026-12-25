@@ -31,10 +31,13 @@ fn payment(root: &PrivateKey, sender: &PrivateKey, n: u64) -> InternalizeActionA
     let tx = parent(n, 0x29, 5_000, &script);
     let txid = tx.id();
     let mut beef = Beef::new();
-    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(&txid, 850_000));
+    let bump = beef.merge_bump(MerklePath::from_coinbase_txid(
+        txid.parse().unwrap(),
+        850_000,
+    ));
     beef.merge_raw_tx(tx.to_binary(), Some(bump)).unwrap();
     InternalizeActionArgs {
-        tx: beef.to_binary_atomic(&txid).unwrap(),
+        tx: beef.to_binary_atomic(txid.parse().unwrap()).unwrap(),
         outputs: vec![InternalizeOutput {
             output_index: 0,
             protocol: "wallet payment".to_string(),

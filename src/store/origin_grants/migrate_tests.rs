@@ -33,7 +33,10 @@ const L1_DDL: [&str; 6] = [
 /// L1's tables written on `storage`, with `rows` run after them.
 async fn l1_store(storage: &StorageSqlx, rows: &[&str]) {
     for sql in L1_DDL.iter().chain(rows) {
-        sqlx::query(sql).execute(storage.writer()).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe((*sql).to_string()))
+            .execute(storage.writer())
+            .await
+            .unwrap();
     }
 }
 
@@ -305,7 +308,9 @@ async fn the_tables_refuse_a_row_off_its_kinds_rules() {
             "INSERT INTO origin_grants (originator, raw_originator, kind, key, amount, \
              granted_at, expiry) VALUES {values}"
         );
-        let refused = sqlx::query(&sql).execute(storage.writer()).await;
+        let refused = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(storage.writer())
+            .await;
         assert!(refused.is_err(), "{values}");
     }
     assert_eq!(count(&storage, "origin_grants").await, 0);
@@ -414,7 +419,10 @@ async fn planted(storage: &StorageSqlx, block: &str, rows: &[&str]) {
         .into_iter()
         .chain(rows.iter().copied())
     {
-        sqlx::query(sql).execute(storage.writer()).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
+            .execute(storage.writer())
+            .await
+            .unwrap();
     }
 }
 

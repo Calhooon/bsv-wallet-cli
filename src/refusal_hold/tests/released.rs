@@ -300,7 +300,7 @@ async fn the_whole_life_look_back_takes_the_open_holds_plan() {
         );
         let pool = storage.pool().clone();
         async move {
-            let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(&sql)
+            let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(released)
                 .fetch_all(&pool)
                 .await

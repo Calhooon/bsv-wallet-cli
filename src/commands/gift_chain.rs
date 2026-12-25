@@ -425,7 +425,7 @@ mod tests {
     #[tokio::test]
     async fn a_mined_deposit_carries_its_checked_proof() {
         let (deposit, claim) = deposit_and_claim();
-        let path = MerklePath::from_coinbase_txid(&txid_of(&deposit), 900_000)
+        let path = MerklePath::from_coinbase_txid(txid_of(&deposit).parse().unwrap(), 900_000)
             .to_hex()
             .unwrap();
         let services = MockWalletServices::builder()
@@ -611,7 +611,7 @@ mod tests {
         let mut tx = bsv_sdk::transaction::Transaction::new();
         for (txid, vout) in inputs {
             tx.add_input(bsv_sdk::transaction::TransactionInput::new(
-                txid.to_string(),
+                txid.to_string().parse().unwrap(),
                 *vout,
             ))
             .unwrap();
@@ -672,7 +672,7 @@ mod tests {
         GetMerklePathResult {
             name: Some("Services".to_string()),
             merkle_path: Some(
-                MerklePath::from_coinbase_txid(&txid_of(deposit), 900_000)
+                MerklePath::from_coinbase_txid(txid_of(deposit).parse().unwrap(), 900_000)
                     .to_hex()
                     .unwrap(),
             ),

@@ -52,10 +52,10 @@ impl Headers {
         let mut roots = self.roots.write().unwrap();
         roots.clear();
         for (txid, height) in txids_at {
-            let root = MerklePath::from_coinbase_txid(txid, *height)
-                .compute_root(Some(txid))
+            let root = MerklePath::from_coinbase_txid(txid.parse().unwrap(), *height)
+                .compute_root(Some(txid.parse().unwrap()))
                 .unwrap();
-            roots.insert(*height, root);
+            roots.insert(*height, root.to_string());
         }
         *self.tip.write().unwrap() = tip;
     }
@@ -212,7 +212,7 @@ async fn proven_height(pool: &sqlx::SqlitePool, txid: &str) -> Option<i64> {
 }
 
 fn coinbase_bump_hex(txid: &str, height: u32) -> String {
-    MerklePath::from_coinbase_txid(txid, height)
+    MerklePath::from_coinbase_txid(txid.parse().unwrap(), height)
         .to_hex()
         .unwrap()
 }
