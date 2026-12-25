@@ -270,7 +270,8 @@ async fn main() -> Result<()> {
         Commands::Ui { ui_port } => {
             let allowed =
                 server::AllowedOrigins::new(config.server.allowed_origins.iter().cloned())?;
-            commands::ui::run(&cli.db, config.chain(), *ui_port, allowed).await?;
+            let root_key = config.wallet.root_key.as_ref().map(|key| key.expose());
+            commands::ui::run(&cli.db, config.chain(), root_key, *ui_port, allowed).await?;
         }
         Commands::Compact => {
             let ctx = open().await?;

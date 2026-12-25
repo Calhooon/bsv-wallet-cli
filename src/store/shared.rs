@@ -77,6 +77,52 @@ pub async fn require_wallet_of(
         .map_err(another_wallets(db))
 }
 
+/// [`require_wallet_of`] for a command that needs no root key and builds no
+/// wallet (`ui`, `repair-chain`): asked when the configuration holds one
+/// (`root_key`, its hex), ahead of the store being made available, so
+/// neither runs the library's passes on, nor later writes to, a store that
+/// holds another wallet than the configured key's. With no key configured
+/// (or a blank one) nothing is asked.
+///
+/// # Errors
+///
+/// A configured key that does not read as one; [`require_wallet_of`]'s.
+pub async fn require_wallet_of_configured(
+    storage: &StorageSqlx,
+    db: &str,
+    root_key: Option<&str>,
+) -> anyhow::Result<()> {
+    let Some(hex) = root_key.filter(|key| !key.trim().is_empty()) else {
+        return Ok(());
+    };
+    let key = bsv_sdk::primitives::PrivateKey::from_hex(hex)
+        .map_err(|e| anyhow::anyhow!("ROOT_KEY is set and is not a root key: {e}"))?;
+    require_wallet_of(storage, db, &key.public_key().to_hex()).await
+}
+
+/// Opens the store at `db`, asks [`require_wallet_of`] and closes it again,
+/// with nothing made available and nothing started: `serve-fleet` judges
+/// every tenant this way before it opens any tenant's store to serve, so
+/// one tenant's wrong key (or store of several wallets) leaves every
+/// other tenant's store as it was.
+///
+/// # Errors
+///
+/// The open's refusal ([`not_opened`]) or [`require_wallet_of`]'s.
+pub async fn judge(
+    db: &str,
+    identity_key: &str,
+    options: bsv_wallet_toolbox::storage::sqlx::StorageSqlxOptions,
+) -> anyhow::Result<()> {
+    let store = StorageSqlx::open_with_options(db, options)
+        .await
+        .map_err(not_opened(db))?;
+    let judged = require_wallet_of(&store, db, identity_key).await;
+    store.writer().close().await;
+    store.pool().close().await;
+    judged
+}
+
 /// The library's refusal of a shared store that `e` carries: typed, or the
 /// raw `sqlx` error of a store the library has ended. The library ends the
 /// readers of a store another program added a wallet to by naming a file
