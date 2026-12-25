@@ -822,7 +822,7 @@ broadcaster takes it, it is held, not refused: the wallet goes on sending it,
 its coins are in no balance and are not spent until a broadcaster takes it or
 it is mined, and `cleanup-abandoned` and `reconcile-broadcasts` leave it alone.
 `fund` and `receive` say so and exit non-zero; `POST /internalizeAction`
-answers 502 `PAYMENT_HELD`; `GET /tx/{txid}` carries `received`. Tell the payer:
+answers the review-actions error, 400 `code` 5 with `sending`; `GET /tx/{txid}` carries `received`. Tell the payer:
 
 - while it is held: "held: this payment is valid and no broadcaster has taken
   it yet; the wallet goes on sending it; do not ask the payer for a new
@@ -831,7 +831,10 @@ answers 502 `PAYMENT_HELD`; `GET /tx/{txid}` carries `received`. Tell the payer:
   the payer to send this same payment again, which is taken up anew; a
   different payment in its place could pay you twice". In this version the
   wallet library still refuses that same payment (400 `VALIDATION_ERROR`); a
-  later one takes it up.
+  later one takes it up;
+- "beaten: ...": it was built on another payment, and a mined transaction
+  spent a coin that payment spends. The line names both when the store holds
+  them. None of your coins went into it, so nothing of yours is owed or freed.
 
 ## A refused payment's hold (`release-held`)
 
@@ -867,7 +870,8 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
    the broadcast memory's accepting row when the record has one);
 4. the definitive absence is asked again, and anything short of it is
    refused (`seen`, `not_absent`);
-   so is a status source of the wallet library that does not answer at
+   so is a payment beaten by, or built on one beaten by, a transaction not
+   yet `SPEND_DEPTH` deep (`below_depth`); so is a status source of the wallet library that does not answer at
    steps 4 and 5 (`not_answered`, naming it): nothing is retired until
    every one has answered, and the hold stands;
 5. the payment is retired as `release` would have retired it, its coins
