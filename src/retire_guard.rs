@@ -24,6 +24,9 @@
 //! (`DeadConflict`, the toolbox's competitor step) do not ask.
 
 use anyhow::Result;
+use bsv_sdk::wallet::AbortActionArgs;
+use bsv_wallet_toolbox::storage::PostRecord;
+use bsv_wallet_toolbox::{AuthId, StorageSqlx, WalletStorageReader, WalletStorageWriter};
 use sqlx::SqlitePool;
 
 /// Request statuses the toolbox writes only once a broadcaster accepted the
@@ -249,6 +252,46 @@ pub async fn abort_refused_for(pool: &SqlitePool, reference: &str) -> Result<Opt
     } else {
         Ok(None)
     }
+}
+
+/// What the wallet library records of the posts of our transaction `txid`:
+/// whether its bytes were written as leaving, and what each broadcaster said
+/// of them. [`PostRecord::left`] is the one judgment of whether a broadcaster
+/// may still hold it, the one its `abortAction` refuses by. `None` when the
+/// store holds no such transaction. It does not know of the posts the
+/// tracker makes itself ([`crate::tracker_host`]): a take one of them drew
+/// is [`broadcaster_took`]'s to say. Reads only.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn post_record(storage: &StorageSqlx, txid: &str) -> Result<Option<PostRecord>> {
+    let Some((identity, user)) = crate::store::owner_of(storage.pool(), txid).await? else {
+        return Ok(None);
+    };
+    let auth = AuthId::with_user_id(identity, user);
+    Ok(Some(storage.post_record(&auth, txid).await?))
+}
+
+/// The wallet library's abort of `reference` on the store itself, for a pass
+/// that has no wallet at hand, behind the guard the abort doors ask
+/// ([`abort_refused_for`]): `Err` when the guard refused, nothing written.
+///
+/// # Errors
+///
+/// A failed read, or the library's own refusal.
+pub async fn abort_on_store(
+    storage: &StorageSqlx,
+    auth: &AuthId,
+    reference: String,
+) -> Result<std::result::Result<(), AbortRefusal>> {
+    if let Some(refused) = abort_refused_for(storage.pool(), &reference).await? {
+        return Ok(Err(refused));
+    }
+    storage
+        .abort_action(auth, AbortActionArgs { reference })
+        .await?;
+    Ok(Ok(()))
 }
 
 async fn table_exists(pool: &SqlitePool, name: &str) -> Result<bool> {

@@ -110,6 +110,22 @@ pub async fn request_history(reader: &SqlitePool, txid: &str) -> Result<Option<(
     .await?)
 }
 
+/// Whose the transaction `txid` is, `(identity key, user)`; `None` when the
+/// store holds no such transaction.
+///
+/// # Errors
+///
+/// Propagates a failed read.
+pub async fn owner_of(reader: &SqlitePool, txid: &str) -> Result<Option<(String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT u.identity_key, u.user_id FROM transactions t \
+         JOIN users u ON u.user_id = t.user_id WHERE t.txid = ? LIMIT 1",
+    )
+    .bind(txid)
+    .fetch_optional(reader)
+    .await?)
+}
+
 /// A transaction's stored bytes and BEEF, `(raw_tx, input_beef)`, if the
 /// store holds it: what the toolbox builds a spend's BEEF from
 /// (`split`'s hold of a coin mined before Genesis, #634). Reads only.
