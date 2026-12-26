@@ -343,6 +343,13 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
                     return Ok(Stands::AtDepth);
                 }
                 Look::Replaced => {
+                    // A hold this proof ended is opened again before the proof
+                    // is let go: the watch may have read nothing this step.
+                    let (now, look_at) = look_again(self.now)?;
+                    if holds::open_replaced(self.storage, txid, now, look_at).await? {
+                        log_held_again(&[txid.to_string()]);
+                        return Ok(Stands::Short);
+                    }
                     log_replaced(txid, proof);
                     row = Beaten {
                         competitors: row.competitors,

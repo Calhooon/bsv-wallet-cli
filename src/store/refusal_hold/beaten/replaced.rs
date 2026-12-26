@@ -143,7 +143,7 @@ pub async fn watched_lists(conn: &mut SqliteConnection, txid: &str, vout: u32) -
 
 /// Open again the hold of `payment`, which a competitor ended, and look at it
 /// no sooner than `look_at`. Answers whether it was opened: not when another
-/// process already did.
+/// process already did, nor when it lists no coin.
 ///
 /// # Errors
 ///
@@ -157,7 +157,7 @@ pub async fn open_replaced(
     let mut tx = storage.write_tx().await?;
     let ended: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM refusal_holds WHERE txid = ? AND road = 'beaten' \
-         AND ended_by = 'competitor'",
+         AND held_inputs > 0 AND ended_by = 'competitor'",
     )
     .bind(payment)
     .fetch_optional(&mut *tx)
