@@ -366,7 +366,7 @@ async fn members_of(conn: &mut SqliteConnection, txids: &[String]) -> Result<Vec
     .await?)
 }
 
-/// An output that the family of a beaten payment of our own making made.
+/// An output that a payment of our own making in a beaten payment's family made.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Produced {
     /// The beaten payment.
@@ -384,9 +384,10 @@ pub struct Produced {
 
 /// What the families of `roots`, the payments with an open hold of the road,
 /// made (#790): the outputs of every payment of our own making (`is_outgoing`,
-/// the gate's own word for `made`) in the family of a beaten payment of our
-/// own making. Nothing a received payment made, and nothing of the family of a
-/// received payment. No statement runs with no root.
+/// the gate's own word for `made`) that is one of `roots` or built on one,
+/// whoever made the root: ours may never confirm either way. Nothing a received
+/// payment made: its coin is judged as every received one is. No statement runs
+/// with no root.
 ///
 /// # Errors
 ///
@@ -404,7 +405,6 @@ pub(super) async fn produced_on(
            o.spendable = 1 AND t.status IN ('completed', 'unproven', 'nosend', 'sending') AS live, \
            CASE WHEN b.name = 'default' AND b.is_deleted = 0 THEN o.satoshis ELSE 0 END AS satoshis \
          FROM fam f \
-           CROSS JOIN transactions h ON h.txid = f.root AND h.is_outgoing = 1 \
            CROSS JOIN transactions t ON t.transaction_id = f.id AND t.is_outgoing = 1 \
            CROSS JOIN outputs o ON o.transaction_id = t.transaction_id \
            LEFT JOIN output_baskets b ON b.basket_id = o.basket_id \
