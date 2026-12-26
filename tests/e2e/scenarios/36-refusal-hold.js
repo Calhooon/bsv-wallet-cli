@@ -20,24 +20,23 @@
  *      after) and prints the warning;
  *   4. `release-held <txid> --execute` is refused `post_unanswered`, exit
  *      non-zero, naming the two broadcasters that received the payment and
- *      never answered (the wall keeps Bitails and WhatsOnChain from
+ *      did not refuse it (the wall keeps Bitails and WhatsOnChain from
  *      answering a post, as a fault would): either may still hold it (#746).
  *      The hold stands, the payment and its request keep their words, C's
  *      coin stays spent by it, and `balance` still names the hold. The dry
- *      run of step 3 names them too. Then the wallet offers the payment
- *      again (`bsv-wallet tick`, the wallet library's pass, once: the stub
- *      refuses it and the two are silent again), which the library records.
- *      Its record of a later offer names no transaction, so no answer in it
- *      is read as the payment's: a second offer follows, one age later;
- *   5. with that offer made one age threshold after the unanswered post
- *      (`TRACKER_AGE_SECS` set to one second for the command) the wait is
- *      over, and the release meets the next refusal, `not_answered`, naming
- *      the status sources that did not answer: the wallet library retires
- *      nothing until every one of them has answered, and behind the wall its
- *      own WhatsOnChain and Bitails providers cannot (toolbox #98);
- *      `--json` names the code. The release itself is pinned by the unit
- *      witness `release_held_execute_releases_on_a_fresh_definitive_absence`
- *      (T30) until those providers take a base address behind the wall;
+ *      run of step 3 names them too. The wallet then offers the payment
+ *      again twice (`bsv-wallet tick`, the wallet library's pass: the stub
+ *      refuses it and the two do not answer): the refusal stands after each,
+ *      whatever `TRACKER_AGE_SECS` says, for no clock ends it;
+ *   5. the wall cannot let the two refuse, so the scene writes their refusals
+ *      on the library's post record. The release then meets the next refusal,
+ *      `not_answered`, naming the status sources that did not answer: the
+ *      wallet library retires nothing until every one of them has answered,
+ *      and behind the wall its own WhatsOnChain and Bitails providers cannot
+ *      (toolbox #98); `--json` names the code. The release itself is pinned
+ *      by the unit witness
+ *      `release_held_execute_releases_on_a_fresh_definitive_absence` (T30)
+ *      until those providers take a base address behind the wall;
  *   6. `GET /health` names one open hold, before and after;
  *   7. the other side, a payment handed to C that no broadcaster takes: the
  *      reference's own client (`@bsv/sdk`'s `HTTPWalletJSON`, the version
@@ -180,13 +179,13 @@ module.exports = {
       assert(dry.status === 0, `the dry run exits 0: ${dry.stderr}`);
       assert(dry.stdout.includes("Anyone who holds this payment's bytes can still post it."), `the dry run warns: ${dry.stdout}`);
       assert(dry.stdout.includes('dry run: nothing written; add --execute to release'), `the dry run's last line: ${dry.stdout}`);
-      // The two broadcasters behind the wall never answered the post: the dry run says what that means.
-      assert(dry.stdout.includes('Bitails, WoC received this payment and never answered, and may still hold it.'), `the dry run names who never answered: ${dry.stdout}`);
+      // The two broadcasters behind the wall did not refuse the post: the dry run says what that means.
+      assert(dry.stdout.includes('Bitails, WoC received this payment and did not refuse it, and may still hold it.'), `the dry run names who did not refuse: ${dry.stdout}`);
       assert(dry.stdout.includes('they have been paid twice'), `the dry run says the payee may be paid twice: ${dry.stdout}`);
       assert(dry.stdout.includes('only while `bsv-wallet daemon` runs; under `serve` nothing asks'), `the dry run says who asks afterwards: ${dry.stdout}`);
       assert(recordRows(walletC) === rowsBefore, 'the dry run wrote nothing to the record');
 
-      // 4. The release is refused while a broadcaster that received the payment has not answered.
+      // 4. The release is refused while a broadcaster that received the payment has not refused it.
       const words = () => sql(walletC, `SELECT t.status || '/' || r.status FROM transactions t JOIN proven_tx_reqs r ON r.txid = t.txid WHERE t.txid = '${txid}'`);
       const coinRow = () => sql(walletC, `SELECT o.spendable || '/' || (o.spent_by = (SELECT transaction_id FROM transactions WHERE txid = '${txid}')) FROM outputs o JOIN transactions s ON s.transaction_id = o.transaction_id WHERE s.txid = '${funding.txid}' AND o.vout = 0`);
       // Read here, not before the 402: that spend's guard took the payment's own change out of the sum.
@@ -203,9 +202,10 @@ module.exports = {
       };
       const silent = run(walletC, ['release-held', txid, '--execute']);
       console.log(`       release-held --execute: exit ${silent.status}: ${silent.stdout}`);
-      assert(silent.status !== 0, `release-held --execute exits non-zero while a broadcaster has not answered: ${silent.stdout}`);
-      assert(silent.stdout.includes(`release-held refused: Bitails, WoC received ${txid}`), `the refusal names the broadcasters that never answered: ${silent.stdout}`);
-      assert(silent.stdout.includes('never answered, and may still hold it'), `the refusal says they may still hold it: ${silent.stdout}`);
+      assert(silent.status !== 0, `release-held --execute exits non-zero while a broadcaster has not refused: ${silent.stdout}`);
+      assert(silent.stdout.includes(`release-held refused: Bitails, WoC received ${txid}`), `the refusal names the broadcasters that did not refuse: ${silent.stdout}`);
+      assert(silent.stdout.includes('did not refuse it, and may still hold it'), `the refusal says they may still hold it: ${silent.stdout}`);
+      assert(silent.stdout.includes('every broadcaster that received it has refused it') && silent.stdout.includes('`serve` never offers it'), `the refusal says what ends the wait: ${silent.stdout}`);
       assert(!silent.stdout.includes('released:'), `nothing is released: ${silent.stdout}`);
       const silentJson = run(walletC, ['--json', 'release-held', txid, '--execute']);
       assert(parseCliJson(silentJson.stdout).holds[0].refused === 'post_unanswered', `--json names post_unanswered: ${silentJson.stdout}`);
@@ -213,7 +213,8 @@ module.exports = {
 
       // The wallet offers the payment again: the wallet library's pass, once (`tick`). Its schedule
       // is brought due in C's store; the stub's broadcaster refuses the offer and the two behind
-      // the wall are silent again. The library records the offer on the payment's request.
+      // the wall do not answer again. The library records the offer on the payment's request, and
+      // the release is refused as before, however short the age threshold.
       const age = { TRACKER_AGE_SECS: '1' };
       for (const nth of [1, 2]) {
         sql(walletC, `UPDATE proven_tx_reqs SET created_at = datetime(created_at, '-1 hour'), history = json_set(history, '$.offers.lastAt', '2026-01-01T00:00:00Z') WHERE txid = '${txid}'`);
@@ -226,31 +227,31 @@ module.exports = {
         const offers = sql(walletC, `SELECT COUNT(*) FROM proven_tx_reqs r, json_each(r.history, '$.notes') n WHERE r.txid = '${txid}' AND json_extract(n.value, '$.what') = 'sendWaitingHint'`);
         assert(offers === String(nth), `the library recorded offer ${nth} on the request: ${offers}`);
         untouched(`offered again (${nth})`);
-        if (nth === 1) {
-          // The refusal in that record names no transaction, so the stub's broadcaster is
-          // waited for too, from this offer on: the next one lifts it.
-          const unnamed = run(walletC, ['--json', 'release-held', txid, '--execute'], age);
-          assert(parseCliJson(unnamed.stdout).holds[0].refused === 'post_unanswered', `a refusal that names no transaction lifts nothing: ${unnamed.stdout}`);
-        }
+        const still = run(walletC, ['--json', 'release-held', txid, '--execute'], age);
+        const answer = parseCliJson(still.stdout).holds[0];
+        assert(still.status !== 0 && answer.refused === 'post_unanswered' && answer.message.includes('Bitails, WoC received'), `offer ${nth} lifts nothing: ${still.stdout}`);
+        untouched(`refused after offer ${nth}`);
       }
 
-      // 5. One age threshold after the unanswered posts an offer went unanswered too: the wait
-      // is over, and the release is refused while a status source does not answer.
-      const refused = run(walletC, ['release-held', txid, '--execute'], age);
-      console.log(`       release-held --execute, offered again: exit ${refused.status}: ${refused.stdout}`);
+      // 5. Every broadcaster's refusal on the post record, written here as the library writes it
+      // (the wall lets neither Bitails nor WhatsOnChain answer): the wait is over, and the
+      // release is refused while a status source does not answer.
+      const heard = parseCliJson(sql(walletC, `SELECT json_extract(history, '$.posts') FROM proven_tx_reqs WHERE txid = '${txid}'`));
+      assert(heard.dirty === false && Object.keys(heard.words).length === 3, `the record names the three broadcasters of the last offer: ${JSON.stringify(heard)}`);
+      for (const name of Object.keys(heard.words)) heard.words[name] = { answer: '465', keepsNothing: true };
+      sql(walletC, `UPDATE proven_tx_reqs SET history = json_set(history, '$.posts', json('${JSON.stringify(heard)}')) WHERE txid = '${txid}'`);
+      const refused = run(walletC, ['release-held', txid, '--execute']);
+      console.log(`       release-held --execute, refused by all: exit ${refused.status}: ${refused.stdout}`);
       assert(refused.status !== 0, `release-held --execute exits non-zero with a source down: ${refused.stdout}`);
       assert(refused.stdout.includes(`release-held refused: whether ${txid} is still on the network could not be read`), `the refusal says what could not be read: ${refused.stdout}`);
       for (const source of ['WhatsOnChain', 'Bitails']) {
         assert(refused.stdout.includes(source), `the refusal names ${source}, which did not answer: ${refused.stdout}`);
       }
       assert(!refused.stdout.includes('released:'), `nothing is released: ${refused.stdout}`);
-      const again = run(walletC, ['--json', 'release-held', txid, '--execute'], age);
+      const again = run(walletC, ['--json', 'release-held', txid, '--execute']);
       assert(again.status !== 0, `asked again it exits non-zero: ${again.status}`);
       assert(parseCliJson(again.stdout).holds[0].refused === 'not_answered', `--json names not_answered: ${again.stdout}`);
       untouched('not_answered');
-      // Without the offer one age after the post (the default threshold, ten minutes), the wait stands.
-      const early = run(walletC, ['--json', 'release-held', txid, '--execute']);
-      assert(parseCliJson(early.stdout).holds[0].refused === 'post_unanswered', `under the default age the wait stands: ${early.stdout}`);
 
       // 6. GET /health after.
       const health2 = await walletC.client.get('health');

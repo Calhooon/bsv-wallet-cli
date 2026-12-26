@@ -48,14 +48,14 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 <!-- scoreboard:begin -->
 | row | value | measured | record |
 |---|---:|---|---|
-| ratchet `clippy_pedantic` | 814 |  | `docs/ratchets.json` at 380d129 |
-| ratchet `unwrap_expect_outside_tests` | 4 |  | `docs/ratchets.json` at 380d129 |
-| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at 380d129 |
-| ratchet `duplicated_tokens` | 31098 |  | `docs/ratchets.json` at 380d129 |
-| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at 380d129 |
+| ratchet `clippy_pedantic` | 813 |  | `docs/ratchets.json` at 3471b27 |
+| ratchet `unwrap_expect_outside_tests` | 3 |  | `docs/ratchets.json` at 3471b27 |
+| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at 3471b27 |
+| ratchet `duplicated_tokens` | 30853 |  | `docs/ratchets.json` at 3471b27 |
+| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at 3471b27 |
 | wire fixtures | 319 |  | `tests/wire/MANIFEST.json` |
 | consumers' fixtures | 48 over 7 consumers |  | `tests/wire_consumers/` |
-| architecture rules | 10 |  | `tests/arch_*.rs` |
+| architecture rules | 11 |  | `tests/arch_*.rs` |
 | arch rule A1 allowlist | 0 files, 0 sites |  | `tests/arch_env_reads.rs` ALLOWED |
 | arch rule A2 allowlist | 13 files, 231 sites | the rise of `src/relay.rs` recorded, #752: 13 to 13 files, 207 to 231 sites (2026-12-25) | `tests/arch_sql_sites.rs` ALLOWED |
 | arch rule A3 allowlist | 6 files, 48 sites |  | `tests/arch_explorer_sites.rs` ALLOWED |
@@ -66,6 +66,7 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 | arch rule A8 allowlist | 0 files, 0 sites |  | `tests/arch_no_error_words.rs` ALLOWED |
 | arch rule A9 allowlist | 1 files, 2 sites |  | `tests/arch_tracker_doors.rs` ALLOWED |
 | arch rule A10 allowlist | 0 files, 0 sites |  | `tests/arch_raw_writer.rs` ALLOWED |
+| arch rule A11 allowlist | 5 files, 6 sites |  | `tests/arch_abort_sites.rs` ALLOWED |
 | mutation floor `src/broadcast_verify.rs` | 86 | 86.0 at be4906a | `.github/workflows/nightly.yml` |
 | mutation floor `src/explorers.rs` | 82 | 100.0 at be4906a | `.github/workflows/nightly.yml` |
 | mutation floor `src/server/handlers.rs` | 100 | 100.0 at be4906a | `.github/workflows/nightly.yml` |

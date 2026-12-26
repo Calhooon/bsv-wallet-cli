@@ -169,7 +169,10 @@ use bsv_tracker::{
     ProofFetcher, Reask, State, Timestamp, Tracker, TxId, Word,
 };
 use bsv_wallet_toolbox::services::PostBeefResult;
-use bsv_wallet_toolbox::{BroadcastStatus, StorageSqlx, WalletServices, WriteOne};
+use bsv_wallet_toolbox::storage::PostInFlight;
+use bsv_wallet_toolbox::{
+    BroadcastStatus, StorageSqlx, WalletServices, WalletStorageProvider, WriteOne,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::Row as _;
 
@@ -2086,6 +2089,10 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     // and the report names it in `faults`.
     let mut tracker_present: Option<bool> = None;
     let mut held: Vec<TxId> = Vec::new();
+    // A post of this pass's own is in flight until its answer is on its row:
+    // the wallet library's `abortAction` refuses the payment, and its post
+    // record reads unanswered, while the guard lives (#746).
+    let mut in_flight: Vec<PostInFlight> = Vec::new();
     for row in rows.iter_mut() {
         let (Some(beef), Some(at)) = (row.reannounce_beef.clone(), row.reannounce_at) else {
             continue;
@@ -2110,6 +2117,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
             }
         }
         let pause = Some(now.saturating_add(opts.age_threshold));
+        in_flight.push(post_in_flight(storage, &row.txid).await);
         let answer = services
             .post_beef(&beef, std::slice::from_ref(&row.txid))
             .await
@@ -2165,7 +2173,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     for txid in &held {
         states.remove(txid);
     }
-    follow_up_stale(
+    let announced = follow_up_stale(
         storage,
         services,
         opts.monitor_runs,
@@ -2175,6 +2183,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
         &mut report,
     )
     .await;
+    in_flight.extend(announced);
     for state in states.values_mut() {
         let _ = state.step(&params, &snapshot, Input::Host(HostAction::Tick(now)));
     }
@@ -2277,6 +2286,8 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
             });
         }
     }
+    // Every post's answer is written: none is in flight.
+    drop(in_flight);
     adopt_proven(storage, services, &mut snapshot, &params, now, &mut report).await?;
     if let Some(ring) = ring {
         write_ring(storage, &ring).await?;
@@ -2312,6 +2323,9 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
 /// (`reask_lost_proof` after its demotion): the row is marked `monitor`,
 /// once, and nothing is read or announced here, so the daemon makes one
 /// status read and at most one announce per episode, not two.
+///
+/// The posts it made, still in flight: the caller drops them once their rows
+/// are written.
 async fn follow_up_stale<V: WalletServices + ?Sized, H: Headers>(
     storage: &StorageSqlx,
     services: &V,
@@ -2320,7 +2334,8 @@ async fn follow_up_stale<V: WalletServices + ?Sized, H: Headers>(
     rows: &mut [TrackedRow],
     states: &mut HashMap<TxId, State>,
     report: &mut TickReport,
-) {
+) -> Vec<PostInFlight> {
+    let mut in_flight = Vec::new();
     let mut followed = 0;
     for row in rows.iter_mut() {
         if followed >= REORG_ASKS_PER_PASS {
@@ -2394,6 +2409,7 @@ async fn follow_up_stale<V: WalletServices + ?Sized, H: Headers>(
                 continue;
             }
         };
+        in_flight.push(post_in_flight(storage, &row.txid).await);
         let results = match services
             .post_beef(&beef, std::slice::from_ref(&row.txid))
             .await
@@ -2437,6 +2453,13 @@ async fn follow_up_stale<V: WalletServices + ?Sized, H: Headers>(
             }
         }
     }
+    in_flight
+}
+
+/// The guard of a post of `txid` this wallet is about to make itself, taken
+/// before its bytes leave.
+async fn post_in_flight(storage: &StorageSqlx, txid: &str) -> PostInFlight {
+    WalletStorageProvider::post_in_flight(storage, &[txid.to_string()]).await
 }
 
 /// A broadcaster's refusal of `txid`, when no broadcaster accepted it, as
@@ -4060,6 +4083,9 @@ mod pass_rules_tests;
 mod announce_rules_tests;
 
 #[cfg(test)]
+mod in_flight_tests;
+
+#[cfg(test)]
 mod store_rules_tests;
 
 #[cfg(test)]
@@ -4412,7 +4438,7 @@ pub(crate) mod tests {
     /// `txid` called not final by a broadcaster an hour before `lock`, held
     /// with a BEEF to be announced again at `lock` and no record owed: the
     /// stored word.
-    async fn held_not_final(
+    pub(crate) async fn held_not_final(
         storage: &StorageSqlx,
         txid: &str,
         lock: u64,

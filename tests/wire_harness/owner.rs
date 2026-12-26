@@ -108,10 +108,12 @@ async fn open(wallet: &WalletState) -> Vec<i64> {
         .collect()
 }
 
-/// Wait until `n` calls are held (the cap's count, in all).
-async fn until_held(held: &Held, n: usize) {
+/// Wait until `n` calls are held (the cap's count, in all), each with its row
+/// open: a call takes its place in the count ahead of the write of its row,
+/// so the count alone lets a reader in before there is a row to read.
+async fn until_held(wallet: &WalletState, held: &Held, n: usize) {
     for _ in 0..500 {
-        if held.counts("").1 == n {
+        if held.counts("").1 == n && open(wallet).await.len() >= n {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -234,6 +236,7 @@ impl Owner {
     pub(crate) async fn hold(
         &self,
         router: &Router,
+        wallet: &WalletState,
         held: &Held,
     ) -> Vec<tokio::task::JoinHandle<()>> {
         let mut calls = Vec::new();
@@ -242,7 +245,7 @@ impl Owner {
             calls.push(tokio::spawn(async move {
                 let _ = router.oneshot(http).await;
             }));
-            until_held(held, n + 1).await;
+            until_held(wallet, held, n + 1).await;
         }
         calls
     }
@@ -254,7 +257,7 @@ impl Owner {
             return;
         };
         let waiting = self.holding.len() + 1;
-        until_held(held, waiting).await;
+        until_held(wallet, held, waiting).await;
         tokio::time::sleep(Duration::from_millis(self.after_ms.unwrap_or(0))).await;
         match answer {
             "shutdown" => held.shut_down(),
@@ -302,7 +305,7 @@ impl World {
         self.probes.settled().await;
         owner.before(&self.wallet).await;
         owner.spend(&self.router).await;
-        let calls = owner.hold(&self.router, &self.held).await;
+        let calls = owner.hold(&self.router, &self.wallet, &self.held).await;
         let (served, ()) = tokio::join!(
             NORMALIZER.serve(&self.router, req),
             owner.act(&self.wallet, &self.held)

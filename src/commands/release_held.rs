@@ -11,11 +11,10 @@ use serde_json::{json, Value};
 use crate::broadcast_verify::BroadcastVerifier;
 use crate::context::WalletContext;
 use crate::refusal_hold::release::{
-    closed_by, open_hold, unanswered_post, unanswered_warning, warning, Refusal, Releaser, Verdict,
-    DRY_RUN_LINE, RELEASE_ASKING, RELEASE_FINAL,
+    closed_by, open_hold, post_held, post_held_warning, warning, PostHeld, Refusal, Releaser,
+    Verdict, DRY_RUN_LINE, RELEASE_ASKING, RELEASE_FINAL,
 };
 use crate::refusal_hold::{open_holds, OpenHold};
-use crate::server::post_word::answers::Unanswered;
 use crate::tracker_host::TickOptions;
 
 /// Which holds the command names.
@@ -65,11 +64,11 @@ pub fn describe(hold: &OpenHold, now: i64) -> String {
 }
 
 /// The dry run's answer for one named hold: the hold, what releasing it
-/// means, for a payment a broadcaster never answered (`silent`) that it may
-/// still hold it and what follows if it is mined, who asks for its proof
-/// afterwards, and that a release cannot be undone.
+/// means, for a payment a broadcaster may still hold (`post`) who does and
+/// what follows if it is mined, who asks for its proof afterwards, and that a
+/// release cannot be undone.
 #[must_use]
-pub fn dry_answer(found: &Result<OpenHold, String>, silent: &[Unanswered], now: i64) -> Answer {
+pub fn dry_answer(found: &Result<OpenHold, String>, post: Option<&PostHeld>, now: i64) -> Answer {
     match found {
         Ok(hold) => {
             let mut text = format!("{}\n{}", describe(hold, now), warning(&hold.road));
@@ -79,13 +78,12 @@ pub fn dry_answer(found: &Result<OpenHold, String>, silent: &[Unanswered], now: 
                 "heldSatoshis": hold.held_satoshis, "warning": warning(&hold.road),
                 "asking": RELEASE_ASKING, "cannotBeUndone": RELEASE_FINAL,
             });
-            if !silent.is_empty() {
-                let never_answered = unanswered_warning(silent);
+            if let Some(post) = post {
+                let may_be_held = post_held_warning(post);
                 text.push('\n');
-                text.push_str(&never_answered);
-                let names: Vec<&str> = silent.iter().map(|s| s.broadcaster.as_str()).collect();
-                json["neverAnswered"] = json!(names);
-                json["neverAnsweredWarning"] = json!(never_answered);
+                text.push_str(&may_be_held);
+                json["neverAnswered"] = json!(post.0);
+                json["neverAnsweredWarning"] = json!(may_be_held);
             }
             for sentence in [RELEASE_ASKING, RELEASE_FINAL] {
                 text.push('\n');
@@ -178,11 +176,11 @@ pub async fn answers_each(
         if !execute {
             // A read of the payment's own post record; the dry run writes
             // nothing and creates no table.
-            let silent = match one {
-                Ok(hold) => unanswered_post(releaser.storage, hold).await?,
-                Err(_) => Vec::new(),
+            let post = match one {
+                Ok(hold) => post_held(releaser.storage, hold).await?,
+                Err(_) => None,
             };
-            each(dry_answer(one, &silent, now));
+            each(dry_answer(one, post.as_ref(), now));
             continue;
         }
         let txid = match one {

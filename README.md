@@ -1010,16 +1010,13 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
 2. a request that reads `sending` (a post in flight) is refused;
 3. a payment a broadcaster took since the hold is refused (`taken`, naming
    the broadcast memory's accepting row when the record has one); then a
-   payment whose post a broadcaster never answered is refused
-   (`post_unanswered`, naming it) until the payment has been offered again at
-   least one age threshold (`TRACKER_AGE_SECS`, 600 seconds by default) after
-   that post and that broadcaster has still not answered. `bsv-wallet daemon`
-   makes those offers on its schedule, and `bsv-wallet tick` one when it is
-   due; `serve` makes none. A broadcaster that has since answered a definitive
-   refusal is no longer waited for, when the record of that offer names the
-   payment. A live payment with no post on record that reads is waited for in
-   the same way, from the moment its hold opened. A payment already failed is
-   never offered again, and is not waited for;
+   payment a broadcaster may still hold is refused (`post_unanswered`, naming
+   each that received it and did not refuse it). No clock ends this. One offer
+   of the payment made by itself that every broadcaster refuses does:
+   `bsv-wallet daemon` makes those offers on its schedule, and
+   `bsv-wallet tick` one when it is due; `serve` makes none. A live payment
+   with no post on record is refused the same way, until an offer writes one.
+   A payment already failed is never offered again, and is not waited for;
 4. the definitive absence is asked again, and anything short of it is
    refused (`seen`, `not_absent`);
    so is a status source of the wallet library that does not answer at
@@ -1062,7 +1059,7 @@ were; `--json` carries `{"txid", "refused", "message"}`. A release records
 undone: the payment is failed by it, and its one way back is its own proof
 (the dry run says so). Anyone who holds the payment's bytes can still post it: release only
 a payment you know was never handed over, or one its recipient has given up.
-For a payment a broadcaster never answered, the dry run names that broadcaster
+For a payment a broadcaster has not refused, the dry run names that broadcaster
 and says that it may still hold the payment; that if the payment is mined after
 the release the wallet takes it back, and a payment made meanwhile with a freed
 coin is beaten; and that if you pay the same person again with other coins and

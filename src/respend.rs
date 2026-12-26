@@ -16,8 +16,7 @@
 
 use anyhow::{Context, Result};
 use bsv_sdk::transaction::Transaction;
-use bsv_sdk::wallet::AbortActionArgs;
-use bsv_wallet_toolbox::{AuthId, ProofIngestOutcome, StorageSqlx, WalletStorageWriter};
+use bsv_wallet_toolbox::{AuthId, ProofIngestOutcome, StorageSqlx};
 
 use crate::store::respend as links;
 
@@ -114,26 +113,29 @@ pub async fn settle_proven(storage: &StorageSqlx) -> Result<()> {
 
 /// End every replacement still `unsigned`: an older version wrote it and
 /// stopped before its hand-over, so no broadcaster was sent it. The wallet
-/// library aborts it (it refuses one a broadcaster took), which frees no
-/// input: the payment it would have replaced holds them. Its link is then
-/// closed, so it reserves nothing.
+/// library aborts it behind this wallet's own guard
+/// ([`crate::retire_guard::abort_on_store`]: one a broadcaster took is
+/// kept), which frees no input: the payment it would have replaced holds
+/// them. Its link is then closed, so it reserves nothing.
 async fn end_unsent(storage: &StorageSqlx) -> Result<()> {
     for row in links::unsent(storage.pool()).await? {
         let auth = AuthId::with_user_id(row.identity_key, row.user_id);
-        let reference = row.reference;
-        match storage
-            .abort_action(&auth, AbortActionArgs { reference })
-            .await
-        {
-            Ok(_) => tracing::warn!(
+        let ended = crate::retire_guard::abort_on_store(storage, &auth, row.reference).await;
+        let kept = match ended {
+            Ok(Ok(())) => None,
+            Ok(Err(refused)) => Some(format!("{refused:?}")),
+            Err(e) => Some(format!("{e:#}")),
+        };
+        match kept {
+            None => tracing::warn!(
                 marker = "respend_unsent_replacement_ended",
                 txid = %row.txid,
                 "an older version's respend was signed and never sent; it is ended (failed), and the payment it would have replaced stands as it was"
             ),
-            Err(e) => tracing::warn!(
+            Some(why) => tracing::warn!(
                 marker = "respend_unsent_replacement_kept",
                 txid = %row.txid,
-                error = %e,
+                error = %why,
                 "an older version's respend was signed and never sent; it could not be ended and stays as it is"
             ),
         }
