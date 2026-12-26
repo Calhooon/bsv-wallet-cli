@@ -5,8 +5,7 @@
 //! port of the test's own, behind the sealed network.
 
 use super::{
-    balance, beaten, first_open, let_go, open_holds, release_of, storage_for, Family, Shape,
-    BEATEN_AT,
+    balance, beaten, first_open, let_go, open_holds, release_of, unopened, Family, Shape, BEATEN_AT,
 };
 use crate::spend_gate::tests::opts;
 use crate::store::refusal_hold::beaten::sums;
@@ -199,10 +198,8 @@ async fn a_coin_listed_at_nothing_counts_again_when_its_other_spender_fails() {
 /// the ones it had, and what was built on the payment is not held.
 #[tokio::test]
 async fn a_refused_payment_beaten_before_the_first_open_keeps_its_hold_as_it_was() {
-    let identity = "02".to_string() + &"ab".repeat(32);
-    let (storage, user, basket) = storage_for(&identity).await;
-    let at = (user, basket);
-    let family = Family::beside(&storage, at, Shape::Ours, (0xa1, 0), BEATEN_AT).await;
+    let family = unopened().await;
+    let storage = family.storage.clone();
     crate::test_support::holds::hold_open(&storage, &family.parent).await;
     let listed = || async {
         let coins: Vec<(String, i64, i64)> = sqlx::query_as(
@@ -240,9 +237,8 @@ async fn a_refused_payment_beaten_before_the_first_open_keeps_its_hold_as_it_was
 /// the store, so the first open wrote it down as beaten before and left the
 /// hold as it stood. The family and the store's identity.
 async fn upgrade_hold_beaten_before() -> Family {
-    let identity = "02".to_string() + &"ab".repeat(32);
-    let (storage, user, basket) = storage_for(&identity).await;
-    let family = Family::beside(&storage, (user, basket), Shape::Ours, (0xa1, 0), BEATEN_AT).await;
+    let family = unopened().await;
+    let storage = family.storage.clone();
     let now = chrono::Utc::now().timestamp();
     let (road, reason) = (
         crate::refusal_hold::Road::Upgrade,
