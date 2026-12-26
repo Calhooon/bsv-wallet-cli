@@ -250,7 +250,13 @@ async fn a_ring_tip_above_the_active_tip_is_unread_unless_one_below_it_is_replac
     let mut ring = ring_of([199, 200, 201]);
     ring[1].1 = hash_at(200, &root_at(7));
     let looked = moved_since(&services, &mut snapshot, ring).await;
-    assert_eq!(looked, (Some(200), Some(ring_of([199, 200]))));
+    let replaced = Replacement {
+        lowest: 200,
+        last: 201,
+        stands: Some(199),
+        unread: None,
+    };
+    assert_eq!(looked, (Some(replaced), Some(ring_of([199, 200]))));
     assert_eq!(services.call_count("get_header_for_height"), 1);
 }
 

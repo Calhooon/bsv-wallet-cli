@@ -203,10 +203,10 @@ pub const CLAIM_HELD_WITHOUT_A_TRACKER: &str = "claim held, not announced: no ch
 pub const RECORD_HELD_WITHOUT_A_TRACKER: &str = "mined, and its record in the wallet is held: no \
      chain tracker is configured (CHAINTRACKS_URL=off), so the wallet could not record it; it is \
      recorded once CHAINTRACKS_URL names your header service";
-/// The fault of a mined row whose header was to be read again and was not
-/// answered.
-const HEADER_UNREAD: &str = "the header of its block was not answered: it stays mined as stored \
-     and is read again at the next pass";
+/// The fault of a pass that found a block replaced and could not read how far
+/// down: the height whose header was not answered follows.
+const HEADER_UNREAD: &str = "a block was replaced and how far down could not be read: the mined \
+     rows not reached stay as stored and are looked at again at the next pass; no header at";
 /// Recent tips kept to see a moved header (without the feed).
 pub(crate) const TIP_RING: usize = 12;
 /// Headers one read asks the header service for at once, at most: one batch of
@@ -1786,7 +1786,7 @@ pub struct TickReport {
     /// Mined rows whose stored path no longer meets the active header.
     pub moved: Vec<String>,
     /// The lowest height this pass cannot vouch for, when a block a past
-    /// pass saw is no longer in the chain ([`moved_since`]).
+    /// pass saw is no longer in the chain ([`reread::walk`]).
     pub moved_from: Option<Height>,
     /// Transactions handed to the broadcasters again and accepted.
     pub reannounced: Vec<String>,
@@ -1906,15 +1906,12 @@ async fn write_ring(storage: &StorageSqlx, ring: &[(Height, String)]) -> Result<
     Ok(())
 }
 
-/// When a tip of the ring is no longer in the chain, the lowest height a
-/// replaced block may be at; and the ring with such tips dropped and the tip
-/// appended, `None` where it is to stay as stored. A pass may have skipped
-/// blocks, so that height is the one above the last tip of the ring that still
-/// stands, not the lowest one found replaced (#799): a header fixes every
-/// header below it, and nothing says what is between. With none left standing
-/// it is 0. No height to read again for a ring that is empty or whose last
-/// tip stands. One header read when the tip advanced, none when it did not,
-/// and one more per replaced tip of the ring.
+/// What the ring says once its tips are compared with our headers: the
+/// replacement it saw, if any ([`reread::walk`] then says how far down it
+/// reaches, since a pass may have skipped blocks, #799), and the ring with the
+/// replaced tips dropped and the tip appended, `None` where it is to stay as
+/// stored. One header read when the tip advanced, none when it did not, and
+/// one more per replaced tip of the ring.
 ///
 /// A ring tip is replaced only by a header read at its height with another
 /// hash. One above the tip the service answers (it restarted, or a copy
@@ -1926,38 +1923,45 @@ async fn moved_since<V: WalletServices + ?Sized>(
     services: &V,
     snapshot: &mut HeaderSnapshot,
     mut ring: Vec<(Height, String)>,
-) -> (Option<Height>, Option<Vec<(Height, String)>>) {
+) -> (Option<Replacement>, Option<Vec<(Height, String)>>) {
     let Some((tip_height, tip_hash)) = snapshot.tip().map(|(h, hash)| (h, hash.to_string())) else {
         return (None, None);
     };
-    let mut moved = false;
-    let mut unread = false;
+    let last = ring.last().map_or(0, |(height, _)| *height);
+    let mut replaced = None;
+    let mut stands = None;
+    let mut unread = None;
     for at in (0..ring.len()).rev() {
         let height = ring[at].0;
         let active = if height == tip_height {
             tip_hash.clone()
         } else if height > tip_height {
-            unread = true;
+            unread = Some(height);
             continue;
         } else {
             snapshot.extend(services, [height]).await;
             let Ok(Some(header)) = snapshot.header_at(height) else {
-                unread = true;
+                unread = Some(height);
                 break;
             };
             header.hash
         };
         if active == ring[at].1 {
+            stands = Some(height);
             break;
         }
-        moved = true;
-        unread = false;
+        replaced = Some(height);
+        unread = None;
         ring.truncate(at);
     }
-    // Before the tip joins the ring: it says nothing of the blocks under it.
-    let moved_from = moved.then(|| ring.last().map_or(0, |(height, _)| height + 1));
-    if unread {
-        return (moved_from, moved.then_some(ring));
+    let replaced = replaced.map(|lowest| Replacement {
+        lowest,
+        last,
+        stands,
+        unread,
+    });
+    if unread.is_some() && replaced.is_none() {
+        return (None, None);
     }
     if ring.last().map(|(h, _)| *h) != Some(tip_height) {
         ring.push((tip_height, tip_hash));
@@ -1966,7 +1970,7 @@ async fn moved_since<V: WalletServices + ?Sized>(
         let extra = ring.len() - TIP_RING;
         ring.drain(..extra);
     }
-    (moved_from, Some(ring))
+    (replaced, Some(ring))
 }
 
 /// A hold ended on the tip of `snapshot`, which may be newer than the last one
@@ -2057,30 +2061,38 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     report.adopted = adopted.rows_affected() as usize;
 
     // Without the feed: did a header we stood on move? Then the mined rows
-    // above the last one that stands are read again, and no other mined
+    // whose own header is another now are read again, and no other mined
     // row is. With the feed the crate's own step rechecks them on the event
     // (ruling (5)), so the pass reads no ring and no mined row.
     let mut snapshot = HeaderSnapshot::take(services, []).await;
-    let (moved_from, mut ring) = if opts.feed_held {
+    let (replaced, mut ring) = if opts.feed_held {
         (None, None)
     } else {
         moved_since(services, &mut snapshot, read_ring(storage).await).await
     };
-    report.moved_from = moved_from;
-    if let Some(from) = moved_from {
+    let mut replaced_heights = Vec::new();
+    if let Some(replaced) = replaced {
+        let reread = reread::walk(storage, services, &mut snapshot, &replaced).await?;
+        report.moved_from = Some(reread.from);
+        replaced_heights = reread.heights;
+        if let Some(height) = reread.stopped {
+            // Could not look: the next pass walks again from the top.
+            report.faults.push(format!("{HEADER_UNREAD} {height}"));
+            ring = None;
+        }
         // Ahead of the ring's write: a pass that stops here does it again.
-        held_again(storage, from, now).await?;
+        held_again(storage, reread.from, now).await?;
     }
 
     let (mut rows, held_as_stored) = readable(
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {ROW_COLUMNS} FROM tracker_states \
              WHERE word IN ('unknown', 'built', 'handed', 'announced', 'seen', 'stale') \
-                OR (word = 'mined' AND ? IS NOT NULL AND height >= ?) \
-             ORDER BY txid"
+                OR {} \
+             ORDER BY txid",
+            crate::store::MINED_AT_ONE_OF
         )))
-        .bind(moved_from.map(|h| h as i64))
-        .bind(moved_from.map(|h| h as i64))
+        .bind(serde_json::to_string(&replaced_heights)?)
         .fetch_all(storage.pool())
         .await?
         .iter()
@@ -2107,20 +2119,8 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
 
     // Step: replay each row, feed its hints, tick its clock.
     let mut states: HashMap<TxId, State> = HashMap::new();
-    let mut unread: Vec<TxId> = Vec::new();
     for row in rows.iter_mut() {
         let (state, fault) = row.replay(&params, &snapshot);
-        let could_not_look = matches!(
-            fault,
-            Some(CheckError::Headers(_) | CheckError::Unavailable(_))
-        );
-        if could_not_look && row.stored_word.as_deref() == Some("mined") {
-            // Its header was not answered, which is no word on its block: the
-            // row is not written, and it is read again at the next pass.
-            report.faults.push(format!("{}: {HEADER_UNREAD}", row.txid));
-            unread.push(row.txid.clone());
-            continue;
-        }
         if let Some(fault) = fault {
             // The stored path does not check against the active header:
             // the row is back at its hint-tier word with a re-ask, due now.
@@ -2142,10 +2142,6 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
             row.next_ask_at = None;
         }
         states.insert(row.txid.clone(), state);
-    }
-    if !unread.is_empty() {
-        rows.retain(|row| !unread.contains(&row.txid));
-        ring = None;
     }
     while let Ok(Some((txid, hint))) = hints.next_hint() {
         let (Some(state), Some(row)) = (
@@ -4155,7 +4151,9 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
 
 pub(crate) mod beaten;
 mod header_memory;
+mod reread;
 pub use header_memory::HeaderMemory;
+use reread::Replacement;
 
 #[cfg(test)]
 mod beaten_word_tests;
