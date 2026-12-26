@@ -453,7 +453,10 @@ pub async fn dead_root_of(reader: &SqlitePool, txid: &str) -> Result<Option<Stri
 /// `operator` (a judged competitor's end is [`end_by_competitor`]). Answers whether an open hold was ended; the inputs' rows
 /// stay as the record of what it held. A beaten payment's own `proof` locks
 /// again, in the same write, what the still failed payments built on it spend
-/// ([`beaten::lock_the_failed`]).
+/// ([`beaten::lock_the_failed`]). A `proof` ends nothing while the payment's
+/// tracker row keeps a competitor's proof and does not read `mined`: the wallet
+/// library's word that the payment is proven can outlive its block, and nothing
+/// looks at that proof once the hold is ended (#794).
 ///
 /// # Errors
 ///
@@ -461,6 +464,12 @@ pub async fn dead_root_of(reader: &SqlitePool, txid: &str) -> Result<Option<Stri
 pub async fn end(storage: &StorageSqlx, txid: &str, ended_by: &str, now: i64) -> Result<bool> {
     ensure_schema(storage).await?;
     let mut tx = storage.write_tx().await?;
+    if ended_by == "proof" {
+        let beside = beaten::word_beside_a_proof(&mut tx, txid).await?;
+        if beside.is_some_and(|word| word != "mined") {
+            return Ok(false);
+        }
+    }
     let ended = end_in(&mut tx, txid, ended_by, now).await?;
     if ended && ended_by == "proof" {
         let coins = beaten::lock_the_failed(&mut tx, txid).await?;

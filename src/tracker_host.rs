@@ -1120,7 +1120,7 @@ async fn store_row(
 }
 
 /// [`store_row`], with `kept_word` written in place of the state's word
-/// ([`store_word_in`]): the one statement, one write of the store.
+/// ([`store_word_in`]): one write of the store.
 async fn store_word(
     storage: &StorageSqlx,
     kept_word: Option<&str>,
@@ -1129,7 +1129,7 @@ async fn store_word(
     now: Timestamp,
 ) -> Result<()> {
     let mut tx = storage.write_tx().await?;
-    store_word_in(&mut *tx, kept_word, row, state, now, None).await?;
+    store_word_in(&mut tx, kept_word, row, state, now, None).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1166,38 +1166,63 @@ fn settled_header_hash(
         .map(|header| header.hash)
 }
 
-/// Store the state's checked hash unless chain delivery supplies the live
-/// hash its completed recheck stood on through [`settled_header_hash`].
-async fn store_row_in<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
-    executor: E,
-    row: &TrackedRow,
-    state: &State,
-    now: Timestamp,
-    settled_hash: Option<String>,
-) -> Result<()> {
-    store_word_in(executor, None, row, state, now, settled_hash).await
-}
-
-/// [`store_row_in`], with `kept_word` written in place of the state's word:
-/// the dead word a failed check of the toolbox's proof leaves standing
-/// ([`adopt_proven`]).
+/// [`store_row`] in the caller's write, with `kept_word` written in place of
+/// the state's word: the dead word a failed check of the toolbox's proof
+/// leaves standing ([`adopt_proven`]). The state's checked hash is stored
+/// unless chain delivery supplies the live hash its completed recheck stood on
+/// ([`settled_header_hash`]).
 ///
 /// A stored `beaten` verdict stands whatever `row` carries: every pass reads
 /// its rows, asks its services and writes them back, and a competitor's proof
 /// kept in between, with the hold it ended, would be written over by the
-/// verdict as it was read. That verdict is [`beaten::keep`]'s alone to change,
-/// and so is the word it gives: `conflicted` stands while the verdict holds the
-/// competitor's proof, since the lineage rule reads the word
-/// ([`crate::store::dead_lineage_rows`]). Our own payment `mined` after all is
-/// written over it.
-async fn store_word_in<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
-    executor: E,
+/// verdict as it was read. That verdict is [`beaten::keep`]'s alone to change.
+async fn store_word_in(
+    conn: &mut sqlx::SqliteConnection,
     kept_word: Option<&str>,
     row: &TrackedRow,
     state: &State,
     now: Timestamp,
     settled_hash: Option<String>,
 ) -> Result<()> {
+    let stored = refusal_hold::beaten::verdict_on(conn, &row.txid).await?;
+    let verdict = match stored.filter(|stored| beaten::is_beaten(stored)) {
+        Some(stored) => Some(stored),
+        None => row
+            .verdict
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?,
+    };
+    let said = (kept_word, verdict.as_deref());
+    store_verdict_in(conn, said, row, state, now, settled_hash).await
+}
+
+/// The one statement that writes a row's word or its verdict, and so the one
+/// place that says what may stand beside a competitor's kept proof (#785,
+/// #794): with `verdict` keeping one, the word is `mined` or `conflicted`,
+/// whatever the caller's replay or `kept_word` gave, since the lineage rule
+/// reads the word ([`crate::store::dead_lineage_rows`]).
+///
+/// While our own payment is `mined` its hold is ended and nothing looks at
+/// that proof. So the write by which such a row leaves `mined` opens its hold
+/// again, itself ([`refusal_hold::beaten::open_unproven_on`]): the close step
+/// then lets the proof go once its block is gone, or ends the hold by it at
+/// the depth.
+async fn store_verdict_in(
+    conn: &mut sqlx::SqliteConnection,
+    (kept_word, verdict): (Option<&str>, Option<&str>),
+    row: &TrackedRow,
+    state: &State,
+    now: Timestamp,
+    settled_hash: Option<String>,
+) -> Result<()> {
+    let said = kept_word.unwrap_or_else(|| word_label(state.word()));
+    let unproven = said != "mined" && verdict.is_some_and(beaten::keeps_a_proof);
+    let word = if unproven { "conflicted" } else { said };
+    let left_mined = unproven
+        && refusal_hold::beaten::word_beside_a_proof(conn, &row.txid)
+            .await?
+            .is_some_and(|before| before != "conflicted");
     let (height, header_hash) = match state.word() {
         Word::Mined(mined) => (
             Some(mined.height() as i64),
@@ -1212,19 +1237,13 @@ async fn store_word_in<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(txid) DO UPDATE SET built = excluded.built, hints = excluded.hints, \
             bump = excluded.bump, \
-            word = CASE WHEN tracker_states.word = 'conflicted' AND excluded.word <> 'mined' \
-                  AND CASE WHEN json_valid(tracker_states.verdict) \
-                     THEN tracker_states.verdict ->> '$.kind' = 'beaten' \
-                        AND tracker_states.verdict -> '$.proof' <> 'null' ELSE 0 END \
-               THEN tracker_states.word ELSE excluded.word END, \
+            word = excluded.word, \
             height = excluded.height, \
             header_hash = excluded.header_hash, reask = excluded.reask, asks = excluded.asks, \
             next_ask_at = excluded.next_ask_at, reannounce_beef = excluded.reannounce_beef, \
             reannounce_at = excluded.reannounce_at, on_accept = excluded.on_accept, \
             chain = excluded.chain, \
-            verdict = CASE WHEN CASE WHEN json_valid(tracker_states.verdict) \
-                  THEN tracker_states.verdict ->> '$.kind' = 'beaten' ELSE 0 END \
-               THEN tracker_states.verdict ELSE excluded.verdict END, \
+            verdict = excluded.verdict, \
             follow_up = excluded.follow_up, \
             updated_at = excluded.updated_at",
     )
@@ -1232,7 +1251,7 @@ async fn store_word_in<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
     .bind(row.built as i64)
     .bind(serde_json::to_string(&row.hints)?)
     .bind(&row.bump)
-    .bind(kept_word.unwrap_or_else(|| word_label(state.word())))
+    .bind(word)
     .bind(height)
     .bind(header_hash)
     .bind(state.reask().map(reask_label))
@@ -1242,12 +1261,7 @@ async fn store_word_in<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
     .bind(row.reannounce_at.map(|t| t as i64))
     .bind(&row.on_accept)
     .bind(serde_json::to_string(&row.chain)?)
-    .bind(
-        row.verdict
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?,
-    )
+    .bind(verdict)
     // The follow-up belongs to one `stale` episode.
     .bind(
         row.follow_up
@@ -1255,8 +1269,14 @@ async fn store_word_in<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
             .filter(|_| matches!(state.word(), Word::Stale)),
     )
     .bind(now as i64)
-    .execute(executor)
+    .execute(&mut *conn)
     .await?;
+    if left_mined {
+        let (now, look_at) = look_again(now)?;
+        if refusal_hold::beaten::open_unproven_on(conn, &row.txid, now, look_at).await? {
+            crate::competitor_depth::log_unproven_again(&row.txid);
+        }
+    }
     Ok(())
 }
 
@@ -3997,7 +4017,7 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
                 row.asks = 0;
                 row.next_ask_at = None;
             }
-            store_row_in(&mut *tx, row, state, now, header_hash).await?;
+            store_word_in(&mut tx, None, row, state, now, header_hash).await?;
             let fault = update.result.err().map(|e| e.to_string());
             if let Some(fault) = &fault {
                 tracing::warn!(txid = %update.txid, kind, cursor, %fault, "a chain event's recheck could not look");
@@ -4038,7 +4058,7 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
                 row.asks = 0;
                 row.next_ask_at = None;
             }
-            store_row_in(&mut *tx, row, state, now, header_hash).await?;
+            store_word_in(&mut tx, None, row, state, now, header_hash).await?;
             moved.push(ChainMove {
                 txid: row.txid.clone(),
                 word: word_label(state.word()).to_string(),

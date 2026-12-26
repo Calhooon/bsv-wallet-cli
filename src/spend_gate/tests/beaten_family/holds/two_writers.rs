@@ -270,7 +270,11 @@ impl Family {
     }
 
     /// The tracker's pass alone, `minutes` from now.
-    async fn track(&self, services: &dyn bsv_wallet_toolbox::WalletServices, minutes: i64) {
+    pub(super) async fn track(
+        &self,
+        services: &dyn bsv_wallet_toolbox::WalletServices,
+        minutes: i64,
+    ) {
         let tick = opts(2, true).tick();
         crate::tracker_host::tick(&self.storage, services, &clock(minutes), &tick)
             .await

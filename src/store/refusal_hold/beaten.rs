@@ -24,7 +24,8 @@ mod replaced;
 
 pub(super) use replaced::lock_the_failed;
 pub use replaced::{
-    open_again_on, open_replaced, open_replaced_on, watched, watched_lists, Replaced,
+    open_again_on, open_replaced, open_replaced_on, open_unproven_on, watched, watched_lists,
+    Replaced,
 };
 
 /// The road's word.
@@ -510,26 +511,27 @@ pub async fn verdict_on(conn: &mut SqliteConnection, txid: &str) -> Result<Optio
     Ok(kept.flatten())
 }
 
-/// Write `verdict` and the `word` it gives on the tracker's row of `txid`, in
-/// the caller's write. [`crate::tracker_host::beaten::keep`] alone calls it:
-/// every other write of the row leaves a stored `beaten` verdict as it is, and
-/// `conflicted` beside its proof.
+/// The word of the tracker's row of `txid` where that row keeps a competitor's
+/// proof, read on `conn`; `None` where it keeps none, or there is no row.
 ///
 /// # Errors
 ///
-/// A failed write.
-pub async fn set_verdict(
+/// A failed read.
+pub async fn word_beside_a_proof(
     conn: &mut SqliteConnection,
     txid: &str,
-    (verdict, word): (&str, &str),
-) -> Result<()> {
-    sqlx::query("UPDATE tracker_states SET verdict = ?, word = ? WHERE txid = ?")
-        .bind(verdict)
-        .bind(word)
-        .bind(txid)
-        .execute(conn)
-        .await?;
-    Ok(())
+) -> Result<Option<String>> {
+    if !verdicts_kept(conn).await? {
+        return Ok(None);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT word FROM tracker_states WHERE txid = ? \
+           AND CASE WHEN json_valid(verdict) THEN verdict ->> '$.kind' = 'beaten' \
+                 AND verdict -> '$.proof' <> 'null' ELSE 0 END",
+    )
+    .bind(txid.to_ascii_lowercase())
+    .fetch_optional(conn)
+    .await?)
 }
 
 /// The outpoints the tracker's rows of `txids` say their competitors take: by

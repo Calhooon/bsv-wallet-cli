@@ -14,6 +14,7 @@ use crate::test_support::coins::storage_for;
 use crate::tracker_host::tests::FixedClock;
 
 mod edges;
+mod our_block_replaced;
 mod second_name;
 mod two_writers;
 mod unread;

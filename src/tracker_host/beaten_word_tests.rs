@@ -24,10 +24,13 @@ const NOW: Timestamp = 1_800_000_000;
 /// Our payment and the transaction that beat it, both spending one coin:
 /// `(payment, competitor, the competitor's bytes)`.
 fn rivals() -> (TxId, TxId, Vec<u8>) {
-    let coin = fixture_txid(0x31);
-    let ours = raw_tx(&[(&coin, 0)], &[(900, p2pkh([0x41; 20]))]);
-    let theirs = raw_tx(&[(&coin, 0)], &[(700, p2pkh([0x42; 20]))]);
-    (txid_of(&ours), txid_of(&theirs), theirs)
+    let theirs = raw_tx(&[(&fixture_txid(0x31), 0)], &[(700, p2pkh([0x42; 20]))]);
+    (txid_of(&our_bytes()), txid_of(&theirs), theirs)
+}
+
+/// Our payment's bytes.
+fn our_bytes() -> Vec<u8> {
+    raw_tx(&[(&fixture_txid(0x31), 0)], &[(900, p2pkh([0x41; 20]))])
 }
 
 /// Header services whose block at [`HEIGHT`] holds `competitor` alone (its
@@ -181,8 +184,41 @@ enum Kept {
     Dropped,
 }
 
+/// Our own payment's proof on the row: none, or one in the block above the
+/// competitor's, whose header carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ours {
+    Unproven,
+    Proven,
+}
+
+/// Our own payment's block in [`Ours::Proven`].
+const OURS_AT: Height = HEIGHT + 1;
+
+/// The row of `payment` as the pass that proved it stores it, its bytes in
+/// the store.
+async fn prove_ours(storage: &StorageSqlx, payment: &str) {
+    ensure_tables(storage).await.unwrap();
+    sqlx::query("UPDATE transactions SET raw_tx = ? WHERE txid = ?")
+        .bind(our_bytes())
+        .bind(payment)
+        .write_on(storage)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO tracker_states (txid, bump, word, height) VALUES (?1, ?2, 'mined', ?3) \
+         ON CONFLICT(txid) DO UPDATE SET bump = ?2, word = 'mined', height = ?3",
+    )
+    .bind(payment)
+    .bind(path_of(payment, OURS_AT))
+    .bind(i64::from(OURS_AT))
+    .write_on(storage)
+    .await
+    .unwrap();
+}
+
 /// The headers as a write under `block` and `tip` reads them.
-async fn headers_of(block: Block, tip: Tip, competitor: &str) -> HeaderSnapshot {
+async fn headers_of(block: Block, tip: Tip, competitor: &str, payment: &str) -> HeaderSnapshot {
     let services = headers_with(
         competitor,
         match tip {
@@ -190,6 +226,7 @@ async fn headers_of(block: Block, tip: Tip, competitor: &str) -> HeaderSnapshot 
             Tip::AtOrAbove | Tip::Unread => HEIGHT + 5,
         },
     );
+    services.set_header_for_height(header(OURS_AT, payment, 0));
     if matches!(tip, Tip::Unread) {
         services.set_tip_unavailable();
     }
@@ -197,54 +234,97 @@ async fn headers_of(block: Block, tip: Tip, competitor: &str) -> HeaderSnapshot 
         services.set_header_for_height(header(HEIGHT, &"0d".repeat(32), 0));
     }
     let unread = matches!(block, Block::Unread).then_some(None);
-    HeaderSnapshot::take(&FirstHeaders::new(services, HEIGHT, unread), [HEIGHT]).await
+    HeaderSnapshot::take(
+        &FirstHeaders::new(services, HEIGHT, unread),
+        [HEIGHT, OURS_AT],
+    )
+    .await
 }
 
 /// Every write of the verdict: our header at the proof's height read with its
 /// root, read without it or unread; the tip at or above it, below it or
-/// unread; the proof kept already, kept first now, never there or let go now.
-/// A proof on the row stands beside `conflicted`, and a row without one reads
-/// its hints' word.
+/// unread; the proof kept already, kept first now, never there or let go now;
+/// our own payment proven or not. Our payment reads `mined` where its proof
+/// checks; elsewhere a proof on the row stands beside `conflicted`, and a row
+/// without one reads its hints' word.
 #[tokio::test]
 async fn a_proof_kept_always_stands_beside_conflicted_and_none_beside_the_hints_word() {
     let mut wrong = Vec::new();
     for block in [Block::Standing, Block::Replaced, Block::Unread] {
         for tip in [Tip::AtOrAbove, Tip::Below, Tip::Unread] {
             for proof in [Kept::Still, Kept::First, Kept::Never, Kept::Dropped] {
-                let (storage, payment, competitor, services, with) = beaten_payment().await;
-                let mut was = beaten::Beaten::default();
-                if matches!(proof, Kept::Still | Kept::Dropped) {
-                    keep(&storage, &services, &payment, &with).await;
-                    was = with.clone();
-                }
-                let stays = matches!(proof, Kept::Still | Kept::First);
-                // Another name beside it, as the sweep's judge adds one.
-                let now = beaten::Beaten {
-                    competitors: vec![fixture_txid(0x32)],
-                    proof: with.proof.filter(|_| stays),
-                    ..Default::default()
-                };
-                let mut headers = headers_of(block, tip, &competitor).await;
-                beaten::read(&storage, &payment).await.unwrap();
-                let (opts, rows) = (opts(), (&was, &now));
-                let written = beaten::keep(
-                    &storage,
-                    &services,
-                    &mut headers,
-                    &opts,
-                    &payment,
-                    rows,
-                    NOW,
-                );
-                assert!(written.await.unwrap());
-                assert_eq!(beaten::read(&storage, &payment).await.unwrap(), now);
-                let word = stored_word(&storage, &payment).await.unwrap().unwrap().0;
-                let right = if stays { "conflicted" } else { "built" };
-                if word != right {
-                    wrong.push(format!("{block:?}, tip {tip:?}, {proof:?}: {word}"));
+                for ours in [Ours::Unproven, Ours::Proven] {
+                    let word = word_after(block, tip, proof, ours).await;
+                    let right = match (ours, tip, proof) {
+                        (Ours::Proven, Tip::AtOrAbove, _) => "mined",
+                        (_, _, Kept::Still | Kept::First) => "conflicted",
+                        (_, _, Kept::Never | Kept::Dropped) => "built",
+                    };
+                    if word != right {
+                        wrong.push(format!(
+                            "{block:?}, tip {tip:?}, {proof:?}, {ours:?}: {word}"
+                        ));
+                    }
                 }
             }
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// The word the row stores after the write of one cell of that table.
+async fn word_after(block: Block, tip: Tip, proof: Kept, ours: Ours) -> String {
+    let (storage, payment, competitor, services, with) = beaten_payment().await;
+    let mut was = beaten::Beaten::default();
+    if matches!(proof, Kept::Still | Kept::Dropped) {
+        keep(&storage, &services, &payment, &with).await;
+        was = with.clone();
+    }
+    if ours == Ours::Proven {
+        prove_ours(&storage, &payment).await;
+    }
+    let stays = matches!(proof, Kept::Still | Kept::First);
+    // Another name beside it, as the sweep's judge adds one.
+    let now = beaten::Beaten {
+        competitors: vec![fixture_txid(0x32)],
+        proof: with.proof.filter(|_| stays),
+        ..Default::default()
+    };
+    let mut headers = headers_of(block, tip, &competitor, &payment).await;
+    beaten::read(&storage, &payment).await.unwrap();
+    let (opts, rows) = (opts(), (&was, &now));
+    let written = beaten::keep(
+        &storage,
+        &services,
+        &mut headers,
+        &opts,
+        &payment,
+        rows,
+        NOW,
+    );
+    assert!(written.await.unwrap());
+    assert_eq!(beaten::read(&storage, &payment).await.unwrap(), now);
+    stored_word(&storage, &payment).await.unwrap().unwrap().0
+}
+
+/// Our payment leaves `mined` beside a kept proof with no hold on record, and
+/// none of its coins ours: a hold is made all the same, listing nothing, so the
+/// close step looks at that proof.
+#[tokio::test]
+async fn a_payment_with_no_hold_and_no_coin_of_ours_is_held_when_it_leaves_mined() {
+    let (storage, payment, _, services, kept) = beaten_payment().await;
+    crate::store::first_open(&storage).await.unwrap();
+    keep(&storage, &services, &payment, &kept).await;
+    prove_ours(&storage, &payment).await;
+    let pool = storage.pool();
+    assert!(!crate::refusal_hold::is_held(pool, &payment).await.unwrap());
+    services.set_header_for_height(header(OURS_AT, &"0d".repeat(32), 0));
+    let clock = super::tests::FixedClock(NOW);
+    let guard = spend_guard(&storage, &services, &clock, &opts(), &payment).await;
+    assert_eq!(guard.unwrap(), Ok(false));
+    let word = stored_word(&storage, &payment).await.unwrap().unwrap().0;
+    assert_eq!(word, "conflicted");
+    let open = crate::refusal_hold::open_holds(pool).await.unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!((open[0].road.as_str(), open[0].held_inputs), ("beaten", 0));
 }

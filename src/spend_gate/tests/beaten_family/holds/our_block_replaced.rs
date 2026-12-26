@@ -1,0 +1,208 @@
+//! Our own payment proven beside the kept proof of the transaction that beat
+//! it, and then its block replaced in turn (#794). While the payment is
+//! `mined` the proof stays on its row as evidence, its hold is ended and the
+//! gate offers what is built on it. The write by which the row leaves `mined`,
+//! a chain event's or a pass's without the feed, leaves it `conflicted` with
+//! the hold open again, whatever is read of the competitor's block. On a store
+//! in a file.
+
+use std::sync::Arc;
+
+use super::edges::{hold_of, set_words};
+use super::two_writers::{finds_it_beaten, proof_kept, tracked_live};
+use super::unread::Left;
+use super::{clock, Family, BEATEN_AT};
+use crate::spend_gate::tests::opts;
+use crate::test_support::first_headers::{During, FirstHeaders};
+use crate::tracker_host::tests::{event_header, header_with_hash, path_of, proof_answer};
+use bsv_wallet_toolbox::services::mock::MockWalletServices;
+
+/// The block that holds our own payment, above its competitor's.
+const OURS_AT: u32 = BEATEN_AT + 1;
+/// The tip over both.
+const TIP: u32 = BEATEN_AT + 3;
+/// A day in minutes: past every pause of an ask.
+const DAY: i64 = 60 * 24;
+
+/// What the header service says of the competitor's block once ours is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Theirs {
+    /// It stands: its header carries the root of the proof kept.
+    Stands,
+    /// Its header is not answered.
+    Unread,
+    /// It is gone too: another block's header.
+    Replaced,
+}
+
+/// Who finds our block replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// The header service's feed: a chain event's delivery.
+    Event,
+    /// A pass without the feed, by its ring of tips.
+    Pass,
+    /// The guard a spend runs on the payment itself.
+    Guard,
+}
+
+/// The chain with our payment's block in it under a tip at `tip`, `nonce`
+/// telling one such block from another, and our payment's proof for whoever
+/// asks; the competitor's block is gone.
+fn ours_in(family: &Family, tip: u32, nonce: u32) -> MockWalletServices {
+    let own = proof_answer(Some(path_of(&family.parent, OURS_AT)));
+    let services = family.services_with(tip, true, own);
+    let ours = header_with_hash(OURS_AT, &family.parent, nonce);
+    services.set_header_for_height(ours.clone());
+    if tip == OURS_AT {
+        services.set_tip_header(ours);
+    }
+    services
+}
+
+/// The chain with every block from ours up replaced by one without it.
+fn ours_out(family: &Family, theirs: Theirs) -> MockWalletServices {
+    let services = family.services(TIP, theirs == Theirs::Replaced);
+    for height in OURS_AT..TIP {
+        services.set_header_for_height(header_with_hash(height, &"1f".repeat(32), 0));
+    }
+    services.set_tip_header(header_with_hash(TIP, &"1f".repeat(32), 0));
+    services
+}
+
+/// Our payment beaten while a pass asks for its proof, which that pass brings;
+/// the wallet library records it, and a close step ends the hold by it. The
+/// competitor's proof is still on the row.
+async fn proven_beside_the_proof() -> (tempfile::TempDir, Arc<Family>) {
+    let (dir, family) = tracked_live().await;
+    let proven = ours_in(&family, OURS_AT, 0);
+    let pass = FirstHeaders::meanwhile(proven, During::Path, finds_it_beaten(&family));
+    family.track(&pass, DAY).await;
+    assert!(pass.other_ran());
+    assert_eq!(family.word().await, "mined");
+    set_words(&family, &family.parent, "completed", "completed").await;
+    family.close_in(&pass, DAY).await;
+    // Two blocks on: the ring of tips holds our block and this one.
+    family.track(&ours_in(&family, TIP, 0), DAY).await;
+    let (_, ended_by) = hold_of(&family.storage, &family.parent).await;
+    assert_eq!(ended_by.as_deref(), Some("proof"));
+    assert!(proof_kept(&family).await, "evidence, and it stays");
+    (dir, family)
+}
+
+/// Our block is found replaced `by` this, over `services`.
+async fn find_it_replaced(
+    family: &Family,
+    services: &dyn bsv_wallet_toolbox::WalletServices,
+    by: By,
+) {
+    let tick = opts(2, true).tick();
+    match by {
+        By::Pass => family.track(services, DAY + 1).await,
+        By::Guard => {
+            let (storage, payment, at) = (&family.storage, &family.parent, clock(DAY + 1));
+            let guard = crate::tracker_host::spend_guard(storage, services, &at, &tick, payment);
+            assert_eq!(guard.await.unwrap(), Ok(false));
+        }
+        By::Event => {
+            let gone = header_with_hash(OURS_AT, &family.parent, 0).hash;
+            let envelope = serde_json::json!({
+                "v": 1, "kind": "reorg", "forkHeight": OURS_AT, "depth": 1,
+                "deactivatedHeaders": [event_header(OURS_AT, &gone, &family.parent)],
+                "newTip": event_header(TIP, &"b7".repeat(32), &"1f".repeat(32)),
+            });
+            let event = serde_json::to_vec(&envelope).unwrap();
+            let event = bsv_tracker::decode_envelope(&event).unwrap();
+            crate::tracker_host::deliver_chain_event(
+                &family.storage,
+                services,
+                &clock(DAY + 1),
+                &tick,
+                7,
+                event,
+            )
+            .await
+            .unwrap();
+        }
+    }
+}
+
+/// While our payment is `mined` the change of the payment built on it is
+/// offered, as before the competitor was known.
+#[tokio::test]
+async fn our_payment_proven_beside_a_kept_proof_reads_mined_and_what_is_built_on_it_is_offered() {
+    let (_dir, family) = proven_beside_the_proof().await;
+    let change = family.change_of_the_child().await;
+    let now = family.word_and_offered(&ours_in(&family, TIP, 0)).await;
+    assert_eq!(now, ("mined".into(), vec![change]));
+    // Nothing of a later pass or close step moves it.
+    family.track(&ours_in(&family, TIP, 0), DAY + 5).await;
+    family.close_in(&ours_in(&family, TIP, 0), DAY + 5).await;
+    let later = family.word_and_offered(&ours_in(&family, TIP, 0)).await;
+    assert_eq!(later, ("mined".into(), vec![change]));
+    assert_ne!(family.left().await, Left::Open);
+    assert!(proof_kept(&family).await);
+}
+
+/// Our block replaced: in that write the row reads `conflicted` and the hold is
+/// open, and it stays so at the next close step, though the wallet library
+/// still says the payment is `completed`. Then the look the hold waits for: a
+/// block that stands ends the hold at the depth, one not read leaves it open,
+/// and one that is gone lets the proof go and the word with it; our payment
+/// proven again then reads `mined`.
+async fn our_block_replaced(by: By, theirs: Theirs) {
+    let case = format!("{by:?}, {theirs:?}");
+    let (_dir, family) = proven_beside_the_proof().await;
+    let unread = (theirs == Theirs::Unread).then(|| vec![None; 64]);
+    let services = FirstHeaders::new(
+        ours_out(&family, theirs),
+        BEATEN_AT,
+        unread.into_iter().flatten(),
+    );
+    find_it_replaced(&family, &services, by).await;
+    for minutes in [0, DAY + 2] {
+        if minutes > 0 {
+            family.close_in(&services, minutes).await;
+        }
+        let gate = ours_out(&family, theirs);
+        let read = family.word_and_offered(&gate).await;
+        assert_eq!(read, ("conflicted".into(), vec![]), "{case}, at {minutes}");
+        assert_eq!(family.left().await, Left::Open, "{case}, at {minutes}");
+        assert!(proof_kept(&family).await, "{case}, at {minutes}");
+    }
+
+    family.close_in(&services, DAY + 12).await;
+    let (word, left) = (family.word().await, family.left().await);
+    assert_eq!(proof_kept(&family).await, theirs != Theirs::Replaced);
+    match theirs {
+        Theirs::Stands => assert_eq!((&*word, left), ("conflicted", Left::Watched), "{case}"),
+        Theirs::Unread => assert_eq!((&*word, left), ("conflicted", Left::Open), "{case}"),
+        Theirs::Replaced => {
+            assert!(["announced", "stale"].contains(&&*word), "{case}: {word}");
+            family.track(&ours_in(&family, TIP, 5), 2 * DAY).await;
+            assert_eq!(family.word().await, "mined", "{case}: proven again");
+        }
+    }
+}
+
+/// [`our_block_replaced`] with every answer for the competitor's block.
+async fn whatever_is_read_of_theirs(by: By) {
+    for theirs in [Theirs::Stands, Theirs::Unread, Theirs::Replaced] {
+        our_block_replaced(by, theirs).await;
+    }
+}
+
+#[tokio::test]
+async fn our_block_replaced_by_a_chain_event_leaves_conflicted_and_the_hold_open() {
+    whatever_is_read_of_theirs(By::Event).await;
+}
+
+#[tokio::test]
+async fn our_block_found_replaced_by_a_pass_leaves_conflicted_and_the_hold_open() {
+    whatever_is_read_of_theirs(By::Pass).await;
+}
+
+#[tokio::test]
+async fn our_block_found_replaced_by_the_spend_guard_leaves_conflicted_and_the_hold_open() {
+    whatever_is_read_of_theirs(By::Guard).await;
+}

@@ -608,11 +608,17 @@ pub async fn close_into<V: WalletServices + ?Sized>(
     holds.extend(reopen_posted_after_release(storage, released, now).await?);
     report.start(&holds, open_satoshis(storage).await?);
     let (mut live, mut beaten, mut breached) = (Vec::new(), Vec::new(), Vec::new());
+    let mut proven = Vec::new();
     for hold in holds {
         match word_of(&hold) {
             Word::Ends(by) => {
                 if end(storage, &hold.txid, by, now).await? {
                     report.ended(&hold, by);
+                } else {
+                    // Its row keeps a competitor's proof and does not say
+                    // `mined`: that proof is looked at first.
+                    beaten.push(hold.clone());
+                    proven.push((hold, by));
                 }
             }
             Word::Live => live.push(hold),
@@ -630,6 +636,11 @@ pub async fn close_into<V: WalletServices + ?Sized>(
     // Ahead of the others: a payment held as refused under a beaten one is
     // let go only once that one's own hold is.
     beaten::close(storage, services, opts, now, beaten, report).await?;
+    for (hold, by) in proven {
+        if end(storage, &hold.txid, by, now).await? {
+            report.ended(&hold, by);
+        }
+    }
     for hold in breached {
         close_breached(storage, services, opts, now, &hold, report).await?;
     }
