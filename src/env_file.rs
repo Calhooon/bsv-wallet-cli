@@ -5,10 +5,11 @@
 //! whole is refused by its path and the line ([`EnvFileRefused`]), none of
 //! its lines taken. A refusal never holds a line's text, which may be a
 //! secret. The loader is `dotenvy`: what a line means is its word, and this
-//! module adds the line's number, which the loader does not give, and one
-//! refusal of its own: a quoted value that runs over a line which sets a
-//! variable (a quote left open and closed by a later one's), since the
-//! loader reads that line as part of the value.
+//! module adds the line's number, which the loader does not give, and two
+//! refusals of its own, each where the loader reads a line as part of the
+//! one before it: a quoted value that runs over a line which sets a variable
+//! (a quote left open and closed by a later one's), and a carriage return
+//! with no line feed after it, which ends no line for the loader.
 
 use std::cell::Cell;
 use std::fmt;
@@ -42,6 +43,9 @@ enum Why {
     NotOpened(io::ErrorKind),
     /// The first line the loader cannot parse.
     Line(usize),
+    /// The first line that holds a carriage return with no line feed after
+    /// it.
+    LoneReturn(usize),
     /// A quote opened on `from` is still open on `over`, which sets a
     /// variable.
     Quote { from: usize, over: usize },
@@ -54,6 +58,10 @@ impl EnvFileRefused {
         match &self.why {
             Why::NotOpened(kind) => format!("it cannot be opened ({kind})"),
             Why::Line(line) => format!("line {line} cannot be parsed"),
+            Why::LoneReturn(line) => format!(
+                "line {line} cannot be parsed: it holds a line ending this wallet does not \
+                 read, a carriage return (CR) with no line feed (LF) after it"
+            ),
             Why::Quote { from, over } => format!(
                 "line {from} cannot be parsed: a quote opened there runs over line {over}, \
                  which sets a variable"
@@ -70,11 +78,20 @@ impl fmt::Display for EnvFileRefused {
             self.path.display(),
             self.why()
         )?;
-        if !matches!(self.why, Why::NotOpened(_)) {
-            f.write_str(
+        let cure = match self.why {
+            Why::NotOpened(_) => return Ok(()),
+            Why::LoneReturn(_) => " Save the file with LF or CRLF line endings",
+            Why::Line(_) | Why::Quote { .. } => {
                 " Write a value that holds a space, `\"`, `$` or `#` in single quotes \
                  (NAME='a value') and one that holds `'` in double quotes, start a note \
-                 with `#`, or remove the line",
+                 with `#`, or remove the line"
+            }
+        };
+        f.write_str(cure)?;
+        if matches!(self.why, Why::Quote { .. }) {
+            f.write_str(
+                ". A value meant to span lines is written on one line, `\\n` for each line's \
+                 end, inside double quotes",
             )?;
         }
         Ok(())
@@ -122,7 +139,7 @@ impl EnvFile {
             text.push(b'\n');
         }
         let file = Self { text };
-        match file.first_unread() {
+        match file.lone_return().or_else(|| file.first_unread()) {
             None => Ok(file),
             Some(why) => Err(EnvFileRefused {
                 path: path.to_path_buf(),
@@ -136,6 +153,17 @@ impl EnvFile {
     /// above it. Every line parses: the file was read whole.
     pub fn variables(&self) -> impl Iterator<Item = (String, String)> + '_ {
         dotenvy::from_read_iter(self.text.as_slice()).flatten()
+    }
+
+    /// The first line that holds a carriage return which ends no line: text
+    /// after it stands on a line of its own to its writer and not to the
+    /// loader. A file that is no text is the loader's to refuse.
+    fn lone_return(&self) -> Option<Why> {
+        let text = std::str::from_utf8(&self.text).ok()?;
+        let line = text
+            .split('\n')
+            .position(|line| line.strip_suffix('\r').unwrap_or(line).contains('\r'))?;
+        Some(Why::LoneReturn(line + 1))
     }
 
     /// The first line that is not read, and why.
