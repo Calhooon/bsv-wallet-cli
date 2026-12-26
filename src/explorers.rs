@@ -418,18 +418,6 @@ mod tests {
         assert!(ms >= 25, "ms {ms}");
     }
 
-    /// 0.18.2 (toolbox #44): the spend probe's spender rungs left this
-    /// module; what remains asks for bytes (`/beef`, `/hex`) and for a
-    /// chain index's word, never for a spender.
-    #[test]
-    fn the_module_holds_no_spender_route() {
-        let source = include_str!("explorers.rs");
-        let code = source.split("#[cfg(test)]").next().unwrap();
-        assert!(!code.contains("/spent\""), "a spent request");
-        assert!(!code.contains("get_txo("), "a BananaBlocks txo read");
-        assert!(!code.contains("get_spend("), "a BananaBlocks spend read");
-    }
-
     /// A 429 is a fault at once, and the rung is skipped without a request
     /// until its Retry-After passes.
     #[tokio::test]

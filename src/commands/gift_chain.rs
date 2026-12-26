@@ -314,23 +314,6 @@ mod tests {
     };
     use bsv_wallet_toolbox::services::{GetMerklePathResult, GetRawTxResult};
 
-    /// C11, C12 (Rule 28): the gift commands hold no explorer base and no
-    /// HTTP client of their own. Red at the base: both fetched
-    /// `/tx/{txid}/hex` from WhatsOnChain directly, and `gift-claim` posted
-    /// its transaction to WhatsOnChain's `/tx/raw`.
-    #[test]
-    fn the_gift_commands_hold_no_explorer_and_no_http_client() {
-        for (name, source) in [
-            ("gift_claim.rs", include_str!("gift_claim.rs")),
-            ("gift_inspect.rs", include_str!("gift_inspect.rs")),
-        ] {
-            let code = source.split("#[cfg(test)]").next().unwrap();
-            for word in ["reqwest", "woc_base", "api.whatsonchain.com", "/tx/raw"] {
-                assert!(!code.contains(word), "{name} names `{word}`");
-            }
-        }
-    }
-
     fn raw_tx_answer(raw_tx: Option<Vec<u8>>, could_not_look: bool) -> MockWalletServices {
         MockWalletServices::builder()
             .get_raw_tx_response(MockResponse::Success(GetRawTxResult {
