@@ -282,37 +282,63 @@ async fn let_go(shape: Shape) -> (Family, MockWalletServices) {
     (family, deep)
 }
 
+/// The feed's event that the competitor's block was replaced, delivered over
+/// `services`.
+async fn the_block_is_replaced(family: &Family, services: &MockWalletServices) {
+    use crate::tracker_host::tests::event_header;
+    let old = event_header(BEATEN_AT, &"aa".repeat(32), &family.competitor);
+    let new = event_header(BEATEN_AT, &"bb".repeat(32), &"0d".repeat(32));
+    let envelope = serde_json::json!({
+        "v": 1, "kind": "reorg", "forkHeight": BEATEN_AT, "depth": 1,
+        "deactivatedHeaders": [old], "newTip": new,
+    });
+    let event = bsv_tracker::decode_envelope(&serde_json::to_vec(&envelope).unwrap()).unwrap();
+    let (storage, tick) = (&family.storage, opts(2, true).tick());
+    crate::tracker_host::deliver_chain_event(storage, services, &clock(1), &tick, 7, event)
+        .await
+        .unwrap();
+}
+
+/// The pass finds the competitor's block replaced and opens the hold it ended;
+/// the feed's event for the same block arrives after it. The hold was opened
+/// once and is as the pass left it, and the payment keeps its word.
+#[tokio::test]
+async fn an_event_after_the_pass_opened_the_hold_leaves_it_as_it_is() {
+    for shape in [Shape::Ours, Shape::Foreign, Shape::Received] {
+        let (family, _) = let_go(shape).await;
+        let replaced = family.services(BEATEN_AT + 60, true);
+        let (markers, _guard) = crate::test_support::Markers::capture();
+        family.pass(&replaced, 2, 1).await;
+        let read = || async {
+            let holds: Vec<String> = sqlx::query_scalar(
+                "SELECT json_array(txid, road, reason, held_inputs, opened_at, ended_at, ended_by) \
+                 FROM refusal_holds ORDER BY txid",
+            )
+            .fetch_all(family.storage.pool())
+            .await
+            .unwrap();
+            (holds, family.word().await)
+        };
+        let was = read().await;
+        assert_eq!(open_holds(&family.storage).await, 1, "{shape:?}");
+        the_block_is_replaced(&family, &replaced).await;
+        assert_eq!(read().await, was, "{shape:?}");
+        assert_eq!(markers.named("refusal_held").len(), 1, "{shape:?}");
+    }
+}
+
 /// The competitor's block is replaced after the hold ended: by the header
 /// service's feed, and by the ring of tips a wallet with no feed keeps, the
 /// same hold opens again, and a header service still on the old block does not
 /// end it.
 #[tokio::test]
 async fn a_replaced_block_opens_the_hold_again_by_the_feed_and_by_the_ring() {
-    use crate::tracker_host::tests::event_header;
     for feed in [true, false] {
         for shape in [Shape::Ours, Shape::Foreign, Shape::Received] {
             let (family, deep) = let_go(shape).await;
             let replaced = family.services(BEATEN_AT + 60, true);
             if feed {
-                let old = event_header(BEATEN_AT, &"aa".repeat(32), &family.competitor);
-                let new = event_header(BEATEN_AT, &"bb".repeat(32), &"0d".repeat(32));
-                let envelope = serde_json::json!({
-                    "v": 1, "kind": "reorg", "forkHeight": BEATEN_AT, "depth": 1,
-                    "deactivatedHeaders": [old], "newTip": new,
-                });
-                let event =
-                    bsv_tracker::decode_envelope(&serde_json::to_vec(&envelope).unwrap()).unwrap();
-                let tick = opts(2, true).tick();
-                crate::tracker_host::deliver_chain_event(
-                    &family.storage,
-                    &replaced,
-                    &clock(1),
-                    &tick,
-                    7,
-                    event,
-                )
-                .await
-                .unwrap();
+                the_block_is_replaced(&family, &replaced).await;
             } else {
                 family.pass(&replaced, 2, 1).await;
             }

@@ -208,7 +208,7 @@ pub(super) fn fault_kind(status: &FeedStatus) -> &str {
 #[tokio::test]
 async fn a_reorg_on_the_feed_stales_the_word_and_the_new_proof_mines_it() {
     let (storage, services, txid) = mined_at_900().await;
-    let prior = "b1".repeat(32);
+    let prior = checked_hash(&storage, &txid).await;
     let reorg = json!({
         "v": 1, "kind": "reorg", "forkHeight": 900, "depth": 1,
         "deactivatedHeaders": [eh(900, &prior, &"b0".repeat(32), &txid)],

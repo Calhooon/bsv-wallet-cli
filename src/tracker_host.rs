@@ -685,6 +685,22 @@ impl TrackedRow {
         )
     }
 
+    /// Whether this `mined` row is on another branch than the one whose
+    /// headers a reorg `replaced`: the header its proof was checked against is
+    /// none of them. It was proven on the new branch before the event arrived,
+    /// or is on some other chain, which a pass's own look finds
+    /// ([`reread`]): the event says nothing of it (#799). A row that keeps an
+    /// earlier event is still being judged, and hears this one too.
+    fn is_off(&self, replaced: &Deactivated) -> bool {
+        let named = |hash: &String| {
+            replaced
+                .values()
+                .flatten()
+                .any(|header| header.hash == *hash)
+        };
+        self.chain.is_empty() && self.header_hash.as_ref().is_some_and(|hash| !named(hash))
+    }
+
     /// The word the hints alone give (`built`, `announced`, `seen`, ...):
     /// the tier a `stale` word stands on, its status before its proof
     /// (ruling 7b (b): the payment reads "confirming").
@@ -3862,10 +3878,11 @@ fn delivery_deactivated(event: &ChainEvent, rows: &[TrackedRow]) -> (Deactivated
 /// Where several deactivated headers share the proof's height (a kept
 /// invalidation of one block and a reorg naming another), the answer is the
 /// one whose hash is the row's stored `header_hash`, so a kept invalidation
-/// still names the replayed word's checked block and re-marks it; a row whose
-/// `header_hash` is none of them (a `stale` row stores none) gets the latest
-/// event's header at that height, the one it was checked against when that
-/// event was delivered.
+/// still names the replayed word's checked block and re-marks it. A row whose
+/// `header_hash` is none of them was never on that branch and is checked
+/// against our own header (#799). A row that stores none (every `stale` one)
+/// gets the latest event's header at that height, the one it was checked
+/// against when that event was delivered.
 struct OldBranch<'a, H: Headers + ?Sized> {
     live: &'a H,
     deactivated: &'a Deactivated,
@@ -3878,11 +3895,13 @@ impl<H: Headers + ?Sized> Headers for OldBranch<'_, H> {
         let Some(gone) = self.deactivated.get(&height) else {
             return self.live.header_at(height);
         };
-        Ok(gone
-            .iter()
-            .find(|h| Some(h.hash.as_str()) == self.checked)
-            .or_else(|| gone.last())
-            .cloned())
+        let Some(checked) = self.checked else {
+            return Ok(gone.last().cloned());
+        };
+        match gone.iter().find(|h| h.hash == checked) {
+            Some(header) => Ok(Some(header.clone())),
+            None => self.live.header_at(height),
+        }
     }
 
     fn tip_height(&self) -> std::result::Result<Height, HeaderError> {
@@ -3946,7 +3965,9 @@ impl<H: Headers + ?Sized> Headers for NewBranch<'_, H> {
 /// at least once) and changes nothing.
 ///
 /// The rows are named by index, never by a scan of the chain: a fork, a
-/// reorg or a split names the mined rows at or above its height; a tip,
+/// reorg or a split names the mined rows at or above its height, but a reorg
+/// none that is on another branch than the one it replaces
+/// ([`TrackedRow::is_off`]); a tip,
 /// the rows an earlier event marked; an invalidated block, the rows on its
 /// hash; a freeze or a tip age names none here (they are the spend and
 /// freshness guards' inputs). A freeze writes its outpoint to the frozen
@@ -4010,6 +4031,10 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
     let (mut rows, held_as_stored) = readable(query.iter().flatten().map(row_of));
     for held in &held_as_stored {
         held.warn();
+    }
+    if let ChainEvent::Reorg { .. } = &event {
+        let replaced = deactivated_of(&event, None);
+        rows.retain(|row| !row.is_off(&replaced));
     }
     for row in &mut rows {
         row.read_subject(storage).await?;
@@ -4185,6 +4210,9 @@ mod beaten_word_tests;
 
 #[cfg(test)]
 mod dead_proof_tests;
+
+#[cfg(test)]
+mod late_event_tests;
 
 #[cfg(test)]
 mod pass_rules_tests;
