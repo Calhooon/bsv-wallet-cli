@@ -1,26 +1,26 @@
 {
   "schema": 3,
-  "commit": "d140b9d6941e7635b5f2d5393fe2d89c25920c01",
+  "commit": "231ac1f9c2ffded08687fb168c5c5c4dbfe1bcd0",
   "toolchain": {
     "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
     "clippy": "clippy 0.1.98 (48a229ceae 2026-09-01)"
   },
   "tool": {
-    "ratchet": "9b91c33b68d2bea828d6cdcfd2ff73e7a64f3d19b5cb28edf2365c0132a34694",
+    "ratchet": "c47eeeae81f8bf749d82f424280b4402c7fecd9f3968c2bc53254c0e3d51d9e2",
     "clippy_toml": "cdf2696e40c95ee004a9441a3d64c1e0b835d164c70ec620eac4114be547d0a9"
   },
   "ratchets": {
-    "clippy_pedantic": 812,
-    "unwrap_expect_outside_tests": 3,
+    "clippy_pedantic": 795,
+    "unwrap_expect_outside_tests": 0,
     "cognitive_complexity_over_25": 18,
-    "duplicated_tokens": 30933,
+    "duplicated_tokens": 30928,
     "missing_docs": 126
   },
   "detail": {
     "sources": {
       "benches": {
         "files": 9,
-        "lines": 1561
+        "lines": 1597
       },
       "fuzz": {
         "files": 13,
@@ -28,36 +28,32 @@
       },
       "mcp/src": {
         "files": 3,
-        "lines": 2194
+        "lines": 2258
       },
       "src": {
-        "files": 259,
-        "lines": 106003
+        "files": 270,
+        "lines": 110046
       },
       "tests": {
-        "files": 119,
-        "lines": 27262
+        "files": 124,
+        "lines": 28274
       }
     },
-    "test_files": 266,
-    "unwrap_expect_by_file": {
-      "src/atomic_beef.rs": 1,
-      "src/commands/gift_send.rs": 1,
-      "src/gift/covenant.rs": 1
-    },
-    "duplicated_blocks": 519,
+    "test_files": 279,
+    "unwrap_expect_by_file": {},
+    "duplicated_blocks": 518,
     "clippy_pedantic_by_lint": {
-      "clippy::doc_markdown": 233,
-      "clippy::uninlined_format_args": 154,
+      "clippy::doc_markdown": 228,
+      "clippy::uninlined_format_args": 152,
       "clippy::missing_errors_doc": 75,
       "clippy::must_use_candidate": 71,
-      "clippy::cast_possible_truncation": 41,
-      "clippy::cast_sign_loss": 36,
+      "clippy::cast_possible_truncation": 37,
       "clippy::redundant_closure_for_method_calls": 34,
-      "clippy::cast_possible_wrap": 30,
-      "clippy::cast_lossless": 26,
+      "clippy::cast_sign_loss": 31,
+      "clippy::cast_possible_wrap": 29,
+      "clippy::cast_lossless": 24,
       "clippy::map_unwrap_or": 15,
-      "clippy::similar_names": 13,
+      "clippy::similar_names": 14,
       "clippy::unreadable_literal": 7,
       "clippy::default_trait_access": 6,
       "clippy::items_after_statements": 6,
@@ -71,9 +67,9 @@
       "clippy::unused_async": 4,
       "clippy::used_underscore_binding": 4,
       "clippy::explicit_iter_loop": 3,
+      "clippy::match_bool": 3,
       "clippy::match_same_arms": 3,
       "clippy::stable_sort_primitive": 3,
-      "clippy::match_bool": 2,
       "clippy::unused_async_trait_impl": 2,
       "clippy::wildcard_imports": 2,
       "clippy::assigning_clones": 1,
