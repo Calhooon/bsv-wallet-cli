@@ -54,7 +54,10 @@ async fn owned_by(storage: StorageSqlx, identity: &str, name: &str) -> (StorageS
 
 /// One coin: a change output of transaction `txid` in the default basket.
 /// `made` is an action of ours (`is_outgoing`); `mined_at` gives the
-/// toolbox a stored proof at that height (its root is the txid).
+/// toolbox a stored proof at that height (its root is the txid). It is
+/// `minutes_old` and a half: the gate reads an age as a floor of whole
+/// minutes on the store's own clock, so an exact five minutes reads 4 or 5
+/// (#578, #805), and five and a half reads 5 for the next thirty seconds.
 pub(crate) async fn coin(
     storage: &impl Hand,
     (user, basket): (i64, i64),
@@ -64,7 +67,7 @@ pub(crate) async fn coin(
     satoshis: i64,
     minutes_old: i64,
 ) -> i64 {
-    let when = Utc::now() - chrono::Duration::minutes(minutes_old);
+    let when = Utc::now() - chrono::Duration::seconds(minutes_old * 60 + 30);
     let status = if mined_at.is_some() {
         "completed"
     } else {
