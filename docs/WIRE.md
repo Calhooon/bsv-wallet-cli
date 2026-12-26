@@ -155,6 +155,13 @@ Two `AppError` codes no in-process world produces, so they are not judged (`UNPR
 
 The framework's own rejections are served as every other refusal since #122 item 3: a body that does not parse (032) and a field missing (031, naming the wire field `protocolID`) or of the wrong type (141, 142) are `{code, message}` at 400 `VALIDATION_ERROR`, axum's words as the message (`src/server/handlers/json_body.rs`). The body is read as the MetaNet Client reads it: JSON under any content type (177, a valid body as `text/plain`, is the call's 200), and a request with no content type is the call with `{}` (178: 400 `VALIDATION_ERROR`, missing field `protocolID`, as `{}` answers). No wallet call's fixture records a text body.
 
+The order, and a body's bounds (#753). A caller is judged from its headers before its body is read: the bearer, the `Origin`, and at `listCertificates`, `discoverByIdentityKey` and `discoverByAttributes`, whose power no body changes, a revoked grant (400 `ERR_PERMISSION_DENIED`, whatever the body holds). Every other door that asks a power names it from the body, so its grant is asked after the body is read. Nothing is parsed of a body before both its bounds are checked, for any caller:
+
+| bound | value | past it |
+|---|---|---|
+| size | 52,428,800 bytes (50 MiB); none at `createAction` and `internalizeAction`, which carry a BEEF; 1,000,000 at `POST /arc-callback` | 413 `TOO_LARGE` `payload too large` (the owner's `/origins` routes: 413 in the framework's text) |
+| depth | arrays and objects nested 64 levels | 400 `VALIDATION_ERROR` `Failed to parse the request body as JSON: nested deeper than 64 levels`, at the status doors too, which use no body; `BAD_JSON` with the same message at `POST /arc-callback` |
+
 Fixtures 129 to 140 record the five paging calls at `limit: 10000` (200)
 and above it at `10001` (400 `VALIDATION_ERROR`), plus `listOutputs` with
 `limit: 0` (400) and `offset: -1` (200). The limit messages preserve the
