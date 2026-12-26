@@ -41,6 +41,9 @@ pub struct EnvFileRefused {
 enum Why {
     /// It was not opened, or a read of it failed.
     NotOpened(io::ErrorKind),
+    /// The working directory, or one above it, cannot be read, so whether a
+    /// file is there is not known.
+    NotSeen(io::ErrorKind),
     /// The first line the loader cannot parse.
     Line(usize),
     /// The first line that holds a carriage return with no line feed after
@@ -57,6 +60,10 @@ impl EnvFileRefused {
     pub fn why(&self) -> String {
         match &self.why {
             Why::NotOpened(kind) => format!("it cannot be opened ({kind})"),
+            Why::NotSeen(kind) => format!(
+                "the working directory cannot be read ({kind}), so the wallet cannot tell \
+                 whether a `.env` was meant"
+            ),
             Why::Line(line) => format!("line {line} cannot be parsed"),
             Why::LoneReturn(line) => format!(
                 "line {line} cannot be parsed: it holds a line ending this wallet does not \
@@ -80,6 +87,7 @@ impl fmt::Display for EnvFileRefused {
         )?;
         let cure = match self.why {
             Why::NotOpened(_) => return Ok(()),
+            Why::NotSeen(_) => " Start it in a directory it can read",
             Why::LoneReturn(_) => " Save the file with LF or CRLF line endings",
             Why::Line(_) | Why::Quote { .. } => {
                 " Write a value that holds a space, `\"`, `$` or `#` in single quotes \
@@ -101,22 +109,52 @@ impl fmt::Display for EnvFileRefused {
 impl std::error::Error for EnvFileRefused {}
 
 impl EnvFile {
-    /// The nearest `.env`: `from`'s own, else the first above it, as
-    /// `dotenvy::dotenv` looks for it; `None` when there is none.
+    /// The `.env` of a program that stands in `working_dir`, as
+    /// `std::env::current_dir` names it: that directory's own, else the
+    /// nearest above it; `None` when there is none. A directory this process
+    /// cannot name, or cannot reach by its name (one above it is closed to
+    /// it), is looked in from where the process stands.
     ///
     /// # Errors
     ///
     /// One is there and cannot be read whole, or whether one is there could
     /// not be seen.
-    pub fn nearest(from: &Path) -> Result<Option<Self>, EnvFileRefused> {
+    pub fn given(working_dir: io::Result<PathBuf>) -> Result<Option<Self>, EnvFileRefused> {
+        match working_dir {
+            Ok(dir) if dir.metadata().is_ok() => Self::nearest(&dir),
+            _ => Self::nearest_unnamed(),
+        }
+    }
+
+    /// The nearest `.env`: `from`'s own, else the first above it, as
+    /// `dotenvy::dotenv` looks for it.
+    fn nearest(from: &Path) -> Result<Option<Self>, EnvFileRefused> {
         for dir in from.ancestors() {
             let path = dir.join(NAME);
-            match std::fs::metadata(&path) {
-                Ok(found) if found.is_file() => return Self::read(&path).map(Some),
-                Ok(_) => {}
-                // A link to nothing is a file that was given and is not there.
-                Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {}
-                Err(e) => return Err(not_opened(&path, &e)),
+            if is_there(&path).map_err(|e| not_opened(&path, &e))? {
+                return Self::read(&path).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    /// The nearest `.env` from where the process stands, each directory
+    /// named by the way up to it (`.`, `./..`).
+    fn nearest_unnamed() -> Result<Option<Self>, EnvFileRefused> {
+        let own = Path::new(".").join(NAME);
+        if is_there(&own).map_err(|e| not_opened(&own, &e))? {
+            return Self::read(&own).map(Some);
+        }
+        let not_seen = |e: io::Error| EnvFileRefused {
+            path: own.clone(),
+            why: Why::NotSeen(e.kind()),
+        };
+        let mut dir = PathBuf::from(".");
+        while !is_top(&dir).map_err(not_seen)? {
+            dir.push("..");
+            let path = dir.join(NAME);
+            if is_there(&path).map_err(not_seen)? {
+                return Self::read(&path).map(Some);
             }
         }
         Ok(None)
@@ -193,6 +231,30 @@ impl EnvFile {
         }
         None
     }
+}
+
+/// Whether a file is at `path`. A directory is none; a link to nothing is a
+/// file that was given and is not there, a fault.
+fn is_there(path: &Path) -> io::Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(found) => Ok(found.is_file()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether no directory is above `dir`: the one above the top is the top.
+#[cfg(unix)]
+fn is_top(dir: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (here, above) = (std::fs::metadata(dir)?, std::fs::metadata(dir.join(".."))?);
+    Ok((here.dev(), here.ino()) == (above.dev(), above.ino()))
+}
+
+/// Not known here, so nothing above an unnamed directory is taken as absent.
+#[cfg(not(unix))]
+fn is_top(_: &Path) -> io::Result<bool> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 fn not_opened(path: &Path, e: &io::Error) -> EnvFileRefused {

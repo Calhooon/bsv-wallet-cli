@@ -49,8 +49,12 @@ fn text(bytes: &[u8]) -> String {
 /// `bsv-wallet` in `dir`, with only this test's settings in its
 /// environment.
 fn wallet(dir: &TempDir) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bsv-wallet"));
-    cmd.current_dir(dir.path())
+    wallet_of(Command::new(env!("CARGO_BIN_EXE_bsv-wallet")), dir.path())
+}
+
+/// `cmd`, which runs the wallet, in `dir` with the same settings.
+fn wallet_of(mut cmd: Command, dir: &Path) -> Command {
+    cmd.current_dir(dir)
         .env_clear()
         .env("CHAINTRACKS_URL", "off")
         .env("HTTPS_PROXY", CLOSED)
@@ -180,6 +184,51 @@ fn a_fleet_refuses_a_seats_file_by_its_path_and_the_line() {
     refused_at(&out, &two, 2, "the fleet");
     assert!(!text(&out.stderr).contains(&key));
     assert!(!dir.path().join("one").join("wallet.db").exists());
+}
+
+/// A program started inside a directory whose parent it cannot read takes
+/// the file that is there, refuses it by the line when it cannot be read
+/// whole, and with none there says that it cannot tell.
+#[cfg(unix)]
+#[test]
+fn a_file_in_a_directory_with_no_name_is_read_and_its_absence_is_no_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().expect("temp dir");
+    let closed = dir.path().join("closed");
+    let inside = closed.join("inside");
+    std::fs::create_dir_all(&inside).expect("dirs");
+    let mode = |mode| std::fs::Permissions::from_mode(mode);
+    // The shell stands in `inside`, closes its parent and becomes the wallet.
+    let run = |args: &str| {
+        let out = wallet_of(Command::new("/bin/sh"), &inside)
+            .arg("-c")
+            .arg(format!("/bin/chmod 0 \"$1\" && exec \"$2\" {args}"))
+            .args(["sh".as_ref(), closed.as_os_str()])
+            .arg(env!("CARGO_BIN_EXE_bsv-wallet"))
+            .output()
+            .expect("run");
+        let superuser = std::fs::read_dir(&closed).is_ok();
+        std::fs::set_permissions(&closed, mode(0o700)).expect("open it again");
+        (!superuser).then(|| text(&out.stderr))
+    };
+    let Some(none) = run("balance") else {
+        eprintln!("skipped: no directory is closed to the superuser");
+        return;
+    };
+    let refusal = "./.env cannot be read whole: the working directory cannot be read (permission \
+                   denied), so the wallet cannot tell whether a `.env` was meant. No setting was \
+                   taken from it. Start it in a directory it can read";
+    assert!(none.contains(refusal), "{none}");
+    std::fs::write(inside.join(".env"), "BIND_ADDR=0.0.0.0\n").expect("write");
+    let taken = run("serve --port 9").expect("as before");
+    assert!(taken.contains("refusing to bind 0.0.0.0"), "{taken}");
+    std::fs::write(inside.join(".env"), format!("A=1\nNOTE={VALUE} x\n")).expect("write");
+    let bad = run("balance").expect("as before");
+    assert!(
+        bad.contains("./.env cannot be read whole: line 2 cannot be parsed"),
+        "{bad}"
+    );
+    assert!(!bad.contains(VALUE), "{bad}");
 }
 
 /// The lines that look odd and are read: a bind beyond loopback passes the
