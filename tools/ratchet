@@ -326,6 +326,9 @@ def duplicates(lexed):
 CLIPPY_LINTS = [
     "--force-warn", "clippy::pedantic",
     "--force-warn", "clippy::cognitive_complexity",
+    # Denied by Cargo.toml's [lints] outside tests, which this older clippy
+    # reads a test target's helpers to be: an error would end the count (#751).
+    "-A", "clippy::unwrap_used", "-A", "clippy::expect_used", "-A", "clippy::panic",
 ]
 
 
