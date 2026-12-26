@@ -2003,6 +2003,7 @@ mod tests {
             spend_depth: crate::tracker_host::DEFAULT_SPEND_DEPTH,
             feed_held: false,
             monitor_runs: false,
+            headers: Default::default(),
         };
         let now = Utc::now().timestamp() as u64;
         let report = run_served_pass(

@@ -10,7 +10,7 @@
 //!
 //! | the tracker's trait | here | what it is |
 //! |---|---|---|
-//! | `Headers` | [`HeaderSnapshot`] | the header service's tip and the headers at the heights a pass needs, read once per pass through the wallet's services; a height not read is "no answer", a fault is a fault |
+//! | `Headers` | [`HeaderSnapshot`] | the header service's tip and the headers at the heights a pass needs, read once per pass through the wallet's services, the headers together and not one after another (#788); a height not read is "no answer", a fault is a fault |
 //! | `ProofFetcher` | [`Courier`] | `get_merkle_path` for one named transaction; what it carries is a raw path, checked by the tracker against the snapshot |
 //! | `HintSource` | [`MemoryHints`] | the broadcast memory rows of the wallet's storage (what a broadcaster answered, what Arcade pushed over SSE or the webhook), each word fed once |
 //! | `Clock` | [`SystemClock`] | seconds since the epoch |
@@ -153,8 +153,10 @@
 //!    no mark, nothing stored on the row, not selected again until the
 //!    backoff passes.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::convert::Infallible;
+use std::future::Future;
+use std::task::Poll;
 
 use crate::proof_length::{self, SubjectRefusal};
 use crate::receive_door::{take_in, TakenIn, HELD};
@@ -200,6 +202,10 @@ pub const RECORD_HELD_WITHOUT_A_TRACKER: &str = "mined, and its record in the wa
      recorded once CHAINTRACKS_URL names your header service";
 /// Recent tips kept to see a moved header (without the feed).
 pub(crate) const TIP_RING: usize = 12;
+/// Headers one read asks the header service for at once, at most: one batch of
+/// the spend gate's creators, so that what a first read needs is one round
+/// trip (#788).
+const ASKED_TOGETHER: usize = 32;
 /// Words whose root moved (`Reask::Reorg`) asked for a proof, and
 /// followed up at the broadcasters, per pass at most: a few, the pacing
 /// the host's (ruling (5); the bsv-tracker 0.7.0 migration note).
@@ -249,22 +255,50 @@ impl HeaderSnapshot {
         }
     }
 
-    /// Read the headers at `heights` that this snapshot does not hold yet.
+    /// Read the headers at `heights` that this snapshot does not hold yet,
+    /// [`ASKED_TOGETHER`] at most at once: a read waits about one round trip
+    /// for them, not one each (#788). Each ask passes the header service's
+    /// rate gate by itself, so once a 429 is answered the asks not yet made
+    /// are refused without a request.
     pub async fn extend<V: WalletServices + ?Sized>(
         &mut self,
         services: &V,
         heights: impl IntoIterator<Item = Height>,
     ) {
-        for height in heights {
-            if self.headers.contains_key(&height) {
-                continue;
+        let missing: BTreeSet<Height> = heights
+            .into_iter()
+            .filter(|height| !self.headers.contains_key(height))
+            .collect();
+        let mut waiting = missing.into_iter().map(|height| {
+            Box::pin(async move {
+                let answer = match services.get_header_for_height(height).await {
+                    Ok(bytes) => header_of(&bytes),
+                    Err(e) => Err(e.to_string()),
+                };
+                (height, answer)
+            })
+        });
+        let mut asked: Vec<_> = waiting.by_ref().take(ASKED_TOGETHER).collect();
+        // Polled here, no task of their own (rule A6). An answer makes room
+        // for the next ask, which is begun before this waits again.
+        std::future::poll_fn(|cx| loop {
+            let before = asked.len();
+            asked.retain_mut(|ask| match ask.as_mut().poll(cx) {
+                Poll::Ready((height, answer)) => {
+                    self.headers.insert(height, answer);
+                    false
+                }
+                Poll::Pending => true,
+            });
+            if asked.is_empty() && waiting.len() == 0 {
+                return Poll::Ready(());
             }
-            let answer = match services.get_header_for_height(height).await {
-                Ok(bytes) => header_of(&bytes),
-                Err(e) => Err(e.to_string()),
-            };
-            self.headers.insert(height, answer);
-        }
+            if asked.len() == before {
+                return Poll::Pending;
+            }
+            asked.extend(waiting.by_ref().take(ASKED_TOGETHER - asked.len()));
+        })
+        .await;
     }
 
     /// The tip's height and hash, when the header service gave one.
@@ -1649,6 +1683,10 @@ pub struct TickOptions {
     /// itself (`release`) once the asking is over
     /// ([`crate::competitor_depth`]).
     pub refused_coins: crate::config::RefusedPaymentCoins,
+    /// The headers this process remembers for [`read_creators`] (#788): its
+    /// configuration's ([`TickOptions::from_config`]), else one of its own,
+    /// empty.
+    pub headers: HeaderMemory,
 }
 
 impl Default for TickOptions {
@@ -1662,6 +1700,7 @@ impl Default for TickOptions {
             feed_held: false,
             monitor_runs: false,
             refused_coins: crate::config::RefusedPaymentCoins::Hold,
+            headers: HeaderMemory::default(),
         }
     }
 }
@@ -1677,6 +1716,7 @@ impl TickOptions {
             max_asks: host.tracker_max_asks,
             spend_depth: host.spend_depth,
             refused_coins: host.refused_payment_coins,
+            headers: config.headers.clone(),
             ..Self::default()
         }
         .floored()
@@ -3289,7 +3329,9 @@ fn fault_text(fault: &CheckError) -> String {
 }
 
 /// Run the spend guard over many creators against one read of the headers:
-/// the tip once, and one header per height a stored path names. Each
+/// the tip, then the header at each height a stored path names, the ones this
+/// process remembers and that still stand not asked for again
+/// ([`header_memory`]) and the rest asked for together. Each
 /// creator replays its tracked row when the tracker holds one, filling a
 /// missing path from the toolbox's stored merkle path (`proven_txs`, given
 /// here as its bytes). With no row the path is replayed as a new row's
@@ -3343,8 +3385,16 @@ pub async fn read_creators<V: WalletServices + ?Sized>(
         row.read_subject(storage).await?;
         rows.push(row);
     }
-    let snapshot = HeaderSnapshot::take(services, rows.iter().flat_map(TrackedRow::heights)).await;
+    let heights = rows.iter().flat_map(TrackedRow::heights).collect();
+    // A row that keeps a chain event doubts its block: asked, never recalled.
+    let doubted = rows
+        .iter()
+        .filter(|row| !row.chain.is_empty())
+        .flat_map(TrackedRow::heights)
+        .collect();
+    let read = opts.headers.read(services, heights, &doubted).await;
     let split_floor = open_split_floor(storage).await?;
+    let snapshot = read.judged(services, split_floor).await;
     for row in rows {
         let (mut state, fault) = row.replay(&params, &snapshot);
         let fault = match fault {
@@ -4046,6 +4096,8 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
 }
 
 pub(crate) mod beaten;
+mod header_memory;
+pub use header_memory::HeaderMemory;
 
 #[cfg(test)]
 mod beaten_word_tests;
@@ -4098,6 +4150,7 @@ pub(crate) mod tests {
             spend_depth: DEFAULT_SPEND_DEPTH,
             feed_held: false,
             monitor_runs: false,
+            headers: HeaderMemory::default(),
         }
     }
 

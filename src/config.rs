@@ -603,6 +603,10 @@ pub struct Config {
     pub server: ServerSettings,
     /// The daemon.
     pub daemon: DaemonSettings,
+    /// No setting: the headers this process remembers for the spend gate
+    /// (#788). One a configuration read, so one a process, and its clones
+    /// share it.
+    pub headers: crate::tracker_host::HeaderMemory,
     given: Vec<&'static str>,
     raw: Raw,
     refused: Vec<ConfigError>,
@@ -647,6 +651,7 @@ impl Config {
             verify,
             server,
             daemon,
+            headers: crate::tracker_host::HeaderMemory::default(),
             given: flags.given.clone(),
             raw,
             refused,

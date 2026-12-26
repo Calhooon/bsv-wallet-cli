@@ -141,7 +141,10 @@
 //! coin offered it cannot carry) is every coin read, and the call run once
 //! more; if that fails for funds, the refusal lists every coin held
 //! back ([`Refusal`]). Nothing is fetched but the header service's tip and
-//! headers: no chain scan, no explorer.
+//! headers: no chain scan, no explorer. The tip is asked at each read; the
+//! headers are asked for together, and one this process was answered before is
+//! not asked again while the header service's own chain says it still stands
+//! ([`crate::tracker_host::HeaderMemory`], #788).
 //!
 //! # The word's scope (#63, 0.18.0)
 //!
