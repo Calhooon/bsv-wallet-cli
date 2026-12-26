@@ -145,10 +145,37 @@ fn the_nearest_file_is_the_one_read() {
     // A directory of that name is no file, and the search goes on above it.
     std::fs::create_dir(dir.path().join("a").join(NAME)).unwrap();
     assert_eq!(nearest(&below).unwrap(), ["above"]);
+    // Nor is a device, which a link to `/dev/null` is.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("/dev/null", below.join(NAME)).unwrap();
+        assert_eq!(nearest(&below).unwrap(), ["above"]);
+        std::fs::remove_file(below.join(NAME)).unwrap();
+    }
     std::fs::write(below.join(NAME), "A=own").unwrap();
     assert_eq!(nearest(&below).unwrap(), ["own"]);
     std::fs::write(below.join(NAME), "x y").unwrap();
     assert!(EnvFile::nearest(&below).is_err(), "never the one above it");
+}
+
+/// A named pipe is the file it stands for, opened once: a second open
+/// would wait for a writer that does not come.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_read_as_the_file_it_stands_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(NAME);
+    let made = std::process::Command::new("mkfifo").arg(&path).status();
+    assert!(made.unwrap().success());
+    let writer = std::thread::spawn({
+        let path = path.clone();
+        move || std::fs::write(path, "A=1\nB='x y'\n").unwrap()
+    });
+    let below = dir.path().join("below");
+    std::fs::create_dir(&below).unwrap();
+    // Judged before the writer is waited for: skipped, it has no reader.
+    assert_eq!(nearest(&below).unwrap(), ["1", "x y"]);
+    writer.join().unwrap();
 }
 
 /// A directory that cannot be searched: the working directory's own is
