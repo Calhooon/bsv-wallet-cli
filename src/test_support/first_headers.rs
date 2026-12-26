@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 
 use bsv_sdk::transaction::ChainTracker;
-use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::services::mock::{MockCallRecord, MockWalletServices};
 use bsv_wallet_toolbox::services::{BlockHeader, GetMerklePathResult};
 use bsv_wallet_toolbox::{Error, Result, WalletServices};
 
@@ -74,6 +74,14 @@ impl FirstHeaders {
     pub(crate) fn all_read(&self) -> bool {
         self.0.first.lock().unwrap().is_empty()
     }
+}
+
+/// How many times `mock` was asked for the header at `height`.
+pub(crate) fn asked_at(mock: &MockWalletServices, height: u32) -> usize {
+    let asked = mock.call_history();
+    let at = [height.to_string()];
+    let header = |call: &&MockCallRecord| call.method == "get_header_for_height" && call.args == at;
+    asked.iter().filter(header).count()
 }
 
 impl std::ops::Deref for Headers {
