@@ -43,8 +43,9 @@ impl fmt::Display for Secret {
 }
 
 /// A setting refused at start: the variable, the value it holds (a URL as
-/// [`shown_url`] shows it), and the shape it must have. A [`Secret`] is
-/// refused only for its length, and its value here is `<set>`.
+/// [`shown_url`] shows it), the shape it must have, and what to do. A
+/// [`Secret`] is refused only for its length or its whitespace
+/// ([`bearer`]), and its value here is `<set>`, or empty when it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError {
     /// The variable's name.
@@ -55,14 +56,19 @@ pub struct ConfigError {
     /// for a value it validates (`TRUST_SETTINGS`, the wallet settings
     /// manager's refusal, #331).
     pub expected: Cow<'static, str>,
+    /// What to do about it: [`SET_OR_DEFAULT`], or the setting's own words.
+    pub remedy: &'static str,
 }
+
+/// The remedy of a setting whose default stands when it is unset.
+pub const SET_OR_DEFAULT: &str = "set it so, or unset it for the default";
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} is {:?}, which is not {}: set it so, or unset it for the default",
-            self.variable, self.value, self.expected
+            "{} is {:?}, which is not {}: {}",
+            self.variable, self.value, self.expected, self.remedy
         )
     }
 }
@@ -74,11 +80,40 @@ impl ConfigError {
             variable,
             value: "<set>".to_string(),
             expected: "valid UTF-8 text".into(),
+            remedy: SET_OR_DEFAULT,
         }
     }
 }
 
 impl std::error::Error for ConfigError {}
+
+/// A bearer token as set (`AUTH_TOKEN`, and the companion's
+/// `WALLET_AUTH_TOKEN`), or its refusal by name: an empty value, one of
+/// whitespace only, or one that begins or ends with whitespace (#800). A
+/// bearer token holds no whitespace, and HTTP strips it from a header's
+/// end, so a wallet on such a value answers its callers 401 without a word.
+/// Never read as no token, which would open a wallet its owner meant to
+/// close, and never trimmed.
+pub(crate) fn bearer(variable: &'static str, value: &str) -> Result<Secret, ConfigError> {
+    let (shown, expected) = if value.is_empty() {
+        ("", "a bearer token (it is empty)")
+    } else if value.trim().is_empty() {
+        ("<set>", "a bearer token (it is whitespace only)")
+    } else if value.trim() != value {
+        (
+            "<set>",
+            "a bearer token (it begins or ends with whitespace)",
+        )
+    } else {
+        return Ok(Secret::new(value));
+    };
+    Err(ConfigError {
+        variable,
+        value: shown.to_string(),
+        expected: expected.into(),
+        remedy: "give it a value a caller can send, or remove it for no token",
+    })
+}
 
 /// A URL as it may be shown: its userinfo and its query (or fragment) are
 /// `<set>`, its scheme, host, port and path as set. Read as text, so a

@@ -94,6 +94,7 @@ impl RefusedPaymentCoins {
                     variable: VARIABLE,
                     value: given.to_string(),
                     expected: Self::expected().into(),
+                    remedy: super::SET_OR_DEFAULT,
                 })
         });
         raw.kept(value.transpose())

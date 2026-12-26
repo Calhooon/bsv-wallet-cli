@@ -33,7 +33,7 @@ pub const DEFAULT_WALLET_ORIGIN: &str = "http://localhost";
 #[path = "../../src/config/words.rs"]
 mod words;
 
-use words::Raw;
+use words::{bearer, Raw, SET_OR_DEFAULT};
 pub use words::{shown_url, ConfigError, Secret};
 
 /// The directive the log filter always holds, after `RUST_LOG`'s.
@@ -105,7 +105,9 @@ pub struct Config {
     /// carries, not blank (default `http://localhost`).
     pub wallet_origin: String,
     /// `WALLET_AUTH_TOKEN`: the wallet's bearer (its `AUTH_TOKEN`), sent on
-    /// the owner's routes (`/origins`), when set and not empty.
+    /// the owner's routes (`/origins`), when set and not empty. One of
+    /// whitespace only, or that begins or ends with whitespace, is refused:
+    /// no wallet starts on such a token (#800).
     pub wallet_auth_token: Option<Secret>,
     /// `RELAY_URL`: the callback relay (`bsv-wallet-relay`), an http or
     /// https URL; unset or empty is no relay.
@@ -152,12 +154,17 @@ impl Config {
                 .map(|v| url("RELAY_URL", v))
                 .transpose(),
         );
+        let wallet_auth_token = get("WALLET_AUTH_TOKEN")
+            .filter(|v| !v.is_empty())
+            .and_then(|v| {
+                bearer("WALLET_AUTH_TOKEN", v)
+                    .map_err(|e| refused.push(e))
+                    .ok()
+            });
         let config = Self {
             wallet_url: wallet_url.unwrap_or_else(|| DEFAULT_WALLET_URL.to_string()),
             wallet_origin: wallet_origin.unwrap_or_else(|| DEFAULT_WALLET_ORIGIN.to_string()),
-            wallet_auth_token: get("WALLET_AUTH_TOKEN")
-                .filter(|v| !v.is_empty())
-                .map(Secret::new),
+            wallet_auth_token,
             relay_url,
             relay_admin_token: get("RELAY_ADMIN_TOKEN")
                 .filter(|v| !v.is_empty())
@@ -291,6 +298,7 @@ fn url(name: &'static str, value: &str) -> Result<String, ConfigError> {
             variable: name,
             value: shown_url(value),
             expected: "an http or https URL".into(),
+            remedy: SET_OR_DEFAULT,
         })
     }
 }
@@ -304,6 +312,7 @@ fn origin(name: &'static str, value: &str) -> Result<String, ConfigError> {
             variable: name,
             value: value.to_string(),
             expected: "an Origin header's value".into(),
+            remedy: SET_OR_DEFAULT,
         })
     }
 }

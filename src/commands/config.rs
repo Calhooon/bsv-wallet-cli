@@ -143,6 +143,26 @@ mod tests {
         assert!(run(&Config::default(), true).is_ok());
     }
 
+    /// #800: the three shapes of an unusable `AUTH_TOKEN` are marked as any
+    /// refused row is, the token's characters never printed.
+    #[test]
+    fn a_refused_auth_token_is_marked_and_never_printed() {
+        for (value, shown, which) in [
+            ("", "empty", "it is empty"),
+            ("  ", "<set>", "it is whitespace only"),
+            ("tok-auth ", "<set>", "it begins or ends with whitespace"),
+        ] {
+            let refused = Config::from_pairs(&[("AUTH_TOKEN", value)]).unwrap_err();
+            let out = table(&refused.config.knobs());
+            let row = out.lines().find(|l| l.starts_with("AUTH_TOKEN ")).unwrap();
+            assert!(row.contains(&format!(" {shown} ")), "{row}");
+            let mark = format!("env  REFUSED: not a bearer token ({which})");
+            assert!(row.ends_with(&mark), "{row}");
+            let e = run(&refused.config, true).unwrap_err().to_string();
+            assert!(!format!("{out}{e}").contains("tok-auth"), "{out}{e}");
+        }
+    }
+
     #[test]
     fn a_urls_credentials_are_never_printed() {
         let planted = [
