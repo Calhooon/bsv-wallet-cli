@@ -705,11 +705,13 @@ async fn open_satoshis(storage: &StorageSqlx) -> Result<i64> {
     Ok(i64::try_from(sats).unwrap_or(i64::MAX))
 }
 
-/// A held payment `failed` by another road, or gone: when a beaten payment of
-/// ours it is built on took it down, it waits for that one's competitor and
-/// ends with it; one beaten itself before this version first opened the store,
-/// whose hold is left what it was (the upgrade pass's too), waits for its
-/// own. Anything else is a breach.
+/// A held payment `failed` by another road, or gone: when beaten payments of
+/// ours it is built on took it down, it waits for their competitors and ends
+/// with the first that lets it go, since any one of them keeps it from being
+/// mined: one that is held, or whose competitor does not end the hold now, is
+/// passed over for the next (#818). One beaten itself before this version
+/// first opened the store, whose hold is left what it was (the upgrade pass's
+/// too), waits for its own. Anything else is a breach.
 async fn close_breached<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
@@ -720,20 +722,23 @@ async fn close_breached<V: WalletServices + ?Sized>(
 ) -> Result<()> {
     let pool = storage.pool();
     let beaten = hold.req_status.as_deref() == Some("doubleSpend");
-    let root = if beaten {
-        Some(hold.txid.clone())
+    let roots = if beaten {
+        vec![hold.txid.clone()]
     } else {
-        crate::store::refusal_hold::dead_root_of(pool, &hold.txid).await?
+        crate::store::refusal_hold::dead_roots_of(pool, &hold.txid).await?
     };
-    let Some(root) = root else {
+    if roots.is_empty() {
         log_breach(hold);
         report.breaches.push(hold.txid.clone());
-        return Ok(());
-    };
-    if !beaten && is_held(pool, &root).await? {
-        return Ok(());
     }
-    close_by(storage, services, (opts, now), hold, &root, report).await?;
+    for root in &roots {
+        if !beaten && is_held(pool, root).await? {
+            continue;
+        }
+        if close_by(storage, services, (opts, now), hold, root, report).await? {
+            break;
+        }
+    }
     Ok(())
 }
 

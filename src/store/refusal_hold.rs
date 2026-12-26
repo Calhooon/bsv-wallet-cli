@@ -413,21 +413,22 @@ pub async fn reopen(storage: &StorageSqlx, txid: &str, now: i64) -> Result<Optio
     Ok(Some(opened))
 }
 
-/// The root of ours whose death by a competitor's checked proof retired the
-/// held payment `txid` as a member: the parents its hold lists, followed up
-/// through failed parents of ours, to one of ours (`is_outgoing`) `failed`
-/// with its request `doubleSpend` (the close step's own competitor
-/// reading). A received transaction is never the root, and the walk does
-/// not climb through one. `None` when the chain reaches none.
+/// The roots of ours whose death by a competitor's checked proof can have
+/// retired the held payment `txid` as a member: the parents its hold lists,
+/// followed up through failed parents of ours, to each of ours (`is_outgoing`)
+/// `failed` with its request `doubleSpend` (the close step's own competitor
+/// reading), the nearest first, then by txid. A received transaction is never
+/// a root, and the walk does not climb through one. Empty when the chain
+/// reaches none.
 ///
 /// # Errors
 ///
 /// A failed read.
-pub async fn dead_root_of(reader: &SqlitePool, txid: &str) -> Result<Option<String>> {
+pub async fn dead_roots_of(reader: &SqlitePool, txid: &str) -> Result<Vec<String>> {
     if !readable(reader).await? {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let root: Option<String> = sqlx::query_scalar(
+    Ok(sqlx::query_scalar(
         "WITH RECURSIVE up(txid, depth) AS ( \
            SELECT i.source_txid, 1 FROM refusal_hold_inputs i WHERE i.txid = ? \
            UNION \
@@ -441,12 +442,11 @@ pub async fn dead_root_of(reader: &SqlitePool, txid: &str) -> Result<Option<Stri
            JOIN transactions t ON t.txid = up.txid AND t.status = 'failed' \
              AND t.is_outgoing = 1 \
            JOIN proven_tx_reqs r ON r.txid = up.txid AND r.status = 'doubleSpend' \
-         ORDER BY up.depth LIMIT 1",
+         GROUP BY up.txid ORDER BY MIN(up.depth), up.txid",
     )
     .bind(txid)
-    .fetch_optional(reader)
-    .await?;
-    Ok(root)
+    .fetch_all(reader)
+    .await?)
 }
 
 /// End `txid`'s open hold, `ended_by` one of `proof`, `competitor` or
