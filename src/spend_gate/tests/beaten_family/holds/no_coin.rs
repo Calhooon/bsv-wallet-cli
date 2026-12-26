@@ -6,9 +6,8 @@
 use super::edges::hold_of;
 use super::two_writers::proof_kept;
 use super::unread::{file_family_of, Left};
-use super::{balance, empty_handed, release, Family, Shape, BEATEN_AT};
+use super::{balance, empty_handed, Family, Shape, BEATEN_AT};
 use crate::config::RefusedPaymentCoins;
-use crate::refusal_hold::release::Verdict;
 use crate::store::refusal_hold::beaten::sums;
 use crate::store::refusal_hold::beside::listed_holds;
 
@@ -22,8 +21,7 @@ async fn alone() -> (tempfile::TempDir, Family, i64) {
     let change = family.without_the_child().await;
     family.taken_and_tracked().await;
     let short = family.services(BEATEN_AT, false);
-    assert_eq!(family.offered_at(&short, 2).await, vec![change], "before");
-    assert_eq!(balance(&family.storage).await, CHANGE);
+    family.offers_the_change(&short, change).await;
     (dir, family, change)
 }
 
@@ -73,10 +71,10 @@ impl Family {
 #[tokio::test]
 async fn the_gate_and_the_balance_agree_on_a_hold_that_lists_no_coin() {
     let (_dir, family, _) = alone().await;
-    let short = family.services(BEATEN_AT, false);
-    family.named_beaten(&short, &family.competitor).await;
-    assert!(proof_kept(&family).await);
-    assert_eq!(family.word().await, "conflicted");
+    let services = family.services(BEATEN_AT, false);
+    family.named_beaten(&services, &family.competitor).await;
+    let kept = (family.word().await, proof_kept(&family).await);
+    assert_eq!(kept, ("conflicted".to_string(), true));
     family.change_held("the proof kept").await;
 
     let replaced = family.services(BEATEN_AT + 60, true);
@@ -118,12 +116,7 @@ async fn a_hold_that_lists_no_coin_stays_open_for_the_change() {
 #[tokio::test]
 async fn our_proof_ends_a_hold_that_lists_no_coin() {
     let (_dir, family, change) = named().await;
-    let proven = family.our_proof();
-    family.track(&proven, 60 * 24).await;
-    family.close_in(&proven, 60 * 24).await;
-    family.hold_was_ended_by("proof").await;
-    assert_eq!(family.offered_at(&proven, 2).await, vec![change]);
-    assert_eq!(balance(&family.storage).await, CHANGE);
+    family.ended_by_our_proof(change).await;
 }
 
 /// The competitor at the depth ends it, and the change is gone with the
@@ -132,12 +125,9 @@ async fn our_proof_ends_a_hold_that_lists_no_coin() {
 #[tokio::test]
 async fn the_competitor_ends_a_hold_that_lists_no_coin_until_its_block_is_replaced() {
     let (_dir, family, change) = named().await;
-    let deep = family.services(BEATEN_AT + 1, false);
-    family.close_in(&deep, 11).await;
-    family.hold_was_ended_by("competitor").await;
+    let deep = family.ended_by_the_competitor().await;
     assert_eq!(family.left().await, Left::Watched);
-    let held = family.held(&deep).await;
-    let coin = held.iter().find(|c| c.output_id == change).unwrap();
+    let coin = family.held(&deep, change).await;
     assert_eq!(coin.reason, "conflicted: never offered");
 
     let replaced = family.services(BEATEN_AT + 60, true);
@@ -160,8 +150,7 @@ async fn sixteen_asks_in_vain_end_a_hold_that_lists_no_coin_under_release_alone(
             family.change_held("asked in vain").await;
         } else {
             let short = family.services(BEATEN_AT, false);
-            assert_eq!(family.offered_at(&short, 2).await, vec![change]);
-            assert_eq!(balance(&family.storage).await, CHANGE);
+            family.offers_the_change(&short, change).await;
         }
     }
 }
@@ -171,12 +160,7 @@ async fn sixteen_asks_in_vain_end_a_hold_that_lists_no_coin_under_release_alone(
 #[tokio::test]
 async fn the_operator_releases_a_hold_that_lists_no_coin() {
     let (_dir, family, _) = named().await;
-    super::edges::set_words(&family, &family.parent, "failed", "invalid").await;
-    let gone = empty_handed(&family, BEATEN_AT + 60);
-    let now = chrono::Utc::now().timestamp() + 700;
-    let verdict = release(&family, &gone, now).await;
-    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
-    family.hold_was_ended_by("operator").await;
+    let gone = family.ended_by_the_operator().await;
     assert_eq!(family.offered_at(&gone, 2).await, Vec::<i64>::new());
 }
 
