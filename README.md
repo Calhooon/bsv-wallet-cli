@@ -1131,9 +1131,10 @@ phase (c) asks about that many coins that read off at most, phase (b) about
 that many spendable ones, and each says how many it left unasked. Run it again
 to go on: each phase goes through the outputs by row from where its last pass
 with `--execute` stopped and, past the last one, starts again from the first,
-so repeated passes reach every output of a store at any bound of four or more.
+so repeated passes reach every output of a store at any bound.
 Phase (c) takes the coins changed in the last day first at every pass, the
-newest first, up to three quarters of its bound. Each phase prints where it
+newest first, in at most three quarters of its bound, rounded down: at least
+one check of every pass goes on by row. Each phase prints where it
 stands (`by output row: 201 to 400; 37 left before it starts again from the
 first; the next pass goes on after 400`). The place is kept in the wallet's
 database; a run without `--execute` starts from it and does not move it. With `--execute` the command first looks once at the

@@ -7,14 +7,15 @@
 //! passes differ.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use bsv_wallet_toolbox::StorageSqlx;
 
-use super::back_on_tests::{snapshot, turn_off};
-use super::{back_on_lines, chain_check_lines, reconcile, OutputsReport, Standing};
+use super::back_on_tests::{run_sql, snapshot, turn_off};
+use super::{back_on_lines, chain_check_lines, first_share, reconcile, OutputsReport, Standing};
 use crate::commands::cleanup_abandoned::InputSpend;
-use crate::store::back_on::{place, Phase};
+use crate::store::back_on::{keep_place, place, Phase};
 use crate::test_support::coins::{coin, storage_at};
 
 const DAY: i64 = 24 * 60;
@@ -73,6 +74,11 @@ impl Store {
         .await
         .unwrap();
         (asked.into_inner(), report)
+    }
+
+    /// The place `phase` goes on after, as the file holds it.
+    async fn place(&self, phase: Phase) -> i64 {
+        place(self.open().await.pool(), phase).await.unwrap()
     }
 
     /// The rows each of `passes` executing passes asked about.
@@ -157,6 +163,92 @@ async fn more_coins_changed_in_a_day_than_the_bound_do_not_stop_the_place() {
     assert_eq!(asked, want);
 }
 
+/// The day's coins never take the whole bound, nor more than three quarters
+/// of it.
+#[test]
+fn at_least_one_check_of_every_bound_goes_on_from_the_place() {
+    assert_eq!(
+        [1, 2, 3, 4, 5, 6, 7, 8].map(first_share),
+        [0, 1, 2, 3, 3, 4, 5, 6]
+    );
+    assert_eq!((first_share(0), first_share(200)), (0, 150));
+}
+
+/// The smallest bounds, with more coins of the day than any of them: the
+/// place moves at every pass, and within as many passes as there are coins
+/// each one is asked about, the old ones among them.
+#[tokio::test]
+async fn a_bound_below_four_still_goes_on_through_every_coin() {
+    let old = 3 * DAY;
+    for bound in 1..=3 {
+        let store = Store::of(&[old, 60, 50, 40, 30, old], true).await;
+        let (mut reached, mut stood) = (BTreeSet::new(), 0);
+        for nth in 1..=6 {
+            reached.extend(store.pass(true, bound).await.0);
+            let stands = store.place(Phase::Off).await;
+            assert_ne!(stands, stood, "bound {bound}, pass {nth}");
+            stood = stands;
+        }
+        assert_eq!(Vec::from_iter(reached), [1, 2, 3, 4, 5, 6], "bound {bound}");
+    }
+}
+
+/// The place is a row number, not a count: rows that are gone, the one it
+/// stands on among them, are stepped over.
+#[tokio::test]
+async fn rows_that_are_gone_are_stepped_over() {
+    for off in [false, true] {
+        let store = Store::of(&[3 * DAY; 7], off).await;
+        run_sql(
+            &store.open().await,
+            "DELETE FROM outputs WHERE output_id IN (2, 5)",
+        )
+        .await;
+        assert_eq!(store.passes(1, 2).await, [[1, 3]], "off: {off}");
+        run_sql(
+            &store.open().await,
+            "DELETE FROM outputs WHERE output_id = 3",
+        )
+        .await;
+        assert_eq!(store.passes(2, 2).await, [[4, 6], [7, 1]], "off: {off}");
+    }
+}
+
+/// A place past the last row (the rows after it are gone) starts from the
+/// first.
+#[tokio::test]
+async fn a_place_past_the_last_output_starts_from_the_first() {
+    for (off, phase) in [(false, Phase::On), (true, Phase::Off)] {
+        let store = Store::of(&[3 * DAY; 3], off).await;
+        keep_place(&store.open().await, phase, 99).await.unwrap();
+        assert_eq!(store.passes(2, 2).await, [[1, 2], [3, 1]], "{phase:?}");
+    }
+}
+
+/// The place is written only when it moved: an executing pass that went
+/// round every output, or asked about none, writes nothing.
+#[tokio::test]
+async fn a_place_that_did_not_move_is_not_written() {
+    for (off, phase) in [(false, Phase::On), (true, Phase::Off)] {
+        let store = Store::of(&[3 * DAY; 3], off).await;
+        let fresh = snapshot(&store.open().await).await;
+        assert_eq!(store.pass(true, 3).await.0, [1, 2, 3]);
+        let after = snapshot(&store.open().await).await;
+        assert_eq!(after, fresh, "{phase:?}: no table made, no row changed");
+
+        assert_eq!(store.pass(true, 2).await.0, [1, 2]);
+        // From here on a write of any place fails the pass.
+        run_sql(
+            &store.open().await,
+            "CREATE TRIGGER no_place BEFORE INSERT ON tracker_meta \
+             BEGIN SELECT RAISE(ABORT, 'a place was written'); END",
+        )
+        .await;
+        assert!(store.pass(true, 0).await.0.is_empty(), "{phase:?}");
+        assert_eq!(store.place(phase).await, 2, "{phase:?}");
+    }
+}
+
 /// A dry run reads the place and leaves it: it asks what the next executing
 /// pass will ask, twice over, and nothing in the store moves.
 #[tokio::test]
@@ -171,8 +263,7 @@ async fn a_dry_run_reads_the_place_and_does_not_move_it() {
         assert_eq!(store.pass(true, 2).await.0, [1, 2]);
         for _ in 0..2 {
             assert_eq!(store.pass(false, 2).await.0, [3, 4], "{phase:?}");
-            let kept = place(store.open().await.pool(), phase).await.unwrap();
-            assert_eq!(kept, 2, "{phase:?}");
+            assert_eq!(store.place(phase).await, 2, "{phase:?}");
         }
         assert_eq!(store.pass(true, 2).await.0, [3, 4], "{phase:?}");
     }
