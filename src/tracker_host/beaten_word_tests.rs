@@ -2,9 +2,10 @@
 //! competitor's kept proof checks under our headers, at the write that keeps
 //! the competitor on the payment's row ([`beaten::keep`]) and again at every
 //! replay of that stored row. The competitor's block is at a height above
-//! zero, as every real one is: a headers view whose tip answered 0 would
-//! read the proof as unavailable (the tip below its height) and the row
-//! would store its hints' word in its place. Real SQLite and the toolbox's
+//! zero, as every real one is: under a headers view whose tip answered 0 the
+//! replay reads the proof as unavailable (the tip below its height) and gives
+//! the hints' word, and the write stores `conflicted` beside the proof all the
+//! same (#785). Real SQLite and the toolbox's
 //! mock services; nothing reaches the network.
 
 use super::tests::{header, header_with_hash, insert_tx, opts, path_of, wallet_storage};
@@ -133,13 +134,20 @@ async fn a_beaten_payment_stores_conflicted_and_its_stored_row_replays_conflicte
     assert_eq!(word, Some("conflicted"));
 }
 
-/// The control that says why the height matters: the same payment, the same
-/// kept proof, under headers whose tip reads 0. The proof is unavailable
-/// there (the tip is below its block), so the row stores its hints' word,
-/// `built`, and never `conflicted`.
+/// The same payment and the same kept proof under headers whose tip reads 0:
+/// the crate finds the proof unavailable (the tip is below its block), so the
+/// replay's word is the hints', `built`. That says nothing against the proof,
+/// whose root our header carries, so the row stores `conflicted` (#785).
 #[tokio::test]
-async fn under_a_tip_that_reads_zero_the_same_row_stores_its_hints_word() {
+async fn under_a_tip_that_reads_zero_the_replay_says_built_and_the_row_stores_conflicted() {
     let (storage, payment, competitor, _, kept) = beaten_payment().await;
     let at_zero = headers_with(&competitor, 0);
-    assert_eq!(keep(&storage, &at_zero, &payment, &kept).await, "built");
+    assert_eq!(
+        keep(&storage, &at_zero, &payment, &kept).await,
+        "conflicted"
+    );
+    let row = load_row(&storage, &payment).await.unwrap().unwrap();
+    let headers = HeaderSnapshot::take(&at_zero, row.heights()).await;
+    let (state, _) = row.replay(&opts().params(), &headers);
+    assert_eq!(word_label(state.word()), "built");
 }
