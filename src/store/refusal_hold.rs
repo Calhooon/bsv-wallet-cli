@@ -558,6 +558,60 @@ pub struct Kept {
     pub produced: HashMap<(String, i64), String>,
 }
 
+/// A row of [`open_now`]: an open hold and one coin it lists, or none where it
+/// lists none.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct OpenRow {
+    /// The payment held.
+    payment: String,
+    /// Its hold's road.
+    road: String,
+    /// The coin's transaction, as stored, its output and its satoshis.
+    source: Option<String>,
+    vout: Option<i64>,
+    satoshis: Option<i64>,
+}
+
+impl OpenRow {
+    /// The coin's outpoint, its txid lowercased, and its satoshis.
+    fn coin(&self) -> Option<((String, i64), i64)> {
+        let source = self.source.as_ref()?.to_ascii_lowercase();
+        Some(((source, self.vout?), self.satoshis?))
+    }
+
+    /// Whether the hold is on road `beaten`.
+    fn beaten(&self) -> bool {
+        self.road == beaten::BEATEN
+    }
+}
+
+/// Every open hold with the coins it lists, the oldest first, one that lists
+/// none among them: the one reading of what is open, for the gate
+/// ([`kept_now`]) and for every sum ([`beside::Beside`]), so the two never
+/// part on which payments are held.
+async fn open_now(conn: &mut SqliteConnection) -> Result<Vec<OpenRow>> {
+    Ok(sqlx::query_as(
+        "SELECT h.txid AS payment, h.road, i.source_txid AS source, i.vout, i.satoshis \
+         FROM refusal_holds h LEFT JOIN refusal_hold_inputs i ON i.txid = h.txid \
+         WHERE h.ended_at IS NULL ORDER BY h.opened_at, h.txid",
+    )
+    .fetch_all(conn)
+    .await?)
+}
+
+/// The payments of `open` held on road `beaten`, each once: the roots of
+/// [`beaten::produced_on`].
+fn beaten_of(open: &[OpenRow]) -> Vec<String> {
+    let mut roots: Vec<String> = open
+        .iter()
+        .filter(|row| row.beaten())
+        .map(|row| row.payment.clone())
+        .collect();
+    // The rows of one hold come together.
+    roots.dedup();
+    roots
+}
+
 /// Every coin an open hold keeps (the gate's place 4), after the hold of each
 /// payment found beaten is opened ([`beaten`]): so there is no moment between
 /// the wallet library's word that a payment is beaten and its coins being
@@ -575,22 +629,16 @@ pub async fn kept_now(storage: &StorageSqlx, now: i64) -> Result<(Kept, Vec<beat
         return Ok((kept, Vec::new()));
     }
     let opened = beaten::open_needed(storage, now).await?;
-    let rows: Vec<(String, i64, String, String)> = sqlx::query_as(
-        "SELECT i.source_txid, i.vout, h.txid, h.road FROM refusal_hold_inputs i \
-         JOIN refusal_holds h ON h.txid = i.txid \
-         WHERE h.ended_at IS NULL ORDER BY h.opened_at, h.txid",
-    )
-    .fetch_all(reader)
-    .await?;
-    let mut roots = Vec::new();
-    for (source, vout, holder, road) in rows {
-        if road == beaten::BEATEN && !roots.contains(&holder) {
-            roots.push(holder.clone());
+    let conn = &mut *reader.acquire().await?;
+    let open = open_now(conn).await?;
+    let roots = beaten_of(&open);
+    for row in open {
+        if let Some((coin, _)) = row.coin() {
+            let holds = kept.listed.entry(coin).or_default();
+            holds.push((row.payment, row.road));
         }
-        let coin = (source.to_ascii_lowercase(), vout);
-        kept.listed.entry(coin).or_default().push((holder, road));
     }
-    for made in beaten::produced_on(&mut *reader.acquire().await?, &roots).await? {
+    for made in beaten::produced_on(conn, &roots).await? {
         let coin = (made.txid, made.vout);
         kept.produced.entry(coin).or_insert(made.root);
     }

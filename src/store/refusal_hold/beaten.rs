@@ -198,12 +198,7 @@ pub(super) async fn open_needed(storage: &StorageSqlx, now: i64) -> Result<Vec<B
 /// the select the open itself uses: what a reader leaves out with the open
 /// holds' coins, writing nothing. None on a store whose first open is not on
 /// record: what is beaten there was beaten before it.
-pub(super) async fn due(reader: &SqlitePool) -> Result<Vec<Coin>> {
-    due_on(&mut *reader.acquire().await?).await
-}
-
-/// [`due`] on `conn`.
-async fn due_on(conn: &mut SqliteConnection) -> Result<Vec<Coin>> {
+pub(super) async fn due_on(conn: &mut SqliteConnection) -> Result<Vec<Coin>> {
     if super::tables_present_on(conn, &TABLES).await? < TABLES.len() {
         return Ok(Vec::new());
     }
