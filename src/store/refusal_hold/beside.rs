@@ -57,15 +57,18 @@ impl Beside {
             }
             kept.payments.insert(row.payment.clone(), row.beaten());
         }
-        for (payment, source, vout, satoshis) in beaten::due_on(conn).await? {
-            kept.keep((source, vout), true, satoshis);
+        let due = beaten::due_on(conn).await?;
+        for payment in due.payments {
             if !roots.contains(&payment) {
                 roots.push(payment.clone());
             }
             kept.payments.insert(payment.clone(), true);
-            match kept.due.iter_mut().find(|(txid, _, _)| *txid == payment) {
-                Some((_, coins, sum)) => (*coins, *sum) = (*coins + 1, *sum + satoshis),
-                None => kept.due.push((payment, 1, satoshis)),
+            kept.due.push((payment, 0, 0));
+        }
+        for (payment, source, vout, satoshis) in due.coins {
+            kept.keep((source, vout), true, satoshis);
+            if let Some(hold) = kept.due.iter_mut().find(|(txid, ..)| *txid == payment) {
+                (hold.1, hold.2) = (hold.1 + 1, hold.2 + satoshis);
             }
         }
         for made in beaten::produced_on(conn, &roots).await? {

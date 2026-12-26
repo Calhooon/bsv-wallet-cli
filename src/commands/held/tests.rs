@@ -131,6 +131,29 @@ fn balance_names_the_beaten_payments_on_their_own_line() {
         "      held: 4000 sats in 2 input(s) since 1h 5m: another transaction beat it and is not \
          SPEND_DEPTH blocks deep yet; bsv-wallet release-held cc"
     );
+    // One that spent no coin of ours, held for its change alone.
+    let bare = OpenHold {
+        held_inputs: 0,
+        held_satoshis: 0,
+        ..c
+    };
+    assert_eq!(
+        list(&[bare], 0, NOW, false),
+        "  cc\n      held: 0 sats in 0 input(s) since 1h 5m: another transaction beat it and is \
+         not SPEND_DEPTH blocks deep yet; it spent no coin of this wallet, and what it made is \
+         not offered; bsv-wallet release-held cc\nheld: 1 payment(s), 0 sats"
+    );
+    let change_alone = Sums {
+        beaten: (1, 0),
+        change: 900,
+        ..Sums::default()
+    };
+    assert_eq!(
+        answer(0, change_alone, false),
+        "0 satoshis\nheld by 1 beaten payment(s): 0 satoshis, until the transaction that beat \
+         each is SPEND_DEPTH blocks deep (bsv-wallet actions --held)\nchange of beaten \
+         payment(s): 900 satoshis, offered again only if the beaten payment is proven"
+    );
 }
 
 /// T37: the start line names the open holds, and with none logs nothing.

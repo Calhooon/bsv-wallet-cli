@@ -45,9 +45,10 @@ pub const BEATEN_REASON: &str =
 /// The reason of a payment beaten before this version first opened the store.
 const BEATEN_BEFORE: &str = "beaten under an earlier version: left as it was";
 
-/// The reason of a beaten payment whose family spends no coin of ours.
-const NO_COIN: &str =
-    "beaten, and no coin of this wallet was spent by it or by what is built on it";
+/// The reason of a beaten payment whose family neither spends a coin of ours
+/// nor has an unspent output of our making.
+const NOTHING_TO_KEEP: &str = "beaten, and neither it nor what is built on it spent a coin of \
+     this wallet or left it unspent change";
 
 /// The payments that need a hold of the road and have none: `doubleSpend`,
 /// a competitor named (or a hold of another road open), and no row of the
@@ -194,20 +195,53 @@ pub(super) async fn open_needed(storage: &StorageSqlx, now: i64) -> Result<Vec<B
     Ok(opened)
 }
 
-/// The coins of the beaten payments whose hold no writer has opened yet, by
-/// the select the open itself uses: what a reader leaves out with the open
-/// holds' coins, writing nothing. None on a store whose first open is not on
-/// record: what is beaten there was beaten before it.
-pub(super) async fn due_on(conn: &mut SqliteConnection) -> Result<Vec<Coin>> {
+/// The holds no writer has opened yet: what [`open_needed`] would leave open.
+#[derive(Default)]
+pub(super) struct Due {
+    /// The beaten payments, one that lists no coin among them.
+    pub(super) payments: Vec<String>,
+    /// The coins their holds would list.
+    pub(super) coins: Vec<Coin>,
+}
+
+/// The beaten payments whose hold no writer has opened yet and their coins, by
+/// the select and the rule the open itself uses: what a reader leaves out with
+/// the open holds' coins, writing nothing. None on a store whose first open is
+/// not on record: what is beaten there was beaten before it.
+pub(super) async fn due_on(conn: &mut SqliteConnection) -> Result<Due> {
     if super::tables_present_on(conn, &TABLES).await? < TABLES.len() {
-        return Ok(Vec::new());
+        return Ok(Due::default());
     }
     let needed: Vec<(i64, String)> = sqlx::query_as(NEED_A_HOLD).fetch_all(&mut *conn).await?;
     if needed.is_empty() || needed.iter().any(|(unmarked, _)| *unmarked == 1) {
-        return Ok(Vec::new());
+        return Ok(Due::default());
     }
-    let txids: Vec<String> = needed.into_iter().map(|(_, txid)| txid).collect();
-    coins_of(conn, &txids).await
+    let mut payments: Vec<String> = needed.into_iter().map(|(_, txid)| txid).collect();
+    let coins = coins_of(conn, &payments).await?;
+    let lists: HashSet<&str> = coins.iter().map(|(root, ..)| root.as_str()).collect();
+    let mut bare = payments.clone();
+    bare.retain(|txid| !lists.contains(txid.as_str()));
+    let nothing = nothing_to_keep(conn, bare).await?;
+    payments.retain(|txid| !nothing.contains(txid));
+    Ok(Due { payments, coins })
+}
+
+/// Those of `bare`, beaten payments whose hold lists no coin, with nothing else
+/// for a hold to keep: neither the payment nor anything built on it has an
+/// unspent output of this wallet that a payment of ours made
+/// ([`Produced::unspent`]).
+async fn nothing_to_keep(
+    conn: &mut SqliteConnection,
+    mut bare: Vec<String>,
+) -> Result<Vec<String>> {
+    let made = produced_on(conn, &bare).await?;
+    let made: HashSet<String> = made
+        .into_iter()
+        .filter(|made| made.unspent)
+        .map(|made| made.root)
+        .collect();
+    bare.retain(|txid| !made.contains(txid));
+    Ok(bare)
 }
 
 /// Whether a beaten payment whose hold no writer has opened yet lists the
@@ -219,8 +253,9 @@ pub(super) async fn due_on(conn: &mut SqliteConnection) -> Result<Vec<Coin>> {
 ///
 /// A failed read.
 pub async fn due_lists(conn: &mut SqliteConnection, txid: &str, vout: u32) -> Result<bool> {
-    let coins = due_on(conn).await?;
-    Ok(coins
+    let due = due_on(conn).await?;
+    Ok(due
+        .coins
         .iter()
         .any(|(_, source, at, _)| source.eq_ignore_ascii_case(txid) && *at == i64::from(vout)))
 }
@@ -258,8 +293,10 @@ pub async fn open_seen(
 }
 
 /// Write the rows of `txids` (opened, or turned to the road when a row is
-/// there) and list their families' coins. One whose family spends no coin of
-/// ours is written already ended, so it is never looked at again.
+/// there) and list their families' coins. One that lists no coin stays open
+/// while its family has an unspent output of our making, which the open hold
+/// keeps from the offer; one with [`nothing_to_keep`] is written already ended,
+/// so it is never looked at again.
 async fn open_in(conn: &mut SqliteConnection, txids: &[String], now: i64) -> Result<Vec<Beaten>> {
     let asked = serde_json::to_string(txids)?;
     sqlx::query(
@@ -275,15 +312,25 @@ async fn open_in(conn: &mut SqliteConnection, txids: &[String], now: i64) -> Res
     .execute(&mut *conn)
     .await?;
     list_coins(conn, txids).await?;
-    sqlx::query(
-        "UPDATE refusal_holds SET ended_at = ?2, ended_by = 'competitor', reason = ?3 \
-         WHERE held_inputs = 0 AND txid IN (SELECT value FROM json_each(?1))",
+    let bare: Vec<String> = sqlx::query_scalar(
+        "SELECT txid FROM refusal_holds \
+         WHERE held_inputs = 0 AND txid IN (SELECT value FROM json_each(?))",
     )
     .bind(&asked)
-    .bind(now)
-    .bind(NO_COIN)
-    .execute(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
+    let ended = nothing_to_keep(conn, bare).await?;
+    if !ended.is_empty() {
+        sqlx::query(
+            "UPDATE refusal_holds SET ended_at = ?2, ended_by = 'competitor', reason = ?3 \
+             WHERE txid IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(serde_json::to_string(&ended)?)
+        .bind(now)
+        .bind(NOTHING_TO_KEEP)
+        .execute(&mut *conn)
+        .await?;
+    }
     let rows: Vec<(String, i64, i64)> = sqlx::query_as(
         "SELECT txid, held_inputs, held_satoshis FROM refusal_holds \
          WHERE ended_at IS NULL AND txid IN (SELECT value FROM json_each(?1)) ORDER BY txid",
@@ -378,6 +425,10 @@ pub struct Produced {
     /// Its column reads spendable and its transaction is live, so a sum of
     /// spendable coins would count it.
     pub live: bool,
+    /// It is an output of this wallet (in a basket: an outsider's is in none)
+    /// that no transaction spends, whatever its column or its transaction's
+    /// word reads now: it is offered again once its payment is live.
+    pub unspent: bool,
     /// What the default basket's sum would count of it: 0 in another basket.
     pub satoshis: i64,
 }
@@ -403,6 +454,7 @@ pub(super) async fn produced_on(
         "{FAMILIES} \
          SELECT f.root, lower(t.txid) AS txid, o.vout, \
            o.spendable = 1 AND t.status IN ('completed', 'unproven', 'nosend', 'sending') AS live, \
+           o.spent_by IS NULL AND o.basket_id IS NOT NULL AS unspent, \
            CASE WHEN b.name = 'default' AND b.is_deleted = 0 THEN o.satoshis ELSE 0 END AS satoshis \
          FROM fam f \
            CROSS JOIN transactions t ON t.transaction_id = f.id AND t.is_outgoing = 1 \
