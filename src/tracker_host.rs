@@ -1203,11 +1203,12 @@ async fn store_word_in(
 /// whatever the caller's replay or `kept_word` gave, since the lineage rule
 /// reads the word ([`crate::store::dead_lineage_rows`]).
 ///
-/// While our own payment is `mined` its hold is ended and nothing looks at
-/// that proof. So the write by which such a row leaves `mined` opens its hold
-/// again, itself ([`refusal_hold::beaten::open_unproven_on`]): the close step
-/// then lets the proof go once its block is gone, or ends the hold by it at
-/// the depth.
+/// Such a proof is looked at by the hold's close step alone, so a write that
+/// leaves one beside `conflicted` leaves the payment's hold open, whatever the
+/// row read before it ([`refusal_hold::beaten::open_unproven_on`], which says
+/// when an ended one stays ended): the close step then lets the proof go once
+/// its block is gone, or ends the hold by it at the depth. A write that leaves
+/// no such proof, or `mined`, reads nothing of the hold.
 async fn store_verdict_in(
     conn: &mut sqlx::SqliteConnection,
     (kept_word, verdict): (Option<&str>, Option<&str>),
@@ -1271,9 +1272,9 @@ async fn store_verdict_in(
     .bind(now as i64)
     .execute(&mut *conn)
     .await?;
-    if left_mined {
-        let (now, look_at) = look_again(now)?;
-        if refusal_hold::beaten::open_unproven_on(conn, &row.txid, now, look_at).await? {
+    if unproven {
+        let at = look_again(now)?;
+        if refusal_hold::beaten::open_unproven_on(conn, &row.txid, left_mined, at).await? {
             crate::competitor_depth::log_unproven_again(&row.txid);
         }
     }
