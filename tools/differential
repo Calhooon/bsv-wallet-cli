@@ -17,7 +17,7 @@
 Each run is `E2E_HERMETIC=1 node tests/e2e/run.js` from this tree's harness (the
 scenarios, the stub and its fixtures are the head's for both builds, so only the
 binary differs), with DIFF_RECORD set (tests/e2e/lib/record.js writes every HTTP
-call and CLI command as a JSON line) and DIFF_ROOT_KEYS set to four keys this tool
+call and CLI command as a JSON line) and DIFF_ROOT_KEYS set to one key a seat, which this tool
 draws once per comparison, so both runs drive the same wallets on the same ports.
 Ports are chosen once per pair. --compare can read recordings from separate
 invocations, so their recorded ports and loopback URLs are normalized by role,
@@ -76,6 +76,9 @@ PORT_SEATS = {
     "FUNDER_PORT": "funder",
     "E2E_STUB_PORT": "stub",
 }
+# The seats DIFF_ROOT_KEYS gives a key, in record.js's order (its SEATS). D is
+# the browser gate's wallet, on its own fixed port (WALLET_D_PORT, 3374).
+KEY_SEATS = ("A", "B", "C", "funder", "D")
 # The live funder and prod-test-wallets/REGISTRY.md own these ports. Never
 # choose, probe or accept them, even when an explicit --ports names one.
 FORBIDDEN_PORTS = frozenset({3320, 3323, *range(3330, 3345)})
@@ -181,6 +184,13 @@ EXCLUSIONS = [
         "the call (BRC-69), so two runs answer different instants; the field's "
         "presence and its form stay compared (a value that is not an RFC 3339 "
         "instant with fractions and Z stays literal)",
+    ),
+    (
+        "GET /health's refusalHolds.holds[].since, Unix seconds, written <time>",
+        "the wallet stamps a refused payment's hold with the clock when it opens "
+        "(scenario 36), so two runs answer different seconds; that one field of "
+        "that one answer alone: a `since` anywhere else, its absence, and a value "
+        "that is not ten digits of seconds stay compared",
     ),
 ]
 
@@ -471,6 +481,20 @@ def log_text(s):
     for r, to in LOG_RES:
         s = r.sub(to, s)
     return s
+
+
+def hold_clocks(e):
+    """A GET /health answer with each open hold's opening second rewritten (EXCLUSIONS)."""
+    if (e.get("kind"), e.get("method"), e.get("path")) != ("http", "GET", "/health"):
+        return e
+    response = e.get("response")
+    refusal = response.get("refusalHolds") if isinstance(response, dict) else None
+    holds = refusal.get("holds") if isinstance(refusal, dict) else None
+    if not isinstance(holds, list):
+        return e
+    holds = [{**h, "since": "<time>"} if isinstance(h, dict) and type(h.get("since")) is int
+             and 10**9 <= h["since"] < 10**10 else h for h in holds]
+    return {**e, "response": {**response, "refusalHolds": {**refusal, "holds": holds}}}
 
 
 def _strings(v):
@@ -838,8 +862,8 @@ def normalize(a, b):
             out.append(e)
         return out, names
 
-    a, pa = ports(logs(polls(a)))
-    b, pb = ports(logs(polls(b)))
+    a, pa = ports([hold_clocks(e) for e in logs(polls(a))])
+    b, pb = ports([hold_clocks(e) for e in logs(polls(b))])
     ra = Renamer(ha - hb, da - db, sa - sb, dirs(a), pa)
     rb = Renamer(hb - ha, db - da, sb - sa, dirs(b), pb)
     na = [ra.value({k: v for k, v in e.items() if k != "seq"}) for e in a]
@@ -1210,7 +1234,7 @@ def main():
     ports = args.ports if args.ports is not None else choose_ports()
     port_line = "differential: ports " + ", ".join(f"{name}={port}" for name, port in ports.items())
     print(port_line, file=sys.stderr, flush=True)
-    keys = [secrets.token_hex(32) for _ in range(4)]
+    keys = [secrets.token_hex(32) for _ in KEY_SEATS]
     rec_a, code_a, passed_a = record(base, keys, out, names[0], ports)
     rec_b, code_b, passed_b = record(head, keys, out, names[1], ports)
     text, count, gaps = compare(rec_a, rec_b, names)

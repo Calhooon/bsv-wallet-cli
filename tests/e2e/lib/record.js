@@ -14,9 +14,11 @@
  * tools/differential can name them by seat. Unset, nothing is recorded and
  * nothing is wrapped.
  *
- * `DIFF_ROOT_KEYS=<A>,<B>,<C>[,<funder>]` (hex) gives the fresh wallets the
+ * `DIFF_ROOT_KEYS=<A>,<B>,<C>,<funder>,<D>` (hex) gives the fresh wallets the
  * same keys in two runs; setup.js passes a seat's key to `init --key`. It is
  * refused outside `E2E_HERMETIC=1`: a known key must never hold mainnet sats.
+ * Under it a wallet whose seat has no key is refused by name: one that drew
+ * its own would differ at every run (#797, the browser gate's wallet D).
  * The recording never holds a key: every line written, the argv included
  * (`--key <root-key:A>`), has each key replaced by its seat's name, and so
  * has the error a failed command throws.
@@ -33,14 +35,18 @@ let commandSeed = 0;
 const FILE = process.env.DIFF_RECORD || '';
 const enabled = FILE !== '';
 
-/** A wallet's seat from its harness name (`wallet-A`, `funder`). */
+/**
+ * A wallet's seat from its harness name (`wallet-A`, `funder`). The browser
+ * gate's scenes each start a fresh wallet D, named for its scene
+ * (`wallet-D-no-origin`): one seat, one key.
+ */
 function seatOf(name) {
-  const m = /^wallet-([A-Z])$/.exec(name || '');
+  const m = /^wallet-([A-Z])(?:-|$)/.exec(name || '');
   if (m) return m[1];
   return name || 'unknown';
 }
 
-const SEATS = ['A', 'B', 'C', 'funder'];
+const SEATS = ['A', 'B', 'C', 'funder', 'D'];
 
 /** The seat's key from DIFF_ROOT_KEYS, or null when the variable is unset. */
 function rootKeyFor(name) {
@@ -50,11 +56,12 @@ function rootKeyFor(name) {
     throw new Error('DIFF_ROOT_KEYS is set outside E2E_HERMETIC=1: a known key never holds mainnet sats; unset it or run hermetic');
   }
   const keys = raw.split(',').map(k => k.trim());
-  if (keys.length < 3 || keys.length > SEATS.length || !keys.every(k => /^[0-9a-f]{64}$/.test(k))) {
-    throw new Error('DIFF_ROOT_KEYS must be three or four 64-digit lowercase hex keys, comma separated (seats A, B, C, funder)');
+  if (keys.length !== SEATS.length || !keys.every(k => /^[0-9a-f]{64}$/.test(k))) {
+    throw new Error(`DIFF_ROOT_KEYS must be ${SEATS.length} 64-digit lowercase hex keys, comma separated (seats ${SEATS.join(', ')})`);
   }
   const i = SEATS.indexOf(seatOf(name));
-  return i >= 0 && i < keys.length ? keys[i] : null;
+  if (i < 0) throw new Error(`${name}: its seat has no key in DIFF_ROOT_KEYS; add it to SEATS (tests/e2e/lib/record.js) and to KEY_SEATS (tools/differential)`);
+  return keys[i];
 }
 
 // Refused at load, before any wallet starts, as well as at each seat's init.
