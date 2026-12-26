@@ -35,13 +35,15 @@ the build cache's paths.
 
 The two recordings are compared byte for byte after the normalizations of
 EXCLUSIONS, and only those; each names what it rewrites and why two runs of the
-same code legitimately differ there. The report: per scenario, per call, the
-earliest differing field with both values, and the line
-`DIFFERENTIAL: 0 differences over N calls and M commands` (or the count).
+same code legitimately differ there. The report: per scenario, per call, each
+differing field with both values (`differing_fields`), and the line
+`DIFFERENTIAL: 0 differences over N calls and M commands`, or `D differences
+in F fields over ...`: D the calls that differ, F the fields of them that do.
 A base older than the suite (#802): the base runs the whole suite alone first,
 and each scenario it fails is judged on that recording. It is NEW when the
 base's own last answer in it says the base does not have what was asked (see
-`unknown_to`), and FAILED otherwise. Neither is compared: the pair is then
+`unknown_to`) and the scenario's failure names that answer (`names_answer`),
+and FAILED otherwise. Neither is compared: the pair is then
 recorded without them, so both runs hold the same calls. The report has three
 parts, NEW first and always printed, then FAILED, then COMPARED. NEW never
 turns a result red; FAILED is exit 2.
@@ -835,14 +837,36 @@ def unknown_to(e, events):
     return None
 
 
+def names_answer(error, e):
+    """Whether a scenario's failure `error` is about the answer `e`: its words name it.
+
+    What each kind's failure says, in the harness's own words:
+      - a command: clap's line, which a failed command's error carries;
+      - a door's 404: `/<path> 404`, as WalletClient writes an answer it refuses;
+      - a request's member: the wallet's own `<call>: <member> is not supported`;
+      - an MCP tool: the tools it counted (`tools, got <n>`) or one it lacks, by name.
+    A failure in other words is about something else, however the answer reads."""
+    if e["kind"] == "cli":
+        said = CLAP_RE.search(e.get("stderr") or "")
+        return said is not None and said[0] in error
+    if e["kind"] == "mcp":
+        lacks = [t for t in e["needs"] if t not in e["listed"]]
+        return error.endswith(f"tools, got {len(e['listed'])}") or any(f"'{t}'" in error for t in lacks)
+    if e["status"] == 404:
+        return re.search(rf"(?:^|\s){re.escape(e['path'])} 404\b", error) is not None
+    said = UNSUPPORTED_RE.match(e["response"]["message"])
+    return said is not None and said[0] in error
+
+
 def judge(events, scenarios):
     """One binary's recording of the suite, alone: (new, failed), each [[scenario, why], ...].
 
     A scenario that passed is in neither. One that failed is `new` when the
-    last answer it got before it failed is `unknown_to` the binary: the
-    scenario stopped at the first thing the binary lacks. An unknown answer
-    the scenario went on from is not why it failed, so that scenario, like
-    one with no such answer, is `failed`: the binary knows it and breaks."""
+    last answer it got before it failed is `unknown_to` the binary and the
+    failure's own words name that answer (`names_answer`): the scenario
+    stopped at the first thing the binary lacks. An unknown answer the
+    scenario expected or went on from is not why it failed, so that scenario,
+    like one with no such answer, is `failed`: the binary knows it and breaks."""
     new, failed = [], []
     for name in scenarios:
         here = [e for e in events if e["phase"] == name]
@@ -852,12 +876,12 @@ def judge(events, scenarios):
         if result["status"] == "PASS":
             continue
         calls = [e for e in here if e.get("kind") in ("cli", "http", "mcp")]
+        error = str(result.get("error") or "no words").strip()
         why = unknown_to(calls[-1], events) if calls else None
-        if why:
+        if why and names_answer(error, calls[-1]):
             new.append([name, why])
         else:
-            words = str(result.get("error") or "no words").strip().splitlines()[0]
-            failed.append([name, words[:300]])
+            failed.append([name, error.splitlines()[0][:300]])
     return new, failed
 
 
@@ -1101,6 +1125,42 @@ def first_difference(x, y, path=""):
     return None
 
 
+# A call's own fields in the order they are reported: what was asked, then the
+# answer's outcome and its body, a command's log last (its first line differs
+# between any two lines of the code and must hide nothing above it).
+FIELD_ORDER = ("kind", "seat", "method", "path", "argv", "request", "status", "exit", "signal",
+               "response", "stdout", "error", "stderr")
+MISSING = object()
+
+
+def differing_fields(x, y):
+    """Each top-level field of one call that differs: [(field, [(path, base, head), ...]), ...].
+
+    A field that is a JSON object on both sides (an answer, a command's --json
+    stdout, the stub's counts) lists each of its members that differs; within
+    a member, or a field that is no object, the path is the earliest."""
+    out = []
+    order = {k: i for i, k in enumerate(FIELD_ORDER)}
+    for k in sorted({*x, *y}, key=lambda k: (order.get(k, len(order)), k)):
+        u, v, at = x.get(k, MISSING), y.get(k, MISSING), f".{k}"
+        if isinstance(u, dict) and isinstance(v, dict) and "$json" in u and "$json" in v:
+            u, v, at = u["$json"], v["$json"], f"{at}.$json"
+        if isinstance(u, dict) and isinstance(v, dict):
+            pairs = [(f"{at}.{m}", u.get(m, MISSING), v.get(m, MISSING)) for m in [*u, *(m for m in v if m not in u)]]
+        else:
+            pairs = [(at, u, v)]
+        found = []
+        for path, p, q in pairs:
+            if p is MISSING or q is MISSING:
+                found.append((path, "<absent>" if p is MISSING else p, "<absent>" if q is MISSING else q))
+            else:
+                d = first_difference(p, q, path)
+                found += [d] if d else []
+        if found:
+            out.append((k, found))
+    return out
+
+
 def label(e):
     if e.get("kind") == "http":
         return f"{e['method']} {e['path']} (seat {e['seat']})"
@@ -1136,18 +1196,20 @@ def signature(e):
 
 
 def diff(a, b):
-    """Per phase (setup, each scenario, sweep), call by call: the report lines and the count.
+    """Per phase (setup, each scenario, sweep), call by call: the report lines, the calls
+    that differ and the fields that differ in them (`differing_fields`).
 
     The calls of a phase are aligned by what they are (seat, method, path or
     argv), so a call one run made and the other did not is named alone and
-    the calls after it still compare with their counterparts.
+    the calls after it still compare with their counterparts; it counts as a
+    call that differs, and holds no field to count.
     """
     phases = []
     for e in a + b:
         if e["phase"] not in phases:
             phases.append(e["phase"])
     lines = []
-    count = 0
+    count = fields = 0
     for p in phases:
         xa = [e for e in a if e["phase"] == p]
         xb = [e for e in b if e["phase"] == p]
@@ -1156,11 +1218,12 @@ def diff(a, b):
         for op, i1, i2, j1, j2 in sm.get_opcodes():
             pairs = list(zip(range(i1, i2), range(j1, j2))) if op in ("equal", "replace") else []
             for i, j in pairs:
-                d = first_difference(xa[i], xb[j])
-                if d:
-                    path, u, v = d
-                    here.append(f"  #{i} {label(xa[i])}: {path}\n      base {show(u, v)}\n      head {show(v, u)}")
-                    count += 1
+                differing = differing_fields(xa[i], xb[j])
+                for _, found in differing:
+                    here += [f"  #{i} {label(xa[i])}: {path}\n      base {show(u, v)}\n      head {show(v, u)}"
+                             for path, u, v in found]
+                count += bool(differing)
+                fields += len(differing)
             if op in ("replace", "delete"):
                 for i in range(i1 + len(pairs), i2):
                     here.append(f"  #{i} {label(xa[i])}: only the base made this call")
@@ -1174,11 +1237,12 @@ def diff(a, b):
         if here:
             lines.append(f"[{p}]")
             lines += here
-    return lines, count
+    return lines, count, fields
 
 
 def compare_events(a, b, scenarios=None, bad=((), ()), names=("base", "head")):
-    """Two loaded recordings: (report lines, differences, calls, commands, renamed a, renamed b, gaps).
+    """Two loaded recordings: (report lines, calls that differ, fields that differ, calls,
+    commands, renamed a, renamed b, gaps).
 
     `gaps` names why either is not a whole run (exit 3), checked against the
     suite's scenarios (`scenarios`, read from the tree when None)."""
@@ -1187,10 +1251,10 @@ def compare_events(a, b, scenarios=None, bad=((), ()), names=("base", "head")):
     gaps += [f"{names[1]}: {g}" for g in gaps_of(b, bad[1], scenarios)]
     na, nb, ka, kb = normalize(a, b)
     gaps += call_gaps(na, nb, names)
-    lines, count = diff(na, nb)
+    lines, count, fields = diff(na, nb)
     calls = sum(1 for e in na if e.get("kind") == "http")
     commands = sum(1 for e in na if e.get("kind") == "cli")
-    return lines, count, calls, commands, ka, kb, gaps
+    return lines, count, fields, calls, commands, ka, kb, gaps
 
 
 def parts(new, failed, total):
@@ -1225,7 +1289,7 @@ def compare(rec_a, rec_b, names=("base", "head"), header=()):
     suite = scenario_names()
     new, failed = left_out(a)
     gone = [name for name, _ in new + failed]
-    lines, count, calls, commands, ka, kb, gaps = compare_events(
+    lines, count, fields, calls, commands, ka, kb, gaps = compare_events(
         a, b, [s for s in suite if s not in gone], bad=(bad_a, bad_b), names=names)
     if left_out(b) != (new, failed):
         gaps.append(f"{names[0]} and {names[1]} were not recorded without the same scenarios")
@@ -1245,7 +1309,10 @@ def compare(rec_a, rec_b, names=("base", "head"), header=()):
     if lines:
         out.append("")
     out += [f"INCOMPLETE: {g}" for g in gaps]
-    verdict = f"{count} difference{'s' if count != 1 else ''} over {calls} calls and {commands} commands"
+    # A difference is one call, command or phase's stub line that differs, however many of its fields do.
+    verdict = (f"{count} difference{'s' if count != 1 else ''}"
+               + (f" in {fields} field{'s' if fields != 1 else ''}" if count else "")
+               + f" over {calls} calls and {commands} commands")
     if gaps:
         verdict = f"INCOMPLETE recording ({len(gaps)} gap{'s' if len(gaps) != 1 else ''}; no verdict): {verdict}"
     if gone:

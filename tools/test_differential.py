@@ -101,7 +101,7 @@ def recording(response=None, request=None):
 
 def compare(a, b):
     """The tool's comparison of two recordings in memory: (report lines, differences)."""
-    lines, count, *_, gaps = D.compare_events([D._hexify(e) for e in a], [D._hexify(e) for e in b], SCENARIOS)
+    lines, count, _, *_, gaps = D.compare_events([D._hexify(e) for e in a], [D._hexify(e) for e in b], SCENARIOS)
     assert not gaps, gaps
     return lines, count
 
@@ -272,7 +272,7 @@ class OneBinaryTwice(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn(f"[{phase}]", out)
         self.assertIn(where, out)
-        self.assertIn("DIFFERENTIAL: 1 difference over", out)
+        self.assertIn("DIFFERENTIAL: 1 difference in 1 field over", out)
 
     def test_two_recordings_of_one_binary_are_equal(self):
         self.assertTrue(GATE_PHASES)
@@ -400,13 +400,18 @@ class WhatTheBaseDoesNotKnow(unittest.TestCase):
                  "response": {"code": "SEND_WITH_NOT_SUPPORTED", "message":
                               "createAction: sendWith is not supported: this wallet cannot yet send a prepared payment. Nothing"}}
     TOOLS = {"kind": "mcp", "listed": ["balance"], "needs": ["balance", "list_origins"]}
+    # Each scenario's failure in the harness's own words, as a run records them.
+    GRANT_SAYS = f"Command failed: bsv-wallet origin-grant e2e-test\n{GRANT['stderr']}"
+    HEALTH_SAYS = "wallet-C /health 404: HTTP 404"
+    SEND_WITH_SAYS = json.dumps({"call": "createAction", "message": SEND_WITH["response"]["message"]})
+    TOOLS_SAYS = "MCP should expose 37 tools, got 1"
 
-    def base(self, *calls, status="FAIL", more=()):
+    def base(self, *calls, status="FAIL", more=(), error="an assertion\nand more"):
         """The base's own run of the suite: every scenario passes but AT, whose calls are `calls`."""
         out = []
         for name in SCENARIOS:
             here = [*calls] if name == self.AT else [{"kind": "cli", "argv": ["balance"], "exit": 0, "stdout": "1\n"}, *more]
-            here.append({"kind": "scenario", "status": status if name == self.AT else "PASS", "error": "an assertion\nand more"})
+            here.append({"kind": "scenario", "status": status if name == self.AT else "PASS", "error": error})
             out += [{"phase": name, "seat": "A", **e} for e in here]
         return [{**e, "seq": i} for i, e in enumerate(out)]
 
@@ -416,12 +421,16 @@ class WhatTheBaseDoesNotKnow(unittest.TestCase):
 
     def test_each_word_of_the_binary_that_counts_is_new_with_its_evidence(self):
         flag = {**self.GRANT, "argv": ["actions", "--held"], "stderr": "error: unexpected argument '--held' found\n"}
-        for call, says in ((self.GRANT, "error: unrecognized subcommand 'origin-grant'"),
-                           (flag, "error: unexpected argument '--held'"),
-                           (self.HEALTH, "GET /health answers 404 with an empty body: no such route"),
-                           (self.SEND_WITH, "sendWith is not supported"), (self.TOOLS, "tools/list has no list_origins")):
-            with self.subTest(says=says):
-                new, failed, why = self.judged(call)
+        for call, error, says in (
+            (self.GRANT, self.GRANT_SAYS, "error: unrecognized subcommand 'origin-grant'"),
+            (flag, f"Command failed: bsv-wallet actions --held\n{flag['stderr']}", "error: unexpected argument '--held'"),
+            (self.HEALTH, self.HEALTH_SAYS, "GET /health answers 404 with an empty body: no such route"),
+            (self.SEND_WITH, self.SEND_WITH_SAYS, "sendWith is not supported"),
+            (self.TOOLS, self.TOOLS_SAYS, "tools/list has no list_origins"),
+            (self.TOOLS, "MCP should have tool 'list_origins', missing from: balance", "tools/list has no list_origins"),
+        ):
+            with self.subTest(error=error):
+                new, failed, why = self.judged(call, error=error)
                 self.assertEqual((new, failed), ([self.AT], []))
                 self.assertIn(says, why)
 
@@ -445,7 +454,34 @@ class WhatTheBaseDoesNotKnow(unittest.TestCase):
             ("an MCP server that lists them all", [{**self.TOOLS, "listed": self.TOOLS["needs"]}]),
         ):
             with self.subTest(what=what):
-                self.assertEqual(self.judged(*calls), ([], [self.AT], "an assertion"))
+                # The failure names every answer it could, so what the answer is decides alone.
+                named = [self.HEALTH_SAYS, self.GRANT_SAYS, self.SEND_WITH_SAYS]
+                named += [c.get("stderr") or f"MCP tools, got {len(c.get('listed', ''))}" for c in calls]
+                self.assertEqual(self.judged(*calls, error="\n".join(["an assertion", *named])),
+                                 ([], [self.AT], "an assertion"))
+
+    def test_planted_an_unknown_answer_the_scenario_expected_is_not_why_it_failed(self):
+        """It expects a bare 404 (or clap's word, a 501, a short list), then fails elsewhere, with no
+        recorded call between: the answer is the last one, and the failure does not name it."""
+        for call, own in ((self.HEALTH, self.HEALTH_SAYS), (self.GRANT, self.GRANT_SAYS),
+                          (self.SEND_WITH, self.SEND_WITH_SAYS), (self.TOOLS, self.TOOLS_SAYS)):
+            others = [w for w in (self.HEALTH_SAYS, self.GRANT_SAYS, self.SEND_WITH_SAYS, self.TOOLS_SAYS) if w != own]
+            for error in ("the store holds 2 rows, wanted 1", "wallet-C /healthy 404: HTTP 404", "got 404", *others):
+                with self.subTest(call=call["kind"], error=error):
+                    self.assertEqual(self.judged(call, error=error)[:2], ([], [self.AT]))
+
+    def test_the_client_refuses_a_missing_route_in_the_words_the_tool_reads(self):
+        """WalletClient's own error for a bare 404 is the one `names_answer` takes; a 404 with a body is an answer."""
+        script = (f"const {{ WalletClient }} = require({json.dumps(str(ROOT / 'tests/e2e/lib/wallet-client.js'))});"
+                  "const say = p => p.then(v => console.log(JSON.stringify(v)), e => console.log(e.message));"
+                  "(async () => { const c = new WalletClient(1, 'wallet-C');"
+                  "globalThis.fetch = async () => new Response(null, { status: 404 });"
+                  "await say(c.get('health')); await say(c.post('health'));"
+                  "globalThis.fetch = async () => new Response('{\"code\":\"NOT_FOUND\"}', { status: 404 });"
+                  "await say(c.get('tx/ab')); })()")
+        env = {k: v for k, v in os.environ.items() if k not in ("DIFF_RECORD", "DIFF_ROOT_KEYS")}
+        r = subprocess.run(["node", "-e", script], env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(r.stdout.splitlines(), [self.HEALTH_SAYS, self.HEALTH_SAYS, '{"code":"NOT_FOUND"}'])
 
     def test_a_scenario_that_passes_past_an_unknown_answer_is_compared(self):
         self.assertEqual(self.judged(self.GRANT, status="PASS"), ([], [], ""))
@@ -477,7 +513,7 @@ class WhatTheBaseDoesNotKnow(unittest.TestCase):
     def test_a_difference_beside_a_new_scenario_is_still_one(self):
         code, out = run_compare(*self.pair([[self.AT, "no such route"]], [], head={"ok": 2}))
         self.assertEqual(code, 1, out)
-        self.assertIn("DIFFERENTIAL: 1 difference over", out)
+        self.assertIn("DIFFERENTIAL: 1 difference in 1 field over", out)
 
     def test_failed_is_red_whatever_the_rest_reads(self):
         code, out = run_compare(*self.pair([], [[self.AT, "an assertion"]]))
@@ -503,7 +539,7 @@ class WhatTheBaseDoesNotKnow(unittest.TestCase):
                 def record(binary, keys, out, name, chosen, leave_out=None):
                     calls.append(name)
                     self.assertEqual(leave_out, {"new": [[self.AT, mock.ANY]], "failed": []} if len(want) == 3 and len(calls) > 1 else None)
-                    (out / f"{name}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in self.base(self.HEALTH)))
+                    (out / f"{name}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in self.base(self.HEALTH, error=self.HEALTH_SAYS)))
                     return out / f"{name}.jsonl", base_exit if len(calls) == 1 else 0, "Passed: ?"
 
                 argv = ["differential", "--head-bin", "h", "--out", tmp, *(["--same"] if same else ["--base-bin", "b"])]
@@ -549,6 +585,48 @@ class WhatTheBaseDoesNotKnow(unittest.TestCase):
                 r = subprocess.run(["node", "-e", script], env={**env, **extra}, capture_output=True, text=True)
                 self.assertIn(want, r.stdout + r.stderr)
                 self.assertEqual(r.returncode == 0, want.startswith("["))
+
+
+class EveryDifferingField(unittest.TestCase):
+    """#802: a call that differs in several fields names each; the first hides none of the rest."""
+
+    AT = SCENARIOS[2]
+
+    def pair(self, kind, **fields):
+        a, b = recording(), recording()
+        next(e for e in b if e["phase"] == self.AT and e["kind"] == kind).update(fields)
+        return a, b
+
+    def differs(self, a, b, summary, *paths):
+        code, out = run_compare(a, b)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"DIFFERENTIAL: {summary} over", out)
+        found = re.findall(r"^  #\d+ .* \(seat A\): (\S+)$", out, re.M)
+        self.assertEqual(found, list(paths), out)
+
+    def test_planted_a_command_that_differs_in_stdout_and_stderr_names_both(self):
+        self.differs(*self.pair("cli", stdout="999\n", stderr=" INFO bsv_wallet_cli::x: y\n"),
+                     "1 difference in 2 fields", ".stdout", ".stderr")
+
+    def test_planted_the_outcome_is_named_before_the_words(self):
+        self.differs(*self.pair("cli", exit=1, stdout="", stderr="Error: x\n"),
+                     "1 difference in 3 fields", ".exit", ".stdout", ".stderr")
+        self.differs(*self.pair("http", status=500, response={"code": "X"}),
+                     "1 difference in 2 fields", ".status", ".response.ok", ".response.code")
+
+    def test_planted_each_member_of_a_json_answer_is_named(self):
+        a, b = self.pair("cli", stdout='{"kept": 1, "sum": 6, "txid": "x"}\n')
+        for e in a:
+            if e["kind"] == "cli" and e["phase"] == self.AT:
+                e["stdout"] = '{"sum": 5, "txid": "x", "was": 1}\n'
+        self.differs(a, b, "1 difference in 1 field", ".stdout.$json.sum", ".stdout.$json.was", ".stdout.$json.kept")
+
+    def test_two_calls_count_as_two_and_a_call_one_side_made_holds_no_field(self):
+        a, b = self.pair("cli", stdout="999\n", stderr="x")
+        next(e for e in b if e["phase"] == self.AT and e["kind"] == "http")["status"] = 500
+        self.differs(a, b, "2 differences in 3 fields", ".status", ".stdout", ".stderr")
+        b.append({"kind": "cli", "seq": len(b), "phase": "sweep", "seat": "A", "argv": ["x"], "exit": 0, "stdout": ""})
+        self.assertIn("3 differences in 3 fields over", run_compare(a, b)[1])
 
 
 class ScriptSigPushes(unittest.TestCase):
