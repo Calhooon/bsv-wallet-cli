@@ -1019,6 +1019,9 @@ marks them spendable. At the depth the hold ends by itself.
   starts no second wait before the competitor's proof was looked at. An ended
   hold is looked at again at each close step until the competitor's block has
   twelve more on it, with or without the header service's feed.
+  A refused payment built on the beaten one ends with it and opens again with
+  it, as it was, whether the beaten one's own hold is open, ended, released or
+  was never there. A hold you released stays released.
 - When your own payment is mined after all, its hold ends, and a coin that a
   failed payment built on it spent is given back only by the locked-input
   re-check.
