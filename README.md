@@ -1010,12 +1010,14 @@ offered to a spend or counted in `balance`, the `ui` page, the MCP's
 `wallet_balance` or what `drain` and `split` size, whatever else in the wallet
 marks them spendable. At the depth the hold ends by itself.
 
-For a payment you made yourself, what it and everything built on it produced
-(your change) is held too while that hold is open, also while the competitor is
-only named and no proof of it was found yet, as when the header service is out.
-It is offered again once your payment is proven, and gone with the payment once
-the competitor is at the depth. The coin of a payment you received is never held
-for this.
+While that hold is open your change is held too: what the beaten payment, if you
+made it, and every payment you made that is built on it produced, whoever made
+the beaten one. That is so also while the competitor is only named and no proof
+of it was found yet, as when the header service is out, and when the payment
+spent no coin of yours: the hold then lists no coin (`actions --held` says 0 sats
+in 0 inputs) and stays open for the change alone. The change is offered again
+once the beaten payment is proven, and gone with it once the competitor is at
+the depth. The coin of a payment you received is never held for this.
 
 - `balance` names the spent coins on their own line, `held by M beaten payment(s): S
   satoshis, until the transaction that beat each is SPEND_DEPTH blocks deep`
