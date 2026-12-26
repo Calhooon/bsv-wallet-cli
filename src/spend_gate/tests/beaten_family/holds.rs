@@ -16,6 +16,7 @@ use crate::tracker_host::tests::FixedClock;
 mod beaten_before;
 mod built_on;
 mod edges;
+mod no_coin;
 mod our_block_replaced;
 mod produced;
 mod running_wait;

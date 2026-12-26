@@ -180,17 +180,21 @@ async fn a_payment_proven_after_all_in_that_window_reads_mined_and_its_hold_ends
 /// A family live, its payment taken by a broadcaster and tracked from a pass
 /// that saw it so: its age asks for its proof.
 pub(super) async fn tracked_live() -> (tempfile::TempDir, Arc<Family>) {
-    use bsv_wallet_toolbox::BROADCAST_STATUS_ACCEPTED;
     let (dir, family) = file_family().await;
-    let took =
-        family
-            .storage
-            .record_broadcast_status(&family.parent, "arcade", BROADCAST_STATUS_ACCEPTED);
-    took.await.unwrap();
-    let short = family.services(BEATEN_AT, false);
-    family.track(&short, 0).await;
-    assert_eq!(family.word().await, "announced");
+    family.taken_and_tracked().await;
     (dir, Arc::new(family))
+}
+
+impl Family {
+    /// The payment taken by a broadcaster, and a pass that sees it so.
+    pub(super) async fn taken_and_tracked(&self) {
+        use bsv_wallet_toolbox::BROADCAST_STATUS_ACCEPTED;
+        let (storage, payment) = (&self.storage, &self.parent);
+        let took = storage.record_broadcast_status(payment, "arcade", BROADCAST_STATUS_ACCEPTED);
+        took.await.unwrap();
+        self.track(&self.services(BEATEN_AT, false), 0).await;
+        assert_eq!(self.word().await, "announced");
+    }
 }
 
 /// What the sweep does on finding the live payment beaten one block short of
