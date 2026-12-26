@@ -14,6 +14,7 @@ use super::unread::Left;
 use super::{clock, Family, BEATEN_AT};
 use crate::spend_gate::tests::opts;
 use crate::test_support::first_headers::{During, FirstHeaders};
+use crate::test_support::slow_headers::SlowHeaders;
 use crate::tracker_host::tests::{block_gone, header_with_hash, path_of, proof_answer};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 
@@ -237,6 +238,24 @@ async fn our_block_found_replaced_by_a_pass_leaves_conflicted_and_the_hold_open(
 #[tokio::test]
 async fn our_block_replaced_between_two_ring_tips_leaves_conflicted_and_the_hold_open() {
     whatever_is_read_of_theirs(By::PassAcrossAGap).await;
+}
+
+/// The same gap, and the header at our own block is not answered: the row stays
+/// `mined` beside the kept proof and its hold as it ended, and the next pass,
+/// answered, finds our block replaced.
+#[tokio::test]
+async fn our_block_not_answered_after_a_gap_leaves_mined_and_the_hold_as_it_was() {
+    let (_dir, family) = proven_across_a_gap().await;
+    let gone = || ours_out(&family, Theirs::Stands);
+    let silent = SlowHeaders::silent_at(gone(), &[OURS_AT]);
+    for _ in 0..2 {
+        find_it_replaced(&family, &silent, By::PassAcrossAGap).await;
+        let now = (family.word().await, ended_by(&family).await);
+        assert_eq!(now, ("mined".into(), Some("proof".into())));
+        assert!(proof_kept(&family).await);
+    }
+    find_it_replaced(&family, &gone(), By::PassAcrossAGap).await;
+    held_beside_the_proof(&family, Theirs::Stands, "answered").await;
 }
 
 #[tokio::test]
