@@ -14,7 +14,7 @@ use super::unread::Left;
 use super::{clock, Family, BEATEN_AT};
 use crate::spend_gate::tests::opts;
 use crate::test_support::first_headers::{During, FirstHeaders};
-use crate::tracker_host::tests::{event_header, header_with_hash, path_of, proof_answer};
+use crate::tracker_host::tests::{block_gone, header_with_hash, path_of, proof_answer};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 
 /// The block that holds our own payment, above its competitor's.
@@ -84,10 +84,16 @@ async fn proven_beside_the_proof() -> (tempfile::TempDir, Arc<Family>) {
     family.close_in(&pass, DAY).await;
     // Two blocks on: the ring of tips holds our block and this one.
     family.track(&ours_in(&family, TIP, 0), DAY).await;
-    let (_, ended_by) = hold_of(&family.storage, &family.parent).await;
-    assert_eq!(ended_by.as_deref(), Some("proof"));
+    assert_eq!(ended_by(&family).await.as_deref(), Some("proof"));
     assert!(proof_kept(&family).await, "evidence, and it stays");
     (dir, family)
+}
+
+/// What ended the payment's hold of the road `beaten`; `None` while it is open.
+async fn ended_by(family: &Family) -> Option<String> {
+    let (road, by) = hold_of(&family.storage, &family.parent).await;
+    assert_eq!(road, "beaten");
+    by
 }
 
 /// Our block is found replaced `by` this, over `services`.
@@ -105,14 +111,7 @@ async fn find_it_replaced(
             assert_eq!(guard.await.unwrap(), Ok(false));
         }
         By::Event => {
-            let gone = header_with_hash(OURS_AT, &family.parent, 0).hash;
-            let envelope = serde_json::json!({
-                "v": 1, "kind": "reorg", "forkHeight": OURS_AT, "depth": 1,
-                "deactivatedHeaders": [event_header(OURS_AT, &gone, &family.parent)],
-                "newTip": event_header(TIP, &"b7".repeat(32), &"1f".repeat(32)),
-            });
-            let event = serde_json::to_vec(&envelope).unwrap();
-            let event = bsv_tracker::decode_envelope(&event).unwrap();
+            let event = block_gone(OURS_AT, &family.parent, (TIP, &"1f".repeat(32)));
             crate::tracker_host::deliver_chain_event(
                 &family.storage,
                 services,
@@ -144,6 +143,15 @@ async fn our_payment_proven_beside_a_kept_proof_reads_mined_and_what_is_built_on
     assert!(proof_kept(&family).await);
 }
 
+/// The row reads `conflicted` beside the kept proof, the hold is open and the
+/// gate offers nothing.
+async fn held_beside_the_proof(family: &Family, theirs: Theirs, case: &str) {
+    let read = family.word_and_offered(&ours_out(family, theirs)).await;
+    assert_eq!(read, ("conflicted".into(), vec![]), "{case}");
+    assert_eq!(family.left().await, Left::Open, "{case}");
+    assert!(proof_kept(family).await, "{case}");
+}
+
 /// Our block replaced: in that write the row reads `conflicted` and the hold is
 /// open, and it stays so at the next close step, though the wallet library
 /// still says the payment is `completed`. Then the look the hold waits for: a
@@ -165,11 +173,7 @@ async fn our_block_replaced(by: By, theirs: Theirs) {
         if minutes > 0 {
             family.close_in(&services, minutes).await;
         }
-        let gate = ours_out(&family, theirs);
-        let read = family.word_and_offered(&gate).await;
-        assert_eq!(read, ("conflicted".into(), vec![]), "{case}, at {minutes}");
-        assert_eq!(family.left().await, Left::Open, "{case}, at {minutes}");
-        assert!(proof_kept(&family).await, "{case}, at {minutes}");
+        held_beside_the_proof(&family, theirs, &format!("{case}, at {minutes}")).await;
     }
 
     family.close_in(&services, DAY + 12).await;
@@ -180,8 +184,7 @@ async fn our_block_replaced(by: By, theirs: Theirs) {
         Theirs::Unread => assert_eq!((&*word, left), ("conflicted", Left::Open), "{case}"),
         Theirs::Replaced => {
             assert!(["announced", "stale"].contains(&&*word), "{case}: {word}");
-            let ended = ("beaten".into(), Some("proof".into()));
-            assert_eq!(hold_of(&family.storage, &family.parent).await, ended);
+            assert_eq!(ended_by(&family).await.as_deref(), Some("proof"));
             family.track(&ours_in(&family, TIP, 5), 2 * DAY).await;
             assert_eq!(family.word().await, "mined", "{case}: proven again");
         }
@@ -229,8 +232,7 @@ async fn a_hold_whose_proof_was_let_go_ends_by_our_own_or_stays_open_past_the_as
             let back = ours_in(&family, TIP, 5);
             family.track(&back, 2 * DAY).await;
             family.close_in(&back, 2 * DAY).await;
-            let ended = ("beaten".into(), Some("proof".into()));
-            assert_eq!(hold_of(&family.storage, &family.parent).await, ended);
+            assert_eq!(ended_by(&family).await.as_deref(), Some("proof"));
             continue;
         }
         let (markers, _guard) = crate::test_support::Markers::capture();
@@ -263,8 +265,7 @@ async fn a_first_proof_kept_after_our_own_ended_the_hold_opens_it() {
         assert_eq!(other.word().await, "mined");
         set_words(&other, &other.parent, "completed", "completed").await;
         other.close_in(&proven, DAY).await;
-        let (_, ended_by) = hold_of(&other.storage, &other.parent).await;
-        assert_eq!(ended_by.as_deref(), Some("proof"));
+        assert_eq!(ended_by(&other).await.as_deref(), Some("proof"));
         assert!(!proof_kept(&other).await);
     };
     let behind = family.services(BEATEN_AT, false);
@@ -307,8 +308,7 @@ async fn a_spending_command_ends_a_reopened_hold_once_the_competitor_is_at_the_d
     before_a_spend(&family, &family.services(BEATEN_AT, false)).await;
     assert_eq!(family.left().await, Left::Open, "short of the depth");
     before_a_spend(&family, &ours_out(&family, Theirs::Stands)).await;
-    let ended = ("beaten".into(), Some("competitor".into()));
-    assert_eq!(hold_of(&family.storage, &family.parent).await, ended);
+    assert_eq!(ended_by(&family).await.as_deref(), Some("competitor"));
     assert_eq!(family.left().await, Left::Watched);
 }
 
@@ -326,12 +326,7 @@ async fn a_spending_command_lets_a_replaced_proof_go_and_ends_the_hold_by_our_ow
         before_a_spend(&family, &ours_in(&family, TIP, 5)).await;
         assert!(!proof_kept(&family).await, "{library}");
         assert_eq!(family.word().await, "mined", "{library}");
-        let ended = ("beaten".into(), Some("proof".into()));
-        assert_eq!(
-            hold_of(&family.storage, &family.parent).await,
-            ended,
-            "{library}"
-        );
+        assert_eq!(ended_by(&family).await.as_deref(), Some("proof"));
     }
 }
 

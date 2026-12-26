@@ -4949,6 +4949,18 @@ pub(crate) mod tests {
         })
     }
 
+    /// The chain event that takes the block at `height` whose one transaction
+    /// is `txid`, under a new tip at `tip` whose root is `root`.
+    pub(crate) fn block_gone(height: u32, txid: &str, (tip, root): (u32, &str)) -> ChainEvent {
+        let gone = header_with_hash(height, txid, 0).hash;
+        let envelope = serde_json::json!({
+            "v": 1, "kind": "reorg", "forkHeight": height, "depth": 1,
+            "deactivatedHeaders": [event_header(height, &gone, txid)],
+            "newTip": event_header(tip, &"b7".repeat(32), root),
+        });
+        bsv_tracker::decode_envelope(&serde_json::to_vec(&envelope).unwrap()).unwrap()
+    }
+
     /// A creator whose proof a reorg took, as the host stores it: the
     /// tracker row with the path at `height` (its root the txid) and the
     /// stored reorg that deactivated the header the path was checked in.
