@@ -34,7 +34,8 @@ pub fn log(opened: &[crate::store::refusal_hold::beaten::Beaten]) {
             held_inputs = held.coins,
             held_satoshis = held.satoshis,
             "payment held: another transaction beat it and is not SPEND_DEPTH blocks deep yet; \
-             its coins, and those of what was built on it, wait until it is"
+             its coins, those of what was built on it and what they made are not offered while its \
+             hold is open"
         );
     }
 }

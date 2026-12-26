@@ -12,6 +12,7 @@ use super::edges::{hold_of, set_words};
 use super::two_writers::{proof_kept, tracked_live};
 use super::unread::Left;
 use super::{balance, empty_handed, release, Family, Shape, BEATEN_AT};
+use crate::config::RefusedPaymentCoins;
 use crate::refusal_hold::release::Verdict;
 use crate::spend_gate::tests::{assess, opts, UserCoins};
 use crate::spend_gate::{assess_named, refusal, GateError, HeldCoin};
@@ -37,7 +38,7 @@ async fn named_alone() -> (tempfile::TempDir, Arc<Family>, i64) {
 
 impl Family {
     /// The competitor named, the header at its height not read.
-    async fn name_with_no_header(&self) {
+    pub(super) async fn name_with_no_header(&self) {
         self.hold_as_seen().await;
         let services = FirstHeaders::new(self.services(BEATEN_AT, false), BEATEN_AT, [None]);
         self.named_beaten(&services, &self.competitor).await;
@@ -46,20 +47,44 @@ impl Family {
     }
 
     /// The coins the gate holds back, with why.
-    async fn held(&self, services: &MockWalletServices) -> Vec<HeldCoin> {
+    pub(super) async fn held(&self, services: &MockWalletServices) -> Vec<HeldCoin> {
         let coins = UserCoins::new(&self.storage, self.user);
         let read = assess(coins, services, &opts(2, true), None).await;
         read.unwrap().held
     }
 
     /// P's hold is on road `beaten` still, and `by` ended it.
-    async fn hold_was_ended_by(&self, by: &str) {
+    pub(super) async fn hold_was_ended_by(&self, by: &str) {
         let (road, end) = hold_of(&self.storage, &self.parent).await;
         assert_eq!((road.as_str(), end.as_deref()), ("beaten", Some(by)));
     }
 
+    /// Twenty close steps under `coins`, each past the last one's pause, in
+    /// which every ask for the competitor is answered with no proof: the
+    /// asking is over at the sixteenth.
+    pub(super) async fn asked_in_vain(&self, coins: RefusedPaymentCoins) {
+        let nothing = empty_handed(self, BEATEN_AT + 60);
+        let tick = crate::tracker_host::TickOptions {
+            refused_coins: coins,
+            ..opts(2, true).tick()
+        };
+        // Past the ten minutes an ask no header answered waits.
+        let mut now = chrono::Utc::now().timestamp() + 700;
+        for ask in 1..=20 {
+            let close = crate::refusal_hold::close_ended(&self.storage, &nothing, &tick, now);
+            close.await.unwrap();
+            let open = ask < 16 || coins == RefusedPaymentCoins::Hold;
+            assert_eq!(
+                self.left().await == Left::Open,
+                open,
+                "{coins:?}, ask {ask}"
+            );
+            now += 600 * 65;
+        }
+    }
+
     /// P's own proof, its block above the competitor's replaced one.
-    fn our_proof(&self) -> MockWalletServices {
+    pub(super) fn our_proof(&self) -> MockWalletServices {
         let at = BEATEN_AT + 1;
         let own = proof_answer(Some(path_of(&self.parent, at)));
         let services = self.services_with(BEATEN_AT + 3, true, own);
@@ -150,6 +175,46 @@ async fn the_change_is_gone_once_the_operator_released_the_hold() {
     let coin = held.iter().find(|c| c.output_id == change).unwrap();
     let dead = format!("dead lineage: ancestor {} failed", family.parent);
     assert_eq!(coin.reason, dead);
+}
+
+/// The hold ended with the competitor at the depth and its block is replaced
+/// after that: the hold is open again and the change held by it again, still
+/// once the proof is let go and P's word is its hints'.
+#[tokio::test]
+async fn the_change_is_held_again_once_the_competitors_block_is_replaced() {
+    let (_dir, family, change) = named_alone().await;
+    let deep = family.services(BEATEN_AT + 1, false);
+    family.close_in(&deep, 11).await;
+    family.hold_was_ended_by("competitor").await;
+
+    let replaced = family.services(BEATEN_AT + 60, true);
+    for (minutes, word) in [(12, "conflicted"), (23, "announced")] {
+        family.close_in(&replaced, minutes).await;
+        assert_eq!(family.word().await, word);
+        assert_eq!(family.left().await, Left::Open, "{word}");
+        let held = family.held(&replaced).await;
+        let coin = held.iter().find(|c| c.output_id == change).unwrap();
+        let by = format!("held: produced by {} while", family.child);
+        assert!(coin.reason.starts_with(&by), "{word}: {}", coin.reason);
+        assert_eq!(sums(family.storage.pool()).await.unwrap().change, CHANGE);
+    }
+    assert!(!proof_kept(&family).await);
+}
+
+/// Sixteen asks for the competitor found no proof: under `hold` the change
+/// stays held, under `release` the hold ends and it is offered again.
+#[tokio::test]
+async fn the_change_is_offered_again_under_release_once_the_asking_is_over() {
+    for coins in [RefusedPaymentCoins::Hold, RefusedPaymentCoins::Release] {
+        let (_dir, family, change) = named_alone().await;
+        family.asked_in_vain(coins).await;
+        let released = coins == RefusedPaymentCoins::Release;
+        let short = family.services(BEATEN_AT, false);
+        let offered = family.offered_at(&short, 2).await;
+        assert_eq!(offered.contains(&change), released, "{coins:?}");
+        let counted = sums(family.storage.pool()).await.unwrap().change;
+        assert_eq!(counted, if released { 0 } else { CHANGE });
+    }
 }
 
 impl Family {
