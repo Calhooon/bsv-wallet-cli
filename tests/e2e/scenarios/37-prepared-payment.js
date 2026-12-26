@@ -92,6 +92,7 @@ module.exports = {
     const opened = await client.post('decrypt', { ...key, ciphertext: sealed.ciphertext });
     const verifier = await walletB.client.identityKey();
     const linkage = await client.post('revealSpecificKeyLinkage', { ...key, counterparty: verifier, verifier });
+    await record.gatesOpen();
     const listed = await client.post('listOutputs', { basket: 'default', include: 'entire transactions' });
     const template = await client.createAction([{
       lockingScript: buildP2PKH(publicKey), satoshis: PAY, outputDescription: 'E2E.37 template',
