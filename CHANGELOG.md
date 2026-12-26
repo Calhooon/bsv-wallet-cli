@@ -5,6 +5,12 @@ Releases before 0.7.0 carry their notes in the release commit's message
 
 ## [Unreleased]
 
+### Security
+
+- **The wallet never starts with less than it was given** (#800). A `.env` file that exists is read whole before any setting of it is taken, and one that cannot be read whole is refused at start: `<path> cannot be read whole: line 7 cannot be parsed. No setting was taken from it.` The refusal names the file and the line's number and never holds the line's text, which may be a secret. Every command that reads a setting refuses it; `init`, which writes the file, runs. `bsv-wallet-relay` reads its `.env` by the same rule, and `serve-fleet` each seat's: one seat's file that cannot be read whole stops the fleet before any seat starts. A file that is there and cannot be opened is refused the same way, a link to nothing among them, and so is a quoted value that runs over a line which sets a variable (a quote left open and closed by a later one). A variable that the wallet or the relay reads and whose value is not valid UTF-8 is refused by name. A directory with no `.env`, and a file whose every line is read, are as before.
+
+  **Upgrading.** An earlier version skipped a line it could not read, and what followed it, without a word. A wallet whose `.env` holds such a line does not start under this version and names the line. The cure: put the value in single quotes (`NOTE='the shop wallet'`), or in double quotes when it holds a `'`, start a note with `#`, or remove the line. The settings below that line take effect at that start.
+
 ## [0.18.15] - 2026-12-26
 
 This release changes `bsv-wallet-relay`, the callback receiver, and what a wallet's log says about its relay. It carries the fix of advisory GHSA-j6fx-3xx6-wmw9. Who should act: whoever runs `bsv-wallet-relay`. A wallet that only pulls from a relay needs nothing; on this version it may log a new warning, when its configured `CALLBACK_TOKEN` is one a relay would not register or while its relay refuses its pulls. A wallet with neither a `RELAY_URL` nor a `PUBLIC_CALLBACK_URL` is not touched. Upgrade: `cargo install bsv-wallet-cli --version 0.18.15 --locked`; it installs both programs. The binaries on this release's page hold `bsv-wallet` and `bsv-wallet-mcp` and not the relay, so a relay is upgraded by that line. No dependency's version moves in the lock: `Cargo.toml` asks for `serde_json` 1.0.157 at least, which 0.18.14's lock already held, and names `hyper-util` and `subtle`, both already in the lock.
