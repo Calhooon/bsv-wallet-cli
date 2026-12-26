@@ -1,6 +1,6 @@
 {
   "schema": 3,
-  "commit": "380d12980e02c03e00e13edb3077480af509869f",
+  "commit": "3471b2753f49aee48655e55f2394d1f468d74653",
   "toolchain": {
     "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
     "clippy": "clippy 0.1.98 (48a229ceae 2026-09-01)"
@@ -10,83 +10,85 @@
     "clippy_toml": "cdf2696e40c95ee004a9441a3d64c1e0b835d164c70ec620eac4114be547d0a9"
   },
   "ratchets": {
-    "clippy_pedantic": 814,
-    "unwrap_expect_outside_tests": 4,
+    "clippy_pedantic": 813,
+    "unwrap_expect_outside_tests": 3,
     "cognitive_complexity_over_25": 18,
-    "duplicated_tokens": 31098,
+    "duplicated_tokens": 30853,
     "missing_docs": 126
   },
   "detail": {
     "sources": {
       "benches": {
         "files": 5,
-        "lines": 806
+        "lines": 818
       },
       "fuzz": {
         "files": 13,
-        "lines": 1018
+        "lines": 1024
       },
       "mcp/src": {
         "files": 3,
-        "lines": 2110
+        "lines": 2194
       },
       "src": {
-        "files": 218,
-        "lines": 87530
+        "files": 253,
+        "lines": 103069
       },
       "tests": {
-        "files": 109,
-        "lines": 26130
+        "files": 120,
+        "lines": 27620
       }
     },
-    "test_files": 225,
+    "test_files": 258,
     "unwrap_expect_by_file": {
       "src/atomic_beef.rs": 1,
       "src/commands/gift_send.rs": 1,
-      "src/gift/covenant.rs": 1,
-      "src/respend.rs": 1
+      "src/gift/covenant.rs": 1
     },
-    "duplicated_blocks": 504,
+    "duplicated_blocks": 517,
     "clippy_pedantic_by_lint": {
       "clippy::doc_markdown": 233,
-      "clippy::uninlined_format_args": 153,
-      "clippy::missing_errors_doc": 81,
-      "clippy::must_use_candidate": 70,
+      "clippy::uninlined_format_args": 154,
+      "clippy::missing_errors_doc": 75,
+      "clippy::must_use_candidate": 71,
       "clippy::cast_possible_truncation": 41,
-      "clippy::cast_sign_loss": 38,
-      "clippy::cast_possible_wrap": 34,
-      "clippy::redundant_closure_for_method_calls": 31,
-      "clippy::cast_lossless": 29,
-      "clippy::map_unwrap_or": 17,
-      "clippy::similar_names": 12,
+      "clippy::cast_sign_loss": 36,
+      "clippy::redundant_closure_for_method_calls": 34,
+      "clippy::cast_possible_wrap": 30,
+      "clippy::cast_lossless": 26,
+      "clippy::map_unwrap_or": 15,
+      "clippy::similar_names": 13,
       "clippy::unreadable_literal": 7,
+      "clippy::default_trait_access": 6,
       "clippy::items_after_statements": 6,
-      "clippy::semicolon_if_nothing_returned": 6,
+      "clippy::needless_pass_by_value": 5,
       "clippy::cast_precision_loss": 4,
       "clippy::format_push_string": 4,
-      "clippy::needless_pass_by_value": 4,
       "clippy::needless_raw_string_hashes": 4,
       "clippy::return_self_not_must_use": 4,
+      "clippy::semicolon_if_nothing_returned": 4,
+      "clippy::single_match_else": 4,
       "clippy::unused_async": 4,
-      "clippy::default_trait_access": 3,
+      "clippy::used_underscore_binding": 4,
       "clippy::explicit_iter_loop": 3,
-      "clippy::single_match_else": 3,
+      "clippy::match_same_arms": 3,
       "clippy::stable_sort_primitive": 3,
-      "clippy::used_underscore_binding": 3,
       "clippy::manual_let_else": 2,
+      "clippy::match_bool": 2,
       "clippy::unused_async_trait_impl": 2,
       "clippy::wildcard_imports": 2,
       "clippy::assigning_clones": 1,
       "clippy::comparison_chain": 1,
       "clippy::doc_link_with_quotes": 1,
+      "clippy::duration_suboptimal_units": 1,
       "clippy::if_not_else": 1,
+      "clippy::implicit_hasher": 1,
       "clippy::manual_is_variant_and": 1,
-      "clippy::match_same_arms": 1,
-      "clippy::missing_panics_doc": 1,
       "clippy::range_plus_one": 1,
       "clippy::ref_option": 1,
       "clippy::struct_field_names": 1,
-      "clippy::unnecessary_wraps": 1
+      "clippy::unnecessary_wraps": 1,
+      "clippy::unused_self": 1
     }
   }
 }

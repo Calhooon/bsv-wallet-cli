@@ -48,11 +48,11 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 <!-- scoreboard:begin -->
 | row | value | measured | record |
 |---|---:|---|---|
-| ratchet `clippy_pedantic` | 814 |  | `docs/ratchets.json` at 380d129 |
-| ratchet `unwrap_expect_outside_tests` | 4 |  | `docs/ratchets.json` at 380d129 |
-| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at 380d129 |
-| ratchet `duplicated_tokens` | 31098 |  | `docs/ratchets.json` at 380d129 |
-| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at 380d129 |
+| ratchet `clippy_pedantic` | 813 |  | `docs/ratchets.json` at 3471b27 |
+| ratchet `unwrap_expect_outside_tests` | 3 |  | `docs/ratchets.json` at 3471b27 |
+| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at 3471b27 |
+| ratchet `duplicated_tokens` | 30853 |  | `docs/ratchets.json` at 3471b27 |
+| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at 3471b27 |
 | wire fixtures | 319 |  | `tests/wire/MANIFEST.json` |
 | consumers' fixtures | 48 over 7 consumers |  | `tests/wire_consumers/` |
 | architecture rules | 11 |  | `tests/arch_*.rs` |
