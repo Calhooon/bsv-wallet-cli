@@ -245,51 +245,84 @@ async fn headers_of(block: Block, tip: Tip, competitor: &str, payment: &str) -> 
     .await
 }
 
+/// The word the row reads before the write: as the writes before it left it, or
+/// one an older version left there beside the kept proof.
+const PRIOR: [Option<&str>; 4] = [None, Some("stale"), Some("built"), Some("announced")];
+
 /// The hold of the payment on record before the write: none, or one so ended.
 const HOLDS: [Option<&str>; 4] = [None, Some("proof"), Some("competitor"), Some("operator")];
 
 /// Every write of the verdict: our header at the proof's height read with its
 /// root, read without it or unread; the tip at or above it, below it or
 /// unread; the proof kept already, kept first now, never there or let go now;
-/// our own payment proven or not; its hold absent or ended by each end. Our
-/// payment reads `mined` where its proof checks; elsewhere a proof on the row
-/// stands beside `conflicted`, and a row without one reads its hints' word.
+/// our own payment proven or not; its hold absent or ended by each end; and,
+/// beside a proof kept already, the word the row read before it. Our payment
+/// reads `mined` where its proof checks; elsewhere a proof on the row stands
+/// beside `conflicted`, and a row without one reads its hints' word.
 /// And the hold as stored: open wherever a proof is left beside `conflicted`,
 /// but for one a competitor or the operator ended, which the write that leaves
 /// `mined` alone opens; not touched anywhere else.
 #[tokio::test]
 async fn a_proof_kept_always_stands_beside_conflicted_and_an_open_hold() {
-    let mut wrong = Vec::new();
+    let (mut wrong, mut looked) = (Vec::new(), 0);
     for block in [Block::Standing, Block::Replaced, Block::Unread] {
         for tip in [Tip::AtOrAbove, Tip::Below, Tip::Unread] {
             for proof in [Kept::Still, Kept::First, Kept::Never, Kept::Dropped] {
-                for (ours, ended) in [Ours::Unproven, Ours::Proven]
-                    .into_iter()
-                    .flat_map(|ours| HOLDS.map(|ended| (ours, ended)))
-                {
-                    let after = after_the_write(block, tip, (proof, ours), ended).await;
-                    let word = match (ours, tip, proof) {
-                        (Ours::Proven, Tip::AtOrAbove, _) => "mined",
-                        (_, _, Kept::Still | Kept::First) => "conflicted",
-                        (_, _, Kept::Never | Kept::Dropped) => "built",
-                    };
-                    let left_mined = matches!((proof, ours), (Kept::Still, Ours::Proven));
-                    let opened = left_mined || matches!(ended, None | Some("proof"));
-                    let hold = match (word, opened) {
-                        ("conflicted", true) => Some("open"),
-                        _ => ended,
-                    };
-                    let right = (word.to_string(), hold.map(str::to_string));
-                    if after != right {
-                        wrong.push(format!(
-                            "{block:?}, tip {tip:?}, {proof:?}, {ours:?}, hold {ended:?}: {after:?}"
-                        ));
+                // Only a proof there already stands beside a word before it.
+                let still = matches!(proof, Kept::Still);
+                let priors = if still { &PRIOR[..] } else { &PRIOR[..1] };
+                for ours in [Ours::Unproven, Ours::Proven] {
+                    for ended in HOLDS {
+                        for prior in priors {
+                            let read = cell(block, tip, (proof, ours), (ended, *prior)).await;
+                            looked += 1;
+                            wrong.extend(read);
+                        }
                     }
                 }
             }
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!(looked, 288 + 3 * 72);
+}
+
+/// One cell of that table: what was wrong in it.
+async fn cell(
+    block: Block,
+    tip: Tip,
+    (proof, ours): (Kept, Ours),
+    (ended, prior): (Option<&str>, Option<&str>),
+) -> Option<String> {
+    let after = after_the_write(block, tip, (proof, ours), (ended, prior)).await;
+    let word = match (ours, tip, proof) {
+        (Ours::Proven, Tip::AtOrAbove, _) => "mined",
+        (_, _, Kept::Still | Kept::First) => "conflicted",
+        (_, _, Kept::Never | Kept::Dropped) => "built",
+    };
+    let left_mined = matches!((proof, ours, prior), (Kept::Still, Ours::Proven, None));
+    let opened = left_mined || matches!(ended, None | Some("proof"));
+    let hold = match (word, opened) {
+        ("conflicted", true) => Some("open"),
+        _ => ended,
+    };
+    let right = (word.to_string(), hold.map(str::to_string));
+    (after != right).then(|| {
+        format!(
+            "{block:?}, tip {tip:?}, {proof:?}, {ours:?}, hold {ended:?}, read {prior:?}: {after:?}"
+        )
+    })
+}
+
+/// `word` on the stored row of `payment`, where it has one.
+async fn read_as(storage: &StorageSqlx, payment: &str, word: &str) {
+    ensure_tables(storage).await.unwrap();
+    sqlx::query("UPDATE tracker_states SET word = ? WHERE txid = ?")
+        .bind(word)
+        .bind(payment)
+        .write_on(storage)
+        .await
+        .unwrap();
 }
 
 /// The hold of `payment` as stored: `open`, what ended it, or none.
@@ -302,12 +335,12 @@ async fn stored_hold(storage: &StorageSqlx, payment: &str) -> Option<String> {
 }
 
 /// The word and the hold the store keeps after the write of one cell of that
-/// table, the hold before it as `ended` says.
+/// table, the hold before it as `ended` says and the row's word as `prior` does.
 async fn after_the_write(
     block: Block,
     tip: Tip,
     (proof, ours): (Kept, Ours),
-    ended: Option<&str>,
+    (ended, prior): (Option<&str>, Option<&str>),
 ) -> (String, Option<String>) {
     let (storage, payment, competitor, services, with) = beaten_payment().await;
     crate::store::first_open(&storage).await.unwrap();
@@ -318,6 +351,9 @@ async fn after_the_write(
     }
     if ours == Ours::Proven {
         prove_ours(&storage, &payment).await;
+    }
+    if let Some(prior) = prior {
+        read_as(&storage, &payment, prior).await;
     }
     sqlx::query("DELETE FROM refusal_holds")
         .write_on(&storage)

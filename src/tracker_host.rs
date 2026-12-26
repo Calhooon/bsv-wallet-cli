@@ -1228,7 +1228,7 @@ async fn store_verdict_in(
     let left_mined = unproven
         && refusal_hold::beaten::word_beside_a_proof(conn, &row.txid)
             .await?
-            .is_some_and(|before| before != "conflicted");
+            .is_some_and(|before| before == "mined");
     let (height, header_hash) = match state.word() {
         Word::Mined(mined) => (
             Some(mined.height() as i64),

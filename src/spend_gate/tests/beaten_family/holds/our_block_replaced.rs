@@ -384,3 +384,41 @@ async fn an_open_hold_of_another_road_is_moved_by_the_write_that_keeps_the_proof
         assert_eq!(hold_of(storage, payment).await, ended, "{road_word}");
     }
 }
+
+/// A row an older version left reading `stale` beside the kept proof, its hold
+/// ended by the operator's release or by the competitor at the depth. A write
+/// of the row says `conflicted` and opens neither: whatever ended the hold is
+/// not overtaken. After our payment was `mined` again and left it, the write
+/// that leaves `mined` opens the hold, once, whoever ended it.
+#[tokio::test]
+async fn a_row_left_stale_beside_the_proof_does_not_open_what_was_ended() {
+    for by in ["operator", "competitor"] {
+        let (_dir, family) = proven_beside_the_proof().await;
+        let (storage, payment) = (&family.storage, &family.parent);
+        let end = "UPDATE refusal_holds SET ended_by = ?1 WHERE txid = ?2";
+        super::write(storage, end, &[by, payment]).await;
+        let left = "UPDATE tracker_states SET word = 'stale' WHERE txid = ?";
+        super::write(storage, left, &[payment]).await;
+
+        let (markers, _guard) = crate::test_support::Markers::capture();
+        let out = ours_out(&family, Theirs::Stands);
+        find_it_replaced(&family, &out, By::Guard).await;
+        assert_eq!(family.word().await, "conflicted", "{by}");
+        assert_eq!(ended_by(&family).await.as_deref(), Some(by));
+        assert_eq!(markers.named("refusal_held").len(), 0, "{by}");
+
+        // Our block is back: the guard replays the path the row still has.
+        let (back, at) = (ours_in(&family, TIP, 0), clock(2 * DAY));
+        let tick = opts(2, true).tick();
+        let guard = crate::tracker_host::spend_guard(storage, &back, &at, &tick, payment);
+        guard.await.unwrap().unwrap();
+        assert_eq!(family.word().await, "mined", "{by}");
+        assert_eq!(ended_by(&family).await.as_deref(), Some(by));
+        for _ in 0..2 {
+            find_it_replaced(&family, &out, By::Guard).await;
+            assert_eq!(family.word().await, "conflicted", "{by}");
+            assert_eq!(ended_by(&family).await, None, "{by}");
+            assert_eq!(markers.named("refusal_held").len(), 1, "{by}");
+        }
+    }
+}
