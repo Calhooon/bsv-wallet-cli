@@ -2,7 +2,10 @@
 //! process environment and the command line, read once at start, typed and
 //! checked (#80).
 //!
-//! [`Config::load`] reads the environment once, before a command runs: each
+//! [`Config::load`] first puts the `.env` file's variables in the process
+//! environment, all of them or none ([`load_env_file`]: a file that cannot
+//! be read whole is refused), then reads the environment once, before a
+//! command runs: each
 //! variable `bsv-wallet` knows is parsed into its group ([`ServicesSettings`],
 //! [`HostSettings`], [`ReconcileSettings`], [`VerifySettings`],
 //! [`ServerSettings`], [`DaemonSettings`]), and the command line's `--db`,
@@ -34,6 +37,7 @@ use bsv_wallet_toolbox::Chain;
 use serde::Serialize;
 
 mod arc_mode;
+mod env_file;
 mod knobs;
 pub mod originator;
 #[cfg(test)]
@@ -50,6 +54,7 @@ mod trust_tests;
 mod words;
 
 pub use arc_mode::ArcMode;
+pub use env_file::{EnvFile, EnvFileRefused};
 pub(crate) use knobs::url_or;
 pub use knobs::{Knob, Value};
 pub(crate) use read::Reader;
@@ -72,6 +77,29 @@ fn environment() -> Vec<(String, String)> {
     std::env::vars_os()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .collect()
+}
+
+/// The `.env` file's variables into the process environment, before it is
+/// read: the working directory's file, else the nearest above it; none is
+/// no fault. The file is read whole before any variable of it is set, and a
+/// variable the environment already holds keeps its value.
+///
+/// # Errors
+///
+/// The file exists and cannot be read whole: nothing of it is set.
+pub fn load_env_file() -> Result<(), EnvFileRefused> {
+    // With no working directory there is none to look in.
+    let Ok(dir) = std::env::current_dir() else {
+        return Ok(());
+    };
+    if let Some(file) = EnvFile::nearest(&dir)? {
+        for (name, value) in file.variables() {
+            if std::env::var_os(&name).is_none() {
+                std::env::set_var(name, value);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Where a setting's effective value came from.
@@ -114,8 +142,9 @@ impl fmt::Display for ConfigErrors {
 
 impl std::error::Error for ConfigErrors {}
 
-/// [`Config::load`]'s refusal: every setting refused, and the configuration
-/// read with each of them at its default, for the commands that run without
+/// [`Config::load`]'s refusal: every setting refused (and the `.env` file,
+/// when it could not be read whole: [`Config::env_file_refused`]), and the
+/// configuration read with each of them at its default, for the commands that run without
 /// them (`config` prints it with the refused rows marked; `init` asks no
 /// setting of it).
 #[derive(Debug, Clone)]
@@ -128,6 +157,12 @@ pub struct Refused {
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(file) = &self.config.env_file {
+            write!(f, "{file}")?;
+            if !self.errors.0.is_empty() {
+                f.write_str("\n")?;
+            }
+        }
         self.errors.fmt(f)
     }
 }
@@ -610,17 +645,24 @@ pub struct Config {
     given: Vec<&'static str>,
     raw: Raw,
     refused: Vec<ConfigError>,
+    env_file: Option<EnvFileRefused>,
 }
 
 impl Config {
-    /// The configuration from the environment and `flags`.
+    /// The configuration from the `.env` file, the environment and `flags`.
     ///
     /// # Errors
     ///
-    /// Every variable whose value does not have its shape, together
-    /// ([`Refused`]).
+    /// A `.env` that exists and cannot be read whole (nothing of it is in
+    /// the configuration), and every variable whose value does not have its
+    /// shape, together ([`Refused`]).
     pub fn load(flags: &Flags) -> Result<Self, Refused> {
-        Self::from_vars(flags, environment())
+        let env_file = load_env_file().err();
+        Self {
+            env_file,
+            ..Self::read(flags, Raw::read(environment()))
+        }
+        .checked()
     }
 
     /// The configuration from `vars` (the variables, by name and value) and
@@ -633,7 +675,12 @@ impl Config {
         flags: &Flags,
         vars: impl IntoIterator<Item = (String, String)>,
     ) -> Result<Self, Refused> {
-        let raw = Raw::read(vars);
+        Self::read(flags, Raw::read(vars)).checked()
+    }
+
+    /// The configuration from the snapshot, each refused setting at its
+    /// default and kept in `refused`.
+    fn read(flags: &Flags, raw: Raw) -> Self {
         let r = Reader::new(&raw);
         let wallet = WalletSettings::read(flags, &r);
         let services = ServicesSettings::read(&r, wallet.chain);
@@ -643,7 +690,7 @@ impl Config {
         let server = ServerSettings::read(&r);
         let daemon = DaemonSettings::read(&r);
         let refused = r.into_refused();
-        let config = Self {
+        Self {
             wallet,
             services,
             host,
@@ -655,13 +702,22 @@ impl Config {
             given: flags.given.clone(),
             raw,
             refused,
-        };
-        if config.refused.is_empty() {
-            Ok(config)
+            env_file: None,
+        }
+    }
+
+    /// The configuration, when nothing of it was refused.
+    ///
+    /// # Errors
+    ///
+    /// The `.env` file or a setting was refused: all of it ([`Refused`]).
+    pub fn checked(self) -> Result<Self, Refused> {
+        if self.refused.is_empty() && self.env_file.is_none() {
+            Ok(self)
         } else {
             Err(Refused {
-                errors: ConfigErrors(config.refused.clone()),
-                config: Box::new(config),
+                errors: ConfigErrors(self.refused.clone()),
+                config: Box::new(self),
             })
         }
     }
@@ -685,6 +741,13 @@ impl Config {
                  will not register it by the wallet's first pull"
             );
         }
+    }
+
+    /// The `.env` file that could not be read whole, when there was one:
+    /// nothing of it is in the configuration.
+    #[must_use]
+    pub fn env_file_refused(&self) -> Option<&EnvFileRefused> {
+        self.env_file.as_ref()
     }
 
     /// The settings refused at start (empty for a configuration

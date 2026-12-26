@@ -51,13 +51,11 @@ use tracing_subscriber::{EnvFilter, Layer};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    dotenvy::dotenv().ok();
-
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let config = match config::Config::load(&flags(&cli, &matches)) {
         Ok(config) => config,
-        // A setting refused at start: `config` prints the table with the
+        // A setting, or the `.env` file, refused at start: `config` prints the table with the
         // refused rows marked and exits 1, `init` asks no setting and runs
         // without them, and every other command refuses naming them all.
         Err(refused) => match &cli.command {

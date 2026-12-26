@@ -4,13 +4,14 @@
 //! boolean for a switch and a string otherwise. Keys and tokens print as `<set>`
 //! (`crate::config::Secret`). A setting refused at start is printed as set
 //! and marked (`refused` in the JSON), and the command then exits 1 naming
-//! every refused variable. A row that says more than its value carries it
+//! every refused variable. A `.env` that cannot be read whole is a refused
+//! row too, the first, and no other row holds anything of it. A row that says more than its value carries it
 //! after its source (`note` in the JSON): what
 //! `REFUSED_PAYMENT_COINS=release` trades, and who asks afterwards.
 
 use anyhow::Result;
 
-use crate::config::{Config, ConfigErrors, Knob};
+use crate::config::{Config, Knob};
 
 pub fn run(config: &Config, json: bool) -> Result<()> {
     let knobs = config.knobs();
@@ -19,11 +20,8 @@ pub fn run(config: &Config, json: bool) -> Result<()> {
     } else {
         print!("{}", table(&knobs));
     }
-    if config.refused().is_empty() {
-        Ok(())
-    } else {
-        Err(ConfigErrors(config.refused().to_vec()).into())
-    }
+    config.clone().checked()?;
+    Ok(())
 }
 
 /// The knobs as three aligned columns under a header.
