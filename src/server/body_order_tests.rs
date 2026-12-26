@@ -7,6 +7,7 @@ use super::owner_door_tests::wallet;
 use super::powers_tests::{listed, open_rows, serve_at, until_open, PAGE};
 use super::*;
 use crate::store::origin_grants::{self as grants, Granting, Power, Reach};
+use crate::test_support::{body_text, read_to_the_close};
 use axum::body::{Body, Bytes};
 use tower::ServiceExt;
 
@@ -90,10 +91,7 @@ async fn answered(app: &Router, request: Request) -> (u16, String, usize) {
     parses::taken();
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status().as_u16();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let text = body_text(response).await;
     (status, text, parses::taken())
 }
 
@@ -247,19 +245,11 @@ async fn a_callback_is_judged_by_its_token_then_bounded() {
 /// A caller at `door` that announces a body and sends none of it: what it
 /// reads until the server closes, `None` when nothing came in ten seconds.
 async fn read_with_the_body_unsent(addr: SocketAddr, door: &str, header: &str) -> Option<String> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let head = format!(
         "POST {door} HTTP/1.1\r\nhost: {addr}\r\n{header}\r\n\
          content-type: application/json\r\ncontent-length: 40000000\r\n\r\n"
     );
-    let mut caller = tokio::net::TcpStream::connect(addr).await.unwrap();
-    caller.write_all(head.as_bytes()).await.unwrap();
-    let mut read = Vec::new();
-    tokio::time::timeout(Duration::from_secs(10), caller.read_to_end(&mut read))
-        .await
-        .ok()?
-        .unwrap();
-    Some(String::from_utf8(read).unwrap())
+    read_to_the_close(addr, &head).await
 }
 
 /// On the served socket, each caller its headers refuse is answered while

@@ -443,21 +443,11 @@ async fn read_with_the_body_unsent(
     door: &str,
     auth: &str,
 ) -> Option<String> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
     let head = format!(
         "POST {door} HTTP/1.1\r\nhost: relay\r\n{auth}\
          content-type: application/json\r\ncontent-length: 4096\r\n\r\n"
     );
-    let mut caller = tokio::net::TcpStream::connect(relay).await.unwrap();
-    caller.write_all(head.as_bytes()).await.unwrap();
-    let mut read = Vec::new();
-    let wait = std::time::Duration::from_secs(10);
-    tokio::time::timeout(wait, caller.read_to_end(&mut read))
-        .await
-        .ok()?
-        .unwrap();
-    Some(String::from_utf8(read).unwrap())
+    crate::test_support::read_to_the_close(relay, &head).await
 }
 
 /// On the served socket: a refused caller that announces a body and

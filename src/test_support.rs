@@ -406,10 +406,29 @@ pub async fn response_answer(
         .headers()
         .get(axum::http::header::RETRY_AFTER)
         .map(|v| v.to_str().unwrap().to_string());
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+    let text = body_text(response).await;
+    (status, retry, serde_json::from_str(&text).unwrap())
+}
+
+/// The whole body of `response`, as text.
+pub async fn body_text(response: Response) -> String {
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+    String::from_utf8(body.unwrap().to_vec()).unwrap()
+}
+
+/// What a caller at `addr` that sends `head` and nothing after it reads
+/// until the server closes; `None` when that took over ten seconds.
+pub async fn read_to_the_close(addr: SocketAddr, head: &str) -> Option<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut caller = tokio::net::TcpStream::connect(addr).await.unwrap();
+    caller.write_all(head.as_bytes()).await.unwrap();
+    let mut read = Vec::new();
+    let wait = std::time::Duration::from_secs(10);
+    tokio::time::timeout(wait, caller.read_to_end(&mut read))
         .await
+        .ok()?
         .unwrap();
-    (status, retry, serde_json::from_slice(&bytes).unwrap())
+    Some(String::from_utf8(read).unwrap())
 }
 
 /// A wallet behind another connection's exclusive lock, sharing
