@@ -26,6 +26,15 @@ const NO_LONGER_BEATEN: [(&str, &str); 3] = [
 /// A hold of `road` whose payment was beaten before the first open, and the
 /// coins it lists. Nothing has looked at the store since.
 async fn held_before(road: Road) -> (tempfile::TempDir, Family, Vec<(String, i64)>) {
+    held_before_with(road, false).await
+}
+
+/// [`held_before`]; `and_child`, the payment built on it was refused before
+/// that and has a hold of its own (`daemon`).
+pub(super) async fn held_before_with(
+    road: Road,
+    and_child: bool,
+) -> (tempfile::TempDir, Family, Vec<(String, i64)>) {
     let (dir, family) = file_family().await;
     let (storage, payment) = (&family.storage, &family.parent);
     // What the first open of a store of an older version finds.
@@ -35,6 +44,9 @@ async fn held_before(road: Road) -> (tempfile::TempDir, Family, Vec<(String, i64
     let (reason, at) = (road.reason(), chrono::Utc::now().timestamp());
     let held = crate::refusal_hold::open(storage, payment, road, reason, at);
     held.await.unwrap().expect("its two coins held");
+    if and_child {
+        crate::test_support::holds::hold_open(storage, &family.child).await;
+    }
     family.beaten_by_the_library().await;
     family.open_the_columns().await;
     first_open(storage).await;
@@ -75,7 +87,7 @@ fn cases() -> impl Iterator<Item = (Road, (&'static str, &'static str), String)>
 
 /// The services with the competitor's block replaced, its proof asked for
 /// answered by `answer`.
-fn replaced(family: &Family, answered: bool) -> MockWalletServices {
+pub(super) fn replaced(family: &Family, answered: bool) -> MockWalletServices {
     let answer = if answered {
         crate::tracker_host::tests::proof_answer(None)
     } else {
@@ -252,7 +264,12 @@ async fn a_spending_command_lets_a_replaced_proof_go_on_another_road() {
 
 /// Every column of the payment's hold, and every coin it lists, as stored.
 async fn stored(family: &Family) -> (String, Vec<String>) {
-    let (pool, payment) = (family.storage.pool(), &family.parent);
+    stored_of(family, &family.parent).await
+}
+
+/// [`stored`], of the hold of `payment`.
+pub(super) async fn stored_of(family: &Family, payment: &str) -> (String, Vec<String>) {
+    let pool = family.storage.pool();
     let row = "SELECT json_array(txid, opened_at, road, reason, held_inputs, held_satoshis, \
                ended_at, ended_by) FROM refusal_holds WHERE txid = ?";
     let coins = "SELECT json_array(source_txid, vout, satoshis) FROM refusal_hold_inputs \
@@ -264,7 +281,7 @@ async fn stored(family: &Family) -> (String, Vec<String>) {
 
 /// Whether the hold is watched and lists the coin at `txid`.0: what keeps the
 /// coin off for a write that would offer it.
-async fn watched_coin(family: &Family, txid: &str) -> bool {
+pub(super) async fn watched_coin(family: &Family, txid: &str) -> bool {
     let conn = &mut *family.storage.pool().acquire().await.unwrap();
     let kept = crate::store::refusal_hold::beaten::watched_lists(conn, txid, 0);
     kept.await.unwrap()
@@ -272,7 +289,7 @@ async fn watched_coin(family: &Family, txid: &str) -> bool {
 
 /// Who finds the competitor's block replaced.
 #[derive(Debug, Clone, Copy)]
-enum By {
+pub(super) enum By {
     /// The header service's feed.
     Event,
     /// A served pass.
@@ -283,7 +300,7 @@ enum By {
 
 impl By {
     /// Find it, over `services`.
-    async fn finds(self, family: &Family, services: &MockWalletServices) {
+    pub(super) async fn finds(self, family: &Family, services: &MockWalletServices) {
         match self {
             Self::Event => the_block_is_replaced(family, services, 1).await,
             Self::Pass => family.pass(services, 2, 1).await,
