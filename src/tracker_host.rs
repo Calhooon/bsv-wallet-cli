@@ -4193,6 +4193,9 @@ mod pass_rules_tests;
 mod ring_gap_tests;
 
 #[cfg(test)]
+mod unvouched_tests;
+
+#[cfg(test)]
 mod announce_rules_tests;
 
 #[cfg(test)]
