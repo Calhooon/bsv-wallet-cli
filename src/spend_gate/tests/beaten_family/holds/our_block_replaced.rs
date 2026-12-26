@@ -88,7 +88,7 @@ async fn proven_beside_the_proof() -> (tempfile::TempDir, Arc<Family>) {
 /// [`proven_beside_the_proof`] for the family in hand, by a pass whose tip is
 /// `tip`.
 async fn proven_at(family: &Arc<Family>, tip: u32) {
-    proven_while(family, tip, finds_it_beaten(family)).await;
+    proven_while(family, tip, Box::pin(finds_it_beaten(family))).await;
     assert_eq!(ended_by(family).await.as_deref(), Some("proof"));
 }
 
