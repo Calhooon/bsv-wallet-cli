@@ -99,8 +99,7 @@ async fn heard_feeds_each_new_broadcaster_word_once_to_a_row_without_a_path() {
 /// R3 (b) and the re-ask policy's host parameters (the charter's section
 /// 4: `ageThreshold` and the asks a pass runs are the host's): the pass
 /// takes `TRACKER_AGE_SECS`, `TRACKER_MAX_ASKS` and `SPEND_DEPTH` from the
-/// configuration, the depth floored at 1, and holds no feed and runs no
-/// monitor of its own.
+/// configuration, the depth floored at 1, and runs no monitor of its own.
 #[test]
 fn the_pass_takes_its_age_its_asks_and_its_spend_depth_from_the_configuration() {
     let mut config = crate::config::Config::default();
@@ -113,10 +112,9 @@ fn the_pass_takes_its_age_its_asks_and_its_spend_depth_from_the_configuration() 
             options.age_threshold,
             options.max_asks,
             options.spend_depth,
-            options.feed_held,
             options.monitor_runs,
         ),
-        (1234, 7, 3, false, false)
+        (1234, 7, 3, false)
     );
 
     config.host.spend_depth = 0;

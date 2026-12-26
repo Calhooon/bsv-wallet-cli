@@ -188,13 +188,11 @@ pub async fn start(
     // adopted from its stored proof, the re-asks that are due), the sweep
     // and the spend guard, every `BROADCAST_RECONCILE_INTERVAL_SECS`
     // (default 60; `BROADCAST_RECONCILE=0` turns it off). No SSE drain
-    // here: the monitor holds Arcade's stream. With the feed pulled before
-    // each tick and caught up, the pass keeps no ring of tips: a reorg
-    // reaches the mined words through the feed and the crate's own
-    // recheck, and the pass asks a proof only for a word whose root moved
-    // (ruling (5)); a pass whose pull did not catch up reads its ring. A `stale` word's follow-up at
-    // the broadcasters is the monitor's (`monitor_runs`). The task lives as
-    // long as the process.
+    // here: the monitor holds Arcade's stream. The feed is pulled before each
+    // tick, so a reorg reaches the mined words through its event and the
+    // crate's own recheck; one whose event has not come is found by the pass's
+    // ring of tips (#809). A `stale` word's follow-up at the broadcasters is
+    // the monitor's (`monitor_runs`). The task lives as long as the process.
     let _served = crate::broadcast_reconcile::spawn_served_loop(
         wallet_state.clone(),
         config,

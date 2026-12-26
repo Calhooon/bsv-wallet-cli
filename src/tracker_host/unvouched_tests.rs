@@ -14,7 +14,7 @@ use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::BROADCAST_STATUS_MINED;
 
 /// The heights the ring does not vouch for.
-async fn unvouched(storage: &StorageSqlx) -> Vec<Height> {
+pub(super) async fn unvouched(storage: &StorageSqlx) -> Vec<Height> {
     let heights = crate::store::unvouched_heights(storage.pool()).await;
     heights.unwrap().into_iter().collect()
 }
@@ -34,7 +34,7 @@ fn replaced(old: &[Height], tip: Height, fork: Height, new: &[Height]) -> MockWa
 }
 
 /// The wallet takes in a payment with its proof at each of `heights`.
-async fn receive(storage: &StorageSqlx, user: i64, heights: &[Height]) {
+pub(super) async fn receive(storage: &StorageSqlx, user: i64, heights: &[Height]) {
     for height in heights {
         proven_coin(storage, user, &txid(*height), *height, 1_000).await;
     }
@@ -42,7 +42,7 @@ async fn receive(storage: &StorageSqlx, user: i64, heights: &[Height]) {
 
 /// A wallet with a payment mined at each of `ours`, its ring the one tip `tip`
 /// and vouching for all of them.
-async fn vouched(ours: &[Height], tip: Height) -> (StorageSqlx, i64) {
+pub(super) async fn vouched(ours: &[Height], tip: Height) -> (StorageSqlx, i64) {
     let (storage, user) = wallet_storage().await;
     receive(&storage, user, ours).await;
     for left in [ours, &[]] {

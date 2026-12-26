@@ -1,5 +1,6 @@
-//! Which mined rows a pass without the chain-event feed reads again (#799):
-//! as many as the replacement is deep, not as many as the wallet has.
+//! Which mined rows a pass reads again (#799, #809): as many as the
+//! replacement is deep, not as many as the wallet has. Every pass that has a
+//! tip looks, with the chain-event feed or without it.
 //!
 //! A mined row keeps the hash of the header its proof was checked against, and
 //! a header fixes every header below it.
