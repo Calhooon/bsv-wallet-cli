@@ -1,8 +1,9 @@
 //! A second competitor named for a payment another transaction beat (#785):
 //! the payment is live, its hold open, and a live payment built on it has
 //! unspent change, which no hold lists and the lineage rule keeps by the
-//! beaten payment's word alone. A header that could not be read says nothing
-//! of the proof kept, so the word stays. On a store in a file.
+//! beaten payment's word alone. A header or a tip that could not be read says
+//! nothing of the proof kept, so the word is `conflicted` beside it. On a store
+//! in a file.
 
 use super::two_writers::{finds_it_beaten, proof_kept, tracked_live};
 use super::unread::Left;
@@ -10,6 +11,7 @@ use super::{Family, BEATEN_AT};
 use crate::test_support::first_headers::FirstHeaders;
 use crate::test_support::{p2pkh, raw_tx, txid_of};
 use crate::tracker_host::tests::{header_with_hash, path_of, proof_answer};
+use bsv_wallet_toolbox::services::mock::MockWalletServices;
 
 /// Another transaction that spends the payment's first coin, and its bytes.
 fn second_of(family: &Family) -> (String, Vec<u8>) {
@@ -35,18 +37,85 @@ async fn a_second_name_leaves_the_word_of_the_proof_kept_whether_its_header_is_r
         let case = format!("header unread {}", !first.is_empty());
         let (_dir, family) = tracked_live().await;
         finds_it_beaten(&family).await;
-        let short = family.services(BEATEN_AT, false);
         let services = FirstHeaders::new(family.services(BEATEN_AT, false), BEATEN_AT, first);
         family.named_beaten(&services, &second_of(&family).0).await;
         assert!(services.all_read());
+        stays_beaten(&family, &case).await;
+    }
+}
 
-        let beaten = ("conflicted".to_string(), Some(family.competitor.clone()));
-        for minutes in [0, 11] {
-            let after = (row_of(&family).await, family.offered_at(&short, 2).await);
-            assert_eq!(after, (beaten.clone(), vec![]), "{case}, {minutes}");
-            assert_eq!(family.left().await, Left::Open, "{case}, {minutes}");
-            family.close_in(&short, minutes).await;
+/// What a header service that answers the header at the proof's height says of
+/// the tip.
+#[derive(Debug, Clone, Copy)]
+enum Tip {
+    /// No answer.
+    Unread,
+    /// A block below the proof's.
+    Below,
+}
+
+impl Tip {
+    /// The competitor's block and its proof answered, and this of the tip.
+    fn services(self, family: &Family) -> MockWalletServices {
+        let services = family.services(BEATEN_AT, false);
+        match self {
+            Self::Unread => services.set_tip_unavailable(),
+            Self::Below => {
+                let below = header_with_hash(BEATEN_AT - 1, &"0c".repeat(32), 0);
+                services.set_tip_header(below);
+            }
         }
+        services
+    }
+}
+
+/// The first competitor's proof is on the row, the word is `conflicted`, the
+/// hold is open and nothing of the family is offered, now and after the next
+/// close step.
+async fn stays_beaten(family: &Family, case: &str) {
+    let short = family.services(BEATEN_AT, false);
+    let beaten = ("conflicted".to_string(), Some(family.competitor.clone()));
+    for minutes in [0, 11] {
+        let after = (row_of(family).await, family.offered_at(&short, 2).await);
+        assert_eq!(after, (beaten.clone(), vec![]), "{case}, {minutes}");
+        assert_eq!(family.left().await, Left::Open, "{case}, {minutes}");
+        family.close_in(&short, minutes).await;
+    }
+}
+
+/// A second competitor is named beside the proof kept, the header at its
+/// height read and the tip as `tip`.
+async fn a_second_name_with(tip: Tip) {
+    let (_dir, family) = tracked_live().await;
+    finds_it_beaten(&family).await;
+    let services = tip.services(&family);
+    family.named_beaten(&services, &second_of(&family).0).await;
+    stays_beaten(&family, &format!("the tip {tip:?}")).await;
+}
+
+/// The header at the proof's height is read and the tip is not: the crate's
+/// check needs both, so the proof was not looked at and the word stays.
+#[tokio::test]
+async fn a_second_name_leaves_the_word_of_the_proof_kept_with_the_tip_unread() {
+    a_second_name_with(Tip::Unread).await;
+}
+
+/// The same with a tip below the proof's height.
+#[tokio::test]
+async fn a_second_name_leaves_the_word_of_the_proof_kept_with_the_tip_below_it() {
+    a_second_name_with(Tip::Below).await;
+}
+
+/// The first proof is found while the tip is not read, or is below it: our
+/// header carries its root, so it is kept, and `conflicted` with it.
+#[tokio::test]
+async fn a_first_proof_found_with_the_tip_unread_is_kept_with_its_word() {
+    for tip in [Tip::Unread, Tip::Below] {
+        let (_dir, family) = tracked_live().await;
+        family.hold_as_seen().await;
+        let services = tip.services(&family);
+        family.named_beaten(&services, &family.competitor).await;
+        stays_beaten(&family, &format!("the tip {tip:?}")).await;
     }
 }
 
