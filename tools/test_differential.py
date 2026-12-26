@@ -34,7 +34,7 @@ _spec = importlib.util.spec_from_loader("differential", _loader)
 D = importlib.util.module_from_spec(_spec)
 _loader.exec_module(D)
 
-KEYS = ["11" * 32, "22" * 32, "33" * 32, "44" * 32]
+KEYS = ["11" * 32, "22" * 32, "33" * 32, "44" * 32, "55" * 32]
 SCENARIOS = D.scenario_names()
 
 
@@ -120,7 +120,7 @@ def run_compare(a, b):
 
 
 class RecordingHoldsNoKey(unittest.TestCase):
-    """Finding 1: the four root keys never reach a recording."""
+    """Finding 1: no root key reaches a recording."""
 
     def test_init_key_is_named_by_seat(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -139,7 +139,7 @@ record.install({json.dumps(str(bin_))});
 const {{ execSync }} = require('child_process');
 const dir = {json.dumps(str(wallet))};
 record.walletDir('wallet-A', dir);
-for (const seat of ['wallet-A', 'wallet-B', 'wallet-C', 'funder']) {{
+for (const seat of ['wallet-A', 'wallet-B', 'wallet-C', 'funder', 'wallet-D-no-origin']) {{
   execSync(`cd "${{dir}}" && "{bin_}" init --key ${{record.rootKeyFor(seat)}}`, {{ stdio: 'pipe' }});
 }}
 try {{ execSync(`cd "${{dir}}" && "{bin_}" fail --key ${{record.rootKeyFor('wallet-A')}}`, {{ stdio: 'pipe' }}); }}
@@ -153,8 +153,149 @@ catch (e) {{ if (e.message.includes({json.dumps(KEYS[0])})) {{ console.log('LEAK
                 self.assertNotIn(k, text)
             events = [json.loads(line) for line in text.splitlines()]
             self.assertEqual(events[0]["argv"], ["init", "--key", "<root-key:A>"])
-            self.assertEqual([e["argv"][2] for e in events[:4]],
-                             ["<root-key:A>", "<root-key:B>", "<root-key:C>", "<root-key:funder>"])
+            self.assertEqual([e["argv"][2] for e in events[:5]],
+                             ["<root-key:A>", "<root-key:B>", "<root-key:C>", "<root-key:funder>", "<root-key:D>"])
+
+
+# The files of the harness that start a wallet, and the name each starts it by.
+SCENARIO_FILES = sorted((ROOT / "tests" / "e2e" / "scenarios").glob("*.js"))
+STARTS_RE = re.compile(r"\b(?:startWallet\([^,()]+, *|scene\()'([^']+)'")
+
+
+def wallets_started():
+    """Every wallet name the suite starts, from the harness's own source."""
+    names = []
+    for f in [ROOT / "tests" / "e2e" / "run.js", *SCENARIO_FILES]:
+        names += STARTS_RE.findall(f.read_text())
+    return names
+
+
+def root_keys(names, env=None):
+    """record.js's key for each name, in a node process of its own."""
+    script = (f"const r = require({json.dumps(str(ROOT / 'tests/e2e/lib/record.js'))});"
+              f"console.log(JSON.stringify({json.dumps(names)}.map(n => [r.seatOf(n), r.rootKeyFor(n)])))")
+    env = {**os.environ, "DIFF_ROOT_KEYS": ",".join(KEYS), "E2E_HERMETIC": "1", **(env or {})}
+    return subprocess.run(["node", "-e", script], env=env, capture_output=True, text=True)
+
+
+class EveryWalletIsSeeded(unittest.TestCase):
+    """#797: a wallet the suite starts takes its key from DIFF_ROOT_KEYS; one that drew its own differs at every run."""
+
+    def test_every_wallet_the_suite_starts_has_its_seat_s_key(self):
+        names = wallets_started()
+        # Each call that starts a wallet is read, or this test proves nothing of it.
+        calls = sum(len(re.findall(r"await startWallet\(|\bg\.scene\(", f.read_text()))
+                    for f in [ROOT / "tests" / "e2e" / "run.js", *SCENARIO_FILES])
+        self.assertEqual(len(names), calls, names)
+        r = root_keys(names)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        by_seat = dict(zip(D.KEY_SEATS, KEYS))
+        for name, (seat, key) in zip(names, json.loads(r.stdout)):
+            self.assertEqual(key, by_seat[seat], name)
+        self.assertEqual({seat for seat, _ in json.loads(r.stdout)}, set(D.KEY_SEATS))
+
+    def test_planted_a_wallet_without_a_key_is_refused_by_name(self):
+        r = root_keys(["wallet-E"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("wallet-E: its seat has no key in DIFF_ROOT_KEYS", r.stderr)
+
+    def test_the_keys_are_refused_outside_the_hermetic_run_and_when_one_is_missing(self):
+        r = root_keys(["wallet-D-no-origin"], {"E2E_HERMETIC": ""})
+        self.assertIn("DIFF_ROOT_KEYS is set outside E2E_HERMETIC=1", r.stderr)
+        r = root_keys(["wallet-A"], {"DIFF_ROOT_KEYS": ",".join(KEYS[:4])})
+        self.assertIn("DIFF_ROOT_KEYS must be 5 64-digit", r.stderr)
+
+
+# The phases whose scenario starts a browser gate's wallet D, and the refusal hold's.
+GATE_PHASES = [n for n, f in zip(SCENARIOS, SCENARIO_FILES) if "g.scene(" in f.read_text()]
+HOLD_PHASE = "refusal-hold"
+
+
+def suite_recording(now):
+    """A recording of the suite's own list at the second `now`: each gate scene starts
+    its wallet D under D's key, and scenario 36 reads its open hold from GET /health."""
+    out = []
+    for e in recording({"ok": True}):
+        out.append(e)
+        if e["kind"] != "http":
+            continue
+        if e["phase"] in GATE_PHASES:
+            at = {"phase": e["phase"], "seat": "D"}
+            out += [
+                {**at, "kind": "cli", "argv": ["init", "--key", "<root-key:D>"], "exit": 0, "signal": None,
+                 "stdout": "Identity key: 02" + "dd" * 32, "stderr": ""},
+                {**at, "kind": "wallet", "dir": f"/w/D-{os.urandom(3).hex()}", "port": 3374, "identityKey": "02" + "dd" * 32},
+                {**at, "kind": "http", "method": "POST", "path": "/createSignature", "request": {"keyID": "1"},
+                 "status": 200, "response": {"signature": [48, 69, 2, 33]}},
+            ]
+        if e["phase"] == HOLD_PHASE:
+            out.append({"phase": HOLD_PHASE, "seat": "C", "kind": "http", "method": "GET", "path": "/health",
+                        "request": None, "status": 200, "response": {"healthy": True, "refusalHolds": {
+                            "open": 1, "satoshis": 6000,
+                            "holds": [{"txid": "ab" * 32, "road": "reconcile-broadcasts", "since": now}]}}})
+    return [{**e, "seq": i} for i, e in enumerate(out)]
+
+
+class OneBinaryTwice(unittest.TestCase):
+    """#797: two recordings of one binary are equal over the suite's own list, and a real
+    difference inside the two places the cure touched is still one. The suite itself,
+    recorded twice, is differential.yml's own first comparison (a pair takes minutes)."""
+
+    NOW = 1798275161
+
+    def pair(self):
+        return suite_recording(self.NOW), suite_recording(self.NOW + 138)
+
+    def one(self, events, phase, **match):
+        found = [e for e in events if e["phase"] == phase and all(e.get(k) == v for k, v in match.items())]
+        self.assertEqual(len(found), 1, (phase, match))
+        return found[0]
+
+    def health(self, events):
+        return self.one(events, HOLD_PHASE, path="/health")["response"]["refusalHolds"]
+
+    def assertOneDifference(self, a, b, phase, where):
+        code, out = run_compare(a, b)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"[{phase}]", out)
+        self.assertIn(where, out)
+        self.assertIn("DIFFERENTIAL: 1 difference over", out)
+
+    def test_two_recordings_of_one_binary_are_equal(self):
+        self.assertTrue(GATE_PHASES)
+        self.assertIn(HOLD_PHASE, SCENARIOS)
+        code, out = run_compare(*self.pair())
+        self.assertEqual(code, 0, out)
+        self.assertIn("DIFFERENTIAL: 0 differences", out)
+
+    def test_planted_a_change_inside_each_of_wallet_d_s_scenes_is_caught(self):
+        for phase in GATE_PHASES:
+            with self.subTest(phase=phase):
+                a, b = self.pair()
+                self.one(b, phase, path="/createSignature")["response"]["signature"][3] = 32
+                self.assertOneDifference(a, b, phase, "POST /createSignature (seat D): .response.signature[3]")
+
+    def test_planted_another_identity_of_wallet_d_is_caught(self):
+        a, b = self.pair()
+        self.one(b, GATE_PHASES[0], kind="wallet")["identityKey"] = "03" + "dd" * 32
+        self.assertOneDifference(a, b, GATE_PHASES[0], "wallet (seat D): .identityKey")
+
+    def test_planted_a_change_inside_scenario_36_is_caught(self):
+        for field, value in (("road", "ticker"), ("txid", "cd" * 32), ("since", (self.NOW + 138) * 1000),
+                             ("since", 0), ("since", str(self.NOW)), ("since", None)):
+            with self.subTest(field=field, value=value):
+                a, b = self.pair()
+                self.health(b)["holds"][0][field] = value
+                self.assertOneDifference(a, b, HOLD_PHASE, f"GET /health (seat C): .response.refusalHolds.holds[0].{field}")
+        a, b = self.pair()
+        self.health(b)["satoshis"] = 5999
+        self.assertOneDifference(a, b, HOLD_PHASE, ".response.refusalHolds.satoshis")
+
+    def test_planted_a_since_of_another_answer_is_caught(self):
+        a, b = self.pair()
+        for events in (a, b):
+            self.one(events, HOLD_PHASE, path="/health")["path"] = "/tx/" + "ab" * 32
+        self.assertOneDifference(a, b, HOLD_PHASE, "holds[0].since")
 
 
 class ScriptSigPushes(unittest.TestCase):
