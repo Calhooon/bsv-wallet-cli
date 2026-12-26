@@ -1480,9 +1480,9 @@ fn refusal_held_reason((holder, road): &(String, String)) -> String {
 }
 
 /// The hold of what `maker`, a payment of our own making, made: it is the beaten
-/// payment `holder` or is built on it, while the hold of road `beaten` is open (#790): read
-/// from the hold and never from the payment's word, so it stands while the
-/// other transaction is only named, with no proof of it found yet.
+/// payment `holder` or is built on it, while the hold of road `beaten` is open
+/// (#790): read from the hold and never from the payment's word, so it stands
+/// while the other transaction is only named, with no proof of it found yet.
 fn produced_held_reason(maker: &str, holder: &str) -> String {
     format!(
         "held: produced by {maker} while payment {holder}, which it is or is built on, is held: \
