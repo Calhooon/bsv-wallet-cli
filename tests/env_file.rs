@@ -4,7 +4,7 @@
 //! temporary directory with no wallet: no store is opened, nothing is built
 //! or posted, and any request a run would make goes to a closed local port.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -120,6 +120,16 @@ fn pipe_nobody_writes(path: &Path) {
     assert!(made.success());
 }
 
+/// A directory whose `.env` is such a pipe, and a directory below it.
+#[cfg(unix)]
+fn beside_a_pipe_nobody_writes() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().expect("temp dir");
+    let below = dir.path().join("below");
+    std::fs::create_dir(&below).expect("dir");
+    pipe_nobody_writes(&dir.path().join(".env"));
+    (dir, below)
+}
+
 /// `bsv-wallet --json config` in `dir`.
 fn config(dir: &TempDir) -> Output {
     wallet(dir)
@@ -222,10 +232,7 @@ fn every_command_that_reads_a_setting_refuses_the_file() {
 #[cfg(unix)]
 #[test]
 fn the_command_lines_own_words_open_no_file() {
-    let dir = TempDir::new().expect("temp dir");
-    let below = dir.path().join("below");
-    std::fs::create_dir(&below).expect("dir");
-    pipe_nobody_writes(&dir.path().join(".env"));
+    let (dir, below) = beside_a_pipe_nobody_writes();
     for from in [dir.path(), &below] {
         for word in ["--help", "--version"] {
             let out = Run::of(wallet(&dir).current_dir(from).arg(word)).ends(word);
@@ -243,11 +250,8 @@ fn the_command_lines_own_words_open_no_file() {
 #[cfg(unix)]
 #[test]
 fn init_opens_no_file() {
-    let dir = TempDir::new().expect("temp dir");
-    let below = dir.path().join("below");
-    std::fs::create_dir(&below).expect("dir");
+    let (dir, below) = beside_a_pipe_nobody_writes();
     let above = dir.path().join(".env");
-    pipe_nobody_writes(&above);
     let beside = Run::of(wallet(&dir).arg("init")).ends("beside the pipe");
     assert_eq!(beside.status.code(), Some(1));
     assert!(text(&beside.stderr).contains(".env already exists"));
