@@ -24,6 +24,8 @@ pub fn load_env_file() -> Result<Option<NotLookedAbove>, EnvFileRefused> {
                     std::env::set_var(name, value);
                 }
             }
+            // A fleet's seat that is this file is judged by this reading.
+            file.keep();
             Ok(None)
         }
         Found::None => Ok(None),
