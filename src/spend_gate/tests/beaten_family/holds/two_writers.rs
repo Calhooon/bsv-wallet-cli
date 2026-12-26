@@ -147,7 +147,7 @@ async fn the_word_a_live_payment_was_beaten_with_stays_and_keeps_the_change_buil
             family.close_in(&short, 60 * 24).await;
         }
         assert!(services.other_ran(), "served {served}");
-        let after = (family.word().await, family.offered_at(&short, 2).await);
+        let after = family.word_and_offered(&short).await;
         assert_eq!(after, ("conflicted".into(), vec![]), "served {served}");
         assert_eq!(family.left().await, Left::Open, "served {served}");
         assert!(proof_kept(&family).await, "served {served}");
@@ -249,6 +249,15 @@ impl Family {
     pub(super) async fn word(&self) -> String {
         let word = crate::tracker_host::stored_word(&self.storage, &self.parent).await;
         word.unwrap().unwrap().0
+    }
+
+    /// The stored word of the payment, and what the gate offers of the family
+    /// at depth 2 over `services`.
+    pub(super) async fn word_and_offered(
+        &self,
+        services: &bsv_wallet_toolbox::services::mock::MockWalletServices,
+    ) -> (String, Vec<i64>) {
+        (self.word().await, self.offered_at(services, 2).await)
     }
 
     /// The unspent change of the payment built on it, an output no hold lists.

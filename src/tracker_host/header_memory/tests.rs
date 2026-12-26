@@ -57,6 +57,13 @@ impl World {
         world
     }
 
+    /// Two deep creators, offered by a first read that asked for both headers.
+    async fn with_two_read() -> Self {
+        let world = Self::with(&[DEEP, DEEP + 1]).await;
+        world.offers(&[DEEP, DEEP + 1], &[DEEP, DEEP + 1]).await;
+        world
+    }
+
     /// The tip is at `height` on the branch `branch`.
     fn tip(&self, height: Height, branch: u32) {
         let tip = header_with_hash(height, &"0c".repeat(32), branch);
@@ -113,8 +120,7 @@ impl World {
 
 #[tokio::test]
 async fn a_deep_header_is_asked_once_for_many_reads() {
-    let world = World::with(&[DEEP, DEEP + 1]).await;
-    world.offers(&[DEEP, DEEP + 1], &[DEEP, DEEP + 1]).await;
+    let world = World::with_two_read().await;
     for _ in 0..3 {
         world.offers(&[DEEP, DEEP + 1], &NONE).await;
     }
@@ -147,8 +153,7 @@ async fn a_header_within_the_rings_depth_is_asked_again_once_the_tip_moved() {
 #[tokio::test]
 async fn a_replaced_block_is_never_answered_from_the_memory() {
     for tip in [1001, 1000, 999] {
-        let world = World::with(&[DEEP, DEEP + 1]).await;
-        world.offers(&[DEEP, DEEP + 1], &[DEEP, DEEP + 1]).await;
+        let world = World::with_two_read().await;
         // From 901 up another branch: its blocks hold other transactions.
         let replaced = header_with_hash(DEEP + 1, &"ee".repeat(32), 1);
         world.services.set_header_for_height(replaced);

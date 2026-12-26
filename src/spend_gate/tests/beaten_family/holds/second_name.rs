@@ -182,11 +182,11 @@ async fn a_name_with_no_proof_kept_and_no_header_read_leaves_the_hints_word() {
         family.named_beaten(&services, &name).await;
         assert!(services.all_read());
         assert!(!proof_kept(&family).await);
-        let after = (family.word().await, family.offered_at(&short, 2).await);
+        let after = family.word_and_offered(&short).await;
         assert_eq!(after, ("announced".into(), vec![change]));
         assert_eq!(family.left().await, Left::Open);
     }
     family.close_in(&short, 11).await;
-    let after = (family.word().await, family.offered_at(&short, 2).await);
+    let after = family.word_and_offered(&short).await;
     assert_eq!(after, ("conflicted".into(), vec![]));
 }
