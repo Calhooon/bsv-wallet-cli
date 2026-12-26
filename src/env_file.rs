@@ -234,6 +234,14 @@ impl EnvFile {
     ///
     /// It cannot be opened, or a line of it cannot be parsed.
     pub fn read(path: &Path) -> Result<Self, EnvFileRefused> {
+        // A pipe's open waits for its writer, and the log is not up yet:
+        // the wait is said before it begins.
+        if std::fs::metadata(path).is_ok_and(|found| is_pipe(found.file_type())) {
+            eprintln!(
+                "{} is a named pipe: the start waits until it is written",
+                path.display()
+            );
+        }
         let mut text = std::fs::read(path).map_err(|e| not_opened(path, &e))?;
         // The byte-order mark some editors write, which `dotenvy::dotenv`
         // drops too.
@@ -302,8 +310,8 @@ impl EnvFile {
 }
 
 /// The file at `path`, when one is there to read: a file or, on unix, a
-/// named pipe (a secret store may serve the file as one; it is opened once),
-/// or a link to either. `None` for nothing there, and for a thing that is no
+/// named pipe (a secret store may serve the file as one; it is opened once,
+/// and the open waits for its writer), or a link to either. `None` for nothing there, and for a thing that is no
 /// file: a directory of that name, or a device, as a link to `/dev/null` is.
 /// A link that cannot be followed, one to nothing among them, is a file that
 /// was given and is not there: a fault, by its path.
