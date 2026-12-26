@@ -72,8 +72,9 @@ module.exports = {
 
       // ─── list_origins — the owner's GET /origins, sent with no Origin (#414) ───
       const ownersUrl = `http://localhost:${walletA.port}/origins`;
+      const direct = record.fetchAs('wallet-A');
       const mcpOrigins = await mcp.callTool('list_origins', {});
-      const httpOrigins = await (await fetch(ownersUrl)).json();
+      const httpOrigins = await (await direct(ownersUrl)).json();
       assert(Array.isArray(mcpOrigins.grants) && Array.isArray(mcpOrigins.pending) && Array.isArray(mcpOrigins.probes),
         `MCP list_origins must return {grants, pending, probes}: ${JSON.stringify(mcpOrigins)}`);
       // The same rows, compared with their keys sorted: the MCP re-serializes
@@ -82,7 +83,7 @@ module.exports = {
       assert(canonical(mcpOrigins) === canonical(httpOrigins),
         `MCP list_origins must match GET /origins: ${canonical(mcpOrigins)} vs ${canonical(httpOrigins)}`);
       // The harness's page origin is refused there: the owner's door is no page's.
-      const asPage = await fetch(ownersUrl, { headers: { Origin: walletA.client.origin } });
+      const asPage = await direct(ownersUrl, { headers: { Origin: walletA.client.origin } });
       const pageBody = await asPage.json();
       assert(asPage.status === 403 && pageBody.code === 'ACCESS_DENIED',
         `GET /origins with an Origin must be 403 ACCESS_DENIED, got ${asPage.status} ${JSON.stringify(pageBody)}`);
@@ -91,7 +92,7 @@ module.exports = {
       // An originator holding no row: the tool names the power the route
       // refuses, as POST /origins/revoke answers it, and writes nothing.
       const power = { originator: 'mcp-parity.example', kind: 'basket', key: '["browser gate"]' };
-      const httpRevoke = await fetch(`${ownersUrl}/revoke`, {
+      const httpRevoke = await direct(`${ownersUrl}/revoke`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(power),
