@@ -11,13 +11,10 @@ use crate::env_file::{EnvFile, EnvFileRefused};
 ///
 /// # Errors
 ///
-/// The file exists and cannot be read whole: nothing of it is set.
+/// The file exists and cannot be read whole, or the working directory cannot
+/// be read, so that whether one exists is not known: nothing is set.
 pub fn load_env_file() -> Result<(), EnvFileRefused> {
-    // With no working directory there is none to look in.
-    let Ok(dir) = std::env::current_dir() else {
-        return Ok(());
-    };
-    if let Some(file) = EnvFile::nearest(&dir)? {
+    if let Some(file) = EnvFile::given(std::env::current_dir())? {
         for (name, value) in file.variables() {
             if std::env::var_os(&name).is_none() {
                 std::env::set_var(name, value);
