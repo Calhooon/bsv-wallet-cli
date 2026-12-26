@@ -240,3 +240,58 @@ async fn a_first_proof_kept_after_our_own_ended_the_hold_opens_it() {
     let now = family.word_and_offered(&behind).await;
     assert_eq!(now, ("conflicted".into(), vec![]));
 }
+
+/// The round of a spending command (`send`, `split`, `drain`, `gift-send`).
+async fn before_a_spend(family: &Family, services: &dyn bsv_wallet_toolbox::WalletServices) {
+    crate::spend_gate::heal_before_spend(&family.storage, services, &opts(2, true).tick()).await;
+}
+
+/// The wait after a block was replaced is over.
+async fn the_wait_is_over(family: &Family) {
+    let sql = "UPDATE tracker_states SET verdict = json_remove(verdict, '$.nextAt') WHERE txid = ?";
+    super::write(&family.storage, sql, &[&family.parent]).await;
+}
+
+/// A store no `daemon` and no `serve` ever opened: the guard of a spend found
+/// our block replaced, and the hold is open again though the wallet library
+/// still says `completed`. The round before a later spend looks at the
+/// competitor's proof all the same. At the depth it ends the hold; short of it
+/// or unread, the hold stands.
+#[tokio::test]
+async fn a_spending_command_ends_a_reopened_hold_once_the_competitor_is_at_the_depth() {
+    let (_dir, family) = proven_beside_the_proof().await;
+    find_it_replaced(&family, &ours_out(&family, Theirs::Stands), By::Guard).await;
+    before_a_spend(&family, &ours_out(&family, Theirs::Stands)).await;
+    assert_eq!(family.left().await, Left::Open, "it waits");
+
+    the_wait_is_over(&family).await;
+    before_a_spend(&family, &family.services(BEATEN_AT, false)).await;
+    assert_eq!(family.left().await, Left::Open, "short of the depth");
+    before_a_spend(&family, &ours_out(&family, Theirs::Stands)).await;
+    let ended = ("beaten".into(), Some("competitor".into()));
+    assert_eq!(hold_of(&family.storage, &family.parent).await, ended);
+    assert_eq!(family.left().await, Left::Watched);
+}
+
+/// The same store, and the competitor's block is gone too: one round before a
+/// spend lets its proof go and ends the hold by our payment's own, whether the
+/// wallet library says `completed` or only the tracker's row reads `mined`.
+#[tokio::test]
+async fn a_spending_command_lets_a_replaced_proof_go_and_ends_the_hold_by_our_own() {
+    for library in ["completed", "unproven"] {
+        let (_dir, family) = proven_beside_the_proof().await;
+        find_it_replaced(&family, &ours_out(&family, Theirs::Replaced), By::Guard).await;
+        set_words(&family, &family.parent, library, "completed").await;
+        the_wait_is_over(&family).await;
+        // Our payment is back in a block, the competitor's in none.
+        before_a_spend(&family, &ours_in(&family, TIP, 5)).await;
+        assert!(!proof_kept(&family).await, "{library}");
+        assert_eq!(family.word().await, "mined", "{library}");
+        let ended = ("beaten".into(), Some("proof".into()));
+        assert_eq!(
+            hold_of(&family.storage, &family.parent).await,
+            ended,
+            "{library}"
+        );
+    }
+}
