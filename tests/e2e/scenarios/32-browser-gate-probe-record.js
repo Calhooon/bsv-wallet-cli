@@ -19,7 +19,9 @@
  *      (door `*`, count 9), every answer counted. The level-0 powers answer
  *      a site 60 a minute with a burst of 10 (#541): a call past it is
  *      answered 429 with Retry-After and sent again after the wait, and a
- *      refused call is never counted;
+ *      refused call is never counted. The bound then refills whole before
+ *      the next burst, so the refused calls are the 11th, 22nd and 33rd at
+ *      every run (#797);
  *   6. probe.example's GET at the POST door getHeaderForHeight is the
  *      router's 405 and is not counted (#556): the record read before it,
  *      then after a getVersion sent behind it (the writer keeps the order),
@@ -33,6 +35,8 @@ const BUSY = 'http://busy.example';
 /** The rows an originator keeps, its remainder among them (probes::PER_ORIGINATOR). */
 const CAP = 32;
 const LEVEL_ZERO = '[false,0,"browser gate",""]';
+/** The level-0 bound whole again: its burst of 10 at one a second (open_bounds::LEVEL_ZERO). */
+const REFILL_MS = 10_000;
 
 /** `originator`'s probe rows in `listed`. */
 const of = (listed, originator) => (listed.probes || []).filter(p => p.originator === originator);
@@ -107,11 +111,15 @@ module.exports = {
         const sign = () => g.call(wallet, 'POST', 'createSignature',
           { origin: BUSY, body: { ...g.ARGS.createSignature, protocolID: [0, `probe number ${i}`] } });
         let r = await sign();
+        const limited = r.status === 429;
         for (let tries = 0; r.status === 429 && tries < 5; tries++) {
           await g.sleep(Number(r.retryAfter) * 1000 + 50);
           r = await sign();
         }
         assert(r.status === 200, `5: level-0 call ${i} answered (got ${r.status})`);
+        // The 50 ms past each wait would add up to a call the bound admits, at a
+        // place in the 40 the scheduler chooses; a full bound keeps none of it.
+        if (limited && i < calls) await g.sleep(REFILL_MS + 50);
       }
       const busy = await untilCounted(wallet, 'busy.example', calls);
       const remainder = busy[busy.length - 1];
