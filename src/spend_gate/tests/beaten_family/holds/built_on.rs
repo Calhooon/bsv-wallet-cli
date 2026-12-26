@@ -5,6 +5,8 @@
 //! is on and whoever ended that. C's row keeps no competitor: what C spends
 //! says which one ended its hold. On a store in a file.
 
+use bsv_wallet_toolbox::services::mock::MockWalletServices;
+
 use super::beaten_before::{held_before_with, replaced, stored_of, watched_coin, By};
 use super::edges::{hold_of, set_words};
 use super::our_block_replaced::the_wait_is_over;
@@ -12,6 +14,7 @@ use super::running_wait::replaced_at;
 use super::two_writers::proof_kept;
 use super::unread::file_family;
 use super::{empty_handed, first_open, release_of, waits_until, Family, Shape, BEATEN_AT};
+use crate::config::RefusedPaymentCoins;
 use crate::refusal_hold::release::Verdict;
 use crate::refusal_hold::Road;
 use crate::test_support::coins::mined_coin;
@@ -49,11 +52,7 @@ fn ended_by(by: &str) -> (String, Option<String>) {
 }
 
 /// A served pass at each of `minutes`, over `services`.
-async fn passes(
-    family: &Family,
-    services: &bsv_wallet_toolbox::services::mock::MockWalletServices,
-    minutes: [i64; 2],
-) {
+async fn passes(family: &Family, services: &MockWalletServices, minutes: [i64; 2]) {
     for at in minutes {
         family.pass(services, 2, at).await;
     }
@@ -251,60 +250,179 @@ async fn a_replaced_block_told_again_opens_a_childs_hold_once() {
     held_as_it(&was, &family, "let go").await;
 }
 
-/// D is built on two beaten payments, and both competitors are at the depth.
-/// The block of one is replaced: D's hold is open again, though the other's
-/// proof stands, and ends by that one; whichever it is, passes that find the
-/// block replaced again and again leave it at rest.
-#[tokio::test]
-async fn a_hold_under_two_beaten_payments_comes_to_rest() {
-    let (_dir, one) = file_family().await;
-    let storage = one.storage.clone();
-    let basket: i64 = sqlx::query_scalar("SELECT basket_id FROM outputs WHERE output_id = ?")
-        .bind(one.outside.1)
-        .fetch_one(storage.pool())
-        .await
-        .unwrap();
-    let at = (one.user, basket);
-    let two = Family::beside(&storage, at, Shape::Ours, (0x51, 10), BEATEN_AT + 1).await;
-    let mut spends = Vec::new();
-    for family in [&one, &two] {
-        let change = "SELECT output_id FROM outputs WHERE txid = ?";
-        let change = sqlx::query_scalar(change).bind(&family.child);
-        spends.push(change.fetch_one(storage.pool()).await.unwrap());
-    }
-    let (coin, id) = mined_coin(&storage, at, 0x61, 8_000, 904).await;
-    spends.push(id);
-    let inputs = [(&*one.child, 0), (&*two.child, 0), (&*coin, 0)];
-    let raw = raw_tx(&inputs, &[(700, p2pkh([4; 20]))]);
-    super::super::payment(&storage, at, &raw, true, &spends).await;
-    let built = txid_of(&raw);
-    crate::test_support::holds::hold_open(&storage, &built).await;
-    one.beaten_by_the_library().await;
-    two.beaten_by_the_library().await;
-    set_words(&one, &built, "failed", "invalid").await;
+/// D, a refused payment of ours with a coin of its own, built on two beaten
+/// payments: it spends an output of each one's child.
+struct BuiltOnTwo {
+    _dir: tempfile::TempDir,
+    parents: [Family; 2],
+    built: String,
+    /// D's own coin.
+    coin: (String, i64),
+}
 
-    let services = |replaced: bool| {
-        let services = two.services(BEATEN_AT + 5, replaced);
-        for (txid, height) in &one.coins {
+impl BuiltOnTwo {
+    /// Both parents beaten and D's hold open. Another payment stands between
+    /// D and the child of the parent `farther`, which is one step farther up.
+    async fn held(farther: Option<usize>) -> Self {
+        let (dir, one) = file_family().await;
+        let storage = one.storage.clone();
+        let basket: i64 = sqlx::query_scalar("SELECT basket_id FROM outputs WHERE output_id = ?")
+            .bind(one.outside.1)
+            .fetch_one(storage.pool())
+            .await
+            .unwrap();
+        let at = (one.user, basket);
+        let two = Family::beside(&storage, at, Shape::Ours, (0x51, 10), BEATEN_AT + 1).await;
+        let payment = super::super::payment;
+        let (mut sources, mut spends, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+        for (n, family) in [&one, &two].into_iter().enumerate() {
+            let change = "SELECT output_id FROM outputs WHERE txid = ?";
+            let change = sqlx::query_scalar(change).bind(&family.child);
+            let mut source = family.child.clone();
+            let mut spent: i64 = change.fetch_one(storage.pool()).await.unwrap();
+            if farther == Some(n) {
+                let raw = raw_tx(&[(&source, 0)], &[(750, p2pkh([5; 20]))]);
+                spent = payment(&storage, at, &raw, true, &[spent]).await;
+                source = txid_of(&raw);
+                failed.push(source.clone());
+            }
+            sources.push(source);
+            spends.push(spent);
+        }
+        let coin = mined_coin(&storage, at, 0x61, 8_000, 904).await;
+        spends.push(coin.1);
+        let inputs = [(&*sources[0], 0), (&*sources[1], 0), (&*coin.0, 0)];
+        let raw = raw_tx(&inputs, &[(700, p2pkh([4; 20]))]);
+        payment(&storage, at, &raw, true, &spends).await;
+        let built = txid_of(&raw);
+        crate::test_support::holds::hold_open(&storage, &built).await;
+        one.beaten_by_the_library().await;
+        two.beaten_by_the_library().await;
+        failed.push(built.clone());
+        for txid in &failed {
+            set_words(&one, txid, "failed", "invalid").await;
+        }
+        let open = "UPDATE outputs SET spendable = 1, spent_by = NULL WHERE txid = ?";
+        super::write(&storage, open, &[&coin.0]).await;
+        Self {
+            _dir: dir,
+            parents: [one, two],
+            built,
+            coin,
+        }
+    }
+
+    /// Both competitors at the depth, or the block of the parent `replaced`'s
+    /// gone and its transaction found nowhere.
+    fn services(&self, replaced: Option<usize>) -> MockWalletServices {
+        let n = replaced.unwrap_or(1);
+        let services = self.parents[n].services(BEATEN_AT + 5, replaced.is_some());
+        let other = &self.parents[1 - n];
+        for (txid, height) in &other.coins {
             services.set_header_for_height(super::super::header(*height, txid, 0));
         }
-        services.set_header_for_height(super::super::header(904, &coin, 0));
-        let theirs = super::super::header_with_hash(BEATEN_AT, &one.competitor, 0);
+        services.set_header_for_height(super::super::header(904, &self.coin.0, 0));
+        let theirs = super::super::header_with_hash(other.beaten_at, &other.competitor, 0);
         services.set_header_for_height(theirs);
         services
-    };
-    passes(&two, &services(false), [0, 1]).await;
-    assert_eq!(hold_of(&storage, &built).await, ended_by("competitor"));
+    }
 
+    /// The parent whose competitor is looked at first: the nearer, or the
+    /// first by txid.
+    fn first(&self, farther: Option<usize>) -> &str {
+        let [one, two] = [0, 1].map(|n| self.parents[n].parent.as_str());
+        match farther {
+            Some(0) => two,
+            Some(_) => one,
+            None => one.min(two),
+        }
+    }
+
+    /// The proof of the competitor of `parent` was never found: asked for as
+    /// often as it is, and none on record.
+    async fn never_found(&self, parent: &Family) {
+        parent.forget_the_proof().await;
+        let sql = "UPDATE tracker_states SET verdict = \
+                   json_set(verdict, '$.proof', json('null'), '$.asks', 16) WHERE txid = ?";
+        super::write(&parent.storage, sql, &[&parent.parent]).await;
+    }
+}
+
+/// Both competitors at the depth: the hold of D is ended by the nearer, or by
+/// the first by txid. Then the block of the parent `replaced` is, and its
+/// competitor never found again, while the other parent's proof stands, or
+/// under `release` was never found. The words D's hold comes to rest with, and
+/// whether its coin is offered.
+async fn comes_to_rest(
+    (farther, replaced): (Option<usize>, usize),
+    refused_coins: RefusedPaymentCoins,
+    released: bool,
+) -> ((String, Option<String>), bool) {
+    let two = BuiltOnTwo::held(farther).await;
+    let gone = &two.parents[replaced];
+    let storage = &gone.storage;
+    if released {
+        let now = chrono::Utc::now().timestamp();
+        crate::refusal_hold::beaten::open(storage, now)
+            .await
+            .unwrap();
+        let release = crate::store::refusal_hold::end_by_operator;
+        assert!(release(storage, &gone.parent, now, true).await.unwrap());
+    }
     let (markers, _guard) = crate::test_support::Markers::capture();
-    let gone = services(true);
-    for minute in 2..60 {
-        two.pass(&gone, 2, minute).await;
+    passes(gone, &two.services(None), [0, 1]).await;
+    assert_eq!(hold_of(storage, &two.built).await, ended_by("competitor"));
+    let ends = markers.named("refusal_hold_ended");
+    let by = ends.iter().find(|line| line.fields["txid"] == two.built);
+    assert_eq!(by.unwrap().fields["root"], two.first(farther));
+    if refused_coins == RefusedPaymentCoins::Release {
+        two.never_found(&two.parents[1 - replaced]).await;
+    }
+
+    let services = two.services(Some(replaced));
+    let tick = crate::tracker_host::TickOptions {
+        refused_coins,
+        ..crate::spend_gate::tests::opts(2, true).tick()
+    };
+    for minute in 2..40 {
+        let at = super::clock(minute);
+        gone.pass_with(&services, &tick, &at, None).await;
     }
     let opened = markers.named("refusal_held");
-    let times = opened.iter().filter(|line| line.fields["txid"] == built);
+    let times = opened
+        .iter()
+        .filter(|line| line.fields["txid"] == two.built);
     let times = times.count();
     assert!((1..=2).contains(&times), "opened again {times} times");
+    let offered = gone.offered_at(&services, 2).await;
+    let rests = hold_of(storage, &two.built).await;
+    (rests, offered.contains(&two.coin.1))
+}
+
+/// D is built on two beaten payments, and the block of one's competitor is
+/// replaced for good. The other still says that D cannot be mined: D's hold
+/// comes to rest ended, whichever parent is replaced, whichever is nearer, and
+/// whether the replaced one's own hold is open again or the operator released
+/// it. D's coin is then offered, unless that open hold lists it too: it keeps
+/// every coin spent by what is built on its payment.
+#[tokio::test]
+async fn a_hold_under_two_beaten_payments_comes_to_rest() {
+    use RefusedPaymentCoins::{Hold, Release};
+    let mut wrong = Vec::new();
+    for farther in [None, Some(0), Some(1)] {
+        for replaced in [0, 1] {
+            for (coins, released) in [(Hold, false), (Hold, true), (Release, false)] {
+                let rests = comes_to_rest((farther, replaced), coins, released).await;
+                if rests != (ended_by("competitor"), released) {
+                    wrong.push(format!(
+                        "farther {farther:?}, replaced {replaced}, {coins:?}, \
+                         released {released}: {rests:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of 18: {wrong:#?}", wrong.len());
 }
 
 /// C has a competitor of its own, its proof kept on C's row and its block not
