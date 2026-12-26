@@ -30,8 +30,7 @@ async fn named_alone() -> (tempfile::TempDir, Arc<Family>, i64) {
     let (dir, family) = tracked_live().await;
     let change = family.change_of_the_child().await;
     let short = family.services(BEATEN_AT, false);
-    assert_eq!(family.offered_at(&short, 2).await, vec![change], "before");
-    assert_eq!(balance(&family.storage).await, CHANGE);
+    family.offers_the_change(&short, change).await;
     family.name_with_no_header().await;
     (dir, family, change)
 }
@@ -46,11 +45,52 @@ impl Family {
         assert_eq!(self.left().await, Left::Open);
     }
 
-    /// The coins the gate holds back, with why.
-    pub(super) async fn held(&self, services: &MockWalletServices) -> Vec<HeldCoin> {
+    /// The gate offers the coin `change` and no other, and `balance` counts it.
+    pub(super) async fn offers_the_change(&self, services: &MockWalletServices, change: i64) {
+        assert_eq!(self.offered_at(services, 2).await, vec![change]);
+        assert_eq!(balance(&self.storage).await, CHANGE);
+        assert_eq!(sums(self.storage.pool()).await.unwrap().change, 0);
+    }
+
+    /// The coin `change` as the gate holds it back, with why.
+    pub(super) async fn held(&self, services: &MockWalletServices, change: i64) -> HeldCoin {
         let coins = UserCoins::new(&self.storage, self.user);
         let read = assess(coins, services, &opts(2, true), None).await;
-        read.unwrap().held
+        let mut held = read.unwrap().held.into_iter();
+        held.find(|coin| coin.output_id == change).unwrap()
+    }
+
+    /// P's own proof is found: nothing is offered until the close step ends the
+    /// hold by it, and then `change` is.
+    pub(super) async fn ended_by_our_proof(&self, change: i64) {
+        let proven = self.our_proof();
+        self.track(&proven, 60 * 24).await;
+        assert_eq!(self.word().await, "mined");
+        assert_eq!(self.offered_at(&proven, 2).await, Vec::<i64>::new());
+        self.close_in(&proven, 60 * 24).await;
+        self.hold_was_ended_by("proof").await;
+        self.offers_the_change(&proven, change).await;
+    }
+
+    /// A close step finds the competitor at the depth and ends the hold; the
+    /// services that said so.
+    pub(super) async fn ended_by_the_competitor(&self) -> MockWalletServices {
+        let deep = self.services(BEATEN_AT + 1, false);
+        self.close_in(&deep, 11).await;
+        self.hold_was_ended_by("competitor").await;
+        deep
+    }
+
+    /// P retired with no proof of its competitor found, and the operator
+    /// releases the hold; the services asked.
+    pub(super) async fn ended_by_the_operator(&self) -> MockWalletServices {
+        set_words(self, &self.parent, "failed", "invalid").await;
+        let gone = empty_handed(self, BEATEN_AT + 60);
+        let now = chrono::Utc::now().timestamp() + 700;
+        let verdict = release(self, &gone, now).await;
+        assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+        self.hold_was_ended_by("operator").await;
+        gone
     }
 
     /// P's hold is on road `beaten` still, and `by` ended it.
@@ -101,8 +141,7 @@ async fn the_change_built_on_a_named_payment_is_held_and_every_sum_says_so() {
     assert_eq!(family.word().await, "announced", "the hints' word");
     let short = family.services(BEATEN_AT, false);
     assert_eq!(family.offered_at(&short, 2).await, Vec::<i64>::new());
-    let held = family.held(&short).await;
-    let coin = held.iter().find(|c| c.output_id == change).unwrap();
+    let coin = family.held(&short, change).await;
     let opening = format!(
         "held: produced by {} while payment {}, which it is or is built on, is held",
         family.child, family.parent
@@ -134,16 +173,7 @@ async fn the_change_built_on_a_named_payment_is_held_and_every_sum_says_so() {
 #[tokio::test]
 async fn the_change_is_offered_again_once_the_payment_is_proven() {
     let (_dir, family, change) = named_alone().await;
-    let proven = family.our_proof();
-    family.track(&proven, 60 * 24).await;
-    assert_eq!(family.word().await, "mined");
-    assert_eq!(family.offered_at(&proven, 2).await, Vec::<i64>::new());
-
-    family.close_in(&proven, 60 * 24).await;
-    family.hold_was_ended_by("proof").await;
-    assert_eq!(family.offered_at(&proven, 2).await, vec![change]);
-    assert_eq!(balance(&family.storage).await, CHANGE);
-    assert_eq!(sums(family.storage.pool()).await.unwrap().change, 0);
+    family.ended_by_our_proof(change).await;
 }
 
 /// The hold ends by the competitor at the depth: the family is dead and its
@@ -151,12 +181,8 @@ async fn the_change_is_offered_again_once_the_payment_is_proven() {
 #[tokio::test]
 async fn the_change_is_gone_once_the_competitor_is_at_the_depth() {
     let (_dir, family, change) = named_alone().await;
-    let deep = family.services(BEATEN_AT + 1, false);
-    family.close_in(&deep, 11).await;
-    family.hold_was_ended_by("competitor").await;
-    assert!(!family.offered_at(&deep, 2).await.contains(&change));
-    let held = family.held(&deep).await;
-    let coin = held.iter().find(|c| c.output_id == change).unwrap();
+    let deep = family.ended_by_the_competitor().await;
+    let coin = family.held(&deep, change).await;
     let dead = format!("dead lineage: ancestor {} conflicted", family.parent);
     assert_eq!(coin.reason, dead);
 }
@@ -166,13 +192,8 @@ async fn the_change_is_gone_once_the_competitor_is_at_the_depth() {
 #[tokio::test]
 async fn the_change_is_gone_once_the_operator_released_the_hold() {
     let (_dir, family, change) = named_alone().await;
-    set_words(&family, &family.parent, "failed", "invalid").await;
-    let gone = empty_handed(&family, BEATEN_AT + 60);
-    let now = chrono::Utc::now().timestamp() + 700;
-    let verdict = release(&family, &gone, now).await;
-    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
-    let held = family.held(&gone).await;
-    let coin = held.iter().find(|c| c.output_id == change).unwrap();
+    let gone = family.ended_by_the_operator().await;
+    let coin = family.held(&gone, change).await;
     let dead = format!("dead lineage: ancestor {} failed", family.parent);
     assert_eq!(coin.reason, dead);
 }
@@ -183,17 +204,14 @@ async fn the_change_is_gone_once_the_operator_released_the_hold() {
 #[tokio::test]
 async fn the_change_is_held_again_once_the_competitors_block_is_replaced() {
     let (_dir, family, change) = named_alone().await;
-    let deep = family.services(BEATEN_AT + 1, false);
-    family.close_in(&deep, 11).await;
-    family.hold_was_ended_by("competitor").await;
+    family.ended_by_the_competitor().await;
 
     let replaced = family.services(BEATEN_AT + 60, true);
     for (minutes, word) in [(12, "conflicted"), (23, "announced")] {
         family.close_in(&replaced, minutes).await;
         assert_eq!(family.word().await, word);
         assert_eq!(family.left().await, Left::Open, "{word}");
-        let held = family.held(&replaced).await;
-        let coin = held.iter().find(|c| c.output_id == change).unwrap();
+        let coin = family.held(&replaced, change).await;
         let by = format!("held: produced by {} while", family.child);
         assert!(coin.reason.starts_with(&by), "{word}: {}", coin.reason);
         assert_eq!(sums(family.storage.pool()).await.unwrap().change, CHANGE);
