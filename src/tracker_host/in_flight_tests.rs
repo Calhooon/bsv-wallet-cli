@@ -49,6 +49,23 @@ async fn abort(
     Some((status, body["message"].as_str().unwrap().to_string()))
 }
 
+/// One pass at the lock time whose post is out while `look` runs, answered
+/// once it has: the pass's report.
+async fn while_out(
+    storage: &StorageSqlx,
+    services: &Parked,
+    look: impl std::future::Future<Output = ()>,
+) -> TickReport {
+    let (clock, opts) = (FixedClock(LOCK), opts());
+    let looking = async {
+        services.posted().await;
+        look.await;
+        services.answer();
+    };
+    let (report, ()) = tokio::join!(tick(storage, services, &clock, &opts), looking);
+    report.unwrap()
+}
+
 /// A payment of ours no record says was posted, called not final an hour
 /// ago, is offered again by the pass. An abort that arrives while the bytes
 /// are out is refused, the payment and its coin as they were. The answer
@@ -90,17 +107,14 @@ async fn an_abort_that_arrives_while_a_re_offer_is_in_flight_is_refused() {
         let before = standing(&storage, &txid, input).await;
         assert_eq!(before, ("sending".to_string(), 0, Some(row)));
 
-        let (clock, opts) = (FixedClock(LOCK), opts());
-        let (report, ()) = tokio::join!(tick(&storage, &services, &clock, &opts), async {
-            services.posted().await;
+        let report = while_out(&storage, &services, async {
             let (status, message) = abort(&wallet, &txid).await.expect("refused");
             assert_eq!(status, axum::http::StatusCode::CONFLICT, "{message}");
             let left = format!("{txid} was handed to a broadcaster, with no answer on record");
             assert!(message.contains(&left), "{message}");
             assert_eq!(standing(&storage, &txid, input).await, before);
-            services.answer();
-        });
-        let report = report.unwrap();
+        })
+        .await;
         assert_eq!(report.reannounced.len(), usize::from(taken), "{report:?}");
 
         let after = abort(&wallet, &txid).await;
@@ -137,12 +151,10 @@ async fn the_announce_of_a_stale_transaction_is_in_flight_until_its_answer_is_wr
         posts.unwrap().expect("our payment").unanswered
     };
     assert!(!unanswered().await);
-    let (clock, opts) = (FixedClock(LOCK), opts());
-    let (report, ()) = tokio::join!(tick(&storage, &services, &clock, &opts), async {
-        services.posted().await;
+    let report = while_out(&storage, &services, async {
         assert!(unanswered().await, "in flight");
-        services.answer();
-    });
-    assert_eq!(report.unwrap().stale_announced, vec![txid.clone()]);
+    })
+    .await;
+    assert_eq!(report.stale_announced, vec![txid.clone()]);
     assert!(!unanswered().await, "answered");
 }

@@ -42,7 +42,7 @@ enum Post {
 struct Broadcasters(MockWalletServices, Post, Arc<Semaphore>, Arc<Semaphore>);
 
 /// One broadcaster's `status` for `txid`.
-fn answer(name: &str, txid: &str, status: &str) -> PostBeefResult {
+pub fn answer(name: &str, txid: &str, status: &str) -> PostBeefResult {
     PostBeefResult {
         name: name.to_string(),
         status: if status == "success" { status } else { "error" }.to_string(),
