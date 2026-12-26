@@ -5,11 +5,9 @@
 //! header service, the served loop off and any request a run would make
 //! going to a closed local port.
 
-use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const CLOSED: &str = "http://127.0.0.1:9";
@@ -43,16 +41,6 @@ fn seat(dir: &Path, name: &str, lines: &str) {
     std::fs::write(file, text).expect("write");
 }
 
-/// The child is killed by its own pid when the guard drops, pass or fail.
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// What the fleet of these seats says on stderr until it serves.
 fn said_until_serving(dir: &Path, seats: &[&str]) -> Vec<String> {
     let mut cmd = wallet(dir);
@@ -68,31 +56,24 @@ fn said_until_serving(dir: &Path, seats: &[&str]) -> Vec<String> {
         cmd.arg("--wallet").arg(format!("{seat}:{port}"));
     }
     drop(probes);
-    let child = cmd
+    let log = dir.join("fleet.log");
+    let mut fleet = cmd
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(std::fs::File::create(&log).expect("log"))
         .spawn()
         .expect("spawn");
-    let mut running = Running(child);
-    let stderr = running.0.stderr.take().expect("stderr");
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let mut said = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(30);
-    while let Ok(line) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        let serving = line.contains("wallet(s) serving");
-        said.push(line);
-        if serving {
-            return said;
-        }
+    let read = || std::fs::read_to_string(&log).expect("read the log");
+    while !read().contains("wallet(s) serving") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
     }
-    panic!("the fleet did not serve: {said:#?}");
+    // Ended by its own pid before anything is judged; it was still up.
+    let up = fleet.try_wait().expect("its state").is_none();
+    fleet.kill().expect("end it");
+    fleet.wait().expect("ended");
+    let said = read();
+    assert!(up && said.contains("wallet(s) serving"), "{said}");
+    said.lines().map(str::to_string).collect()
 }
 
 #[test]

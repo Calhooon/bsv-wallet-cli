@@ -15,10 +15,10 @@
 //! cannot be read whole is refused by its path and the line, and the fleet
 //! does not start.
 //!
-//! What a seat's file gives its seat is the ROOT_KEY alone. Every other
-//! setting is the process's, one for every tenant (ARC_URL, CHAINTRACKS_URL,
-//! AUTH_TOKEN, BIND_ADDR, TLS_*, SPEND_DEPTH and the rest), matching the
-//! fleet's identical-services reality. A seat's line for one of
+//! What a seat's file gives its seat is the `ROOT_KEY` alone. Every other
+//! setting is the process's, one for every tenant (`ARC_URL`,
+//! `CHAINTRACKS_URL`, `AUTH_TOKEN`, `BIND_ADDR`, `TLS_*`, `SPEND_DEPTH` and
+//! the rest), matching the fleet's identical-services reality. A seat's line for one of
 //! [`SHARED_ENV_KEYS`] that differs from the process's value refuses the
 //! fleet; its line for any other setting is not taken, and the start names
 //! it at warn (`fleet_seat_setting_not_taken`), never its value.
@@ -156,7 +156,7 @@ impl SeatEnv {
         })
     }
 
-    /// The seat's ROOT_KEY.
+    /// The seat's `ROOT_KEY`.
     ///
     /// # Errors
     ///
