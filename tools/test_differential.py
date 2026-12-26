@@ -15,6 +15,7 @@ import importlib.util
 from contextlib import ExitStack
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -305,16 +306,24 @@ class FailClosed(unittest.TestCase):
         self.assertIncomplete(r, r, "no sweep phase")
 
     def test_planted_a_scenario_missing(self):
-        r = without(recording(), lambda e: e["phase"] == SCENARIOS[10])
-        self.assertIncomplete(r, r, f"23 scenario phases, the suite has {len(SCENARIOS)}")
+        gone = SCENARIOS[len(SCENARIOS) // 2]
+        r = without(recording(), lambda e: e["phase"] == gone)
+        self.assertIncomplete(r, r, f"{len(SCENARIOS) - 1} scenario phases, the suite has {len(SCENARIOS)}")
+        self.assertIncomplete(r, r, f"no {gone} phase")
 
     def test_planted_a_phase_the_suite_lacks(self):
         r = recording()
-        r.append({**r[-1], "seq": len(r), "phase": "a-25th-scenario"})
-        self.assertIncomplete(r, r, "a phase the suite does not have: a-25th-scenario")
+        r.append({**r[-1], "seq": len(r), "phase": "a-planted-scenario"})
+        self.assertIncomplete(r, r, "a phase the suite does not have: a-planted-scenario")
 
-    def test_the_suite_has_24(self):
-        self.assertEqual(len(SCENARIOS), 24)
+    def test_the_suite_is_the_harness_s_own_list(self):
+        """One name per scenario file, in the files' order: no count is written here."""
+        files = sorted((ROOT / "tests" / "e2e" / "scenarios").glob("*.js"))
+        self.assertTrue(files, "the harness has no scenario file")
+        self.assertEqual(len(SCENARIOS), len(files))
+        self.assertEqual(len(set(SCENARIOS)), len(files), f"a name twice: {SCENARIOS}")
+        for name, file in zip(SCENARIOS, files):
+            self.assertRegex(file.read_text(), rf"name: *'{re.escape(name)}'", file.name)
 
 
 class LogRulesOnlyOnStderr(unittest.TestCase):
@@ -617,7 +626,7 @@ class RunIsolation(unittest.TestCase):
                     self.assertEqual(binary, out / "bin-head" / "bsv-wallet")
                     for binary_name, content in before.items():
                         self.assertEqual((binary.parent / binary_name).read_bytes(), content)
-                return out / f"{name}.jsonl", 0, "Passed: 24/24"
+                return out / f"{name}.jsonl", 0, f"Passed: {len(SCENARIOS)}/{len(SCENARIOS)}"
 
             with mock.patch.object(sys, "argv", ["differential", "--base", "base-rev", "--out", str(out)]), \
                     mock.patch.object(sys, "stdout"), mock.patch.object(sys, "stderr"), \
