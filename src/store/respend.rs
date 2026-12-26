@@ -11,6 +11,10 @@
 //! later release of the command added (`kind`, `word_at`, `said_at`) are
 //! left as they are and not read.
 
+// A sum, a height or an output number that does not fit is refused or read as nothing, never
+// wrapped (#751).
+#![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+
 use anyhow::Result;
 use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
 use sqlx::{FromRow, SqlitePool};

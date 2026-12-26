@@ -14,6 +14,10 @@
 //! by the pass ([`settle_proven`]). A row that cannot be read or settled is
 //! logged and left; it never ends the pass.
 
+// A sum, a height or an output number that does not fit is refused or read as nothing, never
+// wrapped (#751).
+#![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+
 use anyhow::{Context, Result};
 use bsv_sdk::transaction::Transaction;
 use bsv_sdk::wallet::AbortActionArgs;
