@@ -52,6 +52,12 @@ impl Family {
         read.unwrap().held
     }
 
+    /// P's hold is on road `beaten` still, and `by` ended it.
+    async fn hold_was_ended_by(&self, by: &str) {
+        let (road, end) = hold_of(&self.storage, &self.parent).await;
+        assert_eq!((road.as_str(), end.as_deref()), ("beaten", Some(by)));
+    }
+
     /// P's own proof, its block above the competitor's replaced one.
     fn our_proof(&self) -> MockWalletServices {
         let at = BEATEN_AT + 1;
@@ -109,8 +115,7 @@ async fn the_change_is_offered_again_once_the_payment_is_proven() {
     assert_eq!(family.offered_at(&proven, 2).await, Vec::<i64>::new());
 
     family.close_in(&proven, 60 * 24).await;
-    let hold = hold_of(&family.storage, &family.parent).await;
-    assert_eq!(hold, ("beaten".into(), Some("proof".into())));
+    family.hold_was_ended_by("proof").await;
     assert_eq!(family.offered_at(&proven, 2).await, vec![change]);
     assert_eq!(balance(&family.storage).await, CHANGE);
     assert_eq!(sums(family.storage.pool()).await.unwrap().change, 0);
@@ -123,8 +128,7 @@ async fn the_change_is_gone_once_the_competitor_is_at_the_depth() {
     let (_dir, family, change) = named_alone().await;
     let deep = family.services(BEATEN_AT + 1, false);
     family.close_in(&deep, 11).await;
-    let hold = hold_of(&family.storage, &family.parent).await;
-    assert_eq!(hold, ("beaten".into(), Some("competitor".into())));
+    family.hold_was_ended_by("competitor").await;
     assert!(!family.offered_at(&deep, 2).await.contains(&change));
     let held = family.held(&deep).await;
     let coin = held.iter().find(|c| c.output_id == change).unwrap();
