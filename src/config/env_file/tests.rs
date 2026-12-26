@@ -148,6 +148,14 @@ fn the_nearest_file_is_the_one_read() {
 
 #[cfg(unix)]
 #[test]
+fn the_way_up_ends_at_the_top() {
+    assert!(is_top(Path::new("/")).unwrap());
+    assert!(!is_top(tempfile::tempdir().unwrap().path()).unwrap());
+    assert!(is_top(Path::new("/no such directory")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_file_that_is_there_and_cannot_be_opened_is_refused_by_name() {
     use std::os::unix::fs::{symlink, PermissionsExt};
     let dir = tempfile::tempdir().unwrap();
