@@ -6,7 +6,7 @@
 
 use anyhow::Result;
 use bsv_sdk::transaction::MerklePath;
-use bsv_tracker::{CheckError, Height, Proof, Timestamp, TxId};
+use bsv_tracker::{CheckError, Headers, Height, Proof, Timestamp, TxId};
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
@@ -119,9 +119,11 @@ pub(crate) async fn read_on(conn: &mut SqliteConnection, txid: &str) -> Result<B
 /// `was`, what its writer read there; and write the word its replay gives
 /// against `headers`: `conflicted` while the competitor's proof checks, else
 /// the word of its hints, whose own re-ask then looks for the payment's own
-/// proof. Where the row keeps something else than `was` by now, another
-/// writer was here since the read: nothing is written, and the answer is
-/// `false`.
+/// proof. A proof that stays and whose header `headers` could not read says
+/// nothing either way, so the word is left to the row's own write
+/// ([`store_row_in`]), which leaves `conflicted` beside it (#785). Where the
+/// row keeps something else than `was` by now, another writer was here since
+/// the read: nothing is written, and the answer is `false`.
 ///
 /// The one place a competitor's proof leaves a row. A write without the proof
 /// `was` had opens again, itself, the hold that proof ended, so no order of
@@ -155,15 +157,18 @@ pub async fn keep<V: WalletServices + ?Sized>(
     }
     headers.extend(services, row.heights()).await;
     let (state, _) = row.replay(&opts.params(), headers);
+    let unread = |proof: &CompetitorProof| !matches!(headers.header_at(proof.height), Ok(Some(_)));
+    let could_not_look = !dropped && was.proof.as_ref().is_some_and(unread);
+    let word = (!could_not_look).then(|| word_label(state.word()));
     let mut tx = storage.write_tx().await?;
     if read_on(&mut tx, txid).await? != *was {
         return Ok(false);
     }
     store_row_in(&mut *tx, &row, &state, now, None).await?;
-    // The one write of this verdict and its word: [`store_row_in`] leaves
-    // stored ones.
+    // The one write of this verdict, and of its word where it could be judged:
+    // [`store_row_in`] leaves stored ones.
     let verdict = serde_json::to_string(&row.verdict)?;
-    set_verdict(&mut tx, &row.txid, (&verdict, word_label(state.word()))).await?;
+    set_verdict(&mut tx, &row.txid, (&verdict, word)).await?;
     let (at, look_at) = look_again(now)?;
     let opened = dropped && open_replaced_on(&mut tx, txid, at, look_at).await?;
     tx.commit().await?;

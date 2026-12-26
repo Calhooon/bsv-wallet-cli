@@ -38,7 +38,7 @@ fn ends_it(family: &Arc<Family>, minutes: i64) -> impl std::future::Future<Outpu
 }
 
 /// The competitor's proof is on the row of the beaten payment.
-async fn proof_kept(family: &Family) -> bool {
+pub(super) async fn proof_kept(family: &Family) -> bool {
     let row = crate::tracker_host::beaten::read(&family.storage, &family.parent).await;
     row.unwrap().proof.is_some()
 }
@@ -179,7 +179,7 @@ async fn a_payment_proven_after_all_in_that_window_reads_mined_and_its_hold_ends
 
 /// A family live, its payment taken by a broadcaster and tracked from a pass
 /// that saw it so: its age asks for its proof.
-async fn tracked_live() -> (tempfile::TempDir, Arc<Family>) {
+pub(super) async fn tracked_live() -> (tempfile::TempDir, Arc<Family>) {
     use bsv_wallet_toolbox::BROADCAST_STATUS_ACCEPTED;
     let (dir, family) = file_family().await;
     let took =
@@ -195,23 +195,14 @@ async fn tracked_live() -> (tempfile::TempDir, Arc<Family>) {
 
 /// What the sweep does on finding the live payment beaten one block short of
 /// the depth (`cleanup_abandoned::judge_the_beaten`).
-fn finds_it_beaten(family: &Arc<Family>) -> impl std::future::Future<Output = ()> + Send {
+pub(super) fn finds_it_beaten(
+    family: &Arc<Family>,
+) -> impl std::future::Future<Output = ()> + Send {
     let family = family.clone();
     async move {
-        let (storage, payment) = (&family.storage, &family.parent);
         let short = family.services(BEATEN_AT, false);
-        let now = chrono::Utc::now().timestamp();
-        let coins = [(family.coins[0].0.clone(), 0)];
-        let names = [family.competitor.clone()];
-        crate::store::refusal_hold::beaten::open_seen(storage, payment, &coins, now)
-            .await
-            .unwrap();
-        let tick = opts(2, true).tick();
-        let at = u64::try_from(now).unwrap();
-        let judge = crate::competitor_depth::Judge::begin(storage, &short, &tick, at);
-        let mut judge = judge.await.unwrap();
-        judge.name(payment, (&names, &coins)).await.unwrap();
-        assert_eq!(judge.takes_at_depth(payment).await, None, "short");
+        family.hold_as_seen().await;
+        family.named_beaten(&short, &family.competitor).await;
         assert_eq!(family.word().await, "conflicted", "the other wrote it");
         assert_eq!(family.left().await, Left::Open);
     }
@@ -227,14 +218,41 @@ async fn watched_and_opened_when_replaced(family: &Family) {
 }
 
 impl Family {
+    /// The hold the sweep opens on the live payment when a chain index names a
+    /// mined spend of its first coin.
+    pub(super) async fn hold_as_seen(&self) {
+        let now = chrono::Utc::now().timestamp();
+        let coins = [(self.coins[0].0.clone(), 0)];
+        crate::store::refusal_hold::beaten::open_seen(&self.storage, &self.parent, &coins, now)
+            .await
+            .unwrap();
+    }
+
+    /// The sweep's judge told that `competitor` spends the payment's first
+    /// coin, and then asked: short of the depth.
+    pub(super) async fn named_beaten(
+        &self,
+        services: &dyn bsv_wallet_toolbox::WalletServices,
+        competitor: &str,
+    ) {
+        let tick = opts(2, true).tick();
+        let at = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+        let judge = crate::competitor_depth::Judge::begin(&self.storage, services, &tick, at);
+        let mut judge = judge.await.unwrap();
+        let named = [competitor.to_string()];
+        let coins = [(self.coins[0].0.clone(), 0)];
+        judge.name(&self.parent, (&named, &coins)).await.unwrap();
+        assert_eq!(judge.takes_at_depth(&self.parent).await, None, "short");
+    }
+
     /// The stored word of the payment.
-    async fn word(&self) -> String {
+    pub(super) async fn word(&self) -> String {
         let word = crate::tracker_host::stored_word(&self.storage, &self.parent).await;
         word.unwrap().unwrap().0
     }
 
     /// The unspent change of the payment built on it, an output no hold lists.
-    async fn change_of_the_child(&self) -> i64 {
+    pub(super) async fn change_of_the_child(&self) -> i64 {
         sqlx::query_scalar("SELECT output_id FROM outputs WHERE txid = ? AND spendable = 1")
             .bind(&self.child)
             .fetch_one(self.storage.pool())
