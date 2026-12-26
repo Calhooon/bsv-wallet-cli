@@ -402,6 +402,33 @@ pub async fn end_dead_row_pauses<'e, E: sqlx::Executor<'e, Database = sqlx::Sqli
     Ok(ended.rows_affected())
 }
 
+/// The condition that a row of `tracker_states` is `mined` at one of the
+/// heights bound as a JSON array.
+pub const MINED_AT_ONE_OF: &str = "(word = 'mined' AND height IN (SELECT value FROM json_each(?)))";
+
+/// The blocks the tracker's `mined` rows were checked in, above `floor` when
+/// one is given, the highest first: each height once, with the hash of the
+/// header its rows keep, none where two rows of a height keep different ones
+/// (one of them was replaced).
+///
+/// # Errors
+///
+/// The reader's `sqlx::Error`.
+pub async fn mined_blocks_above(
+    reader: &SqlitePool,
+    floor: Option<u32>,
+) -> Result<Vec<(u32, Option<String>)>> {
+    sqlx::query_as(
+        "SELECT height, CASE WHEN COUNT(DISTINCT header_hash) = 1 THEN MIN(header_hash) END \
+         FROM tracker_states WHERE word = 'mined' AND height > ? \
+         GROUP BY height ORDER BY height DESC",
+    )
+    .bind(floor.map_or(-1, i64::from))
+    .fetch_all(reader)
+    .await
+    .map_err(anyhow::Error::from)
+}
+
 /// A record the wallet owes itself for one of its own transactions, as
 /// the tracker's row keeps it (`tracker_states.on_accept`, #638): the row's
 /// txid, the word it last stored, its stored merkle path, the

@@ -16,6 +16,7 @@ pub(crate) struct Slow {
     together: Option<Barrier>,
     now: AtomicUsize,
     most: AtomicUsize,
+    asked: AtomicUsize,
 }
 
 /// [`Slow`] as the wallet's services.
@@ -30,6 +31,7 @@ impl SlowHeaders {
             together: None,
             now: AtomicUsize::new(0),
             most: AtomicUsize::new(0),
+            asked: AtomicUsize::new(0),
         })
     }
 
@@ -38,6 +40,11 @@ impl SlowHeaders {
         let mut services = Self::silent_at(mock, &[]);
         services.0.together = Some(Barrier::new(n));
         services
+    }
+
+    /// How many headers were asked for, answered or not.
+    pub(crate) fn asked(&self) -> usize {
+        self.0.asked.load(Ordering::SeqCst)
     }
 
     /// The most headers asked for at once.
@@ -59,6 +66,7 @@ impl Slow {
     async fn get_header_for_height(&self, height: u32) -> Result<Vec<u8>> {
         let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
         self.most.fetch_max(now, Ordering::SeqCst);
+        self.asked.fetch_add(1, Ordering::SeqCst);
         if let Some(together) = &self.together {
             together.wait().await;
         }
