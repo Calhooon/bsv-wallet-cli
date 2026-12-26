@@ -64,6 +64,14 @@ pub async fn open_again_on(
 
 /// Open again the holds of `ended`, and look at each of `all` no sooner than
 /// `look_at`; the block its competitor is in is watched from the start again.
+///
+/// A wait that is running is not started again: a hold that is open (of
+/// `all`, not of `ended`) and already waits past `now` keeps the time it has,
+/// or a chain event or a pass every minute would put its look off without
+/// end. One with no wait, one whose wait has passed, and one opened again here
+/// wait until `look_at`. `nextAt` is a JSON number in the verdict, so `->>`
+/// reads an integer (null where there is none: no wait) and the comparison
+/// with `now` is of numbers.
 async fn hold_again(
     conn: &mut SqliteConnection,
     all: &[String],
@@ -72,12 +80,17 @@ async fn hold_again(
     look_at: i64,
 ) -> Result<()> {
     sqlx::query(
-        "UPDATE tracker_states SET verdict = \
-           json_set(verdict, '$.nextAt', ?2, '$.settled', json('false')) \
+        "UPDATE tracker_states SET verdict = json_set(verdict, \
+           '$.nextAt', CASE WHEN verdict ->> '$.nextAt' > ?3 \
+                             AND txid NOT IN (SELECT value FROM json_each(?4)) \
+                        THEN verdict ->> '$.nextAt' ELSE ?2 END, \
+           '$.settled', json('false')) \
          WHERE txid IN (SELECT value FROM json_each(?1))",
     )
     .bind(serde_json::to_string(all)?)
     .bind(look_at)
+    .bind(now)
+    .bind(serde_json::to_string(ended)?)
     .execute(&mut *conn)
     .await?;
     if !ended.is_empty() {

@@ -16,6 +16,7 @@ use crate::tracker_host::tests::FixedClock;
 mod beaten_before;
 mod edges;
 mod our_block_replaced;
+mod running_wait;
 mod second_name;
 mod two_writers;
 mod unread;
@@ -282,9 +283,21 @@ async fn let_go(shape: Shape) -> (Family, MockWalletServices) {
     (family, deep)
 }
 
+/// When the stored verdict of the payment says it is looked at next: none
+/// with no wait. The verdict keeps it as a number.
+async fn waits_until(family: &Family) -> Option<i64> {
+    let sql = "SELECT verdict ->> '$.nextAt', json_type(verdict, '$.nextAt') \
+               FROM tracker_states WHERE txid = ?";
+    let query = sqlx::query_as(sql).bind(&family.parent);
+    let (at, kind): (Option<i64>, Option<String>) =
+        query.fetch_one(family.storage.pool()).await.unwrap();
+    assert_eq!(kind.is_some_and(|kind| kind == "integer"), at.is_some());
+    at
+}
+
 /// The feed's event that the competitor's block was replaced, delivered over
-/// `services`.
-async fn the_block_is_replaced(family: &Family, services: &MockWalletServices) {
+/// `services`, `minutes` from now.
+async fn the_block_is_replaced(family: &Family, services: &MockWalletServices, minutes: i64) {
     use crate::tracker_host::tests::event_header;
     let old = event_header(BEATEN_AT, &"aa".repeat(32), &family.competitor);
     let new = event_header(BEATEN_AT, &"bb".repeat(32), &"0d".repeat(32));
@@ -294,14 +307,16 @@ async fn the_block_is_replaced(family: &Family, services: &MockWalletServices) {
     });
     let event = bsv_tracker::decode_envelope(&serde_json::to_vec(&envelope).unwrap()).unwrap();
     let (storage, tick) = (&family.storage, opts(2, true).tick());
-    crate::tracker_host::deliver_chain_event(storage, services, &clock(1), &tick, 7, event)
+    let at = clock(minutes);
+    crate::tracker_host::deliver_chain_event(storage, services, &at, &tick, 7, event)
         .await
         .unwrap();
 }
 
 /// The pass finds the competitor's block replaced and opens the hold it ended;
-/// the feed's event for the same block arrives after it. The hold was opened
-/// once and is as the pass left it, and the payment keeps its word.
+/// the feed's event for the same block arrives a minute after it. The hold was
+/// opened once and is as the pass left it, the payment keeps its word, and the
+/// wait the pass started ends when it did: the event does not start it again.
 #[tokio::test]
 async fn an_event_after_the_pass_opened_the_hold_leaves_it_as_it_is() {
     for shape in [Shape::Ours, Shape::Foreign, Shape::Received] {
@@ -317,11 +332,12 @@ async fn an_event_after_the_pass_opened_the_hold_leaves_it_as_it_is() {
             .fetch_all(family.storage.pool())
             .await
             .unwrap();
-            (holds, family.word().await)
+            (holds, family.word().await, waits_until(&family).await)
         };
         let was = read().await;
+        assert!(was.2.is_some(), "{shape:?}: the pass started a wait");
         assert_eq!(open_holds(&family.storage).await, 1, "{shape:?}");
-        the_block_is_replaced(&family, &replaced).await;
+        the_block_is_replaced(&family, &replaced, 2).await;
         assert_eq!(read().await, was, "{shape:?}");
         assert_eq!(markers.named("refusal_held").len(), 1, "{shape:?}");
     }
@@ -338,7 +354,7 @@ async fn a_replaced_block_opens_the_hold_again_by_the_feed_and_by_the_ring() {
             let (family, deep) = let_go(shape).await;
             let replaced = family.services(BEATEN_AT + 60, true);
             if feed {
-                the_block_is_replaced(&family, &replaced).await;
+                the_block_is_replaced(&family, &replaced, 1).await;
             } else {
                 family.pass(&replaced, 2, 1).await;
             }
