@@ -105,8 +105,8 @@ fn replace_905(services: &MockWalletServices) -> String {
 /// H5 AMENDED, the ring: the served pass keeps its ring of tips and
 /// rereads its mined rows unless the feed is live at this pass. With the
 /// feed stopped (a 404), and with it catching up across the page cap, the
-/// pass reads its ring, finds the block at 905 replaced and rereads the
-/// mined rows from there (`moved_from`), and stores the new tip in the
+/// pass reads its ring, finds the block at 905, its one tip, replaced and
+/// rereads every mined row (`moved_from` 0), and stores the new tip in the
 /// ring; with the feed caught up (`following`) it reads no ring.
 #[tokio::test]
 async fn with_the_feed_stopped_or_behind_the_cap_the_pass_keeps_its_ring() {
@@ -130,7 +130,7 @@ async fn with_the_feed_stopped_or_behind_the_cap_the_pass_keeps_its_ring() {
             assert_ne!(r.state(), "following", "{case}");
             assert_eq!(
                 report.tracker.moved_from,
-                Some(905),
+                Some(0),
                 "{case}: the ring found 905 replaced, {}",
                 report.summary()
             );

@@ -20,7 +20,7 @@ use bsv_wallet_toolbox::services::mock::MockWalletServices;
 /// The block that holds our own payment, above its competitor's.
 const OURS_AT: u32 = BEATEN_AT + 1;
 /// The tip over both.
-const TIP: u32 = BEATEN_AT + 3;
+const TIP: u32 = BEATEN_AT + 4;
 /// A day in minutes: past every pause of an ask.
 const DAY: i64 = 60 * 24;
 
@@ -40,8 +40,11 @@ enum Theirs {
 enum By {
     /// The header service's feed: a chain event's delivery.
     Event,
-    /// A pass without the feed, by its ring of tips.
+    /// A pass without the feed, by its ring of tips, our block one of them.
     Pass,
+    /// Such a pass whose ring holds the tip two blocks below ours and the one
+    /// over it, none between (#799).
+    PassAcrossAGap,
     /// The guard a spend runs on the payment itself.
     Guard,
 }
@@ -75,17 +78,34 @@ fn ours_out(family: &Family, theirs: Theirs) -> MockWalletServices {
 /// competitor's proof is still on the row.
 async fn proven_beside_the_proof() -> (tempfile::TempDir, Arc<Family>) {
     let (dir, family) = tracked_live().await;
-    let proven = ours_in(&family, OURS_AT, 0);
-    let pass = FirstHeaders::meanwhile(proven, During::Path, finds_it_beaten(&family));
+    proven_at(&family, OURS_AT).await;
+    (dir, family)
+}
+
+/// [`proven_beside_the_proof`] for the family in hand, by a pass whose tip is
+/// `tip`.
+async fn proven_at(family: &Arc<Family>, tip: u32) {
+    let proven = ours_in(family, tip, 0);
+    let pass = FirstHeaders::meanwhile(proven, During::Path, finds_it_beaten(family));
     family.track(&pass, DAY).await;
     assert!(pass.other_ran());
     assert_eq!(family.word().await, "mined");
-    set_words(&family, &family.parent, "completed", "completed").await;
+    set_words(family, &family.parent, "completed", "completed").await;
     family.close_in(&pass, DAY).await;
-    // Two blocks on: the ring of tips holds our block and this one.
-    family.track(&ours_in(&family, TIP, 0), DAY).await;
-    assert_eq!(ended_by(&family).await.as_deref(), Some("proof"));
-    assert!(proof_kept(&family).await, "evidence, and it stays");
+    // The ring of tips holds that pass's tip and this one.
+    family.track(&ours_in(family, TIP, 0), DAY).await;
+    assert_eq!(ended_by(family).await.as_deref(), Some("proof"));
+    assert!(proof_kept(family).await, "evidence, and it stays");
+}
+
+/// The same, the ring of tips holding the block two below ours and [`TIP`],
+/// five blocks apart, and none between.
+async fn proven_across_a_gap() -> (tempfile::TempDir, Arc<Family>) {
+    let (dir, family) = tracked_live().await;
+    family.track(&ours_in(&family, OURS_AT - 2, 0), 1).await;
+    proven_at(&family, TIP).await;
+    let ring = crate::tracker_host::ring_heights(&family.storage).await;
+    assert_eq!(ring, [OURS_AT - 2, TIP]);
     (dir, family)
 }
 
@@ -104,7 +124,7 @@ async fn find_it_replaced(
 ) {
     let tick = opts(2, true).tick();
     match by {
-        By::Pass => family.track(services, DAY + 1).await,
+        By::Pass | By::PassAcrossAGap => family.track(services, DAY + 1).await,
         By::Guard => {
             let (storage, payment, at) = (&family.storage, &family.parent, clock(DAY + 1));
             let guard = crate::tracker_host::spend_guard(storage, services, &at, &tick, payment);
@@ -161,7 +181,10 @@ async fn held_beside_the_proof(family: &Family, theirs: Theirs, case: &str) {
 /// `mined`.
 async fn our_block_replaced(by: By, theirs: Theirs) {
     let case = format!("{by:?}, {theirs:?}");
-    let (_dir, family) = proven_beside_the_proof().await;
+    let (_dir, family) = match by {
+        By::PassAcrossAGap => proven_across_a_gap().await,
+        _ => proven_beside_the_proof().await,
+    };
     let unread = (theirs == Theirs::Unread).then(|| vec![None; 64]);
     let services = FirstHeaders::new(
         ours_out(&family, theirs),
@@ -206,6 +229,11 @@ async fn our_block_replaced_by_a_chain_event_leaves_conflicted_and_the_hold_open
 #[tokio::test]
 async fn our_block_found_replaced_by_a_pass_leaves_conflicted_and_the_hold_open() {
     whatever_is_read_of_theirs(By::Pass).await;
+}
+
+#[tokio::test]
+async fn our_block_replaced_between_two_ring_tips_leaves_conflicted_and_the_hold_open() {
+    whatever_is_read_of_theirs(By::PassAcrossAGap).await;
 }
 
 #[tokio::test]

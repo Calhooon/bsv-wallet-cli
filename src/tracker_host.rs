@@ -1781,7 +1781,8 @@ pub struct TickReport {
     pub no_proof: Vec<String>,
     /// Mined rows whose stored path no longer meets the active header.
     pub moved: Vec<String>,
-    /// The lowest height whose header moved since the last pass, if any.
+    /// The lowest height this pass cannot vouch for, when a block a past
+    /// pass saw is no longer in the chain ([`moved_since`]).
     pub moved_from: Option<Height>,
     /// Transactions handed to the broadcasters again and accepted.
     pub reannounced: Vec<String>,
@@ -1883,6 +1884,13 @@ async fn read_ring(storage: &StorageSqlx) -> Vec<(Height, String)> {
         .unwrap_or_default()
 }
 
+/// The heights of [`read_ring`]'s tips.
+#[cfg(test)]
+pub(crate) async fn ring_heights(storage: &StorageSqlx) -> Vec<Height> {
+    let ring = read_ring(storage).await;
+    ring.into_iter().map(|(height, _)| height).collect()
+}
+
 async fn write_ring(storage: &StorageSqlx, ring: &[(Height, String)]) -> Result<()> {
     sqlx::query(
         "INSERT INTO tracker_meta (key, value) VALUES ('tips', ?) \
@@ -1894,11 +1902,16 @@ async fn write_ring(storage: &StorageSqlx, ring: &[(Height, String)]) -> Result<
     Ok(())
 }
 
-/// The lowest height whose header is no longer the one a past pass saw,
-/// and the ring with the moved entries dropped and the tip appended. One
-/// header read when the tip advanced, none when it did not, and one more
-/// per replaced block. Deeper than the ring, the ring's lowest height is
-/// the answer and the host says so.
+/// When a tip of the ring is no longer in the chain, the lowest height a
+/// replaced block may be at; and the ring with such tips dropped and the tip
+/// appended. A pass may have skipped blocks, so that height is the one above
+/// the last tip of the ring that still stands, not the lowest one found
+/// replaced (#799): a header fixes every header below it, and nothing says
+/// what is between. With none left standing it is 0. `None`, with no height
+/// to read again, for a ring that is empty or whose last tip stands. One
+/// header read when the tip advanced, none when it did not, and one more per
+/// replaced tip of the ring. A tip whose header is not answered is left on
+/// the ring for the next pass to look at.
 async fn moved_since<V: WalletServices + ?Sized>(
     services: &V,
     snapshot: &mut HeaderSnapshot,
@@ -1907,7 +1920,8 @@ async fn moved_since<V: WalletServices + ?Sized>(
     let Some((tip_height, tip_hash)) = snapshot.tip().map(|(h, hash)| (h, hash.to_string())) else {
         return (None, ring);
     };
-    let mut moved = None;
+    let mut moved = false;
+    let mut unread = false;
     while let Some((height, hash)) = ring.last().cloned() {
         let active = if height == tip_height {
             Some(tip_hash.clone())
@@ -1917,15 +1931,23 @@ async fn moved_since<V: WalletServices + ?Sized>(
             snapshot.extend(services, [height]).await;
             match snapshot.header_at(height) {
                 Ok(Some(header)) => Some(header.hash),
-                // Could not look: nothing is concluded this pass.
-                _ => return (moved, ring),
+                // Could not look: nothing is concluded of it this pass.
+                _ => {
+                    unread = true;
+                    break;
+                }
             }
         };
         if active.as_deref() == Some(hash.as_str()) {
             break;
         }
-        moved = Some(height);
+        moved = true;
         ring.pop();
+    }
+    // Before the tip joins the ring: it says nothing of the blocks under it.
+    let moved_from = moved.then(|| ring.last().map_or(0, |(height, _)| height + 1));
+    if unread {
+        return (moved_from, ring);
     }
     if ring.last().map(|(h, _)| *h) != Some(tip_height) {
         ring.push((tip_height, tip_hash));
@@ -1934,7 +1956,7 @@ async fn moved_since<V: WalletServices + ?Sized>(
         let extra = ring.len() - TIP_RING;
         ring.drain(..extra);
     }
-    (moved, ring)
+    (moved_from, ring)
 }
 
 /// A hold ended on the tip of `snapshot`, which may be newer than the last one
@@ -1952,18 +1974,6 @@ pub(crate) async fn ring_learns<V: WalletServices + ?Sized>(
         write_ring(storage, &ring).await?;
     }
     Ok(())
-}
-
-/// The lowest height a replaced block may be at, `moved` being the lowest one
-/// the ring saw replaced: a pass may have skipped blocks, so every block above
-/// the last tip of `ring` that still stands (0 with none left). The current
-/// `tip`, just added to the ring, says nothing of the blocks under it.
-fn last_seen_below(ring: &[(Height, String)], moved: Height, tip: Option<Height>) -> Height {
-    let under = tip.map_or(moved, |tip| tip.min(moved));
-    ring.iter()
-        .rev()
-        .find(|(height, _)| *height < under)
-        .map_or(0, |(height, _)| height + 1)
 }
 
 /// Under `serve`, which reads no feed: the ring of tips says a block from
@@ -2036,9 +2046,9 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     report.adopted = adopted.rows_affected() as usize;
 
     // Without the feed: did a header we stood on move? Then the mined rows
-    // at or above it are read again, and no other mined row is. With the
-    // feed the crate's own step rechecks them on the event (ruling (5)),
-    // so the pass reads no ring and no mined row.
+    // above the last one that stands are read again, and no other mined
+    // row is. With the feed the crate's own step rechecks them on the event
+    // (ruling (5)), so the pass reads no ring and no mined row.
     let mut snapshot = HeaderSnapshot::take(services, []).await;
     let (moved_from, ring) = if opts.feed_held {
         (None, None)
@@ -2048,9 +2058,8 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
         (moved_from, Some(ring))
     };
     report.moved_from = moved_from;
-    if let (Some(moved), Some(ring)) = (moved_from, &ring) {
+    if let Some(from) = moved_from {
         // Ahead of the ring's write: a pass that stops here does it again.
-        let from = last_seen_below(ring, moved, snapshot.tip().map(|(tip, _)| tip));
         held_again(storage, from, now).await?;
     }
 
@@ -4133,6 +4142,9 @@ mod dead_proof_tests;
 mod pass_rules_tests;
 
 #[cfg(test)]
+mod ring_gap_tests;
+
+#[cfg(test)]
 mod announce_rules_tests;
 
 #[cfg(test)]
@@ -4418,8 +4430,9 @@ pub(crate) mod tests {
         assert_eq!(services.call_count("get_merkle_path"), 2);
     }
 
-    /// A header we stood on moved: the mined rows at or above it are read
-    /// again and asked again, and a mined row below it is not touched.
+    /// A header we stood on moved: the mined rows above the last ring tip
+    /// that stands, at 150, are read again and asked again, and a mined row
+    /// below it is not touched.
     #[tokio::test]
     async fn a_moved_header_reasks_the_rows_at_or_above_it_and_no_other() {
         let (storage, user) = wallet_storage().await;
@@ -4439,6 +4452,12 @@ pub(crate) mod tests {
             .build();
         services.set_header_for_height(header(100, &low, 0));
         services.set_header_for_height(header(200, &high, 0));
+        let stands = header_with_hash(150, &crate::test_support::fixture_txid(0xe5), 0);
+        ensure_tables(&storage).await.unwrap();
+        write_ring(&storage, &[(150, stands.hash.clone())])
+            .await
+            .unwrap();
+        services.set_header_for_height(stands);
         services.set_tip_header(header_with_hash(200, &high, 0));
         let now = Utc::now().timestamp() as u64;
         for txid in [&low, &high] {
@@ -4461,7 +4480,7 @@ pub(crate) mod tests {
         let report = tick(&storage, &services, &FixedClock(now + 60), &opts())
             .await
             .unwrap();
-        assert_eq!(report.moved_from, Some(200));
+        assert_eq!(report.moved_from, Some(151));
         assert_eq!(
             report.tracked, 1,
             "only the row at or above the moved header"
