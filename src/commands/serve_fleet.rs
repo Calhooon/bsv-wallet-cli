@@ -252,7 +252,7 @@ where
     F: Future<Output = Result<()>>,
 {
     let outcome = ended.recv().await;
-    // Every stop polled on this task at once (no spawn: rule A6), each one
+    // Every stop polled on this task at once (no spawn), each one
     // bounded by its own grace.
     let mut stops: Vec<_> = monitors
         .into_iter()

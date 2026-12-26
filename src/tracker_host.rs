@@ -292,7 +292,7 @@ impl HeaderSnapshot {
             })
         });
         let mut asked: Vec<_> = waiting.by_ref().take(ASKED_TOGETHER).collect();
-        // Polled here, no task of their own (rule A6). An answer makes room
+        // Polled here, no task of their own. An answer makes room
         // for the next ask, which is begun before this waits again.
         std::future::poll_fn(|cx| loop {
             let before = asked.len();
@@ -3541,8 +3541,6 @@ fn deep_enough<H: Headers>(
 
 /// The key shape is the crate's `valid_split_key`: `split:` and 64 ASCII
 /// hex digits. This is an identifier shape, not an error classification.
-/// A5's grep counts prefix methods and its allowlist ceiling only shrinks,
-/// so the prefix is checked with a slice equality.
 /// A stored key without that prefix is read as it is and holds the floor as
 /// beta did; the crate refuses malformed keys before delivery.
 fn lowercase_split_key(key: &mut str) {

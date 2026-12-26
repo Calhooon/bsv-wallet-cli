@@ -9,11 +9,8 @@ mod arch_support;
 
 use arch_support::{calls, calls_any, count, Rule};
 
-/// `(file, today's count, why)`. Empty since #751; it stays so. Kept open
-/// over two lines, as `tools/scoreboard` reads an allowlist.
-#[rustfmt::skip]
-const ALLOWED: &[(&str, usize, &str)] = &[
-];
+/// `(file, today's count, why)`. Empty since #751; it stays so.
+const ALLOWED: &[(&str, usize, &str)] = &[];
 
 const RULE: Rule = Rule {
     name: "A4: unwrap/expect outside test code",
@@ -27,7 +24,7 @@ fn the_shipped_code_does_not_unwrap() {
     RULE.check();
 }
 
-/// The scanner the six rules share blanks comments, string contents and
+/// The scanner the rules share blanks comments, string contents and
 /// test items, and nothing more.
 #[test]
 fn the_scan_reads_only_the_shipped_code() {

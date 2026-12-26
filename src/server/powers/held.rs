@@ -431,7 +431,7 @@ impl Drop for Waiting {
 }
 
 /// Run `task` on `runtime` off the caller's future: the gate's one spawn
-/// door (rule A6), for the disconnect's task (the mark and the window's
+/// door, for the disconnect's task (the mark and the window's
 /// end, #534) and the open (#552).
 pub(super) fn detach(
     runtime: &tokio::runtime::Handle,
