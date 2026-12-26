@@ -10,6 +10,9 @@ caught / (caught + missed + timed out). An unviable mutant did not build and is
 not counted. Exit 1 under a floor, or when a file has no mutant judged. The run
 is long (923 mutants on 2026-11-03); its record is left in target/mutants.out.
 
+The run is sealed as CI's Test step is: every request that is not to loopback
+goes to a closed local port, so no mutant's wallet reaches a real service.
+
 The tests that read the source as text are left out: they would see a mutant by
 its text, not by what it does.
 """
@@ -39,9 +42,14 @@ def run():
     tests += [p.parent.name for p in Path("tests").glob("*/main.rs")]
     tests = [word for test in sorted(tests) for word in ("--test", test)]
     os.makedirs("target", exist_ok=True)
+    # The crates are fetched ahead of the seal, which would refuse them.
+    subprocess.run(["cargo", "fetch", "--locked"], check=True)
+    sealed = {**os.environ, "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9",
+              "NO_PROXY": "127.0.0.1,localhost"}
     # 0: every mutant caught; 2: one missed; 3: one timed out. Any other code judged nothing.
     code = subprocess.run(command + ["--output", "target", "--", "--locked", "--lib", "--bins", *tests,
-                                     "--bench", "gate_assess", "--bench", "create_action_signed"]).returncode
+                                     "--bench", "gate_assess", "--bench", "create_action_signed"],
+                          env=sealed).returncode
     if code not in (0, 2, 3):
         sys.exit(f"mutation-floors: cargo mutants exit {code}: no outcome to judge")
     return ["target/mutants.out/outcomes.json"]
