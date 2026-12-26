@@ -70,6 +70,11 @@ impl FirstHeaders {
         self.0.other.lock().unwrap().is_none()
     }
 
+    /// How many times the mock was asked for the header at `height`.
+    pub(crate) fn asked_at(&self, height: u32) -> usize {
+        asked_at(&self.0, height)
+    }
+
     /// Whether every one of the first answers was read.
     pub(crate) fn all_read(&self) -> bool {
         self.0.first.lock().unwrap().is_empty()
