@@ -97,26 +97,43 @@ fn now() -> i64 {
     .unwrap()
 }
 
-/// The store's open rows now.
+/// The store's open rows now, but one its caller left (`abandon`).
 async fn open(wallet: &WalletState) -> Vec<i64> {
     grants::listing(wallet.storage(), false, now())
         .await
         .unwrap()
         .pending
         .iter()
+        .filter(|r| r.abandoned_at.is_none())
         .map(|r| r.pending_id)
         .collect()
 }
 
-/// Wait until `n` calls are held (the cap's count, in all).
-async fn until_held(held: &Held, n: usize) {
-    for _ in 0..500 {
-        if held.counts("").1 == n {
-            return;
+/// `read`'s answer once it has one, asked every 10 ms: these tests are a
+/// crate of their own, which the server's test-only signal (#766) does not
+/// reach. The bound is a hang's, two minutes, not a time any test expects.
+pub(super) async fn until<T>(what: &str, mut read: impl AsyncFnMut() -> Option<T>) -> T {
+    let wait = async {
+        loop {
+            if let Some(answer) = read().await {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("the owner's step: {n} held calls never appeared");
+    };
+    tokio::time::timeout(Duration::from_secs(120), wait)
+        .await
+        .unwrap_or_else(|_| panic!("the owner's step: {what} never appeared"))
+}
+
+/// Wait until `n` calls are held (the cap's count, in all), each on its open
+/// row: a call has its place before its row, and an answer written between
+/// the two would miss it.
+async fn until_held(wallet: &WalletState, held: &Held, n: usize) {
+    until(&format!("{n} held calls"), async || {
+        (held.counts("").1 == n && open(wallet).await.len() >= n).then_some(())
+    })
+    .await;
 }
 
 /// Answer every open row `answer` (a spending grant's ceiling `amount`),
@@ -234,6 +251,7 @@ impl Owner {
     pub(crate) async fn hold(
         &self,
         router: &Router,
+        wallet: &WalletState,
         held: &Held,
     ) -> Vec<tokio::task::JoinHandle<()>> {
         let mut calls = Vec::new();
@@ -242,7 +260,7 @@ impl Owner {
             calls.push(tokio::spawn(async move {
                 let _ = router.oneshot(http).await;
             }));
-            until_held(held, n + 1).await;
+            until_held(wallet, held, n + 1).await;
         }
         calls
     }
@@ -254,7 +272,7 @@ impl Owner {
             return;
         };
         let waiting = self.holding.len() + 1;
-        until_held(held, waiting).await;
+        until_held(wallet, held, waiting).await;
         tokio::time::sleep(Duration::from_millis(self.after_ms.unwrap_or(0))).await;
         match answer {
             "shutdown" => held.shut_down(),
@@ -302,7 +320,7 @@ impl World {
         self.probes.settled().await;
         owner.before(&self.wallet).await;
         owner.spend(&self.router).await;
-        let calls = owner.hold(&self.router, &self.held).await;
+        let calls = owner.hold(&self.router, &self.wallet, &self.held).await;
         let (served, ()) = tokio::join!(
             NORMALIZER.serve(&self.router, req),
             owner.act(&self.wallet, &self.held)

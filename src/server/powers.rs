@@ -82,6 +82,8 @@ mod spend;
 
 pub use held::Held;
 use held::{detach, withdraw, Waiting};
+#[cfg(test)]
+pub(crate) use opening::changes;
 use opening::{At, Opening};
 
 /// At most this many held calls per originator (the key, the hostname).
@@ -475,7 +477,7 @@ impl Asker {
                 AppError::new(ErrorKind::PendingLimit, PENDING_LIMIT)
             })?,
         };
-        opening::paused(&self.held, At::Read).await;
+        opening::paused(&self.held, At::Read, std::future::ready(())).await;
         if self.held.is_shut() {
             return Err(AppError::new(ErrorKind::BridgeUnavailable, SHUTTING_DOWN));
         }
@@ -485,10 +487,10 @@ impl Asker {
         // window included).
         let opening = Opening::of(asking);
         let (held, wallet) = (self.held.clone(), self.wallet.clone());
-        let (hand, taken) = oneshot::channel();
+        let (mut hand, taken) = oneshot::channel();
         let open = async move {
             let opened = grants::open_or_join(wallet.storage(), &opening.asking(), now).await;
-            opening::paused(&held, At::Open).await;
+            opening::paused(&held, At::Open, hand.closed()).await;
             let entered = opened.map(|pending| {
                 tracing::info!(
                     originator = %pending.row.originator,

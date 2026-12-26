@@ -211,26 +211,20 @@ fn the_bearer_never_stands_in_for_the_origin_that_prepared() {
 /// The owner's answer to the one open request.
 async fn answer_once(world: &World) {
     let storage = world.wallet.storage();
-    for _ in 0..500 {
-        let open: Option<i64> = sqlx::query_scalar(
-            "SELECT pending_id FROM origin_pending WHERE answered_at IS NULL LIMIT 1",
-        )
-        .fetch_optional(storage.pool())
-        .await
-        .unwrap();
-        if let Some(id) = open {
-            let reply = Reply {
-                answer: Answer::Once,
-                expiry: 0,
-                amount: None,
-            };
-            let now = chrono::Utc::now().timestamp();
-            grants::answer(storage, id, &reply, now).await.unwrap();
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    panic!("no request was opened");
+    let id: i64 = super::owner::until("the page's request", async || {
+        sqlx::query_scalar("SELECT pending_id FROM origin_pending WHERE answered_at IS NULL")
+            .fetch_optional(storage.pool())
+            .await
+            .unwrap()
+    })
+    .await;
+    let reply = Reply {
+        answer: Answer::Once,
+        expiry: 0,
+        amount: None,
+    };
+    let now = chrono::Utc::now().timestamp();
+    grants::answer(storage, id, &reply, now).await.unwrap();
 }
 
 /// A page whose prepare was granted once, holding no standing grant, sends
