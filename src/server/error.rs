@@ -385,6 +385,12 @@ impl AppError {
         )
     }
 
+    /// The same refusal with `hint` as its recovery hint.
+    pub(crate) fn with_hint(mut self, hint: &str) -> Self {
+        self.hint = Some(hint.to_string());
+        self
+    }
+
     /// Storage callers retain their fault type; wallet callers use `of_sdk`.
     fn of_toolbox(e: &bsv_wallet_toolbox::Error) -> Kind {
         use bsv_wallet_toolbox::Error as T;

@@ -1320,12 +1320,16 @@ pub async fn abort_action(
 /// broadcaster took is never aborted, whatever the caller knows: it stays
 /// until a proof, a node verdict or a competitor's checked proof
 /// (bsv-stack-lean #66; #24). One no broadcaster took is the toolbox's to
-/// abort, which frees the inputs it holds and writes it `failed`.
+/// abort, which frees the inputs it holds and writes it `failed`; it refuses
+/// one a broadcaster may still hold (a post of it in flight, or one some
+/// broadcaster has not refused: [`crate::retire_guard::post_record`], #746).
+/// This and [`crate::retire_guard::abort_on_store`] are the wallet's only
+/// two calls of the library's abort, each behind the guard (rule A11).
 ///
 /// # Errors
 ///
-/// 409 `CONFLICT` for a transaction a broadcaster took or a held refused
-/// payment (its refusal hold open, whatever the setting); the store busy
+/// 409 `CONFLICT` for a transaction a broadcaster took or may still hold, or
+/// a held refused payment (its refusal hold open, whatever the setting); the store busy
 /// (503 `STORE_BUSY`) at the guard's read; the wallet's own refusal (an
 /// unknown reference, a status it does not abort) by its class.
 pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
@@ -1352,11 +1356,33 @@ pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
             abort_refusal_text(&refused, road.as_deref()),
         ));
     }
-    wallet
-        .abort_action(args, Some(originator))
-        .await
-        .map_err(AppError::from)
+    let refused = match wallet.abort_action(args, Some(originator)).await {
+        Ok(done) => return Ok(done),
+        Err(bsv_sdk::Error::AbortAccepted(refused)) => refused,
+        Err(e) => return Err(AppError::from(e)),
+    };
+    // Where the library's reason is its post record's, and no take, the hint
+    // says how the wait ends.
+    let posts = match &refused.txid {
+        Some(txid) => crate::retire_guard::post_record(wallet.storage(), &txid.to_string()).await,
+        None => Ok(None),
+    };
+    let left = posts.ok().flatten().and_then(|posts| posts.left());
+    let may_be_held = left.is_some() && left.as_deref() == refused.accepting_word.as_deref();
+    let refusal = AppError::from(bsv_sdk::Error::AbortAccepted(refused));
+    Err(if may_be_held {
+        refusal.with_hint(MAY_STILL_BE_HELD)
+    } else {
+        refusal
+    })
 }
+
+/// The hint of an abort refused because a broadcaster may still hold the
+/// transaction: how the wait ends.
+const MAY_STILL_BE_HELD: &str = "a broadcaster may still hold this transaction, so its coins \
+     stay with it. It can be aborted once the wallet has offered it again by itself and every \
+     broadcaster that received it has refused it: `bsv-wallet daemon` offers it on its schedule, \
+     `bsv-wallet tick` once when an offer is due, `serve` never";
 
 /// The 409's text for an abort the host refuses; `road` the held payment's
 /// hold's.
