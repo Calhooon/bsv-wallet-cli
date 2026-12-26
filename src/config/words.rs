@@ -42,8 +42,8 @@ impl fmt::Display for Secret {
 }
 
 /// A setting refused at start: the variable, the value it holds (a URL as
-/// [`shown_url`] shows it), and the shape it must have. Never built for a
-/// [`Secret`], whose value is not parsed.
+/// [`shown_url`] shows it), and the shape it must have. A [`Secret`] is
+/// refused only for its length, and its value here is `<set>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError {
     /// The variable's name.

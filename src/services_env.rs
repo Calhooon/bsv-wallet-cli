@@ -15,7 +15,7 @@
 //! | `ARC_MODE` | The broadcaster mode: unset, blank or `arcade` (any case) is Arcade V2 (EF-only submit, SSE status stream, push proofs), the default by the owner's word of 2026-10-27 (#300); `classic` (any case) is the toolbox's classic ARC ladder, deprecated ("arc is just deprecated, arcade is the standard"), kept for the hermetic stub until #299, never a default or a failover; any other value is refused by name |
 //! | `ARCADE` | The older switch, read when `ARC_MODE` is unset: `1`, `true` or `yes` is Arcade, `0`, `false` or `no` is classic; any other value is refused by name |
 //! | `ARC_URL` | Override the broadcaster URL (blank is unset): the Arcade endpoint in Arcade mode (default `ARCADE_V2_MAINNET` on mainnet; no testnet default, so a testnet wallet without it is refused by name), the classic ARC URL in classic mode (default the chain's TAAL ARC) |
-//! | `CALLBACK_TOKEN` | Override the per-wallet callback token (otherwise auto-generated and persisted next to the db) |
+//! | `CALLBACK_TOKEN` | Override the per-wallet callback token (otherwise auto-generated and persisted next to the db); one a relay would not register (under 16 characters, say) runs, and is said at start at warn when `RELAY_URL` or `PUBLIC_CALLBACK_URL` is set |
 //! | `PUBLIC_CALLBACK_URL` | Public HTTPS URL Arcade should POST status webhooks to (`X-CallbackUrl`) |
 //! | `TAAL_API_KEY` | Deprecated (#300): classic mode only, TAAL ARC key sent as `Authorization: Bearer <key>`; in Arcade mode it is unused and logged once at warn |
 //! | `MAIN_TAAL_API_KEY` | Deprecated (#300): classic mode only, TAAL ARC key sent as raw `Authorization: <key>` (TAAL accepts no Bearer prefix); in Arcade mode it is unused and logged once at warn |

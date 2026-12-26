@@ -343,7 +343,8 @@ pub struct ServicesSettings {
     pub arc_mode: ArcMode,
     /// `CALLBACK_TOKEN`, trimmed, when not blank (the token the webhook
     /// checks and Arcade is given; blank is none, so the persisted or a
-    /// generated token stands in Arcade mode).
+    /// generated token stands in Arcade mode). One no relay would register
+    /// is said at start ([`Config::warn_of_callback_token`]).
     pub callback_token: Option<Secret>,
     /// `PUBLIC_CALLBACK_URL`: the webhook Arcade posts to.
     pub public_callback_url: Option<String>,
@@ -660,6 +661,27 @@ impl Config {
         }
     }
 
+    /// Say at warn, once, at start, that the configured `CALLBACK_TOKEN` is
+    /// not of the shape a relay registers (`relay`'s one rule: 16 to 128
+    /// printable characters), naming the variable and never its value. Said
+    /// only by a wallet whose callbacks come from outside: `RELAY_URL` (the
+    /// relay its daemon pulls) or `PUBLIC_CALLBACK_URL` (where a broadcaster
+    /// posts them) is set. Nothing is refused for it: a relay that already
+    /// holds the token keeps serving it.
+    pub fn warn_of_callback_token(&self) {
+        if self.daemon.relay_url.is_none() && self.services.public_callback_url.is_none() {
+            return;
+        }
+        let token = self.services.callback_token.as_ref().map(Secret::expose);
+        if let Some(Err(why)) = token.map(crate::relay::token_shape) {
+            tracing::warn!(
+                marker = "callback_token_shape",
+                "CALLBACK_TOKEN: {why}: a relay (RELAY_URL) that does not hold it already \
+                 will not register it by the wallet's first pull"
+            );
+        }
+    }
+
     /// The settings refused at start (empty for a configuration
     /// [`Config::load`] answered).
     #[must_use]
@@ -730,7 +752,8 @@ pub struct RelaySettings {
     pub port: u16,
     /// `BIND_ADDR`, default `0.0.0.0` (the relay is the public receiver).
     pub bind_addr: IpAddr,
-    /// `RELAY_ADMIN_TOKEN`, when not empty: enables `POST /register`.
+    /// `RELAY_ADMIN_TOKEN`, when not empty: enables `POST /register`. One
+    /// under 16 characters is refused at start by name.
     pub admin_token: Option<Secret>,
     /// `RELAY_REQUIRE_REGISTER`: `1` or `true` (any case) turn
     /// auto-registration off.
@@ -773,7 +796,7 @@ impl RelaySettings {
             bind_addr: raw
                 .number("BIND_ADDR", "an IP address")
                 .unwrap_or(IpAddr::from([0, 0, 0, 0])),
-            admin_token: raw.secret("RELAY_ADMIN_TOKEN"),
+            admin_token: raw.long_secret("RELAY_ADMIN_TOKEN"),
             require_register: raw.switch("RELAY_REQUIRE_REGISTER", false, |v| {
                 v == "1" || v.eq_ignore_ascii_case("true")
             }),

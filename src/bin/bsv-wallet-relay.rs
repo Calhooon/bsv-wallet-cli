@@ -8,7 +8,8 @@
 //! - `RELAY_PORT` — listen port (default `3390`)
 //! - `BIND_ADDR` — bind address (default `0.0.0.0` — this IS the public
 //!   receiver; front it with TLS/tunnel)
-//! - `RELAY_ADMIN_TOKEN` — enables `POST /register` with this bearer
+//! - `RELAY_ADMIN_TOKEN` — enables `POST /register` with this bearer (at
+//!   least 16 characters)
 //! - `RELAY_REQUIRE_REGISTER=1` — disable auto-registration on first /pull
 //! - `RELAY_MAX_TOKENS`, `RELAY_TOKEN_MAX_ROWS`, `RELAY_TOKEN_MAX_BYTES`,
 //!   `RELAY_ROW_MAX_AGE_SECS`, `RELAY_MAX_CONNECTIONS`,

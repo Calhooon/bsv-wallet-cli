@@ -7,6 +7,10 @@ use std::str::FromStr;
 
 use super::{shown_url, ConfigError, Raw, Secret};
 
+/// The fewest characters of the token the relay's admin presents
+/// (`RELAY_ADMIN_TOKEN`).
+const TOKEN_FLOOR: usize = 16;
+
 /// The environment being parsed into its settings: the snapshot, and every
 /// setting refused so far. A refused setting reads as unset (its default),
 /// so the reading goes on and every refusal is found in one pass.
@@ -58,6 +62,18 @@ impl<'a> Reader<'a> {
     /// A key: the value trimmed, when it is set and not blank.
     pub(crate) fn key(&self, name: &str) -> Option<Secret> {
         self.given(name).map(Secret::new)
+    }
+
+    /// A secret another party must not guess: the value as set, when it
+    /// holds at least [`TOKEN_FLOOR`] characters. A shorter one is refused
+    /// by name, its value shown as `<set>`.
+    pub(crate) fn long_secret(&self, name: &'static str) -> Option<Secret> {
+        self.kept(match self.secret(name) {
+            Some(short) if short.expose().chars().count() < TOKEN_FLOOR => {
+                Err(refused(name, "<set>", "a token of at least 16 characters"))
+            }
+            token => Ok(token),
+        })
     }
 
     /// A switch: `on(value)` when set, `unset` when not.

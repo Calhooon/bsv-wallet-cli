@@ -316,7 +316,13 @@ Both doors that register a token (`GET /pull` at a token's first pull, and
 `POST /register` under `RELAY_ADMIN_TOKEN`) take one of 16 to 128 printable
 ASCII characters without a space; another is 400 `WEAK_TOKEN`. A token
 already registered keeps working whatever its shape. A wallet's generated
-token is 32 hex characters.
+token is 32 hex characters. A configured `CALLBACK_TOKEN` a relay would not
+register runs, and a wallet with a `RELAY_URL` or a `PUBLIC_CALLBACK_URL`
+says so at warn at its start; a relay that holds it already keeps serving it.
+While a relay refuses the daemon's pulls, the daemon says so at warn
+(`relay_pull_refused`, with the status and the relay's code, never the token),
+when it begins and then once an hour until a pull is answered. A `RELAY_ADMIN_TOKEN` under 16 characters is
+refused at the relay's start.
 
 The relay's settings are read once at its start, a malformed one is refused
 naming it, and its start line shows each:
@@ -325,7 +331,7 @@ naming it, and its start line shows each:
 |----------|---------|------|
 | `RELAY_DB` | `relay.db` | the queue's SQLite file |
 | `RELAY_PORT`, `BIND_ADDR` | `3390`, `0.0.0.0` | where it listens (front it with TLS or a tunnel) |
-| `RELAY_ADMIN_TOKEN` | none | the bearer of `POST /register`; unset, the door is 404 `REGISTER_DISABLED` |
+| `RELAY_ADMIN_TOKEN` | none | the bearer of `POST /register`, at least 16 characters; unset, the door is 404 `REGISTER_DISABLED` |
 | `RELAY_REQUIRE_REGISTER` | off | `1` or `true`: no token is registered by a pull; one not registered is 401 `UNKNOWN_TOKEN` |
 | `RELAY_MAX_TOKENS` | 1,000 | the tokens the relay holds, however each was registered. At it, a new token's first pull takes the place of the token that asked least recently, when that one's queue is empty and it has not asked for more than 24 hours as far as this run of the relay knows (a restart starts the count again); its wallet, back later, registers again by its next pull. With no such token the pull is 503 `REGISTRATION_FULL` and the relay's log says so at warn, once and then once an hour while pulls are still refused. Registered tokens are served as before, and `POST /register` is never refused by it |
 | `RELAY_TOKEN_MAX_ROWS` | 1,000 | the callbacks one token's queue holds; the next is 429 `QUEUE_FULL` before its body is read, nothing queued is dropped, and no other token's queue is touched |

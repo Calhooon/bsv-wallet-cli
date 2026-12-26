@@ -22,6 +22,7 @@ use bsv_wallet_toolbox::{
     ArcadeMonitorConfig, Chain, Monitor, MonitorOptions, Services, StorageSqlx, Wallet,
 };
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::server::{self, ServerConfig};
@@ -346,6 +347,7 @@ pub async fn start(
             );
             tokio::spawn(async move {
                 let client = reqwest::Client::new();
+                let mut refusals = RelayRefusals::new(port);
                 let mut last_id: i64 = 0;
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(poll_secs));
                 loop {
@@ -354,27 +356,15 @@ pub async fn start(
                         "{}/pull?token={}&after={}&ack={}",
                         relay_base, relay_token, last_id, last_id
                     );
-                    match client.get(&url).send().await {
-                        Ok(resp) if resp.status().is_success() => {
-                            match resp.json::<Vec<serde_json::Value>>().await {
-                                Ok(items) => {
-                                    let (cursor, store_busy) =
-                                        ingest_relay_items(relay_wallet.storage(), &items, last_id)
-                                            .await;
-                                    last_id = cursor;
-                                    if store_busy {
-                                        wait_after_relay_busy(&mut interval).await;
-                                    }
-                                }
-                                Err(e) => {
-                                    tracing::debug!(error = %e, "relay: pull parse failed")
-                                }
-                            }
-                        }
-                        Ok(resp) => {
-                            tracing::debug!(status = %resp.status(), "relay: pull failed")
-                        }
-                        Err(e) => tracing::debug!(error = %e, "relay: pull failed"),
+                    let pulled = client.get(&url).send().await;
+                    let Some(items) = refusals.items(pulled, &relay_token).await else {
+                        continue;
+                    };
+                    let (cursor, store_busy) =
+                        ingest_relay_items(relay_wallet.storage(), &items, last_id).await;
+                    last_id = cursor;
+                    if store_busy {
+                        wait_after_relay_busy(&mut interval).await;
                     }
                 }
             });
@@ -406,6 +396,83 @@ async fn serve_and_pull(
 ) -> Result<()> {
     let serve = server::run(wallet_state, port, config);
     crate::chain_feed::serve_beside(serve, worker, port).await
+}
+
+/// How long a refusal that lasts is not said again.
+const RELAY_REFUSAL_SAID_EVERY: Duration = Duration::from_hours(1);
+
+/// What the operator has been told of the relay's refusals: while the relay
+/// answers this wallet's pulls with anything but a success, its callbacks do
+/// not arrive, and that is said at warn when it begins and then once an hour
+/// until a pull succeeds. A relay that gives no answer refuses nothing: it
+/// is logged at debug, and neither begins a refusal nor ends one.
+struct RelayRefusals {
+    port: u16,
+    /// When the refusal that lasts was last said; `None` while none does.
+    said: Option<Instant>,
+}
+
+impl RelayRefusals {
+    fn new(port: u16) -> Self {
+        Self { port, said: None }
+    }
+
+    /// The items a pull made with `token` brought; `None` when it brought
+    /// none to read, logged. No line holds the token: a failure's text is
+    /// written without its URL, and of a refusal the status and the code.
+    async fn items(
+        &mut self,
+        pulled: reqwest::Result<reqwest::Response>,
+        token: &str,
+    ) -> Option<Vec<serde_json::Value>> {
+        let answer = pulled
+            .map_err(|e| tracing::debug!(error = %e.without_url(), "relay: pull failed"))
+            .ok()?;
+        let status = answer.status();
+        if status.is_success() {
+            self.said = None;
+            return answer
+                .json()
+                .await
+                .map_err(|e| tracing::debug!(error = %e.without_url(), "relay: pull parse failed"))
+                .ok();
+        }
+        if self.due(Instant::now()) {
+            let refusal = answer.json().await.unwrap_or_default();
+            tracing::warn!(
+                marker = "relay_pull_refused",
+                port = self.port,
+                status = status.as_u16(),
+                code = refusal_code(&refusal, token),
+                "relay: this wallet's pulls are refused (RELAY_URL); no callback arrives by the \
+                 relay until one is answered"
+            );
+        }
+        None
+    }
+
+    /// Whether a refusal at `now` is one to say: the first since a pull
+    /// succeeded, and then one an hour after the last that was said.
+    fn due(&mut self, now: Instant) -> bool {
+        let due = self
+            .said
+            .is_none_or(|said| now.duration_since(said) >= RELAY_REFUSAL_SAID_EVERY);
+        if due {
+            self.said = Some(now);
+        }
+        due
+    }
+}
+
+/// The `code` of a refusal's body as the log shows it: capital letters and
+/// `_`, 32 at most, and not a word that holds the wallet's token; `?`
+/// otherwise.
+fn refusal_code<'a>(refusal: &'a serde_json::Value, token: &str) -> &'a str {
+    refusal["code"]
+        .as_str()
+        .filter(|code| (1..=32).contains(&code.len()) && !code.contains(token))
+        .filter(|code| code.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
+        .unwrap_or("?")
 }
 
 /// Wait one extra poll tick after a busy store. Reset because the default
@@ -464,11 +531,12 @@ pub fn identity_of(root_key_hex: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ingest_relay_items, wait_after_relay_busy};
+    use super::{ingest_relay_items, refusal_code, wait_after_relay_busy, RelayRefusals};
     use crate::arc_ingest::{ingest_arc_payload, IngestAction};
     use crate::test_support::{
         busy_read_wallet, response_answer, seed_arc_requests, set_read_lock,
     };
+    use bsv_wallet_cli::relay::{make_relay_router, open_relay_db, RelayLimits, RelayState};
     use bsv_wallet_toolbox::storage::{entities::ProvenTxReqStatus, FindProvenTxReqsArgs};
     use bsv_wallet_toolbox::WalletStorageReader;
     use serde_json::{json, Value};
@@ -624,6 +692,117 @@ mod tests {
         fixture.assert_statuses(ProvenTxReqStatus::Unmined).await;
     }
 
+    /// A relay under `limits` over a fresh file: its router, its database
+    /// and the file's folder.
+    async fn a_relay(
+        require_register: bool,
+        limits: RelayLimits,
+    ) -> (axum::Router, sqlx::SqlitePool, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("relay.db");
+        let pool = open_relay_db(db.to_str().unwrap()).await.unwrap();
+        let state = RelayState::new(pool.clone(), None, require_register, limits);
+        (make_relay_router(state), pool, dir)
+    }
+
+    /// A relay that refuses this wallet's pulls is said at warn when it
+    /// begins, with the status and the code and never the token, and not at
+    /// each poll; a pull that is answered ends it, and the next refusal is
+    /// said again. One that cannot be reached is not a refusal.
+    #[tokio::test]
+    async fn a_relay_that_refuses_the_pulls_is_said_at_warn_with_its_code() {
+        let (markers, _capture) = crate::test_support::Markers::capture();
+        let client = reqwest::Client::new();
+        let known = "a-token-the-relay-holds";
+        for (max_tokens, require_register, token, status, code) in [
+            (
+                0,
+                false,
+                "a-token-with-no-place",
+                "503",
+                "REGISTRATION_FULL",
+            ),
+            (9, false, "short-token-015", "400", "WEAK_TOKEN"),
+            (9, true, "a-token-not-registered", "401", "UNKNOWN_TOKEN"),
+        ] {
+            let limits = RelayLimits {
+                max_tokens,
+                ..RelayLimits::default()
+            };
+            let (app, pool, _dir) = a_relay(require_register, limits).await;
+            sqlx::query("INSERT INTO tokens (token, created_at) VALUES (?, '')")
+                .bind(known)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let (base, server) = crate::test_support::serve_router(app).await;
+
+            let mut refusals = RelayRefusals::new(3322);
+            let before = markers.all().len();
+            for (asked, said) in [(token, 1), (token, 1), (known, 1), (token, 2), (token, 2)] {
+                let pulled = client
+                    .get(format!("{base}/pull?token={asked}"))
+                    .send()
+                    .await;
+                let items = refusals.items(pulled, asked).await;
+                assert_eq!(items, (asked == known).then(Vec::new));
+                let lines = markers.named("relay_pull_refused");
+                let new: Vec<_> = lines
+                    .iter()
+                    .filter(|line| line.fields["code"] == code)
+                    .collect();
+                assert_eq!(new.len(), said, "{lines:?}");
+                assert!(new
+                    .iter()
+                    .all(|line| line.level == Some(tracing::Level::WARN)));
+                assert!(new.iter().all(|line| line.fields["status"] == status));
+            }
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            let pulled = client
+                .get(format!("{base}/pull?token={token}"))
+                .send()
+                .await;
+            assert_eq!(RelayRefusals::new(3322).items(pulled, token).await, None);
+            let all = markers.all();
+            let warned = all[before..]
+                .iter()
+                .filter(|line| line.marker == "relay_pull_refused");
+            assert_eq!(warned.count(), 2);
+            assert!(!format!("{all:?}").contains(token), "{all:?}");
+        }
+    }
+
+    /// A refusal that lasts is said once an hour.
+    #[test]
+    fn a_refusal_that_lasts_is_said_once_an_hour() {
+        let mut refusals = RelayRefusals::new(3322);
+        let began = Instant::now();
+        let said = [0, 10, 3_599, 3_600, 3_610, 7_199, 7_200]
+            .map(|second| refusals.due(began + Duration::from_secs(second)));
+        assert_eq!(said, [true, false, false, true, false, false, true]);
+    }
+
+    /// The code of a refusal is shown in its shape alone, and never when it
+    /// holds the token.
+    #[test]
+    fn a_refusals_code_is_shown_only_in_its_shape() {
+        let shown =
+            |code: Value| refusal_code(&json!({ "code": code }), "TOKEN_IN_CAPITALS").to_string();
+        assert_eq!(shown(json!("REGISTRATION_FULL")), "REGISTRATION_FULL");
+        for hidden in [
+            json!("ITS_TOKEN_IN_CAPITALS"),
+            json!("lower"),
+            json!("A".repeat(33)),
+            json!(""),
+            json!(7),
+            Value::Null,
+        ] {
+            assert_eq!(shown(hidden.clone()), "?", "{hidden}");
+        }
+        assert_eq!(refusal_code(&Value::Null, "t"), "?");
+    }
+
     async fn relay_response(app: &axum::Router, uri: &str, payload: Option<Value>) -> Value {
         use axum::{body::Body, http::Request};
         use tower::ServiceExt;
@@ -642,14 +821,7 @@ mod tests {
 
     #[tokio::test]
     async fn relay_router_retries_busy_items_in_order_and_deletes_acked_rows() {
-        use bsv_wallet_cli::relay::{make_relay_router, open_relay_db, RelayState};
-
-        let dir = tempfile::tempdir().unwrap();
-        let pool = open_relay_db(dir.path().join("relay.db").to_str().unwrap())
-            .await
-            .unwrap();
-        let limits = bsv_wallet_cli::relay::RelayLimits::default();
-        let app = make_relay_router(RelayState::new(pool, None, false, limits));
+        let (app, _, _dir) = a_relay(false, RelayLimits::default()).await;
         let pull = "/pull?token=relay-test-token&after=0&ack=0";
         assert_eq!(relay_response(&app, pull, None).await, json!([]));
         let mut fixture = RelayFixture::new().await;
