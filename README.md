@@ -268,9 +268,14 @@ value there. The file is read whole before any of it is taken:
   it is refused by its line: save the file with one of those endings. A value
   meant to span lines is written on one line, `\n` for each line's end, inside
   double quotes.
-- A working directory that cannot be read (one above it is closed to the
-  wallet) is looked in from where the wallet stands; when no `.env` is there
-  and those above cannot be seen, the wallet does not start and says so.
+- A working directory below one that is closed to the wallet is looked in
+  from where the wallet stands; when no `.env` is there and the directories
+  above cannot be searched, the wallet starts on its environment and says in a
+  warning (`env_file_not_looked_for_above`) that it could not look above. A
+  working directory the wallet itself cannot search stops the start.
+- A `.env` served as a named pipe is read, once, as the file it stands for. A
+  directory or a device of that name (a link to `/dev/null`) is no file, and
+  the nearest `.env` above it is the one read.
 - `bsv-wallet-relay` reads its `.env` by the same rule, and `serve-fleet` each
   seat's: one seat's file that cannot be read whole stops the fleet before any
   seat starts.
