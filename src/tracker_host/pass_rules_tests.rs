@@ -233,22 +233,25 @@ async fn a_tip_that_advanced_on_the_same_chain_moves_no_header() {
     let (services, mut snapshot) = chain_to(201).await;
     let (moved, ring) = moved_since(&services, &mut snapshot, ring_of([199, 200])).await;
     assert_eq!(moved, None);
-    assert_eq!(ring, ring_of([199, 200, 201]));
+    assert_eq!(ring, Some(ring_of([199, 200, 201])));
     assert_eq!(services.call_count("get_header_for_height"), 1);
 }
 
-/// A tip the last pass saw above the active tip is gone from the active
-/// chain: the header at that height moved, without a header read for it,
-/// and the mined rows at or above it are read again; the ring keeps the
-/// tip that stands.
+/// A tip the last pass saw above the tip answered now was not looked at: no
+/// header is read for it, nothing is said to have moved, and the ring stays as
+/// stored. Where one below it is read as replaced it went with that one.
 #[tokio::test]
-async fn a_ring_tip_above_the_active_tip_is_a_moved_header_without_a_read() {
+async fn a_ring_tip_above_the_active_tip_is_unread_unless_one_below_it_is_replaced() {
     let (services, mut snapshot) = chain_to(200).await;
-    services.set_header_for_height(header(201, &root_at(201), 0));
-    let (moved, ring) = moved_since(&services, &mut snapshot, ring_of([199, 200, 201])).await;
-    assert_eq!(moved, Some(201));
-    assert_eq!(ring, ring_of([199, 200]));
+    let looked = moved_since(&services, &mut snapshot, ring_of([199, 200, 201])).await;
+    assert_eq!(looked, (None, None));
     assert_eq!(services.call_count("get_header_for_height"), 0);
+
+    let mut ring = ring_of([199, 200, 201]);
+    ring[1].1 = hash_at(200, &root_at(7));
+    let looked = moved_since(&services, &mut snapshot, ring).await;
+    assert_eq!(looked, (Some(200), Some(ring_of([199, 200]))));
+    assert_eq!(services.call_count("get_header_for_height"), 1);
 }
 
 /// The ring of tips is bounded (`TIP_RING`, the last twelve): pass after
@@ -260,6 +263,7 @@ async fn the_ring_keeps_the_last_twelve_tips_pass_after_pass() {
         let (services, mut snapshot) = chain_to(tip).await;
         let (moved, next) = moved_since(&services, &mut snapshot, ring).await;
         assert_eq!(moved, None, "the tip at {tip}");
+        let next = next.unwrap();
         assert!(next.len() <= TIP_RING, "{} tips at {tip}", next.len());
         ring = next;
     }
@@ -273,7 +277,7 @@ async fn a_ring_read_longer_than_twelve_is_cut_to_its_newest_twelve() {
     let (services, mut snapshot) = chain_to(30).await;
     let (moved, ring) = moved_since(&services, &mut snapshot, ring_of(1..=30)).await;
     assert_eq!(moved, None);
-    assert_eq!(ring, ring_of(19..=30));
+    assert_eq!(ring, Some(ring_of(19..=30)));
 }
 
 /// The re-ask policy's cap (`MAX_ASKS_PER_TX`): a transaction asked sixteen

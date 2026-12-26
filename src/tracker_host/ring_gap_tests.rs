@@ -129,26 +129,37 @@ async fn an_empty_ring_reads_no_mined_row_again() {
     assert_eq!(ring_heights(&storage).await, [106]);
 }
 
-/// The tip went down, between two ring tips or onto the lower one: the higher
-/// one is gone, and the rows above the one that stands are read again. One
-/// still in its block stays `mined`; one replaced, or above the tip, leaves it,
-/// and the latter is `mined` again once the tip is back over it.
+/// The header service answers a tip below the ring's last one, or below every
+/// one: nothing is read again, no header is asked for a row, every word stays
+/// and the ring is as it was. With the tip back over it a block really
+/// replaced is found.
 #[tokio::test]
-async fn a_tip_that_went_down_reads_again_from_the_ring_tip_that_stands() {
-    for (tip, fork, left) in [
-        (104, Some(102), vec![LOW]),
-        (104, None, vec![LOW, OURS]),
-        (100, None, vec![LOW]),
-    ] {
-        let case = format!("down to {tip}, replaced from {fork:?}");
+async fn a_low_tip_replaces_nothing_and_is_compared_once_it_is_back() {
+    // The header at 100 is asked for where the tip answered is above it.
+    for (tip, asked) in [(104, 1), (100, 0), (95, 0)] {
         let storage = passes_at(&[100, 105]).await;
-        let (from, rows, _, now) = next_pass(&storage, &chain(tip, fork)).await;
-        assert_eq!((from, rows, now), (Some(101), 1, left), "{case}");
-        if fork.is_none() {
-            let back = next_pass(&storage, &chain(106, None)).await;
-            assert_eq!((back.0, back.3), (None, vec![LOW, OURS]), "{case}");
+        for _ in 0..2 {
+            let read = next_pass(&storage, &chain(tip, None)).await;
+            assert_eq!(read, (None, 0, asked, vec![LOW, OURS]), "down to {tip}");
+            assert_eq!(ring_heights(&storage).await, [100, 105]);
         }
+        let back = next_pass(&storage, &chain(106, None)).await;
+        assert_eq!((back.0, back.3), (None, vec![LOW, OURS]), "back over {tip}");
     }
+    let storage = passes_at(&[100, 105]).await;
+    next_pass(&storage, &chain(95, None)).await;
+    let read = next_pass(&storage, &chain(106, Some(102))).await;
+    assert_eq!((read.0, read.3), (Some(101), vec![LOW]));
+}
+
+/// A tip below the ring's last one under which a ring tip was read as
+/// replaced: the one above it went too, and what it held is read again.
+#[tokio::test]
+async fn a_low_tip_over_a_replaced_ring_tip_reads_again() {
+    let storage = passes_at(&[100, 103, 105]).await;
+    let read = next_pass(&storage, &chain(104, Some(102))).await;
+    assert_eq!(read, (Some(101), 1, 2, vec![LOW]));
+    assert_eq!(ring_heights(&storage).await, [100, 104]);
 }
 
 /// The control: an ordinary new block, one or several after the last pass,
