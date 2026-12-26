@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::super::beaten_before::{held_before_with, replaced, stored_of};
 use super::super::edges::{hold_of, set_words};
-use super::super::two_writers::proof_kept;
+use super::super::two_writers::{names_it, proof_kept};
 use super::super::unread::Left;
 use super::super::{clock, release_of, waits_until, write, Family, BEATEN_AT};
 use super::{
@@ -57,13 +57,13 @@ async fn live_again(road: Road, and_child: bool) -> (tempfile::TempDir, Arc<Fami
     (dir, Arc::new(family), was)
 }
 
-/// A chain index names the competitor, whose proof is kept short of the depth.
-fn names_it(family: &Arc<Family>) -> impl std::future::Future<Output = ()> + Send {
-    let family = family.clone();
-    async move {
-        let short = family.services(BEATEN_AT, false);
-        family.named_beaten(&short, &family.competitor).await;
-    }
+/// Our payment is proven over `services` and the wallet library records it; the
+/// close step at `minutes` then ends the hold by that.
+async fn proven_in(family: &Family, services: &MockWalletServices, minutes: i64) {
+    family.track(services, minutes).await;
+    assert_eq!(family.word().await, "mined");
+    set_words(family, &family.parent, "completed", "completed").await;
+    family.close_in(services, minutes).await;
 }
 
 /// The hold is ended on `road`, `by` this, and still lists the coins it `was`
@@ -174,20 +174,15 @@ async fn a_first_proof_kept_after_our_own_ended_the_hold_opens_it_as_it_was() {
         family.forget_the_proof().await;
         let (other, row) = (family.clone(), was.clone());
         let proves_it = async move {
-            let proven = ours_in(&other, OURS_AT, 0);
-            other.track(&proven, DAY).await;
-            set_words(&other, &other.parent, "completed", "completed").await;
-            other.close_in(&proven, DAY).await;
+            proven_in(&other, &ours_in(&other, OURS_AT, 0), DAY).await;
             ended(&other, (road, "proof"), &row, "meanwhile").await;
             assert!(!proof_kept(&other).await);
         };
-        let behind = family.services(BEATEN_AT, false);
-        let services = FirstHeaders::meanwhile(behind, During::Path, proves_it);
-        family.named_beaten(&services, &family.competitor).await;
-        assert!(services.other_ran());
-        assert!(proof_kept(&family).await, "{road:?}");
-        let behind = family.services(BEATEN_AT, false);
-        open_as_it(&was, &family, &behind, &format!("{road:?}")).await;
+        let behind = || family.services(BEATEN_AT, false);
+        let asked = FirstHeaders::meanwhile(behind(), During::Path, proves_it);
+        family.named_beaten(&asked, &family.competitor).await;
+        assert!(asked.other_ran() && proof_kept(&family).await, "{road:?}");
+        open_as_it(&was, &family, &behind(), &format!("{road:?}")).await;
     }
 }
 
@@ -245,9 +240,7 @@ async fn the_competitors_proof_let_go_leaves_it_to_our_own() {
             assert!(!proof_kept(&family).await, "{case}");
             if library == "unproven" {
                 assert_eq!(stored_of(&family, &family.parent).await, was, "{case}");
-                let back = ours_in(&family, TIP, 5);
-                family.track(&back, 2 * DAY).await;
-                family.close_in(&back, 2 * DAY).await;
+                proven_in(&family, &ours_in(&family, TIP, 5), 2 * DAY).await;
             }
             ended(&family, (road, "proof"), &was, &case).await;
         }

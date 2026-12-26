@@ -198,13 +198,24 @@ pub(super) async fn tracked_live() -> (tempfile::TempDir, Arc<Family>) {
 pub(super) fn finds_it_beaten(
     family: &Arc<Family>,
 ) -> impl std::future::Future<Output = ()> + Send {
+    let named = names_it(family);
+    let family = family.clone();
+    async move {
+        family.hold_as_seen().await;
+        named.await;
+        assert_eq!(family.word().await, "conflicted", "the other wrote it");
+        assert_eq!(family.left().await, Left::Open);
+    }
+}
+
+/// A chain index names the competitor, whose proof is kept short of the depth.
+pub(super) fn names_it(
+    family: &Arc<Family>,
+) -> impl std::future::Future<Output = ()> + Send + use<> {
     let family = family.clone();
     async move {
         let short = family.services(BEATEN_AT, false);
-        family.hold_as_seen().await;
         family.named_beaten(&short, &family.competitor).await;
-        assert_eq!(family.word().await, "conflicted", "the other wrote it");
-        assert_eq!(family.left().await, Left::Open);
     }
 }
 
