@@ -166,6 +166,17 @@ function serial(fn) {
 }
 
 /**
+ * Under DIFF_RECORD, wait until the wallets' explorer gates are open again.
+ * The toolbox lets three calls through to WhatsOnChain in any 1.1 s, and a
+ * BEEF walk has 1 s for all the proofs it asks for: right after a few posts,
+ * how many it gets to ask was the machine's speed (one or two at scenario
+ * 37's `listOutputs`, #802). From open gates it is the same at every run.
+ */
+async function gatesOpen() {
+  if (enabled) await new Promise(r => setTimeout(r, 1_500));
+}
+
+/**
  * Take a sequence number at the call's start; the returned function writes
  * the call when it ends. An answer without a response (refused connection,
  * timeout) is written with `status: null` and the error's message.
@@ -334,4 +345,4 @@ function argvOf(cmd, bin) {
   return words;
 }
 
-module.exports = { enabled, install, setPhase, walletDir, wallet, serial, httpStart, fetchAs, scenario, mcpTools, leftOut, command, commandOk, stubCalls, rootKeyFor, seatOf, redact };
+module.exports = { enabled, install, setPhase, walletDir, wallet, serial, gatesOpen, httpStart, fetchAs, scenario, mcpTools, leftOut, command, commandOk, stubCalls, rootKeyFor, seatOf, redact };
