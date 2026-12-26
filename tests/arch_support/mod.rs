@@ -652,6 +652,23 @@ pub fn judge(rule: &str, found: &[Hit], allowed: &[(&str, usize, &str)]) {
     );
 }
 
+/// Judges `found` by its files alone, no count: every file with a site is on
+/// `listed` (file, what it holds), and every file listed has one.
+pub fn judge_files(rule: &str, found: &[Hit], listed: &[(&str, &str)]) {
+    let mut faults: Vec<String> = found
+        .iter()
+        .filter(|h| !listed.iter().any(|(file, _)| *file == h.file))
+        .map(|h| format!("{}:{}: {}", h.file, h.line, h.text))
+        .collect();
+    faults.extend(
+        listed
+            .iter()
+            .filter(|(file, _)| !found.iter().any(|h| h.file == *file))
+            .map(|(file, _)| format!("{file}: listed, and holds none; remove its line")),
+    );
+    assert!(faults.is_empty(), "{rule}:\n{}", faults.join("\n"));
+}
+
 /// How many times `needle` occurs in `line`.
 pub fn count(line: &str, needle: &str) -> usize {
     line.matches(needle).count()
