@@ -19,6 +19,7 @@
 const { execFileSync } = require('child_process');
 const path = require('path');
 const { ANYONE_KEY, E2E_ORIGIN, buildP2PKH } = require('../lib/wallet-client');
+const record = require('../lib/record');
 
 const PAY = 1_000;
 const [PREFIX, SUFFIX] = ['e2e37', 'prepared'].map(w => Buffer.from(w).toString('base64'));
@@ -37,7 +38,7 @@ module.exports = {
 
   async run(walletA, walletB, assert) {
     const { HTTPWalletJSON } = require('@bsv/sdk');
-    const payer = new HTTPWalletJSON(E2E_ORIGIN, walletA.client.base);
+    const payer = new HTTPWalletJSON(E2E_ORIGIN, walletA.client.base, record.fetchAs('wallet-A'));
     const { publicKey } = await walletB.client.getPublicKey([2, '3241645161d8'], `${PREFIX} ${SUFFIX}`, ANYONE_KEY, true);
     const actions = () => sql(walletA, 'SELECT COUNT(*) FROM transactions');
     const word = txid => sql(walletA, `SELECT t.status || '/' || r.status FROM transactions t JOIN proven_tx_reqs r ON r.txid = t.txid WHERE t.txid = '${txid}'`);

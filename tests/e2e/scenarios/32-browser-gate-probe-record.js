@@ -45,8 +45,12 @@ const of = (listed, originator) => (listed.probes || []).filter(p => p.originato
 async function untilCounted(wallet, originator, n) {
   let rows = [];
   for (let i = 0; i < 100; i++) {
-    rows = of(g.origins(wallet, true), originator);
-    if (rows.reduce((sum, p) => sum + p.count, 0) === n) return rows;
+    const read = g.originsPolled(wallet, true);
+    rows = of(read.rows, originator);
+    if (rows.reduce((sum, p) => sum + p.count, 0) === n) {
+      read.keep();
+      return rows;
+    }
     await g.sleep(100);
   }
   throw new Error(`${originator}: ${n} answers never counted (got ${JSON.stringify(rows)})`);

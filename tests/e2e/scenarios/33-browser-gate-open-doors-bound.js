@@ -27,9 +27,13 @@ const CHAIN_WINDOW = 'the chain doors (getHeight, getHeaderForHeight, getNetwork
 async function untilCounted(wallet, originator, n) {
   let sum = -1;
   for (let i = 0; i < 100; i++) {
-    sum = (g.origins(wallet, true).probes || [])
+    const read = g.originsPolled(wallet, true);
+    sum = (read.rows.probes || [])
       .filter(p => p.originator === originator).reduce((s, p) => s + p.count, 0);
-    if (sum === n) return sum;
+    if (sum === n) {
+      read.keep();
+      return sum;
+    }
     await g.sleep(100);
   }
   return sum;

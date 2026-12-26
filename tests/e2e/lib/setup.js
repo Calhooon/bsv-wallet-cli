@@ -13,7 +13,7 @@ const BSV = process.env.BSV_WALLET_BIN || path.resolve(__dirname, '../../../targ
 // before this file and the scenarios take it from child_process.
 record.install(BSV);
 
-const { execSync, execFileSync, spawn } = require('child_process');
+const { execSync, spawn } = require('child_process');
 const fs = require('fs');
 const { WalletClient, ANYONE_KEY, buildP2PKH, E2E_ORIGINATOR } = require('./wallet-client');
 const { fetchBeef, buildAtomicBEEF, sleep } = require('./woc');
@@ -66,7 +66,7 @@ async function startWallet(port, name, { env = {}, grants = [] } = {}) {
     fs.appendFileSync(path.join(dir, '.env'), `${variable}='${value}'\n`);
   }
   for (const args of grants) {
-    execFileSync(BSV, ['origin-grant', ...args], { cwd: dir, stdio: 'pipe' });
+    record.commandOk(BSV, ['origin-grant', ...args], { cwd: dir });
   }
 
   // Start serve in background. The monitor daemon is NOT needed for test wallets

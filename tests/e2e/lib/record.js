@@ -14,6 +14,13 @@
  * tools/differential can name them by seat. Unset, nothing is recorded and
  * nothing is wrapped.
  *
+ * Three more kinds serve the reading of a base that is older than the suite
+ * (#802): a `scenario` event is each scenario's result, with its error; an
+ * `mcp` event is the tool names an MCP server's own `tools/list` answered,
+ * beside those the scenario needs; and `DIFF_LEAVE_OUT` (a JSON array of
+ * scenario names, refused without DIFF_RECORD) names the scenarios
+ * tools/differential leaves out of a pair because the base cannot run them.
+ *
  * `DIFF_ROOT_KEYS=<A>,<B>,<C>,<funder>,<D>` (hex) gives the fresh wallets the
  * same keys in two runs; setup.js passes a seat's key to `init --key`. It is
  * refused outside `E2E_HERMETIC=1`: a known key must never hold mainnet sats.
@@ -173,6 +180,48 @@ function httpStart(name, method, path, body) {
   };
 }
 
+/**
+ * A `fetch` whose calls are recorded as `name`'s, for a client that is not
+ * ours (`@bsv/sdk`'s HTTPWalletJSON takes one). The answer is read once here
+ * and handed on whole.
+ */
+function fetchAs(name) {
+  if (!enabled) return fetch;
+  return (url, init = {}) => serial(async () => {
+    let body;
+    try { body = init.body === undefined ? undefined : JSON.parse(init.body); } catch { body = String(init.body); }
+    const done = httpStart(name, init.method || 'GET', new URL(url).pathname, body);
+    let resp, text;
+    try {
+      resp = await fetch(url, init);
+      text = await resp.text();
+    } catch (e) { done(resp ? resp.status : null, null, e); throw e; }
+    done(resp.status, text);
+    return new Response(text || null, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+  });
+}
+
+/** A scenario's result, in its own phase: PASS or FAIL and the failure's words. */
+function scenario(status, error) {
+  write({ kind: 'scenario', seq: seq++, phase, status, ...(error === undefined ? {} : { error }) });
+}
+
+/** The tools an MCP server lists itself, and those the scenario needs of it. */
+function mcpTools(listed, needs) {
+  write({ kind: 'mcp', seq: seq++, phase, listed: [...listed].sort(), needs: [...needs].sort() });
+}
+
+/** The scenarios DIFF_LEAVE_OUT names, each one of `names`; [] when unset. */
+function leftOut(names) {
+  const raw = process.env.DIFF_LEAVE_OUT;
+  if (raw === undefined || raw === '') return [];
+  if (!enabled) throw new Error('DIFF_LEAVE_OUT is set without DIFF_RECORD: only tools/differential leaves a scenario out');
+  const out = JSON.parse(raw);
+  const strange = out.filter(n => !names.includes(n));
+  if (strange.length > 0) throw new Error(`DIFF_LEAVE_OUT names no scenario of the suite: ${strange.join(', ')}`);
+  return out;
+}
+
 /** The seat of a shell command `cd "<dir>" && ...`, by the directories seen. */
 function seatOfCommand(cmd, cwd) {
   for (const [dir, seat] of dirs) {
@@ -232,6 +281,33 @@ function install(bin) {
   };
 }
 
+/**
+ * The wallet binary run without a shell (`spawnSync(bin, args)`) and
+ * recorded as execSync's commands are: its exit status, stdout and stderr as
+ * text. Under `poll` nothing is written until the caller calls the answer's
+ * `keep()`: how often a scene asks before the wallet has settled is the
+ * scheduler's, the answer it settles on is the wallet's. `log: false` leaves
+ * the command's stderr out of the recording, and says so in its place.
+ */
+function command(bin, args, { cwd, env, poll = false, log = true } = {}) {
+  const event = { kind: 'cli', seq: seq++, phase, seat: seatOfCommand('', cwd), argv: args };
+  const r = childProcess.spawnSync(bin, args, { cwd, env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * 1024 * 1024 });
+  const answer = { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+  const keep = () => write({ ...event, exit: r.status, signal: r.signal, stdout: answer.stdout, stderr: log ? answer.stderr : '<not recorded>', ...(r.error ? { error: r.error.message } : {}) });
+  if (!poll) keep();
+  if (r.error) throw r.error;
+  return { ...answer, keep };
+}
+
+/** `command`, throwing on a non-zero exit as execFileSync does; the answer when it is 0. */
+function commandOk(bin, args, opts) {
+  const r = command(bin, args, opts);
+  if (r.status !== 0) {
+    throw Object.assign(new Error(redact(`Command failed: ${bin} ${args.join(' ')}\n${r.stderr}`)), { status: r.status, stdout: r.stdout, stderr: r.stderr });
+  }
+  return r;
+}
+
 /** execSync's stdio: unset pipes stdout and sends stderr to the parent's. */
 function normStdio(stdio) {
   if (stdio === undefined) return ['pipe', 'pipe', 'inherit'];
@@ -258,4 +334,4 @@ function argvOf(cmd, bin) {
   return words;
 }
 
-module.exports = { enabled, install, setPhase, walletDir, wallet, serial, httpStart, stubCalls, rootKeyFor, seatOf, redact };
+module.exports = { enabled, install, setPhase, walletDir, wallet, serial, httpStart, fetchAs, scenario, mcpTools, leftOut, command, commandOk, stubCalls, rootKeyFor, seatOf, redact };

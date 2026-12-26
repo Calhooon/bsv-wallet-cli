@@ -43,9 +43,12 @@ const scenarios = scenarioFiles.map(f => require(`./scenarios/${f}`));
 
 // The scenarios this run was asked for: one under --scenario N, none under
 // --dry-run, else all. A run that ends with fewer results than these failed.
+// tools/differential leaves out of a recorded pair the scenarios its base
+// cannot run (DIFF_LEAVE_OUT, lib/record.js); a plain run leaves out none.
+const leftOut = record.leftOut(scenarios.map(s => s.name));
 const toRun = scenarioFilter !== null
   ? scenarios.filter((_, i) => i + 1 === scenarioFilter)
-  : scenarios;
+  : scenarios.filter(s => !leftOut.includes(s.name));
 const expected = dryRun ? 0 : toRun.length;
 
 async function main() {
@@ -145,10 +148,11 @@ async function main() {
       return;
     }
 
+    for (const name of leftOut) console.log(`  LEFT OUT of this recording by tools/differential: ${name}`);
     // Run scenarios
     for (let i = 0; i < toRun.length; i++) {
       const scenario = toRun[i];
-      const num = scenarioFilter || (i + 1);
+      const num = scenarios.indexOf(scenario) + 1;
       const assertions = [];
       let failed = false;
 
@@ -195,10 +199,12 @@ async function main() {
         console.log(`       PASS (${elapsed}s) txid=${result.txid?.slice(0, 12) || 'n/a'}... woc=${result.wocConfirmed || 'n/a'}`);
         console.log(`       A: ${aBalAfter} (${aDelta >= 0 ? '+' : ''}${aDelta})  B: ${bBalAfter} (${bDelta >= 0 ? '+' : ''}${bDelta})  net: ${netLeak > 0 ? '-' : '+'}${Math.abs(netLeak)} sats`);
         results.push({ num, name: scenario.name, status: 'PASS', elapsed, netLeak, ...result });
+        record.scenario('PASS');
       } catch (e) {
         const elapsed = ((Date.now() - start) / 1000).toFixed(1);
         console.log(`       FAIL (${elapsed}s): ${e.message}`);
         results.push({ num, name: scenario.name, status: 'FAIL', elapsed, error: e.message });
+        record.scenario('FAIL', e.message);
       }
     }
 
@@ -339,7 +345,10 @@ async function main() {
       }
       if (wall.unknownCount > 0) {
         console.log(`  NOT HERMETIC: ${wall.unknownCount} attempt(s) to reach a host other than ${Object.keys(hermetic.KNOWN_WALLED).join(' and ')}: ${Object.keys(wall.unknown).join(', ')}`);
-        process.exit(1);
+        // Exit 3 when that is the run's one fault: a failure like any other here, and what
+        // tools/differential reads of a base built before the harness's list changed (#802).
+        const alone = wall.unservedCount === 0 && fatal === null && passed === total && total + hermeticSkips.length === expected;
+        process.exit(alone ? 3 : 1);
       }
       if (wall.unservedCount > 0) {
         console.log(`  NOT HERMETIC: ${wall.unservedCount} request(s) for routes the stub does not play: ${Object.keys(wall.unserved).join(', ')}`);

@@ -7,6 +7,7 @@
 
 const { McpClient } = require('../lib/mcp');
 const { sleep } = require('../lib/woc');
+const record = require('../lib/record');
 
 /** JSON with every object's keys sorted, so two answers compare by content. */
 function canonical(value) {
@@ -14,6 +15,22 @@ function canonical(value) {
     ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]]))
     : v));
 }
+
+/** The 37 tools the scenario asserts, by name. */
+const expectedTools = [
+  'abort_action', 'acquire_certificate', 'create_action', 'create_hmac',
+  'create_signature', 'decrypt', 'discover_by_attributes',
+  'discover_by_identity_key', 'encrypt', 'get_header_for_height',
+  'get_height', 'get_network', 'get_public_key', 'get_version',
+  'internalize_action', 'is_authenticated', 'list_actions',
+  'list_certificates', 'list_outputs', 'prove_certificate',
+  'relinquish_certificate', 'relinquish_output',
+  'reveal_counterparty_key_linkage', 'reveal_specific_key_linkage',
+  'sign_action', 'verify_hmac', 'verify_signature',
+  'wait_for_authentication', 'wallet_balance',
+  'chain_feed_status', 'tx_word', 'health', 'pull', 'register',
+  'list_origins', 'answer_origin', 'revoke_origin',
+].sort();
 
 module.exports = {
   name: 'mcp-parity',
@@ -42,24 +59,11 @@ module.exports = {
       // ─── tools/list — verify all 37 tools (29 wallet, five host-route, the owner's three) ───
       const toolsResult = await mcp.request('tools/list', {});
       const tools = toolsResult.tools || [];
+      record.mcpTools(tools.map(t => t.name), expectedTools);
       assert(tools.length === 37,
         `MCP should expose 37 tools, got ${tools.length}`);
 
       const toolNames = tools.map(t => t.name).sort();
-      const expectedTools = [
-        'abort_action', 'acquire_certificate', 'create_action', 'create_hmac',
-        'create_signature', 'decrypt', 'discover_by_attributes',
-        'discover_by_identity_key', 'encrypt', 'get_header_for_height',
-        'get_height', 'get_network', 'get_public_key', 'get_version',
-        'internalize_action', 'is_authenticated', 'list_actions',
-        'list_certificates', 'list_outputs', 'prove_certificate',
-        'relinquish_certificate', 'relinquish_output',
-        'reveal_counterparty_key_linkage', 'reveal_specific_key_linkage',
-        'sign_action', 'verify_hmac', 'verify_signature',
-        'wait_for_authentication', 'wallet_balance',
-        'chain_feed_status', 'tx_word', 'health', 'pull', 'register',
-        'list_origins', 'answer_origin', 'revoke_origin',
-      ].sort();
 
       for (const expected of expectedTools) {
         assert(toolNames.includes(expected),
