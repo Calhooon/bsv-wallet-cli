@@ -1,0 +1,133 @@
+//! A payment beaten before this version first opened the store, its hold left
+//! on the road it had (`daemon`, `upgrade`; ruling G), and then called live by
+//! the wallet library while its row keeps the competitor's proof (#794). The
+//! store is only ever served: no monitor, the served pass's close step alone.
+//! Whatever the library says, that proof decides first, and neither the road
+//! nor the coins the hold lists change. On a store in a file.
+
+use super::edges::{hold_of, set_words};
+use super::our_block_replaced::listed;
+use super::two_writers::proof_kept;
+use super::unread::file_family;
+use super::{first_open, Family, BEATEN_AT};
+use crate::refusal_hold::Road;
+use bsv_wallet_toolbox::services::mock::{MockErrorKind, MockResponse, MockWalletServices};
+
+/// What the wallet library may say of the payment once it no longer reads
+/// `failed` and `doubleSpend`: its transaction's word and its request's.
+const NO_LONGER_BEATEN: [(&str, &str); 3] = [
+    ("unproven", "unmined"),
+    ("sending", "sending"),
+    ("failed", "invalid"),
+];
+
+/// A hold of `road` whose payment was beaten before the first open, the
+/// competitor's proof kept short of the depth by one served pass, and the
+/// library's words for the payment then `words`; and the coins it lists.
+async fn called_since(
+    road: Road,
+    (word, request): (&str, &str),
+) -> (tempfile::TempDir, Family, Vec<(String, i64)>) {
+    let (dir, family) = file_family().await;
+    let (storage, payment) = (&family.storage, &family.parent);
+    // What the first open of a store of an older version finds.
+    for sql in ["DELETE FROM refusal_hold_meta", "DELETE FROM refusal_holds"] {
+        super::write(storage, sql, &[]).await;
+    }
+    let now = chrono::Utc::now().timestamp();
+    let opened = crate::refusal_hold::open(storage, payment, road, "its reason", now).await;
+    assert!(opened.unwrap().is_some());
+    family.beaten_by_the_library().await;
+    family.open_the_columns().await;
+    first_open(storage).await;
+    let coins = listed(&family).await;
+    assert_eq!(coins.len(), 2);
+
+    family.pass(&family.services(BEATEN_AT, false), 2, 0).await;
+    assert!(proof_kept(&family).await);
+    set_words(&family, payment, word, request).await;
+    unmoved(&family, road, &coins, "as it was").await;
+    (dir, family, coins)
+}
+
+/// The hold is open on `road`, and lists `coins` alone.
+async fn unmoved(family: &Family, road: Road, coins: &[(String, i64)], case: &str) {
+    let open = (road.as_str().to_string(), None);
+    let hold = hold_of(&family.storage, &family.parent).await;
+    assert_eq!(hold, open, "{case}");
+    assert_eq!(listed(family).await, coins, "{case}");
+}
+
+/// Every road and every word of the library, named.
+fn cases() -> impl Iterator<Item = (Road, (&'static str, &'static str), String)> {
+    [Road::Daemon, Road::Upgrade].into_iter().flat_map(|road| {
+        NO_LONGER_BEATEN.map(|words| (road, words, format!("{}, {words:?}", road.as_str())))
+    })
+}
+
+/// The services with the competitor's block replaced, its proof asked for
+/// answered by `answer`.
+fn replaced(family: &Family, answered: bool) -> MockWalletServices {
+    let answer = if answered {
+        crate::tracker_host::tests::proof_answer(None)
+    } else {
+        MockResponse::Error(MockErrorKind::ServiceError, "down".to_string())
+    };
+    family.services_with(BEATEN_AT + 60, true, answer)
+}
+
+/// Short of the depth the hold stays open as it was, a row written by the pass
+/// and by the keeping of a new block's hash among it; at the depth the
+/// competitor ends it.
+#[tokio::test]
+async fn a_kept_proof_ends_the_hold_of_another_road_at_the_depth_alone() {
+    for (road, words, case) in cases() {
+        let (_dir, family, coins) = called_since(road, words).await;
+        let short = family.services(BEATEN_AT, false);
+        // The same root under another hash: the look writes the row.
+        let same_root = crate::tracker_host::tests::header_with_hash;
+        short.set_header_for_height(same_root(BEATEN_AT, &family.competitor, 9));
+        for minutes in 1..4 {
+            family.pass(&short, 2, minutes).await;
+            unmoved(&family, road, &coins, &case).await;
+            assert_eq!(family.word().await, "conflicted", "{case}");
+        }
+        let deep = family.services(BEATEN_AT + 1, false);
+        family.pass(&deep, 2, 5).await;
+        let ended = (road.as_str().to_string(), Some("competitor".to_string()));
+        let hold = hold_of(&family.storage, &family.parent).await;
+        assert_eq!(hold, ended, "{case}");
+        assert_eq!(listed(&family).await, coins, "{case}");
+    }
+}
+
+/// The competitor's block replaced: one pass lets its proof go and the word
+/// with it. The hold stays open on its road, and once the library calls the
+/// payment proven it ends by that; where the library says so already, in the
+/// pass that lets the proof go.
+#[tokio::test]
+async fn a_replaced_proof_is_let_go_and_the_road_judges_in_that_step() {
+    let proven = ("completed", "completed");
+    let ends = |road: Road| (road.as_str().to_string(), Some("proof".to_string()));
+    for (road, words, case) in cases() {
+        let (_dir, family, coins) = called_since(road, words).await;
+        family.pass(&replaced(&family, true), 2, 1).await;
+        assert!(!proof_kept(&family).await, "{case}");
+        assert_ne!(family.word().await, "conflicted", "{case}");
+        unmoved(&family, road, &coins, &case).await;
+
+        set_words(&family, &family.parent, proven.0, proven.1).await;
+        family.pass(&replaced(&family, true), 2, 2).await;
+        let hold = hold_of(&family.storage, &family.parent).await;
+        assert_eq!(hold, ends(road), "{case}");
+    }
+    for road in [Road::Daemon, Road::Upgrade] {
+        let (_dir, family, coins) = called_since(road, proven).await;
+        family.pass(&family.services(BEATEN_AT, false), 2, 1).await;
+        unmoved(&family, road, &coins, "proven, the other short").await;
+        family.pass(&replaced(&family, true), 2, 2).await;
+        assert!(!proof_kept(&family).await);
+        let hold = hold_of(&family.storage, &family.parent).await;
+        assert_eq!(hold, ends(road));
+    }
+}

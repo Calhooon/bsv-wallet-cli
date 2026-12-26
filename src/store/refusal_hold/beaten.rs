@@ -534,6 +534,32 @@ pub async fn word_beside_a_proof(
     .await?)
 }
 
+/// Whether the payment `txid` is to be judged by its competitor before
+/// anything else ends its hold, on whatever road that is: its tracker row does
+/// not read `mined`, and keeps a competitor's proof, or let one go and has no
+/// answer yet to the ask for the next. A read alone: it creates no table.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn judged_first(reader: &SqlitePool, txid: &str) -> Result<bool> {
+    let conn = &mut *reader.acquire().await?;
+    if !verdicts_kept(conn).await? {
+        return Ok(false);
+    }
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM tracker_states WHERE txid = ? AND word <> 'mined' \
+           AND CASE WHEN json_valid(verdict) THEN verdict ->> '$.kind' = 'beaten' \
+                 AND (verdict -> '$.proof' <> 'null' \
+                      OR (verdict ->> '$.asks' = 0 AND verdict ->> '$.nextAt' IS NOT NULL)) \
+               ELSE 0 END",
+    )
+    .bind(txid.to_ascii_lowercase())
+    .fetch_optional(conn)
+    .await?;
+    Ok(found.is_some())
+}
+
 /// The outpoints the tracker's rows of `txids` say their competitors take: by
 /// the bytes of the one whose proof the row keeps, else as a chain index named
 /// them. None on a store without the rows.

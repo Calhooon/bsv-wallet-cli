@@ -331,7 +331,7 @@ async fn a_spending_command_lets_a_replaced_proof_go_and_ends_the_hold_by_our_ow
 }
 
 /// The coins the hold of the payment lists.
-async fn listed(family: &Family) -> Vec<(String, i64)> {
+pub(super) async fn listed(family: &Family) -> Vec<(String, i64)> {
     sqlx::query_as("SELECT source_txid, vout FROM refusal_hold_inputs WHERE txid = ? ORDER BY 1, 2")
         .bind(&family.parent)
         .fetch_all(family.storage.pool())
