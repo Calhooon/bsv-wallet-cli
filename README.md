@@ -1019,9 +1019,17 @@ marks them spendable. At the depth the hold ends by itself.
   starts no second wait before the competitor's proof was looked at. An ended
   hold is looked at again at each close step until the competitor's block has
   twelve more on it, with or without the header service's feed.
-  A refused payment built on the beaten one ends with it and opens again with
-  it, as it was, whether the beaten one's own hold is open, ended, released or
-  was never there. A hold you released stays released.
+- A refused payment built on a beaten one has a hold of its own. It ends once
+  the competitor is at the depth, opens again as it was when the competitor's
+  block is replaced, and ends again when the competitor is back at the depth,
+  whether the beaten one's own hold is open, ended, released or was never
+  there. Built on several beaten payments, it ends with the first of them that
+  lets it go, the nearest looked at first. If the beaten payment is proven
+  after all, the refused one's hold stays open until its own proof or
+  `release-held`. A hold you released stays released.
+- In a wallet that only runs spending commands, a spend's own look opens the
+  refused payment's hold again but does not end it: `bsv-wallet tracker-tick`,
+  a pass of `serve` or `daemon`, or `release-held` does.
 - When your own payment is mined after all, its hold ends, and a coin that a
   failed payment built on it spent is given back only by the locked-input
   re-check.
