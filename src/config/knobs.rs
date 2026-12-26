@@ -82,8 +82,8 @@ pub struct Knob {
 
 /// A secret as the knob list shows it, from its variable as set and the
 /// secret read from it: `<set>` when it holds a value, `empty` when the
-/// variable is set but holds none in effect (`AUTH_TOKEN=` is no token at
-/// the bind guard), `-` when it is unset.
+/// variable is set but holds none in effect (`CALLBACK_TOKEN=` is no
+/// token), `-` when it is unset.
 fn shown_secret(set: Option<&str>, secret: Option<&Secret>) -> Value {
     match (set, secret) {
         (_, Some(s)) if !s.expose().is_empty() => Value::Text(s.to_string()),
@@ -128,7 +128,11 @@ impl Config {
                 .flatten();
             Knob {
                 name,
-                value: refused.map_or(value, |e| Value::Text(e.value.clone())),
+                value: refused.map_or(value, |e| match e.value.as_str() {
+                    // A blank AUTH_TOKEN (#800): no value to show.
+                    "" => Value::None("empty"),
+                    set => Value::Text(set.to_string()),
+                }),
                 source: self.source(name),
                 refused: refused.map(|e| e.expected.clone()),
                 note,

@@ -343,21 +343,24 @@ fn a_url_is_shown_without_its_userinfo_or_query() {
 fn an_empty_secret_shows_empty_and_keeps_its_meaning() {
     let c = config(&[
         ("ROOT_KEY", ""),
-        ("AUTH_TOKEN", ""),
         ("CALLBACK_TOKEN", ""),
         ("WOC_API_KEY", "  "),
         ("TAAL_API_KEY", "key-taal"),
     ]);
     let of = |name: &str| row(&c, name);
-    for name in ["ROOT_KEY", "AUTH_TOKEN", "CALLBACK_TOKEN", "WOC_API_KEY"] {
+    for name in ["ROOT_KEY", "CALLBACK_TOKEN", "WOC_API_KEY"] {
         assert_eq!(of(name), ("empty".to_string(), Source::Env), "{name}");
     }
     assert_eq!(of("TAAL_API_KEY"), ("<set>".to_string(), Source::Env));
     assert_eq!(of("MAIN_TAAL_API_KEY"), ("-".to_string(), Source::Default));
-    assert!(c.log_line().contains("AUTH_TOKEN=empty"));
-    // The meaning where each is used is unchanged: the bind guard reads an
-    // empty token as none, and an empty root key is read as set.
-    assert_eq!(c.server.auth_token.as_ref().map(Secret::expose), Some(""));
+    // An empty AUTH_TOKEN shows `empty` too, and is refused (#800).
+    let refused = Config::from_pairs(&[("AUTH_TOKEN", "")]).unwrap_err();
+    assert_eq!(
+        row(&refused.config, "AUTH_TOKEN"),
+        ("empty".to_string(), Source::Env)
+    );
+    // The meaning where it is used is unchanged: an empty root key is read
+    // as set.
     assert_eq!(c.wallet.root_key().unwrap(), "");
     assert!(c.services.callback_token.is_none());
     // CALLBACK_TOKEN is read as a key: blank is none and shows `empty`,
@@ -373,6 +376,35 @@ fn an_empty_secret_shows_empty_and_keeps_its_meaning() {
         c.services.callback_token.as_ref().map(Secret::expose),
         Some("t")
     );
+}
+
+/// #800: a token that is empty, whitespace only, or begins or ends with
+/// whitespace is refused by name, the refusal saying which; it is never
+/// read as no token, never trimmed, and its characters are never shown.
+#[test]
+fn an_auth_token_no_wallet_could_serve_is_refused_by_name() {
+    for (value, shown, which) in [
+        ("", "", "it is empty"),
+        (" ", "<set>", "it is whitespace only"),
+        ("\t \n", "<set>", "it is whitespace only"),
+        ("tok-auth ", "<set>", "it begins or ends with whitespace"),
+        (" tok-auth", "<set>", "it begins or ends with whitespace"),
+        ("tok-auth\n", "<set>", "it begins or ends with whitespace"),
+    ] {
+        assert_eq!(
+            refusal(&[("AUTH_TOKEN", value)]).to_string(),
+            format!(
+                "AUTH_TOKEN is \"{shown}\", which is not a bearer token ({which}): \
+                 give it a value a caller can send, or remove it for no token"
+            ),
+            "{value:?}"
+        );
+    }
+    for good in ["tok-auth", "t"] {
+        let c = config(&[("AUTH_TOKEN", good)]);
+        assert_eq!(c.server.auth_token.as_ref().map(Secret::expose), Some(good));
+    }
+    assert!(config(&[]).server.auth_token.is_none());
 }
 
 #[test]
@@ -698,11 +730,16 @@ fn the_json_of_set_empty_and_refused_values() {
     let rows = json_rows(&config(&[
         ("BANANABLOCKS_BASE", ""),
         ("ARC_GORILLAPOOL_URL", ""),
-        ("AUTH_TOKEN", ""),
         ("TAAL_API_KEY", "key-taal"),
         ("ARCADE", "yes"),
     ]));
-    for name in ["BANANABLOCKS_BASE", "ARC_GORILLAPOOL_URL", "AUTH_TOKEN"] {
+    // An empty AUTH_TOKEN is null from `env` too, and marked refused (#800).
+    let refused = Config::from_pairs(&[("AUTH_TOKEN", "")]).unwrap_err();
+    let token = json_row(&json_rows(&refused.config), "AUTH_TOKEN");
+    assert_eq!(token["value"], serde_json::Value::Null);
+    assert_eq!(token["source"], "env");
+    assert_eq!(token["refused"], "a bearer token (it is empty)");
+    for name in ["BANANABLOCKS_BASE", "ARC_GORILLAPOOL_URL"] {
         assert_eq!(
             json_row(&rows, name)["value"],
             serde_json::Value::Null,

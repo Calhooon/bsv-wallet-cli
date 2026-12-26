@@ -58,6 +58,7 @@ impl From<OriginatorRule> for super::ConfigError {
             variable: VARIABLE,
             value: refused.entry,
             expected: refused.rule.into(),
+            remedy: super::SET_OR_DEFAULT,
         }
     }
 }

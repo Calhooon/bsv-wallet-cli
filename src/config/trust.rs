@@ -29,6 +29,7 @@ impl Trust {
             variable: Self::VARIABLE,
             value: value.to_string(),
             expected: expected.into(),
+            remedy: super::SET_OR_DEFAULT,
         };
         let settings: TrustSettings = serde_json::from_str(value).map_err(|e| {
             refused(format!(

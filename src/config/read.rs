@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::str::FromStr;
 
+use super::words::{bearer, SET_OR_DEFAULT};
 use super::{shown_url, ConfigError, Raw, Secret};
 
 /// The fewest characters of the token the relay's admin presents
@@ -81,6 +82,12 @@ impl<'a> Reader<'a> {
             }
             token => Ok(token),
         })
+    }
+
+    /// A bearer token: unset is `None`, anything else must be one a caller
+    /// can send ([`bearer`]); blank is refused, never none.
+    pub(crate) fn bearer(&self, name: &'static str) -> Option<Secret> {
+        self.kept(self.get(name).map(|v| bearer(name, v)).transpose())
     }
 
     /// A switch: `on(value)` when set, `unset` when not.
@@ -180,6 +187,7 @@ fn refused(variable: &'static str, value: &str, expected: &'static str) -> Confi
         variable,
         value: value.to_string(),
         expected: expected.into(),
+        remedy: SET_OR_DEFAULT,
     }
 }
 

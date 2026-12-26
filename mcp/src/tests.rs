@@ -463,6 +463,35 @@ fn an_empty_relay_url_is_no_relay_and_an_empty_token_none() {
     assert_eq!((mcp.relay_url, mcp.relay_admin_token), (None, None));
 }
 
+/// #800: a `WALLET_AUTH_TOKEN` no wallet starts on is refused by name, its
+/// characters never shown; an empty one stays no bearer (above).
+#[test]
+fn a_wallet_auth_token_with_whitespace_around_it_is_refused_by_name() {
+    for (value, which) in [
+        ("  ", "it is whitespace only"),
+        ("bearer-bytes ", "it begins or ends with whitespace"),
+        (" bearer-bytes", "it begins or ends with whitespace"),
+    ] {
+        let config::Refused { errors, config: c } =
+            config(&[("WALLET_AUTH_TOKEN", value)]).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(
+            errors[0].to_string(),
+            format!(
+                "WALLET_AUTH_TOKEN is \"<set>\", which is not a bearer token ({which}): \
+                 give it a value a caller can send, or remove it for no token"
+            )
+        );
+        assert_eq!(c.wallet_auth_token, None);
+        let table = c.table();
+        assert!(
+            table.contains(&format!("REFUSED: not a bearer token ({which})")),
+            "{table}"
+        );
+        assert!(!table.contains("bearer-bytes"), "{table}");
+    }
+}
+
 #[test]
 fn the_printed_configuration_never_holds_a_credential() {
     let token = "s3cr3t-admin-token-never-printed";

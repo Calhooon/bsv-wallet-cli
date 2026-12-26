@@ -1,6 +1,6 @@
 //! The broadcaster mode (#300): Arcade by default, classic the one opt-out.
 
-use super::{ConfigError, Raw, Reader, Source};
+use super::{ConfigError, Raw, Reader, Source, SET_OR_DEFAULT};
 
 #[cfg(test)]
 mod tests;
@@ -38,6 +38,7 @@ impl ArcMode {
                     expected: "a broadcaster mode: `arcade` (the default) or `classic` \
                                (deprecated, the hermetic stub's until #299)"
                         .into(),
+                    remedy: SET_OR_DEFAULT,
                 }),
             },
             None => match arcade.map(str::to_ascii_lowercase).as_deref() {
@@ -50,6 +51,7 @@ impl ArcMode {
                     expected: "a broadcaster switch: `1`, `true` or `yes` (Arcade, the \
                                default) or `0`, `false` or `no` (classic); prefer ARC_MODE"
                         .into(),
+                    remedy: SET_OR_DEFAULT,
                 }),
             },
         };

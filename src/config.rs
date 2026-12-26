@@ -20,7 +20,8 @@
 //! `config` shows every refused row. `init` needs no services and opens no
 //! `.env` ([`Config::load_without_env_file`]), but also refuses a seed
 //! outside the hermetic wall. Other commands refuse all
-//! malformed settings before acting; unset or blank retains the default.
+//! malformed settings before acting; unset or blank retains the default,
+//! but for `AUTH_TOKEN`, whose blank is refused (#800).
 //! [`ServicesSettings::header_service`] requires `CHAINTRACKS_URL` only
 //! when services are built.
 //!
@@ -61,8 +62,8 @@ pub use knobs::{Knob, Value};
 pub(crate) use read::Reader;
 pub use refused_coins::{RefusedPaymentCoins, DEFAULT_REFUSED_PAYMENT_COINS};
 pub use trust::Trust;
-pub(crate) use words::Raw;
 pub use words::{shown_url, ConfigError, Secret};
+pub(crate) use words::{Raw, SET_OR_DEFAULT};
 
 /// The global flags the configuration takes, as [`Config::knobs`] names
 /// them.
@@ -244,12 +245,14 @@ fn hermetic_seed(raw: &Reader) -> Option<[u8; 32]> {
                 variable: "E2E_RNG_SEED",
                 value: "<set>".into(),
                 expected: "a 32-byte hexadecimal seed behind the hermetic wall".into(),
+                remedy: SET_OR_DEFAULT,
             })
     } else {
         Err(ConfigError {
             variable: "E2E_RNG_SEED",
             value: "<set>".into(),
             expected: "a seed used only with E2E_HERMETIC=1 and its loopback proxy wall".into(),
+            remedy: SET_OR_DEFAULT,
         })
     })
 }
@@ -559,8 +562,9 @@ impl VerifySettings {
 pub struct ServerSettings {
     /// `BIND_ADDR`, default `127.0.0.1`.
     pub bind_addr: IpAddr,
-    /// `AUTH_TOKEN`, as set (an empty one counts as none at the bind
-    /// guard).
+    /// `AUTH_TOKEN`: the bearer the served doors ask, as set; unset is no
+    /// token. One that is empty, whitespace only, or begins or ends with
+    /// whitespace is refused at start by name (#800).
     pub auth_token: Option<Secret>,
     /// `ALLOWED_ORIGINS`: the originators the served doors admit (#411), as
     /// the reference names one (`host[:port]`, lowercased, no scheme);
@@ -578,7 +582,7 @@ impl ServerSettings {
             bind_addr: raw
                 .number("BIND_ADDR", "an IP address")
                 .unwrap_or(IpAddr::from([127, 0, 0, 1])),
-            auth_token: raw.get("AUTH_TOKEN").map(Secret::new),
+            auth_token: raw.bearer("AUTH_TOKEN"),
             allowed_origins: raw.origins("ALLOWED_ORIGINS"),
             tls_cert_path: raw.get("TLS_CERT_PATH").map(str::to_string),
             tls_key_path: raw.get("TLS_KEY_PATH").map(str::to_string),
