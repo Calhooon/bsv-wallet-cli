@@ -301,11 +301,12 @@ impl EnvFile {
     }
 }
 
-/// The file at `path`, when one is there to read: a file, or a link to one.
-/// `None` for nothing there, and for a thing that is no file, a directory of
-/// that name among them. A link that cannot be followed, one to nothing
-/// among them, is a file that was given and is not there: a fault, by its
-/// path.
+/// The file at `path`, when one is there to read: a file or, on unix, a
+/// named pipe (a secret store may serve the file as one; it is opened once),
+/// or a link to either. `None` for nothing there, and for a thing that is no
+/// file: a directory of that name, or a device, as a link to `/dev/null` is.
+/// A link that cannot be followed, one to nothing among them, is a file that
+/// was given and is not there: a fault, by its path.
 ///
 /// # Errors
 ///
@@ -316,11 +317,23 @@ fn at(path: PathBuf) -> io::Result<Option<Result<PathBuf, EnvFileRefused>>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         found => Ok(found?),
     };
-    Ok(match found {
-        Ok(found) if found.is_file() => Some(Ok(path)),
+    Ok(match found.map(|found| found.file_type()) {
+        Ok(kind) if kind.is_file() || is_pipe(kind) => Some(Ok(path)),
         Ok(_) => None,
         Err(e) => Some(Err(not_opened(&path, &e))),
     })
+}
+
+/// Whether `kind` is a named pipe.
+#[cfg(unix)]
+fn is_pipe(kind: std::fs::FileType) -> bool {
+    std::os::unix::fs::FileTypeExt::is_fifo(&kind)
+}
+
+/// No named pipe stands at a path here.
+#[cfg(not(unix))]
+fn is_pipe(_: std::fs::FileType) -> bool {
+    false
 }
 
 /// Whether no directory is above `dir`: the one above the top is the top.
