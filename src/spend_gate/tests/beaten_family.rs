@@ -33,6 +33,8 @@ enum Shape {
     Ours,
     /// P is ours; the coin is somebody else's, beside one of ours.
     Foreign,
+    /// P is ours and spends the caller's coins alone, none of ours.
+    Outside,
     /// P is a received payment: it spends its payer's coins alone.
     Received,
 }
@@ -43,7 +45,7 @@ struct Family {
     user: i64,
     /// The competitor's block.
     beaten_at: u32,
-    /// P's second input, a coin of ours; `None` for a received P.
+    /// P's second input, a coin of ours; `None` for one that spends none.
     ours: Option<(String, i64)>,
     /// C's outside input, a coin of ours.
     outside: (String, i64),
@@ -145,13 +147,13 @@ impl Family {
         let outside = ids[2].clone();
         let strangers = (fixture_txid(seed + 0x30), fixture_txid(seed + 0x31));
         let (first, second) = match shape {
-            Shape::Received => strangers,
+            Shape::Received | Shape::Outside => strangers,
             Shape::Foreign => (strangers.0, ids[1].0.clone()),
             Shape::Ours => (ids[0].0.clone(), ids[1].0.clone()),
         };
         // A coin of ours that P does not spend is no coin of this family.
         let idle: &[usize] = match shape {
-            Shape::Received => &[0, 1],
+            Shape::Received | Shape::Outside => &[0, 1],
             Shape::Foreign => &[0],
             Shape::Ours => &[],
         };
@@ -166,7 +168,7 @@ impl Family {
         let parent_raw = raw_tx(&[(&first, 0), (&second, 0)], &[(900, p2pkh([1; 20]))]);
         let parent = txid_of(&parent_raw);
         let spends = match shape {
-            Shape::Received => vec![],
+            Shape::Received | Shape::Outside => vec![],
             Shape::Foreign => vec![ids[1].1],
             Shape::Ours => vec![ids[0].1, ids[1].1],
         };
@@ -187,7 +189,7 @@ impl Family {
             storage: storage.clone(),
             user: at.0,
             beaten_at,
-            ours: made.then(|| ids[1].clone()),
+            ours: matches!(shape, Shape::Ours | Shape::Foreign).then(|| ids[1].clone()),
             outside,
             coins,
             parent,

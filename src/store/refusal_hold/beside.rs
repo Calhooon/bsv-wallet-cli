@@ -15,16 +15,12 @@ use anyhow::Result;
 use sqlx::SqlitePool;
 
 use super::beaten::{self, Sums, BEATEN, BEATEN_REASON};
-use super::{open_holds, readable, OpenHold};
+use super::{beaten_of, open_holds, open_now, readable, OpenHold};
 
 /// The condition that the output `o` of the transaction `t` is kept by no
 /// hold, `?1` bound to [`Beside::outpoints`].
 pub const NOT_KEPT: &str = "(lower(COALESCE(t.txid, '')), o.vout) NOT IN \
      (SELECT value ->> 0, value ->> 1 FROM json_each(?1))";
-
-/// An open hold and one coin it lists, if it lists any: the payment, whether
-/// it was beaten, and the coin's transaction, output and satoshis.
-type Listed = (String, bool, Option<String>, Option<i64>, Option<i64>);
 
 /// What the holds keep: each holding payment, and each coin once.
 #[derive(Debug, Clone, Default)]
@@ -52,30 +48,26 @@ impl Beside {
         if !readable(reader).await? {
             return Ok(kept);
         }
-        let open: Vec<Listed> = sqlx::query_as(
-            "SELECT h.txid, h.road = 'beaten', i.source_txid, i.vout, i.satoshis \
-             FROM refusal_holds h LEFT JOIN refusal_hold_inputs i ON i.txid = h.txid \
-             WHERE h.ended_at IS NULL",
-        )
-        .fetch_all(reader)
-        .await?;
-        for (payment, beaten, source, vout, satoshis) in open {
-            if let (Some(source), Some(vout), Some(satoshis)) = (source, vout, satoshis) {
-                kept.keep((source, vout), beaten, satoshis);
+        let conn = &mut *reader.acquire().await?;
+        let open = open_now(conn).await?;
+        let mut roots = beaten_of(&open);
+        for row in open {
+            if let Some((coin, satoshis)) = row.coin() {
+                kept.keep(coin, row.beaten(), satoshis);
             }
-            kept.payments.insert(payment, beaten);
+            kept.payments.insert(row.payment.clone(), row.beaten());
         }
-        for (payment, source, vout, satoshis) in beaten::due(reader).await? {
+        for (payment, source, vout, satoshis) in beaten::due_on(conn).await? {
             kept.keep((source, vout), true, satoshis);
+            if !roots.contains(&payment) {
+                roots.push(payment.clone());
+            }
             kept.payments.insert(payment.clone(), true);
             match kept.due.iter_mut().find(|(txid, _, _)| *txid == payment) {
                 Some((_, coins, sum)) => (*coins, *sum) = (*coins + 1, *sum + satoshis),
                 None => kept.due.push((payment, 1, satoshis)),
             }
         }
-        let roots = kept.payments.iter().filter(|(_, beaten)| **beaten);
-        let roots: Vec<String> = roots.map(|(txid, _)| txid.clone()).collect();
-        let conn = &mut *reader.acquire().await?;
         for made in beaten::produced_on(conn, &roots).await? {
             let coin = (made.txid, made.vout);
             // One a hold counts already is counted there alone.
