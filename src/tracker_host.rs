@@ -1904,50 +1904,57 @@ async fn write_ring(storage: &StorageSqlx, ring: &[(Height, String)]) -> Result<
 
 /// When a tip of the ring is no longer in the chain, the lowest height a
 /// replaced block may be at; and the ring with such tips dropped and the tip
-/// appended. A pass may have skipped blocks, so that height is the one above
-/// the last tip of the ring that still stands, not the lowest one found
-/// replaced (#799): a header fixes every header below it, and nothing says
-/// what is between. With none left standing it is 0. `None`, with no height
-/// to read again, for a ring that is empty or whose last tip stands. One
-/// header read when the tip advanced, none when it did not, and one more per
-/// replaced tip of the ring. A tip whose header is not answered is left on
-/// the ring for the next pass to look at.
+/// appended, `None` where it is to stay as stored. A pass may have skipped
+/// blocks, so that height is the one above the last tip of the ring that still
+/// stands, not the lowest one found replaced (#799): a header fixes every
+/// header below it, and nothing says what is between. With none left standing
+/// it is 0. No height to read again for a ring that is empty or whose last
+/// tip stands. One header read when the tip advanced, none when it did not,
+/// and one more per replaced tip of the ring.
+///
+/// A ring tip is replaced only by a header read at its height with another
+/// hash. One above the tip the service answers (it restarted, or a copy
+/// behind the others answered), or whose header is not answered, is unread:
+/// where none was read as replaced nothing is concluded, and the hashes are
+/// compared once the tip is back. One above a tip read as replaced went with
+/// it.
 async fn moved_since<V: WalletServices + ?Sized>(
     services: &V,
     snapshot: &mut HeaderSnapshot,
     mut ring: Vec<(Height, String)>,
-) -> (Option<Height>, Vec<(Height, String)>) {
+) -> (Option<Height>, Option<Vec<(Height, String)>>) {
     let Some((tip_height, tip_hash)) = snapshot.tip().map(|(h, hash)| (h, hash.to_string())) else {
-        return (None, ring);
+        return (None, None);
     };
     let mut moved = false;
     let mut unread = false;
-    while let Some((height, hash)) = ring.last().cloned() {
+    for at in (0..ring.len()).rev() {
+        let height = ring[at].0;
+        if height > tip_height {
+            unread = true;
+            continue;
+        }
         let active = if height == tip_height {
-            Some(tip_hash.clone())
-        } else if height > tip_height {
-            None
+            tip_hash.clone()
         } else {
             snapshot.extend(services, [height]).await;
-            match snapshot.header_at(height) {
-                Ok(Some(header)) => Some(header.hash),
-                // Could not look: nothing is concluded of it this pass.
-                _ => {
-                    unread = true;
-                    break;
-                }
-            }
+            let Ok(Some(header)) = snapshot.header_at(height) else {
+                unread = true;
+                break;
+            };
+            header.hash
         };
-        if active.as_deref() == Some(hash.as_str()) {
+        if active == ring[at].1 {
             break;
         }
         moved = true;
-        ring.pop();
+        unread = false;
+        ring.truncate(at);
     }
     // Before the tip joins the ring: it says nothing of the blocks under it.
     let moved_from = moved.then(|| ring.last().map_or(0, |(height, _)| height + 1));
     if unread {
-        return (moved_from, ring);
+        return (moved_from, moved.then_some(ring));
     }
     if ring.last().map(|(h, _)| *h) != Some(tip_height) {
         ring.push((tip_height, tip_hash));
@@ -1956,7 +1963,7 @@ async fn moved_since<V: WalletServices + ?Sized>(
         let extra = ring.len() - TIP_RING;
         ring.drain(..extra);
     }
-    (moved_from, ring)
+    (moved_from, Some(ring))
 }
 
 /// A hold ended on the tip of `snapshot`, which may be newer than the last one
@@ -1969,9 +1976,10 @@ pub(crate) async fn ring_learns<V: WalletServices + ?Sized>(
     snapshot: &mut HeaderSnapshot,
 ) -> Result<()> {
     let kept = read_ring(storage).await;
-    let (moved, ring) = moved_since(services, snapshot, kept.clone()).await;
-    if moved.is_none() && ring != kept {
-        write_ring(storage, &ring).await?;
+    if let (None, Some(ring)) = moved_since(services, snapshot, kept.clone()).await {
+        if ring != kept {
+            write_ring(storage, &ring).await?;
+        }
     }
     Ok(())
 }
@@ -2053,9 +2061,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     let (moved_from, ring) = if opts.feed_held {
         (None, None)
     } else {
-        let (moved_from, ring) =
-            moved_since(services, &mut snapshot, read_ring(storage).await).await;
-        (moved_from, Some(ring))
+        moved_since(services, &mut snapshot, read_ring(storage).await).await
     };
     report.moved_from = moved_from;
     if let Some(from) = moved_from {

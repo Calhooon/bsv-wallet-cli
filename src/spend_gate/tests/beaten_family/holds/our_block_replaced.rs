@@ -102,6 +102,9 @@ async fn proven_at(family: &Arc<Family>, tip: u32) {
 /// five blocks apart, and none between.
 async fn proven_across_a_gap() -> (tempfile::TempDir, Arc<Family>) {
     let (dir, family) = tracked_live().await;
+    // Its ring begins with the pass two blocks below ours.
+    let none = "DELETE FROM tracker_meta WHERE key = 'tips'";
+    super::write(&family.storage, none, &[]).await;
     family.track(&ours_in(&family, OURS_AT - 2, 0), 1).await;
     proven_at(&family, TIP).await;
     let ring = crate::tracker_host::ring_heights(&family.storage).await;
