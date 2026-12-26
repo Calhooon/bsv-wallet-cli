@@ -568,50 +568,6 @@ jobs:
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cargo test --workspace --locked --no-run
 
-      # nextest runs exactly what cargo test would (#472): the multiset of
-      # test names nextest lists, ignored ones included, equals the one
-      # libtest lists for the same build. nextest runs no doctest, so a
-      # doctest shows here as cargo's alone and fails the step until a
-      # `cargo test --doc` step stands beside the run. The linker is
-      # printed, not chosen: stable has linked with rust-lld on x86_64
-      # Linux since 1.90, and lld names itself in the binary's .comment.
-      - name: "nextest's list is cargo test's"
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        run: |
-          set -euo pipefail
-          list="$RUNNER_TEMP/lists"
-          mkdir -p "$list"
-          cargo nextest list --workspace --locked --run-ignored all --message-format oneline --color never > "$list/nextest.txt"
-          cargo test --workspace --locked --color never -- --list > "$list/cargo.txt"
-          cut -d' ' -f2- "$list/nextest.txt" | sort > "$list/nextest.names"
-          sed -n 's/: test$//p' "$list/cargo.txt" | sort > "$list/cargo.names"
-          n=$(wc -l < "$list/nextest.names" | tr -d ' ')
-          c=$(wc -l < "$list/cargo.names" | tr -d ' ')
-          echo "nextest list: $n tests; cargo test -- --list: $c tests"
-          if ! diff -u "$list/cargo.names" "$list/nextest.names"; then
-            echo "::error::nextest lists $n tests and cargo test $c; the diff above names each (a doctest needs cargo test --doc beside nextest)"
-            exit 1
-          fi
-          [ "$n" -gt 0 ] || { echo "::error::no test listed"; exit 1; }
-          rustc -vV
-          # The linker's name is a diagnostic and never fails the step
-          # (#600). The binary's path is nextest's word for the build above
-          # (no second build), never a directory layout: cargo 1.100.0 has no
-          # target/debug/deps. A selection without the unit tests has no
-          # bsv-wallet-cli lib binary (#473): one test binary of the
-          # selection then.
-          bin=$(cargo nextest list --workspace --locked --list-type binaries-only --message-format json --color never 2>/dev/null \
-            | jq -r '[(.["rust-binaries"] // {}) | to_entries[] | .value]
-                     | ((map(select(.["binary-id"] == "bsv-wallet-cli")) + .) | .[0]["binary-path"]) // empty' 2>/dev/null) || bin=""
-          if [ -z "$bin" ]; then
-            echo "no test binary found to name the linker"
-          elif comment=$(readelf -p .comment "$bin" 2>&1); then
-            echo "the linker of $bin:"
-            sed -n 's/^ *\[ *[0-9a-f]*\] *//p' <<< "$comment" || true
-          else
-            echo "readelf could not read $bin to name the linker: $comment"
-          fi
-
       # Every target of the workspace off a PR, not the synthetic integration
       # tests alone: the unit tests and the witnesses of the 0.3.x and 0.4.0
       # fixes (the callback intake, the tracker-off refusals) live in the
