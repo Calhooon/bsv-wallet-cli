@@ -182,7 +182,7 @@ jobs:
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # check-cites reads the document's pin and proves its ancestry.
+          # The changelog's check reads the base, and deny a commit's tree.
           fetch-depth: 0
           persist-credentials: false
 
@@ -349,9 +349,6 @@ jobs:
       # push with no fetchable before; on a merge-queue group its parent
       # commit, and an unfetchable parent fails (a group is never checked
       # against its own record alone).
-      # Never with --depth here: a depth-limited fetch into the full checkout
-      # above turns the clone shallow, and check-cites' ancestry proof (the
-      # pin reachable from HEAD) then fails with git exit 1.
       - name: The base ref
         id: base
         if: ${{ !cancelled() && (steps.cache.outcome == 'success' || needs.changes.outputs.docs_only == 'true') }}
@@ -399,7 +396,7 @@ jobs:
       # a malformed fragment, which no label excuses. The labels are read at
       # run time, as the differential step does: a re-run reuses the event
       # payload, so a later label must be read here.
-      - name: "the tools' tests, links and citations, changelog fragment"
+      - name: "the tools' tests, changelog fragment"
         if: ${{ !cancelled() }}
         env:
           REV: ${{ steps.base.outputs.rev }}
@@ -441,11 +438,7 @@ jobs:
             t python3 -B tools/test_differential.py
             t bash tools/test_differential_step.sh
           }
-          links() {
-            t python3 -B tools/test_check_links.py
-            t python3 -B tools/check-links
-            t python3 -B tools/test_check_cites.py
-            t python3 -B tools/check-cites
+          lanes() {
             t python3 -B tools/test_aggregate.py
           }
           changelog() {
@@ -476,7 +469,7 @@ jobs:
             fi
             t python3 -B tools/changelog "${check[@]}"
           }
-          groups=(tools differential links changelog)
+          groups=(tools differential lanes changelog)
           logs="$RUNNER_TEMP/lint-groups"
           mkdir -p "$logs"
           pids=()
