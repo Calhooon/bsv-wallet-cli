@@ -23,6 +23,8 @@ use bsv_wallet_cli::chain_feed;
 use bsv_wallet_cli::tracker_host;
 // The retire guard is the library's too: every retire path asks it.
 use bsv_wallet_cli::retire_guard;
+// The relay's one rule for a token's shape: `services_env` asks it.
+use bsv_wallet_cli::relay;
 // The replacement act uses the same host implementation as its harness.
 use bsv_wallet_cli::respend;
 // The spend guard too: every spend of the binary runs it first.
@@ -64,6 +66,7 @@ async fn main() -> Result<()> {
         )
         .with(BackstopLayer::logging().with_filter(BackstopFilter))
         .init();
+    services_env::warn_of_callback_token();
 
     match &cli.command {
         Commands::Init { key, force } => {

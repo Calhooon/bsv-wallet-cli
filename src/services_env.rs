@@ -13,7 +13,7 @@
 //! | `ARC_MODE` | The broadcaster mode: unset, blank or `arcade` (any case) is Arcade V2 (EF-only submit, SSE status stream, push proofs), the default by the owner's word of 2026-10-27 (#300); `classic` (any case) is the toolbox's classic ARC ladder, deprecated ("arc is just deprecated, arcade is the standard"), kept for the hermetic stub until #299, never a default or a failover; any other value is refused by name |
 //! | `ARCADE` | The older switch, read when `ARC_MODE` is unset: `1`, `true` or `yes` is Arcade, `0`, `false` or `no` is classic; any other value is refused by name |
 //! | `ARC_URL` | Override the broadcaster URL (blank is unset): the Arcade endpoint in Arcade mode (default `ARCADE_V2_MAINNET` on mainnet; no testnet default, so a testnet wallet without it is refused by name), the classic ARC URL in classic mode (default the chain's TAAL ARC) |
-//! | `CALLBACK_TOKEN` | Override the per-wallet callback token (otherwise auto-generated and persisted next to the db) |
+//! | `CALLBACK_TOKEN` | Override the per-wallet callback token (otherwise auto-generated and persisted next to the db); one a relay would not register (under 16 characters, say) runs, and is said at start at warn when `RELAY_URL` or `PUBLIC_CALLBACK_URL` is set |
 //! | `PUBLIC_CALLBACK_URL` | Public HTTPS URL Arcade should POST status webhooks to (`X-CallbackUrl`) |
 //! | `TAAL_API_KEY` | Deprecated (#300): classic mode only, TAAL ARC key sent as `Authorization: Bearer <key>`; in Arcade mode it is unused and logged once at warn |
 //! | `MAIN_TAAL_API_KEY` | Deprecated (#300): classic mode only, TAAL ARC key sent as raw `Authorization: <key>` (TAAL accepts no Bearer prefix); in Arcade mode it is unused and logged once at warn |
@@ -330,6 +330,32 @@ fn resolve_callback_token(db_path: &str, env: &dyn Fn(&str) -> Option<String>) -
     Ok(tok)
 }
 
+/// Say at warn, once, at start, that the configured `CALLBACK_TOKEN` is not
+/// of the shape a relay registers (`relay`'s one rule: 16 to 128 printable
+/// characters), naming the variable and never its value. Said only by a
+/// wallet whose callbacks come from outside: `RELAY_URL` (the relay its
+/// daemon pulls) or `PUBLIC_CALLBACK_URL` (where a broadcaster posts them) is
+/// set. Nothing is refused for it: a relay that already holds the token keeps
+/// serving it.
+pub fn warn_of_callback_token() {
+    warn_of_callback_token_with(&process_env);
+}
+
+fn warn_of_callback_token_with(env: &dyn Fn(&str) -> Option<String>) {
+    let set = |name| env(name).filter(|value| !value.trim().is_empty());
+    if set("RELAY_URL").is_none() && set("PUBLIC_CALLBACK_URL").is_none() {
+        return;
+    }
+    let token = set("CALLBACK_TOKEN");
+    if let Some(Err(why)) = token.map(|token| crate::relay::token_shape(token.trim())) {
+        tracing::warn!(
+            marker = "callback_token_shape",
+            "CALLBACK_TOKEN: {why}: a relay (RELAY_URL) that does not hold it already \
+             will not register it by the wallet's first pull"
+        );
+    }
+}
+
 /// Where the per-wallet callback token lives: `<db>.callback-token`
 /// (covered by the repo's `*.db*` gitignore pattern).
 pub fn callback_token_path(db_path: &str) -> PathBuf {
@@ -613,6 +639,39 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("w.db");
         services_options_with(chain, db.to_str().unwrap(), &env_of(&all))
+    }
+
+    /// A configured `CALLBACK_TOKEN` no relay would register is said once at
+    /// warn, by the variable's name and never its value, by a wallet that
+    /// names a relay or a public webhook and by no other, and is resolved as
+    /// set. One of a relay's shape, and none at all, say nothing.
+    #[test]
+    fn a_callback_token_no_relay_registers_is_said_at_warn_and_kept() {
+        let said_with = |token: &str, more: &[(&str, &str)]| {
+            let (log, _capture) = crate::test_support::LogFile::capture(tracing::Level::TRACE);
+            let env = [&[("CALLBACK_TOKEN", token)], more].concat();
+            warn_of_callback_token_with(&env_of(&env));
+            log.all().lines().map(str::to_string).collect::<Vec<_>>()
+        };
+        let relay = [("RELAY_URL", "http://relay.example")];
+        let webhook = [("PUBLIC_CALLBACK_URL", "https://hook.example/arc-callback")];
+        let said = |token: &str| said_with(token, &relay);
+        assert_eq!(said_with("short-token-015", &webhook).len(), 1);
+        for none in [&[][..], &[("RELAY_URL", ""), ("PUBLIC_CALLBACK_URL", " ")]] {
+            let lines = said_with("short-token-015", none);
+            assert!(lines.is_empty(), "{lines:?}");
+        }
+        let lines = said(" short-token-015 ");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains(" WARN "), "{lines:?}");
+        let message = "CALLBACK_TOKEN: token too short (min 16 chars): a relay";
+        assert!(lines[0].contains(message), "{lines:?}");
+        assert!(!lines[0].contains("short-token-015"), "{lines:?}");
+        for quiet in ["token-of-16-char", "", "  "] {
+            assert!(said(quiet).is_empty(), "{quiet:?}");
+        }
+        let kept = resolve_callback_token("", &env_of(&[("CALLBACK_TOKEN", " short-token-015 ")]));
+        assert_eq!(kept.unwrap(), "short-token-015");
     }
 
     #[test]

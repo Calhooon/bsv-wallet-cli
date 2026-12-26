@@ -7,7 +7,8 @@
 //! - `RELAY_PORT` — listen port (default `3390`)
 //! - `BIND_ADDR` — bind address (default `0.0.0.0` — this IS the public
 //!   receiver; front it with TLS/tunnel)
-//! - `RELAY_ADMIN_TOKEN` — enables `POST /register` with this bearer
+//! - `RELAY_ADMIN_TOKEN` — enables `POST /register` with this bearer (at
+//!   least 16 characters)
 //! - `RELAY_REQUIRE_REGISTER=1` — disable auto-registration on first /pull
 //! - `RELAY_MAX_TOKENS`, `RELAY_TOKEN_MAX_ROWS`, `RELAY_TOKEN_MAX_BYTES`,
 //!   `RELAY_ROW_MAX_AGE_SECS`, `RELAY_MAX_CONNECTIONS`,
@@ -36,7 +37,8 @@ async fn main() -> Result<()> {
         .init();
     // Read once, before anything opens or binds: a malformed value is
     // refused here, naming the variable.
-    let RelaySettings { limits } = RelaySettings::load()?;
+    let settings = RelaySettings::load()?;
+    let limits = settings.limits;
 
     let db_path = std::env::var("RELAY_DB").unwrap_or_else(|_| "relay.db".to_string());
     let port: u16 = std::env::var("RELAY_PORT")
@@ -47,10 +49,7 @@ async fn main() -> Result<()> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| "0.0.0.0".parse().unwrap());
-    let admin_token = std::env::var("RELAY_ADMIN_TOKEN")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(Arc::new);
+    let admin_token = settings.admin_token.map(Arc::new);
     let require_register = std::env::var("RELAY_REQUIRE_REGISTER")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);

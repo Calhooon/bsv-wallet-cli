@@ -21,7 +21,7 @@ pub(super) const TOKEN_MAX: usize = 128;
 /// The one rule for a token's shape, at both registration doors: 16 to 128
 /// characters, each printable ASCII and none a space. `Err` is the refusal's
 /// message. A token already in the table is never asked this.
-pub(crate) fn token_shape(token: &str) -> Result<(), &'static str> {
+pub fn token_shape(token: &str) -> Result<(), &'static str> {
     if token.len() < TOKEN_MIN {
         Err("token too short (min 16 chars)")
     } else if token.len() > TOKEN_MAX {
