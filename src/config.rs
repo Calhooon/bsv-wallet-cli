@@ -17,8 +17,9 @@
 //! environment (the architecture rule A7, `tests/arch_config_env.rs`).
 //!
 //! Malformed settings return typed [`ConfigError`]s together in [`Refused`].
-//! `config` shows every refused row. `init` needs no services, but also
-//! refuses a seed outside the hermetic wall. Other commands refuse all
+//! `config` shows every refused row. `init` needs no services and opens no
+//! `.env` ([`Config::load_without_env_file`]), but also refuses a seed
+//! outside the hermetic wall. Other commands refuse all
 //! malformed settings before acting; unset or blank retains the default.
 //! [`ServicesSettings::header_service`] requires `CHAINTRACKS_URL` only
 //! when services are built.
@@ -664,6 +665,18 @@ impl Config {
             ..Self::read(flags, environment())
         }
         .checked()
+    }
+
+    /// The configuration from the environment and `flags` alone, no `.env`
+    /// looked for or opened: `init`'s, which writes the working directory's
+    /// file and takes no setting from one.
+    ///
+    /// # Errors
+    ///
+    /// Every variable whose value does not have its shape, together
+    /// ([`Refused`]).
+    pub fn load_without_env_file(flags: &Flags) -> Result<Self, Refused> {
+        Self::read(flags, environment()).checked()
     }
 
     /// The configuration from `vars` (the variables, by name and value) and
