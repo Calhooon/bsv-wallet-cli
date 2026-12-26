@@ -1,7 +1,7 @@
 //! A second competitor named for a payment another transaction beat (#785):
 //! the payment is live, its hold open, and a live payment built on it has
-//! unspent change, which no hold lists and the lineage rule keeps by the
-//! beaten payment's word alone. A header or a tip that could not be read says
+//! unspent change, which no hold lists: the open hold keeps it (#790), and the
+//! lineage rule by the beaten payment's word. A header or a tip that could not be read says
 //! nothing of the proof kept, so the word is `conflicted` beside it. On a store
 //! in a file.
 
@@ -166,21 +166,23 @@ async fn a_second_name_in_the_wait_after_a_replaced_block_leaves_the_word_of_the
 
 /// No proof kept yet and the header not read: there is no proof for a word to
 /// stand on, so the word is its hints'. The hold is open and keeps every coin
-/// it lists; the change built on the payment, which it does not list, is
-/// offered until a proof checks, and no more once one does.
+/// it lists, and the change built on the payment with them (#790), before a
+/// proof checks and after.
 #[tokio::test]
 async fn a_name_with_no_proof_kept_and_no_header_read_leaves_the_hints_word() {
     let (_dir, family) = tracked_live().await;
     family.hold_as_seen().await;
     let short = family.services(BEATEN_AT, false);
-    let change = family.change_of_the_child().await;
+    let held = crate::store::refusal_hold::kept_now(&family.storage, 1).await;
+    let made = (family.child.clone(), 0);
+    assert_eq!(held.unwrap().0.produced.get(&made), Some(&family.parent));
     for name in [family.competitor.clone(), second_of(&family).0] {
         let services = FirstHeaders::new(family.services(BEATEN_AT, false), BEATEN_AT, [None]);
         family.named_beaten(&services, &name).await;
         assert!(services.all_read());
         assert!(!proof_kept(&family).await);
         let after = family.word_and_offered(&short).await;
-        assert_eq!(after, ("announced".into(), vec![change]));
+        assert_eq!(after, ("announced".into(), vec![]));
         assert_eq!(family.left().await, Left::Open);
     }
     family.close_in(&short, 11).await;

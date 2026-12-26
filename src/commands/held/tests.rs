@@ -94,6 +94,7 @@ fn balance_names_the_beaten_payments_on_their_own_line() {
     let both = Sums {
         refused: (2, 9_000),
         beaten: (1, 4_000),
+        ..Sums::default()
     };
     assert_eq!(
         answer(7_000, both, false),
@@ -106,6 +107,23 @@ fn balance_names_the_beaten_payments_on_their_own_line() {
         v,
         json!({"satoshis": 7000, "heldByRefusedPayments": {"count": 2, "satoshis": 9000},
                "heldByBeatenPayments": {"count": 1, "satoshis": 4000}})
+    );
+    // What its family made is in no sum and is named apart (#790).
+    let change = Sums {
+        change: 800,
+        ..both
+    };
+    let said = answer(7_000, change, false);
+    let last = said.lines().last().unwrap();
+    assert_eq!(
+        last,
+        "change of beaten payment(s): 800 satoshis, offered again only if the beaten payment is \
+         proven"
+    );
+    let v: serde_json::Value = serde_json::from_str(&answer(7_000, change, true)).unwrap();
+    assert_eq!(
+        v["heldByBeatenPayments"],
+        json!({"count": 1, "satoshis": 4000, "changeSatoshis": 800})
     );
     let c = hold("cc", Road::Beaten, "the reason", 4_000);
     assert_eq!(

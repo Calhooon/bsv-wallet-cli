@@ -282,3 +282,31 @@ async fn held_beside(storage: &StorageSqlx, (user, basket): (i64, i64)) {
     .await;
     crate::test_support::holds::hold_open(storage, &spender).await;
 }
+
+/// A payment of ours beaten, its change still marked spendable (#790): the
+/// change is named apart, in neither the held sum nor the basket's.
+#[tokio::test]
+async fn health_names_the_change_of_a_beaten_payment_apart() {
+    let (storage, user, basket) = storage_for(&("02".to_string() + &"ab".repeat(32))).await;
+    held_beside(&storage, (user, basket)).await;
+    let made = "INSERT INTO outputs (user_id, transaction_id, basket_id, vout, satoshis, \
+                  locking_script, txid, type, spendable, change, provided_by, purpose, \
+                  output_description, created_at, updated_at) \
+                SELECT user_id, transaction_id, ?, 0, 900, X'00', txid, 'P2PKH', 1, 1, 'storage', \
+                  'change', 'c', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP \
+                FROM transactions WHERE txid = ?";
+    let made = sqlx::query(made).bind(basket).bind(fixture_txid(0xca));
+    made.write_on(&storage).await.unwrap();
+    let read = || async {
+        let (_, body) = health_of(&storage).await;
+        let holds = &body["refusalHolds"];
+        let of = |key: &str| holds[key].as_u64();
+        (of("satoshis"), of("basketSatoshis"), of("changeSatoshis"))
+    };
+    let counted = read().await;
+    let beaten = sqlx::query("UPDATE refusal_holds SET road = 'beaten'");
+    beaten.write_on(&storage).await.unwrap();
+    let held = read().await;
+    assert_eq!(counted.2, None, "another road holds no change");
+    assert_eq!(held, (Some(4_000), counted.1.map(|b| b - 900), Some(900)));
+}
