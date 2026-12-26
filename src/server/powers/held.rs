@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::sync::{watch, Notify};
 use tracing::Instrument;
 
-use super::opening::Planted;
+use super::opening::{told, Planted, Window};
 use super::{ABANDON_WINDOW, ABANDON_WINDOW_SECS, IN_ALL, PER_ORIGINATOR};
 use crate::server::handlers::WalletState;
 use crate::server::owner_door;
@@ -100,17 +100,17 @@ struct Row {
 
 impl Default for Held {
     fn default() -> Self {
-        Self::windowed(ABANDON_WINDOW)
+        Self::windowed(ABANDON_WINDOW, Planted::default())
     }
 }
 
 impl Held {
-    fn windowed(window: Duration) -> Self {
+    fn windowed(window: Duration, planted: Planted) -> Self {
         Self(Arc::new(Inner {
             map: Mutex::default(),
             shut: watch::channel(false).0,
             window,
-            planted: Planted::default(),
+            planted,
         }))
     }
 
@@ -119,7 +119,33 @@ impl Held {
     /// [`ABANDON_WINDOW`]'s, which a shortened timer always ends first.
     #[cfg(test)]
     pub(crate) fn with_window(window: Duration) -> Self {
-        Self::windowed(window)
+        Self::windowed(window, Planted::default())
+    }
+
+    /// The held calls with each window ended by the test's word
+    /// ([`Held::end_windows`]) and by no timer (#766).
+    #[cfg(test)]
+    pub(crate) fn with_windows_on_word() -> Self {
+        Self::windowed(ABANDON_WINDOW, Planted::on_word())
+    }
+
+    /// The held calls waiting on the row `pending_id` now. A call has its
+    /// place before it is one of these (`counts`): only here has it joined
+    /// its row, so only from here does a disconnect find it there.
+    #[cfg(test)]
+    pub(crate) fn calls_on(&self, pending_id: i64) -> usize {
+        self.map().rows.get(&pending_id).map_or(0, |r| r.waiters)
+    }
+
+    /// The end of the place the row `pending_id` keeps, if it keeps one.
+    #[cfg(test)]
+    pub(crate) fn kept_until(&self, pending_id: i64) -> Option<i64> {
+        self.map().kept.get(&pending_id).map(|kept| kept.until)
+    }
+
+    /// The window a disconnect's timer waits out.
+    pub(super) fn window(&self) -> Duration {
+        self.0.window
     }
 
     fn map(&self) -> std::sync::MutexGuard<'_, Map> {
@@ -201,6 +227,7 @@ impl Held {
         }
         *map.calls.entry(originator.to_string()).or_default() += 1;
         map.all += 1;
+        told();
         Ok(Place {
             held: self.clone(),
             originator: originator.to_string(),
@@ -212,6 +239,7 @@ impl Held {
     /// call that rejoins it (#534): no new place is asked.
     pub(super) fn adopt(&self, pending_id: i64) -> Option<Place> {
         let originator = self.live().kept.remove(&pending_id)?.originator;
+        told();
         Some(Place {
             held: self.clone(),
             originator,
@@ -226,6 +254,7 @@ impl Held {
         if let Some(kept) = map.kept.remove(&pending_id) {
             map.free(&kept.originator);
         }
+        told();
     }
 
     /// The window's end of the row `pending_id`'s kept place set from the
@@ -237,6 +266,7 @@ impl Held {
         {
             kept.until = kept.until.min(until);
         }
+        told();
     }
 
     /// Rows deleted: each one's place freed and its calls woken.
@@ -261,6 +291,7 @@ impl Held {
             waiters: 0,
         });
         row.waiters += 1;
+        told();
         row.notify.clone()
     }
 
@@ -291,6 +322,7 @@ impl Held {
                 }
             }
         }
+        told();
         (ids, passed)
     }
 }
@@ -307,6 +339,7 @@ impl Drop for Place {
     fn drop(&mut self) {
         if !self.passed {
             self.held.map().free(&self.originator);
+            told();
         }
     }
 }
@@ -423,6 +456,7 @@ async fn disconnected(
     mark: anyhow::Result<i64>,
 ) {
     let storage = wallet.storage();
+    let window = Window::of(held);
     let marked = async {
         let now = mark?;
         let done = grants::abandon(storage, originator, ids, now).await?;
@@ -436,6 +470,7 @@ async fn disconnected(
             return;
         }
     };
+    told();
     for row in &done.deleted {
         held.wake(row.pending_id);
     }
@@ -446,7 +481,7 @@ async fn disconnected(
     if marked.is_empty() {
         return;
     }
-    tokio::time::sleep(held.0.window).await;
+    window.ended().await;
     match grants::expire(storage, originator, &marked, at).await {
         Ok(rows) => held.ended(&rows),
         Err(e) => {

@@ -7,25 +7,27 @@
 //! window's end and not before; a dead timer leaves the readers hiding the
 //! row past the store's window; the cap counts an abandoned row's place, the
 //! joining call takes it over and the window's end frees it. Each over a
-//! real socket (`axum::serve` on a bound `TcpListener`), the timer's window
-//! shortened.
+//! real socket (`axum::serve` on a bound `TcpListener`), on a stopped clock,
+//! each window ended by the test's word (#766); the served timer's own length
+//! is one scene's.
 
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use super::{
-    at, basket, held_listing, listed, open_rows, page_call, page_leaving, raw_listing, read,
-    refusal, row_of, until_marked, until_open, window_served, Read, OTHER, PAGE,
+    at, at_the_windows_end, basket, held_listing, listed, open_rows, page_call, page_leaving,
+    raw_listing, read, refusal, row_of, served_with, until, until_counted, until_joined,
+    until_marked, until_open, window_served, Read, HANG, OTHER, PAGE,
 };
+use crate::server::owner_door::stopped;
+use crate::server::powers::Held;
 use crate::server::*;
-use crate::store::origin_grants::{self as grants, when_exact};
+use crate::store::origin_grants::{self as grants, when_exact, PendingRow};
 use tokio::io::AsyncWriteExt;
+use tokio::task::JoinHandle;
 
 /// The owner's answer from the owner's route: the status and the body.
-async fn owner_answer(
-    addr: std::net::SocketAddr,
-    id: i64,
-    answer: &str,
-) -> (u16, serde_json::Value) {
+async fn owner_answer(addr: SocketAddr, id: i64, answer: &str) -> (u16, serde_json::Value) {
     let body = json!({"pendingId": id, "answer": answer});
     let request = reqwest::Client::new()
         .post(at(addr, "/origins/answer"))
@@ -46,42 +48,63 @@ async fn grants_of(wallet: &WalletState, originator: &str) -> usize {
 
 /// The end of a scene: no grant row for `originator`, and page.example
 /// holds no place.
-async fn settled(wallet: &WalletState, held: &powers::Held, originator: &str) {
+async fn settled(wallet: &WalletState, held: &Held, originator: &str) {
     assert_eq!(grants_of(wallet, originator).await, 0, "no grant row");
     assert_eq!(held.counts("page.example"), (0, 0));
 }
 
 /// A held call's stream closed by the client, once its row is open: the
 /// row's id.
-async fn left(wallet: &WalletState, addr: std::net::SocketAddr, origin: &str, name: &str) -> i64 {
+async fn left(
+    wallet: &WalletState,
+    (addr, held): (SocketAddr, &Held),
+    origin: &str,
+    name: &str,
+) -> i64 {
     let key = origin.trim_start_matches("http://");
     let before = open_rows(wallet).await.len();
     let mut stream = raw_listing(addr, origin, name).await;
     let id = row_of(&until_open(wallet, before + 1).await, key);
+    until_joined(held, id, 1).await;
     stream.shutdown().await.unwrap();
     drop(stream);
     id
 }
 
-/// Wait until `held` counts `places` of `originator` and in all.
-async fn until_counted(held: &powers::Held, originator: &str, places: (usize, usize)) {
-    for _ in 0..500 {
-        if held.counts(originator) == places {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!(
-        "{originator}: {places:?} never counted, {:?}",
-        held.counts(originator)
-    );
+/// A served wallet and page.example's call on `name`, left: its directory,
+/// the wallet, the address, the held calls and the call's marked row.
+async fn left_alone(name: &str) -> (tempfile::TempDir, WalletState, SocketAddr, Held, PendingRow) {
+    let (dir, wallet, addr, held) = window_served().await;
+    let id = left(&wallet, (addr, &held), PAGE, name).await;
+    let [row] = until_marked(&wallet, 1).await.try_into().unwrap();
+    assert_eq!(row.pending_id, id);
+    assert_eq!(held.kept(), [id], "the row holds its call's place");
+    (dir, wallet, addr, held, row)
+}
+
+/// The same with a second call of the page held on the row, its marked row
+/// and that call.
+async fn left_beside_another() -> (
+    (tempfile::TempDir, WalletState, SocketAddr, Held),
+    PendingRow,
+    JoinHandle<Read>,
+) {
+    let (dir, wallet, addr, held) = window_served().await;
+    let (mut leaving, id) = page_leaving(&wallet, (addr, &held), "browser gate").await;
+    let staying = held_listing(addr, PAGE, "browser gate");
+    until_joined(&held, id, 2).await;
+    assert_eq!(held.counts("page.example"), (2, 2));
+    leaving.shutdown().await.unwrap();
+    drop(leaving);
+    let [row] = until_marked(&wallet, 1).await.try_into().unwrap();
+    ((dir, wallet, addr, held), row, staying)
 }
 
 /// The owner's answer to the abandoned row `id`, refused 409 `CONFLICT` in
 /// the store's words naming the window's end; no grant row written.
 async fn refused_while_abandoned(
     wallet: &WalletState,
-    addr: std::net::SocketAddr,
+    addr: SocketAddr,
     id: i64,
     abandoned_at: i64,
 ) {
@@ -100,12 +123,7 @@ async fn refused_while_abandoned(
 
 /// The owner grants row `id` and the rejoined call `back` answers once:
 /// the door's 200 with its echo, one grant row, the row answered `grant`.
-async fn granted_once(
-    wallet: &WalletState,
-    addr: std::net::SocketAddr,
-    id: i64,
-    back: tokio::task::JoinHandle<Read>,
-) {
+async fn granted_once(wallet: &WalletState, addr: SocketAddr, id: i64, back: JoinHandle<Read>) {
     let (status, _) = owner_answer(addr, id, "grant").await;
     assert_eq!(status, 200);
     let back = back.await.unwrap();
@@ -126,12 +144,9 @@ async fn granted_once(
 /// power held on a row of its own throughout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_that_reconnects_from_another_port_inside_the_window_resumes_its_prompt() {
-    let (_dir, wallet, addr, held) = window_served(Duration::from_secs(5)).await;
-    let id = left(&wallet, addr, PAGE, "browser gate").await;
-    let [row] = until_marked(&wallet, 1).await.try_into().unwrap();
-    assert_eq!(row.pending_id, id);
+    let (_dir, wallet, addr, held, row) = left_alone("browser gate").await;
+    let id = row.pending_id;
     let abandoned_at = row.abandoned_at.unwrap();
-    assert_eq!(held.kept(), [id], "the row holds its call's place");
     assert_eq!(held.counts("page.example"), (1, 1));
 
     // The owner's answer is refused while the row is abandoned.
@@ -172,22 +187,13 @@ async fn a_page_that_reconnects_from_another_port_inside_the_window_resumes_its_
 /// the call a new prompt with a new `pending_id`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_after_the_window_opens_a_new_prompt() {
-    let window = Duration::from_millis(800);
-    let (_dir, wallet, addr, held) = window_served(window).await;
-    let id = left(&wallet, addr, PAGE, "browser gate").await;
-    until_marked(&wallet, 1).await;
-    for _ in 0..500 {
-        if open_rows(&wallet).await.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(
-        open_rows(&wallet).await.is_empty(),
-        "deleted at the window's end"
-    );
+    let (_dir, wallet, addr, held, row) = left_alone("browser gate").await;
+    let id = row.pending_id;
+    held.end_windows();
+    // Deleted at the window's end, and its place freed.
+    until_open(&wallet, 0).await;
+    until_counted(&held, "page.example", (0, 0)).await;
     assert!(held.kept().is_empty(), "its place freed");
-    assert_eq!(held.counts("page.example"), (0, 0));
 
     let again = held_listing(addr, PAGE, "browser gate");
     let again_id = row_of(&until_open(&wallet, 1).await, "page.example");
@@ -197,34 +203,39 @@ async fn a_call_after_the_window_opens_a_new_prompt() {
     assert_eq!(again.await.unwrap().0, 400);
 }
 
+/// The served timer (the other scenes' windows end by the test's
+/// word): a page gone, its row stays through the window's whole length and
+/// is deleted after it, by no one's word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_served_timer_deletes_the_row_after_the_windows_length_and_not_before() {
+    let window = Duration::from_millis(800);
+    let (_dir, wallet) = super::wallet().await;
+    let (addr, held) = served_with(&wallet, &[], Held::with_window(window)).await;
+    let closed = Instant::now();
+    left(&wallet, (addr, &held), PAGE, "browser gate").await;
+    until_open(&wallet, 0).await;
+    assert!(
+        closed.elapsed() >= window,
+        "deleted {:?} after the close",
+        closed.elapsed()
+    );
+    until_counted(&held, "page.example", (0, 0)).await;
+}
+
 /// A call joined on the row of a call that leaves is still held on the
 /// marked row through the window and answered 400 `Permission denied.` at
 /// its end, not before; the owner's answer meanwhile is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_still_held_on_a_marked_row_is_denied_at_the_windows_end_not_before() {
-    let window = Duration::from_millis(1500);
-    let (_dir, wallet, addr, held) = window_served(window).await;
-    let (mut leaving, id) = page_leaving(&wallet, addr, "browser gate").await;
-    let staying = held_listing(addr, PAGE, "browser gate");
-    until_counted(&held, "page.example", (2, 2)).await;
-
-    let closed = Instant::now();
-    leaving.shutdown().await.unwrap();
-    drop(leaving);
-    until_marked(&wallet, 1).await;
+    let ((_dir, wallet, addr, held), row, staying) = left_beside_another().await;
+    let id = row.pending_id;
     // The joined call still holds the row: no place passed to it.
+    assert_eq!(held.calls_on(id), 1);
     until_counted(&held, "page.example", (1, 1)).await;
     assert!(held.kept().is_empty());
     assert_eq!(owner_answer(addr, id, "deny").await.0, 409);
 
-    tokio::time::sleep(window / 2).await;
-    assert!(!staying.is_finished(), "denied before the window's end");
-    let staying = staying.await.unwrap();
-    assert!(
-        closed.elapsed() >= window,
-        "answered {:?} after the close",
-        closed.elapsed()
-    );
+    let staying = at_the_windows_end(&held, staying).await;
     assert_eq!(
         refusal(&staying),
         (
@@ -243,16 +254,15 @@ async fn a_call_still_held_on_a_marked_row_is_denied_at_the_windows_end_not_befo
 /// answered 400, and the page's next call opens a new prompt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_readers_hide_a_row_past_its_window_when_the_timer_never_runs() {
-    let (_dir, wallet, addr, _held) = window_served(Duration::from_secs(3600)).await;
-    let (mut leaving, id) = page_leaving(&wallet, addr, "browser gate").await;
-    let staying = held_listing(addr, PAGE, "browser gate");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    leaving.shutdown().await.unwrap();
-    drop(leaving);
-    let [row] = until_marked(&wallet, 1).await.try_into().unwrap();
+    let ((_dir, wallet, addr, _held), row, staying) = left_beside_another().await;
+    let id = row.pending_id;
     let end = row.abandoned_at.unwrap() + powers::ABANDON_WINDOW_SECS;
 
-    let staying = tokio::time::timeout(powers::ABANDON_WINDOW + Duration::from_secs(3), staying)
+    stopped::advance(powers::ABANDON_WINDOW_SECS - 1);
+    tokio::time::sleep(powers::READ_EVERY * 2).await;
+    assert!(!staying.is_finished(), "hidden before the window's end");
+    stopped::advance(1);
+    let staying = tokio::time::timeout(HANG, staying)
         .await
         .expect("the held call outlived the window")
         .unwrap();
@@ -277,7 +287,7 @@ async fn the_readers_hide_a_row_past_its_window_when_the_timer_never_runs() {
 }
 
 /// `GET /origins` from the owner's side: the body.
-async fn get_owner(addr: std::net::SocketAddr) -> serde_json::Value {
+async fn get_owner(addr: SocketAddr) -> serde_json::Value {
     reqwest::Client::new()
         .get(at(addr, "/origins"))
         .send()
@@ -294,13 +304,13 @@ async fn get_owner(addr: std::net::SocketAddr) -> serde_json::Value {
 /// passes back, and the window's end frees it with the held call's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_cap_counts_an_abandoned_rows_place_and_the_joining_call_takes_it_over() {
-    let window = Duration::from_secs(4);
-    let (_dir, wallet, addr, held) = window_served(window).await;
-    let id = left(&wallet, addr, PAGE, "one").await;
-    until_marked(&wallet, 1).await;
-    assert_eq!(held.kept(), [id]);
+    let (_dir, wallet, addr, held, row) = left_alone("one").await;
+    let id = row.pending_id;
     let two = held_listing(addr, PAGE, "two");
-    until_counted(&held, "page.example", (2, 2)).await;
+    let rows = until_open(&wallet, 2).await;
+    let two_id = rows.iter().find(|r| r.pending_id != id).unwrap().pending_id;
+    until_joined(&held, two_id, 1).await;
+    assert_eq!(held.counts("page.example"), (2, 2));
 
     let third = page_call(addr, PAGE, "/listOutputs", basket("three")).await;
     assert_eq!(
@@ -320,7 +330,8 @@ async fn the_cap_counts_an_abandoned_rows_place_and_the_joining_call_takes_it_ov
     // At its 2 places, the page rejoins its abandoned row.
     let mut back = raw_listing(addr, PAGE, "one").await;
     until_marked(&wallet, 0).await;
-    until_counted(&held, "page.example", (2, 2)).await;
+    until_joined(&held, id, 1).await;
+    assert_eq!(held.counts("page.example"), (2, 2));
     assert!(
         held.kept().is_empty(),
         "the joining call took the row's place"
@@ -340,6 +351,7 @@ async fn the_cap_counts_an_abandoned_rows_place_and_the_joining_call_takes_it_ov
     until_marked(&wallet, 2).await;
     assert_eq!(held.kept(), [id]);
     assert_eq!(held.counts("page.example"), (2, 2));
+    held.end_windows();
     let two = two.await.unwrap();
     assert_eq!(two.0, 400, "denied at the window's end");
     until_counted(&held, "page.example", (0, 0)).await;
@@ -354,17 +366,14 @@ async fn the_cap_counts_an_abandoned_rows_place_and_the_joining_call_takes_it_ov
 /// place and a second is held beside it, never refused 429.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_kept_place_ends_with_its_rows_window_when_the_timer_never_runs() {
-    let (_dir, wallet, addr, held) = window_served(Duration::from_secs(3600)).await;
-    let id = left(&wallet, addr, PAGE, "one").await;
-    let [row] = until_marked(&wallet, 1).await.try_into().unwrap();
-    assert_eq!(held.kept(), [id]);
+    let (_dir, wallet, addr, held, row) = left_alone("one").await;
     let end = row.abandoned_at.unwrap() + powers::ABANDON_WINDOW_SECS;
-    while owner_door::now().unwrap() < end {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    stopped::advance(powers::ABANDON_WINDOW_SECS);
+    assert_eq!(owner_door::now().unwrap(), end);
 
     let two = held_listing(addr, PAGE, "two");
-    until_open(&wallet, 1).await;
+    let two_id = until_open(&wallet, 1).await[0].pending_id;
+    until_joined(&held, two_id, 1).await;
     assert_eq!(
         held.counts("page.example"),
         (1, 1),
@@ -390,31 +399,30 @@ async fn a_kept_place_ends_with_its_rows_window_when_the_timer_never_runs() {
 /// once `now >= abandoned_at + W` of the first mark no place is counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_place_passed_to_a_row_marked_earlier_ends_with_that_rows_window() {
-    let (_dir, wallet, addr, held) = window_served(Duration::from_secs(3600)).await;
-    let mut two = raw_listing(addr, PAGE, "two").await;
-    until_open(&wallet, 1).await;
-    left(&wallet, addr, PAGE, "one").await;
+    let (_dir, wallet, addr, held) = window_served().await;
+    let (mut two, two_id) = page_leaving(&wallet, (addr, &held), "two").await;
+    left(&wallet, (addr, &held), PAGE, "one").await;
     let marked = until_marked(&wallet, 2).await;
     let end = marked[0].abandoned_at.unwrap() + powers::ABANDON_WINDOW_SECS;
     assert!(marked
         .iter()
         .all(|r| r.abandoned_at == marked[0].abandoned_at));
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    stopped::advance(3);
     two.shutdown().await.unwrap();
     drop(two);
-    until_counted(&held, "page.example", (2, 2)).await;
-    while held.kept().len() < 2 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The place passed to "two" ends with its row's window, once the later
+    // disconnect has read the row's earlier mark.
+    until("the place's end", async || {
+        let kept = held.kept_until(two_id);
+        (kept == Some(end)).then_some(()).ok_or(kept)
+    })
+    .await;
+    assert_eq!(held.kept().len(), 2);
+    assert_eq!(held.counts("page.example"), (2, 2));
 
-    while owner_door::now().unwrap() < end {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(
-        owner_door::now().unwrap() < end + 2,
-        "measured inside the later disconnect's window"
-    );
+    // Inside the later disconnect's window, which would end 3 s after.
+    stopped::advance(powers::ABANDON_WINDOW_SECS - 3);
+    assert_eq!(owner_door::now().unwrap(), end);
     assert_eq!(
         held.counts("page.example"),
         (0, 0),
@@ -433,9 +441,8 @@ async fn a_place_passed_to_a_row_marked_earlier_ends_with_that_rows_window() {
 /// never two places held for one prompt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_resume_the_read_missed_releases_the_rows_kept_place_as_it_enters() {
-    let (_dir, wallet, addr, held) = window_served(Duration::from_secs(3600)).await;
-    let mut first = raw_listing(addr, PAGE, "one").await;
-    let id = row_of(&until_open(&wallet, 1).await, "page.example");
+    let (_dir, wallet, addr, held) = window_served().await;
+    let (mut first, id) = page_leaving(&wallet, (addr, &held), "one").await;
     let pause = held.pause_after_read();
     let second = held_listing(addr, PAGE, "one");
     pause.reached.notified().await;

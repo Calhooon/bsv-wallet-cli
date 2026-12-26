@@ -272,6 +272,10 @@ impl Revoking {
 ///
 /// A clock before the epoch, or past `i64`.
 pub fn now() -> Result<i64> {
+    #[cfg(test)]
+    if let Some(at) = stopped::now() {
+        return Ok(at);
+    }
     Ok(i64::try_from(
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
     )?)
@@ -395,5 +399,35 @@ async fn revoke(State(wallet): State<WalletState>, Json(body): Json<Revoking>) -
             shown(&wallet, rows, vec![], now).await
         }
         Err(e) => refused(&e),
+    }
+}
+
+/// The clock a test stops for its own runtime, the one its server runs on
+/// (#766): [`now`] answers what the test set, however long a loaded host
+/// takes over the scene. Every other runtime's is the system's.
+#[cfg(test)]
+pub(crate) mod stopped {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+
+    use tokio::runtime::{Handle, Id};
+
+    static CLOCKS: LazyLock<Mutex<HashMap<Id, i64>>> = LazyLock::new(Mutex::default);
+
+    pub(super) fn now() -> Option<i64> {
+        let id = Handle::try_current().ok()?.id();
+        CLOCKS.lock().unwrap().get(&id).copied()
+    }
+
+    /// Stop this runtime's clock at the time it reads.
+    pub(crate) fn stop() {
+        let at = super::now().unwrap();
+        CLOCKS.lock().unwrap().insert(Handle::current().id(), at);
+    }
+
+    /// Move the stopped clock on by `seconds`.
+    pub(crate) fn advance(seconds: i64) {
+        let id = Handle::current().id();
+        *CLOCKS.lock().unwrap().get_mut(&id).expect("stopped first") += seconds;
     }
 }

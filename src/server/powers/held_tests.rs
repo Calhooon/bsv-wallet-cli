@@ -4,7 +4,6 @@
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use super::*;
 use crate::server::owner_door_tests::wallet;
@@ -40,8 +39,9 @@ async fn a_failed_read_keeps_the_place_until_its_window_ends_and_says_so() {
         .with_ansi(false)
         .finish();
     let _logging = tracing::subscriber::set_default(subscriber);
+    owner_door::stopped::stop();
     let (_dir, wallet) = wallet().await;
-    let held = Held::with_window(Duration::from_secs(3600));
+    let held = Held::with_windows_on_word();
     let now = owner_door::now().unwrap();
     let mut place = held.place("page.example").unwrap();
     place.passed = true;
@@ -61,9 +61,7 @@ async fn a_failed_read_keeps_the_place_until_its_window_ends_and_says_so() {
     );
     assert_eq!(held.kept(), [7], "kept inside its window");
     assert_eq!(held.counts("page.example"), (1, 1));
-    while owner_door::now().unwrap() < until {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    owner_door::stopped::advance(2);
     assert!(held.kept().is_empty(), "freed at its window's end");
     assert_eq!(held.counts("page.example"), (0, 0));
 }

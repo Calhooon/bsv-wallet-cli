@@ -1,7 +1,14 @@
 //! The row's open, in a task of its own (#552): a call's [`Asking`] owned
 //! by the task that commits its row and enters its guard, which the
-//! caller's drop does not cut; and the test build's pauses: between the
-//! two, and before the open (#534).
+//! caller's drop does not cut; and the test build's seams, none of them in
+//! the served build: the pauses between the two and before the open (#534),
+//! the signal a test waits on ([`told`]) and the window's end a test says
+//! itself ([`Window`], #766).
+
+use std::future::Future;
+#[cfg(not(test))]
+use std::future::Ready;
+use std::time::Duration;
 
 use crate::store::origin_grants::{Asking, Power};
 
@@ -59,19 +66,92 @@ pub(super) struct Planted(());
 
 /// The served build's pause: none.
 #[cfg(not(test))]
-pub(super) fn paused(held: &super::Held, at: At) -> std::future::Ready<()> {
+pub(super) fn paused(held: &super::Held, at: At, _: impl Future<Output = ()>) -> Ready<()> {
     let (Planted(()), _) = (held.planted(), at);
     std::future::ready(())
 }
 
+/// The served build tells no one.
+#[cfg(not(test))]
+pub(super) const fn told() {}
+
+/// Tell the waiting tests that a place, a held call or a row the gate
+/// writes has changed (after its commit): each reads again what it waits
+/// for (#766). One signal for the process: another test's change costs a
+/// waiter one more read, never a missed one.
+#[cfg(test)]
+pub(super) fn told() {
+    CHANGED.send_replace(());
+}
+
+#[cfg(test)]
+static CHANGED: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
+
+/// The signal [`told`] gives, for a test's wait.
+#[cfg(test)]
+pub(crate) fn changes() -> tokio::sync::watch::Receiver<()> {
+    CHANGED.subscribe()
+}
+
+/// One disconnect's window (#534): its timer, or in the test build the
+/// test's own word ([`super::Held::end_windows`], #766).
+pub(super) struct Window {
+    length: Duration,
+    #[cfg(test)]
+    word: Option<tokio::sync::watch::Receiver<()>>,
+}
+
+impl Window {
+    /// Taken before the rows are marked, so a word a test says once it
+    /// reads the mark is never missed; the timer starts at [`Self::ended`].
+    pub(super) fn of(held: &super::Held) -> Self {
+        Self {
+            length: held.window(),
+            #[cfg(test)]
+            word: held
+                .planted()
+                .word
+                .as_ref()
+                .map(tokio::sync::watch::Sender::subscribe),
+        }
+    }
+
+    /// Waits the window out.
+    pub(super) async fn ended(self) {
+        #[cfg(test)]
+        if let Some(mut word) = self.word {
+            // The sender lives in the `Held` this wait's task holds.
+            word.changed().await.unwrap();
+            return;
+        }
+        tokio::time::sleep(self.length).await;
+    }
+}
+
 /// The test build's pauses, one per [`At`], each taken by the next call
-/// that reaches it.
+/// that reaches it; and the windows' end on a test's word, when it says it.
 #[cfg(test)]
 #[derive(Default)]
-pub(super) struct Planted(std::sync::Mutex<[Option<Pause>; 2]>);
+pub(super) struct Planted {
+    pauses: std::sync::Mutex<[Option<Pause>; 2]>,
+    word: Option<tokio::sync::watch::Sender<()>>,
+}
+
+#[cfg(test)]
+impl Planted {
+    /// Every window waits for [`super::Held::end_windows`].
+    pub(super) fn on_word() -> Self {
+        Self {
+            word: Some(tokio::sync::watch::channel(()).0),
+            ..Self::default()
+        }
+    }
+}
 
 /// A planted pause: the call signals `reached` at its place and waits on
-/// `release` before it goes on.
+/// `release` before it goes on; between the open and the guard's entry it
+/// waits for its caller to be gone too, so the page has left by then.
 #[cfg(test)]
 #[derive(Clone, Default)]
 pub(crate) struct Pause {
@@ -79,23 +159,31 @@ pub(crate) struct Pause {
     pub(crate) release: std::sync::Arc<tokio::sync::Notify>,
 }
 
-/// The planted pause at `at`, if any: signalled, then waited out.
+/// The planted pause at `at`, if any: signalled, then waited out, and
+/// `after` with it.
 #[cfg(test)]
-pub(super) async fn paused(held: &super::Held, at: At) {
+pub(super) async fn paused(held: &super::Held, at: At, after: impl Future<Output = ()>) {
     let taken = held
         .planted()
-        .0
+        .pauses
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)[at as usize]
         .take();
     if let Some(pause) = taken {
         pause.reached.notify_one();
         pause.release.notified().await;
+        after.await;
     }
 }
 
 #[cfg(test)]
 impl super::Held {
+    /// The end of every window begun so far, by the test's word.
+    pub(crate) fn end_windows(&self) {
+        let word = self.planted().word.as_ref();
+        word.expect("windows on a timer").send_replace(());
+    }
+
     /// Plant a pause for the next call that opens a row.
     pub(crate) fn pause_after_open(&self) -> Pause {
         self.pause_at(At::Open)
@@ -110,7 +198,7 @@ impl super::Held {
     fn pause_at(&self, at: At) -> Pause {
         let pause = Pause::default();
         self.planted()
-            .0
+            .pauses
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)[at as usize] = Some(pause.clone());
         pause

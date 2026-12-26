@@ -16,7 +16,7 @@ use bsv_sdk::primitives::PrivateKey;
 use bsv_wallet_toolbox::Wallet;
 use serde_json::{json, Value};
 
-use crate::server::powers_tests::{page_call, serve_at, Read};
+use crate::server::powers_tests::{page_call, serve_at, Read, HANG};
 use crate::server::*;
 use crate::store::origin_grants::{self as grants, Answer, Flow, Granting, PendingRow, Power};
 use crate::test_support::coins::{mined_coin_with_lock, storage_at};
@@ -171,17 +171,7 @@ impl World {
 
     /// The open rows once there are `n`.
     async fn open(&self, n: usize) -> Vec<PendingRow> {
-        for _ in 0..500 {
-            let open = crate::server::powers_tests::listed(self.wallet.storage(), false)
-                .await
-                .pending;
-            if open.len() == n {
-                return open;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let all = crate::server::powers_tests::listed(self.wallet.storage(), true).await;
-        panic!("{n} open rows never appeared: {:?}", all.pending);
+        crate::server::powers_tests::until_open(&self.wallet, n).await
     }
 
     /// The owner answers row `id`, as the CLI writes it, and wakes its call.
@@ -231,9 +221,9 @@ fn now() -> i64 {
     owner_door::now().unwrap()
 }
 
-/// A call answered within five seconds: never held for the owner.
+/// A call answered: never held for the owner, whom no one answers here.
 async fn at_once(call: impl std::future::Future<Output = Read>) -> Read {
-    tokio::time::timeout(Duration::from_secs(5), call)
+    tokio::time::timeout(HANG, call)
         .await
         .expect("answered at once, never held")
 }
@@ -262,7 +252,7 @@ async fn a_read_beside_a_table_being_made_answers() {
         .await
         .unwrap();
     let listing = grants::listing(storage, false, now());
-    let beside = tokio::time::timeout(Duration::from_secs(5), listing).await;
+    let beside = tokio::time::timeout(HANG, listing).await;
     making.commit().await.unwrap();
     let beside = beside.expect("answered before the commit").unwrap();
     assert_eq!(beside.grants.len(), 1);
@@ -337,13 +327,8 @@ async fn a_grant_below_the_call_is_checked_again_and_a_grant_with_room_admits() 
     // A ceiling below the call's amount: checked again under the lock, so
     // the call is held once more, as a renewal.
     w.answer(first.pending_id, Answer::Grant, Some(2000)).await;
-    let second = loop {
-        let row = w.open(1).await.remove(0);
-        if row.pending_id != first.pending_id {
-            break row;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let second = w.open(1).await.remove(0);
+    assert_ne!(second.pending_id, first.pending_id, "a new row");
     assert_eq!((second.amount, second.renewal), (Some(2500), true));
     w.answer(second.pending_id, Answer::Grant, Some(60_000))
         .await;
