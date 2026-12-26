@@ -18,6 +18,8 @@ use crate::test_support::slow_headers::SlowHeaders;
 use crate::tracker_host::tests::{block_gone, header_with_hash, path_of, proof_answer};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 
+mod left_as_it_was;
+
 /// The block that holds our own payment, above its competitor's.
 const OURS_AT: u32 = BEATEN_AT + 1;
 /// The tip over both.
@@ -86,8 +88,19 @@ async fn proven_beside_the_proof() -> (tempfile::TempDir, Arc<Family>) {
 /// [`proven_beside_the_proof`] for the family in hand, by a pass whose tip is
 /// `tip`.
 async fn proven_at(family: &Arc<Family>, tip: u32) {
+    proven_while(family, tip, finds_it_beaten(family)).await;
+    assert_eq!(ended_by(family).await.as_deref(), Some("proof"));
+}
+
+/// [`proven_at`], the competitor found and its proof kept by `other`, which
+/// runs while that pass asks. Whatever road the hold is on, it is not read.
+async fn proven_while(
+    family: &Arc<Family>,
+    tip: u32,
+    other: impl std::future::Future<Output = ()> + Send + 'static,
+) {
     let proven = ours_in(family, tip, 0);
-    let pass = FirstHeaders::meanwhile(proven, During::Path, finds_it_beaten(family));
+    let pass = FirstHeaders::meanwhile(proven, During::Path, other);
     family.track(&pass, DAY).await;
     assert!(pass.other_ran());
     assert_eq!(family.word().await, "mined");
@@ -95,7 +108,6 @@ async fn proven_at(family: &Arc<Family>, tip: u32) {
     family.close_in(&pass, DAY).await;
     // The ring of tips holds that pass's tip and this one.
     family.track(&ours_in(family, TIP, 0), DAY).await;
-    assert_eq!(ended_by(family).await.as_deref(), Some("proof"));
     assert!(proof_kept(family).await, "evidence, and it stays");
 }
 
