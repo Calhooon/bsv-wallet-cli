@@ -29,10 +29,6 @@ impl Parked {
 }
 
 forward_to_the_mock!(Parked, {
-    async fn get_chain_tracker(&self) -> Result<&dyn ChainTracker> {
-        self.0.get_chain_tracker().await
-    }
-
     async fn post_beef(&self, beef: &[u8], txids: &[String]) -> Result<Vec<PostBeefResult>> {
         self.1.add_permits(1);
         self.2.acquire().await.unwrap().forget();
@@ -45,5 +41,9 @@ forward_to_the_mock!(Parked, {
 
     fn broadcast_memory(&self) -> Option<Arc<dyn BroadcastMemory>> {
         self.0.broadcast_memory()
+    }
+
+    async fn get_chain_tracker(&self) -> Result<&dyn ChainTracker> {
+        self.0.get_chain_tracker().await
     }
 });
