@@ -5,6 +5,21 @@ Releases before 0.7.0 carry their notes in the release commit's message
 
 ## [Unreleased]
 
+## [0.18.15] - 2026-12-26
+
+This release changes `bsv-wallet-relay`, the callback receiver, and what a wallet's log says about its relay. It carries the fix of advisory GHSA-j6fx-3xx6-wmw9. Who should act: whoever runs `bsv-wallet-relay`. A wallet that only pulls from a relay needs nothing; on this version it may log a new warning, when its configured `CALLBACK_TOKEN` is one a relay would not register or while its relay refuses its pulls. A wallet with neither a `RELAY_URL` nor a `PUBLIC_CALLBACK_URL` is not touched. Upgrade: `cargo install bsv-wallet-cli --version 0.18.15 --locked`; it installs both programs. The binaries on this release's page hold `bsv-wallet` and `bsv-wallet-mcp` and not the relay, so a relay is upgraded by that line. No dependency's version moves in the lock: `Cargo.toml` asks for `serde_json` 1.0.157 at least, which 0.18.14's lock already held, and names `hyper-util` and `subtle`, both already in the lock.
+
+What the first start of the relay after the upgrade does, and what to settle before it:
+
+- It deletes the callbacks queued for more than seven days (604,800 seconds). To keep them, set `RELAY_ROW_MAX_AGE_SECS` higher before that start.
+- A relay whose `RELAY_ADMIN_TOKEN` is under 16 characters does not start and says why, naming the variable. Set a longer one, or unset it, which closes `POST /register`.
+- A relay that already holds 1,000 tokens or more refuses a new token's first pull (503 `REGISTRATION_FULL`) unless a place can be taken, and none can in its first 24 hours. The tokens it holds are served as before. Raise `RELAY_MAX_TOKENS`, or register the token at `POST /register`.
+- A queue already at or past a bound (1,000 callbacks, or 4,194,304 bytes together) takes no callback (429 `QUEUE_FULL`) until its wallet's acks or its callbacks' age bring it under. Nothing in it is dropped for its size.
+- The relay speaks HTTP/1 only: a proxy in front of it connects to it with HTTP/1.
+- It holds 200 connections open at most, and a wallet that polls keeps one. The process's open-file limit must be about 50 above that (a service manager's default can be 256); where more than 200 wallets poll, raise `RELAY_MAX_CONNECTIONS` and the limit together.
+
+The way back: `cargo install bsv-wallet-cli --version 0.18.14 --locked`. The relay's tables are the same and 0.18.14 opens its file; the callbacks deleted for their age are not restored.
+
 ### Fixed
 
 - **`bsv-wallet-relay` judges a request's token before it reads the request's body** (#752). `POST /arc-callback` and `POST /register` take the caller's token from the headers and judge it first (the callback token against the registered ones, the admin bearer against `RELAY_ADMIN_TOKEN`); the body is read and parsed only for a caller accepted. A caller with no token or a wrong one is answered from its headers alone, with the answer it had before (401 `NO_TOKEN`, 401 `UNKNOWN_TOKEN`, 401 `UNAUTHORIZED`, 404 `REGISTER_DISABLED`, the same bytes), whatever its body holds and however long it is. Before, such a caller's body was read and parsed first, so it cost the relay the read and the parse and could be answered about the body instead: 400 for one that is not JSON, 413 for one over the bound, 415 for one sent under no JSON content type. A refused caller that has not sent its body yet is answered at once and its connection closed. What an accepted caller is answered, and the most of its body either door reads (1,000,000 bytes, `BODY_LIMIT`), is in the entry under "Changed" below. `GET /pull`: a stored row whose body does not parse is returned with `"payload": null`, that row alone, as before, and is now logged at warn by its id (`relay_stored_payload_unparsed`: the id, the length and where the parse stopped, never the bytes); a stored body that is not text, which before failed the whole page with 500 `DB_ERROR`, is now such a row too. An `ack` deletes either as any other row. No table of the relay changes. What an operator does at the upgrade is above. A stored time (`received_at`) that is not text, which failed the page the same way, is returned with what is not text replaced.
