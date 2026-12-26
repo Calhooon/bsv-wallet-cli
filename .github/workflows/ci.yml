@@ -306,10 +306,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        # Ubuntu alone on every event (the owner's word of 2026-10-27: a push runs
-        # exactly the required set, the same as a pull request, nothing more);
-        # the macOS build is build-macos.yml on workflow_dispatch; the tag's Binaries
-        # job in release.yml builds the macOS targets.
+        # Ubuntu alone on every event (the owner's word of 2026-10-27); the
+        # tag's Binaries job in release.yml builds the macOS targets.
         os: [ubuntu-latest]
     steps:
       - name: docs-only PR
