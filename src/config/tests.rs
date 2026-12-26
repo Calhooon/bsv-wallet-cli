@@ -378,18 +378,25 @@ fn an_empty_secret_shows_empty_and_keeps_its_meaning() {
     );
 }
 
-/// #800: a token that is empty, whitespace only, or begins or ends with
-/// whitespace is refused by name, the refusal saying which; it is never
-/// read as no token, never trimmed, and its characters are never shown.
+/// #800: a token no caller could ever send is refused by name, the refusal
+/// saying which kind it is; it is never read as no token, never trimmed, and
+/// its characters are never shown. One a caller can send is taken as set
+/// (`server::bearer_tests` sends each kind to the served door).
 #[test]
 fn an_auth_token_no_wallet_could_serve_is_refused_by_name() {
     for (value, shown, which) in [
         ("", "", "it is empty"),
         (" ", "<set>", "it is whitespace only"),
         ("\t \n", "<set>", "it is whitespace only"),
-        ("tok-auth ", "<set>", "it begins or ends with whitespace"),
-        (" tok-auth", "<set>", "it begins or ends with whitespace"),
-        ("tok-auth\n", "<set>", "it begins or ends with whitespace"),
+        ("tok-auth ", "<set>", "it ends with whitespace"),
+        (" tok-auth ", "<set>", "it ends with whitespace"),
+        ("tok-auth\n", "<set>", "it ends with whitespace"),
+        ("tok\u{1}auth", "<set>", "it holds a control character"),
+        (
+            "tok-auth\u{e9}",
+            "<set>",
+            "it holds a character outside ASCII",
+        ),
     ] {
         assert_eq!(
             refusal(&[("AUTH_TOKEN", value)]).to_string(),
@@ -400,7 +407,7 @@ fn an_auth_token_no_wallet_could_serve_is_refused_by_name() {
             "{value:?}"
         );
     }
-    for good in ["tok-auth", "t"] {
+    for good in ["tok-auth", "t", " tok-auth", "tok\tauth", "tok auth"] {
         let c = config(&[("AUTH_TOKEN", good)]);
         assert_eq!(c.server.auth_token.as_ref().map(Secret::expose), Some(good));
     }

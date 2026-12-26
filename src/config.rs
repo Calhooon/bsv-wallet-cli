@@ -563,8 +563,8 @@ pub struct ServerSettings {
     /// `BIND_ADDR`, default `127.0.0.1`.
     pub bind_addr: IpAddr,
     /// `AUTH_TOKEN`: the bearer the served doors ask, as set; unset is no
-    /// token. One that is empty, whitespace only, or begins or ends with
-    /// whitespace is refused at start by name (#800).
+    /// token. One no caller could ever send is refused at start by name
+    /// (#800).
     pub auth_token: Option<Secret>,
     /// `ALLOWED_ORIGINS`: the originators the served doors admit (#411), as
     /// the reference names one (`host[:port]`, lowercased, no scheme);

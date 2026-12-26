@@ -44,8 +44,8 @@ impl fmt::Display for Secret {
 
 /// A setting refused at start: the variable, the value it holds (a URL as
 /// [`shown_url`] shows it), the shape it must have, and what to do. A
-/// [`Secret`] is refused only for its length or its whitespace
-/// ([`bearer`]), and its value here is `<set>`, or empty when it is.
+/// [`Secret`] is refused only for its length, or as a token no caller could
+/// send ([`bearer`]), and its value here is `<set>`, or empty when it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError {
     /// The variable's name.
@@ -88,21 +88,27 @@ impl ConfigError {
 impl std::error::Error for ConfigError {}
 
 /// A bearer token as set (`AUTH_TOKEN`, and the companion's
-/// `WALLET_AUTH_TOKEN`), or its refusal by name: an empty value, one of
-/// whitespace only, or one that begins or ends with whitespace (#800). A
-/// bearer token holds no whitespace, and HTTP strips it from a header's
-/// end, so a wallet on such a value answers its callers 401 without a word.
-/// Never read as no token, which would open a wallet its owner meant to
-/// close, and never trimmed.
+/// `WALLET_AUTH_TOKEN`), or its refusal by name when no caller could ever
+/// send it (#800): an empty value or one of whitespace only; one that ends
+/// with whitespace, which HTTP strips from a header's end; one that holds a
+/// control character other than a tab, on which the HTTP parser refuses the
+/// call; one that holds a character outside ASCII, which the door never
+/// reads as a token. Whitespace before or inside it can be sent, so such a
+/// token is taken as set. Never read as no token, which would open a wallet
+/// its owner meant to close, and never trimmed.
 pub(crate) fn bearer(variable: &'static str, value: &str) -> Result<Secret, ConfigError> {
     let (shown, expected) = if value.is_empty() {
         ("", "a bearer token (it is empty)")
     } else if value.trim().is_empty() {
         ("<set>", "a bearer token (it is whitespace only)")
-    } else if value.trim() != value {
+    } else if value.trim_end() != value {
+        ("<set>", "a bearer token (it ends with whitespace)")
+    } else if value.contains(|c: char| c.is_ascii_control() && c != '\t') {
+        ("<set>", "a bearer token (it holds a control character)")
+    } else if !value.is_ascii() {
         (
             "<set>",
-            "a bearer token (it begins or ends with whitespace)",
+            "a bearer token (it holds a character outside ASCII)",
         )
     } else {
         return Ok(Secret::new(value));

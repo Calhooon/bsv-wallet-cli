@@ -127,7 +127,7 @@ with its value and its source (`env` or `default`), and exits:
 |---|---|---|
 | `WALLET_URL` | `http://localhost:3322` | the wallet's HTTP server; an http or https URL |
 | `WALLET_ORIGIN` | `http://localhost` | the `Origin` header every request but the owner's three carries; not blank; the wallet's `ALLOWED_ORIGINS` must list its originator (`localhost` for the default, #411) |
-| `WALLET_AUTH_TOKEN` | none | the wallet's bearer (its `AUTH_TOKEN`), sent on the three owner's tools alone; printed `<set>` (or `empty`, which is no bearer); whitespace only, or whitespace at either end, is refused at start by name |
+| `WALLET_AUTH_TOKEN` | none | the wallet's bearer (its `AUTH_TOKEN`), sent on the three owner's tools alone; printed `<set>` (or `empty`, which is no bearer); one no caller could ever send is refused at start by name, as the wallet refuses it |
 | `RELAY_URL` | none | the callback relay; unset or empty is no relay |
 | `RELAY_ADMIN_TOKEN` | none | the relay's admin bearer, printed `<set>` (or `empty`) |
 | `RUST_LOG` | `error` | the log filter, to stderr; `bsv_wallet_mcp=info` is always added |
@@ -165,7 +165,7 @@ body's `originator` naming another originator is refused.
 | variable | effect |
 |---|---|
 | `ALLOWED_ORIGINS` | the originators the served doors and the inspector answer, comma-separated, in the reference's form (`localhost`, `127.0.0.1`, `app.example:8443`): a host with an optional port, without a scheme, lowercased at read, as the reference's `prepareOriginator` reads one (ts-stack `edf6e03` `WalletPermissionsManager.ts:5750-5795`). An entry is the hostname's grant, every port and scheme of the host one entry, as the reference scopes a grant (`:5702-5729`; its lookup tries the originator as named, then its hostname, then another port's grant, `:5786-5794`). An entry carrying a scheme (`http://localhost`), a path, credentials, a query or a fragment, or a name that is not a hostname or IP address (`*`), is refused at start naming the rule, never stripped to its host. Unset or blank answers no origin (the stricter default, by the owner's word of 2026-11-02). Each admitted call is logged at info with its origin, its originator and the entry that admitted it |
-| `AUTH_TOKEN` | the bearer for the owner's non-browser callers, checked ahead of the gate; it never stands in for an origin: a bearer caller still sends an `Origin` whose originator the list names, and is judged by it. Unset is no token; a value that is empty, whitespace only, or begins or ends with whitespace is refused at start by name, never read as no token and never trimmed (#800) |
+| `AUTH_TOKEN` | the bearer for the owner's non-browser callers, checked ahead of the gate; it never stands in for an origin: a bearer caller still sends an `Origin` whose originator the list names, and is judged by it. Unset is no token; a value no caller could ever send is refused at start by name: one that is empty, whitespace only, ends with whitespace, or holds a control character (a tab aside) or a character outside ASCII. It is never read as no token and never trimmed; whitespace before or inside a token is part of it (#800) |
 
 A call without an `Origin` is the client's 400 `{"code": "VALIDATION_ERROR",
 "message": "Origin header is required"}`; an origin the list does not name is
