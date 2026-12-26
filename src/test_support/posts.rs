@@ -1,8 +1,8 @@
 //! A payment's posts as the wallet library records them on its request's
-//! history: the first post's note (`processActionPost`), whose words are the
-//! library's own results serialized by the library's own type, and a later
-//! offer's note (`sendWaitingHint`) in the form its pass writes. Real
-//! SQLite; nothing reaches the network.
+//! history: the post's note (`processActionPost`), whose words are the
+//! library's own results serialized by the library's own type, and its post
+//! record (`posts`, with the note `submissionStarted`), read back by the
+//! library's own `post_record`. Real SQLite; nothing reaches the network.
 
 use bsv_wallet_toolbox::services::{PostBeefResult, PostTxResultForTxid};
 use bsv_wallet_toolbox::StorageSqlx;
@@ -47,18 +47,18 @@ pub(crate) fn result(name: &str, txid: &str, said: Said) -> PostBeefResult {
     }
 }
 
-/// Append `note` to `txid`'s request history, as the library appends one.
-async fn append(storage: &StorageSqlx, txid: &str, note: Value) {
+/// Write `change` of `txid`'s request history.
+async fn rewrite(storage: &StorageSqlx, txid: &str, change: impl FnOnce(&mut Value)) {
     let history: String = sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")
         .bind(txid)
         .fetch_one(storage.pool())
         .await
         .unwrap();
     let mut history: Value = serde_json::from_str(&history).unwrap_or_else(|_| json!({}));
-    match history.get_mut("notes").and_then(Value::as_array_mut) {
-        Some(notes) => notes.push(note),
-        None => history["notes"] = json!([note]),
+    if !history["notes"].is_array() {
+        history["notes"] = json!([]);
     }
+    change(&mut history);
     sqlx::query("UPDATE proven_tx_reqs SET history = ? WHERE txid = ?")
         .bind(history.to_string())
         .bind(txid)
@@ -67,71 +67,47 @@ async fn append(storage: &StorageSqlx, txid: &str, note: Value) {
         .unwrap();
 }
 
-/// The first post of `txid` at `at` (unix seconds), each broadcaster's
-/// answer in `said`: the library's `processActionPost` note.
+/// A post of `txid` made alone at `at` (unix seconds), each broadcaster's
+/// answer in `said`: the library's `processActionPost` note, and its post
+/// record (`posts`) once the post has reported.
 pub(crate) async fn posted(storage: &StorageSqlx, txid: &str, at: i64, said: &[(&str, Said)]) {
+    left(storage, txid, at).await;
     let words: Vec<PostBeefResult> = said
         .iter()
         .map(|(name, said)| result(name, txid, *said))
         .collect();
     let note = json!({"what": "processActionPost", "when": when(at), "reqStatus": "sending",
         "attempts": 0, "words": words});
-    append(storage, txid, note).await;
+    rewrite(storage, txid, |history| {
+        history["notes"].as_array_mut().unwrap().push(note);
+        history["posts"]["dirty"] = json!(false);
+        for (name, said) in said {
+            let (answer, keeps_nothing) = match said {
+                Said::Refused => (json!("465"), true),
+                Said::Faulted => (json!("serviceError"), false),
+                Said::Silent => (Value::Null, false),
+            };
+            history["posts"]["words"][*name] =
+                json!({"answer": answer, "keepsNothing": keeps_nothing});
+        }
+    })
+    .await;
 }
 
-/// A later offer of `txid` at `at`, each broadcaster's answer in `said`:
-/// the library's `sendWaitingHint` note, its words in the form its pass
-/// writes them (`provider`, `status`, `error`, `txids`). The pass lists every
-/// result a broadcaster gave and keeps no txid on any, so a result about
-/// another transaction stands there as one about the payment does.
-pub(crate) async fn offered_again(
-    storage: &StorageSqlx,
-    txid: &str,
-    at: i64,
-    said: &[(&str, Said)],
-) {
-    append(storage, txid, offer(txid, at, said, false)).await;
-}
-
-/// [`offered_again`] with the txid each result is about kept on its entry
-/// (`txid`): the form a later offer's word about the payment is read from.
-pub(crate) async fn offered_again_naming(
-    storage: &StorageSqlx,
-    txid: &str,
-    at: i64,
-    said: &[(&str, Said)],
-) {
-    append(storage, txid, offer(txid, at, said, true)).await;
-}
-
-/// The `sendWaitingHint` note of an offer, its entries with the txid they
-/// are about when `naming`.
-fn offer(txid: &str, at: i64, said: &[(&str, Said)], naming: bool) -> Value {
-    let words: Vec<Value> = said
-        .iter()
-        .map(|(name, said)| {
-            let result = result(name, txid, *said);
-            let txids: Vec<Value> = result
-                .txid_results
-                .iter()
-                .map(|one| {
-                    let mut entry = json!({"status": one.status, "data": one.data,
-                        "serviceError": one.service_error,
-                        "orphanMempool": one.orphan_mempool,
-                        "doubleSpend": one.double_spend,
-                        "competingTxs": one.competing_txs});
-                    if naming {
-                        entry["txid"] = json!(one.txid);
-                    }
-                    entry
-                })
-                .collect();
-            json!({"provider": result.name, "status": result.status, "error": result.error,
-                "txids": txids})
-        })
-        .collect();
-    json!({"when": when(at), "what": "sendWaitingHint", "attempts": 2,
-        "words": words, "nextReaskMinutes": 2})
+/// The start of a post of `txid` at `at` whose words never came back: the
+/// library's mark ahead of the bytes, and no more.
+pub(crate) async fn left(storage: &StorageSqlx, txid: &str, at: i64) {
+    rewrite(storage, txid, |history| {
+        let notes = history["notes"].as_array_mut().unwrap();
+        if !notes.iter().any(|note| note["what"] == "submissionStarted") {
+            notes.push(json!({"what": "submissionStarted", "when": when(at)}));
+        }
+        if !history["posts"]["words"].is_object() {
+            history["posts"] = json!({"words": {}});
+        }
+        history["posts"]["dirty"] = json!(true);
+    })
+    .await;
 }
 
 /// `at` as the library writes a note's time.

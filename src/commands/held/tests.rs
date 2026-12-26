@@ -155,10 +155,10 @@ async fn serve_start_logs_the_open_holds() {
 fn the_dry_run_of_a_beaten_hold_says_what_may_still_be_mined() {
     use crate::commands::release_held::dry_answer;
     use crate::refusal_hold::release::{BEATEN_WARNING, RELEASE_WARNING};
-    let beaten = dry_answer(&Ok(hold("cc", Road::Beaten, "beaten", 4_000)), &[], NOW);
+    let beaten = dry_answer(&Ok(hold("cc", Road::Beaten, "beaten", 4_000)), None, NOW);
     assert!(beaten.text.contains(BEATEN_WARNING) && !beaten.refused);
     assert_eq!(beaten.json["warning"], BEATEN_WARNING);
     assert!(BEATEN_WARNING.contains("this payment or the one that beat it may still be mined"));
-    let refused = dry_answer(&Ok(hold("aa", Road::Daemon, "refused", 4_000)), &[], NOW);
+    let refused = dry_answer(&Ok(hold("aa", Road::Daemon, "refused", 4_000)), None, NOW);
     assert_eq!(refused.json["warning"], RELEASE_WARNING);
 }
