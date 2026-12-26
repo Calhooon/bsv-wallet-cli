@@ -1028,7 +1028,10 @@ marks them spendable. At the depth the hold ends by itself.
   without spending.
 - A payment that was beaten under an earlier version is left as it is: its
   coins read after the upgrade what they read before, and no hold opens for it.
-  One already held as refused keeps that hold as it was. The first command or
+  One already held as refused keeps that hold as it was, with the coins it
+  lists and no others; it ends at the depth, opens again when the competitor's
+  block is replaced, and is looked at before a spend like any other hold of a
+  beaten payment once the competitor's proof is on record. The first command or
   server that writes puts the upgrade on record; `balance`, the other commands
   that read and the dry runs write nothing.
 
