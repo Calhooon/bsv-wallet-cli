@@ -203,8 +203,9 @@ impl Lineage {
 /// Add each of `more` to `pairs` unless a pair of its txid is there: one
 /// reading per creator.
 pub fn join_pairs(pairs: &mut Vec<Pair>, more: impl IntoIterator<Item = Pair>) {
+    let mut there: HashSet<String> = pairs.iter().map(|(txid, _)| txid.clone()).collect();
     for pair in more {
-        if !pairs.iter().any(|(t, _)| t == &pair.0) {
+        if there.insert(pair.0.clone()) {
             pairs.push(pair);
         }
     }

@@ -250,12 +250,16 @@ impl<'a> UserCoins<'a> {
         query
     }
 
-    /// Look up an outpoint only among this user's outputs.
+    /// Look up an outpoint only among this user's outputs. The transaction is
+    /// found by its txid's index, in either case, never by a scan (#757).
     pub(crate) async fn outpoint(self, txid: &str, vout: u32) -> Result<Option<SqliteRow>> {
         Ok(self
             .query()
-            .push(" AND lower(t.txid) = ")
+            .push(" AND t.txid IN (")
             .push_bind(txid.to_ascii_lowercase())
+            .push(", ")
+            .push_bind(txid.to_ascii_uppercase())
+            .push(")")
             .push(" AND o.vout = ")
             .push_bind(i64::from(vout))
             .build()
@@ -1372,6 +1376,10 @@ async fn read_batch<V: WalletServices + ?Sized>(
 /// Every coin the toolbox could allocate: a change output of a default
 /// basket, unspent, its transaction `completed` or `unproven`. In the
 /// toolbox's preference: completed first, then the largest.
+///
+/// One pass over the outputs, their transactions by row: the `+` keeps the
+/// status index out of the plan, which would visit every completed
+/// transaction the wallet ever made to find the few with a coin left (#757).
 async fn candidates(coins: UserCoins<'_>) -> Result<Vec<Candidate>> {
     let storage = coins.storage;
     let frozen = crate::tracker_host::frozen_outpoints(storage, coins.user_id).await?;
@@ -1379,7 +1387,7 @@ async fn candidates(coins: UserCoins<'_>) -> Result<Vec<Candidate>> {
         .query()
         .push(
             " AND b.name = 'default' AND o.change = 1 AND o.spent_by IS NULL \
-              AND t.txid IS NOT NULL AND t.status IN ('completed', 'unproven') \
+              AND t.txid IS NOT NULL AND +t.status IN ('completed', 'unproven') \
               ORDER BY CASE WHEN t.status = 'completed' THEN 0 ELSE 1 END, o.satoshis DESC",
         )
         .build()

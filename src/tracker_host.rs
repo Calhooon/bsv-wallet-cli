@@ -3522,6 +3522,8 @@ async fn ensure_frozen(storage: &StorageSqlx) -> Result<()> {
 /// txid, as the gate's own coin read names them (`UserCoins`). For the
 /// user's own coins the answer is the whole record's; another user's
 /// frozen coin is absent from it. [`frozen_count`] stays the whole record.
+/// The record is read first and each outpoint's transaction found by its
+/// txid's index, in either case: an empty record reads no output (#757).
 pub async fn frozen_outpoints(
     storage: &StorageSqlx,
     user_id: i64,
@@ -3529,8 +3531,9 @@ pub async fn frozen_outpoints(
     ensure_frozen(storage).await?;
     let rows = sqlx::query(
         "SELECT f.txid, f.vout FROM frozen_outpoints f \
-         JOIN outputs o ON o.vout = f.vout AND o.user_id = ? \
-         JOIN transactions t ON t.transaction_id = o.transaction_id AND lower(t.txid) = f.txid",
+         CROSS JOIN transactions t ON t.txid IN (f.txid, upper(f.txid)) \
+         CROSS JOIN outputs o ON o.transaction_id = t.transaction_id \
+           AND o.vout = f.vout AND o.user_id = ?",
     )
     .bind(user_id)
     .fetch_all(storage.pool())

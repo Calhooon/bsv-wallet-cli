@@ -194,7 +194,9 @@ pub struct LineageRow {
 /// `abandoned`, or the toolbox's `failed`, made or received; the gate reads
 /// a candidate that holds a proof before it counts it dead. The tracker's
 /// rows are keyed by the lowercase txid (the tick's adoption writes
-/// `lower(txid)`), so the tracker's join reads `lower(t.txid)`; the proof's
+/// `lower(txid)`), so from a transaction the tracker's row is `lower(t.txid)`,
+/// and from a tracker's dead word, few in any store, the transaction is found
+/// by its txid's index in either case, never by a scan (#757); the proof's
 /// row is joined as the door's own reads join it (`p.txid = t.txid`), so
 /// the walk and the door find the same proof. `UNION` keeps each (heir,
 /// ancestor) pair once, so a cycle in `spent_by` ends the walk; the rows
@@ -224,7 +226,7 @@ pub async fn dead_lineage_rows(reader: &SqlitePool, user_id: i64) -> Result<Vec<
         (
             "SELECT t.transaction_id, COALESCE(t.txid, t.reference), s.word, 0, lower(t.txid), \
                     s.bump IS NOT NULL OR p.txid IS NOT NULL, p.merkle_path \
-             FROM tracker_states s JOIN transactions t ON s.txid = lower(t.txid) \
+             FROM tracker_states s CROSS JOIN transactions t ON t.txid IN (s.txid, upper(s.txid)) \
              LEFT JOIN proven_txs p ON p.txid = t.txid \
              WHERE s.word IN ('conflicted', 'rejected', 'abandoned') AND t.user_id = ?1 UNION ",
             "s.bump IS NOT NULL",
