@@ -6,10 +6,11 @@
 //! nor the coins the hold lists change. On a store in a file.
 
 use super::edges::{hold_of, set_words};
-use super::our_block_replaced::{before_a_spend, listed};
+use super::our_block_replaced::{before_a_spend, listed, the_wait_is_over};
 use super::two_writers::proof_kept;
 use super::unread::file_family;
-use super::{first_open, release_of, Family, BEATEN_AT};
+use super::{first_open, let_go, release_of, the_block_is_replaced, waits_until};
+use super::{Family, Shape, BEATEN_AT};
 use crate::refusal_hold::release::{Refusal, Verdict};
 use crate::refusal_hold::Road;
 use bsv_wallet_toolbox::services::mock::{MockErrorKind, MockResponse, MockWalletServices};
@@ -246,5 +247,116 @@ async fn a_spending_command_lets_a_replaced_proof_go_on_another_road() {
         before_a_spend(&family, &replaced(&family, true)).await;
         let ended = (road.as_str().to_string(), Some("proof".to_string()));
         assert_eq!(hold_of(&family.storage, &family.parent).await, ended);
+    }
+}
+
+/// Every column of the payment's hold, and every coin it lists, as stored.
+async fn stored(family: &Family) -> (String, Vec<String>) {
+    let (pool, payment) = (family.storage.pool(), &family.parent);
+    let row = "SELECT json_array(txid, opened_at, road, reason, held_inputs, held_satoshis, \
+               ended_at, ended_by) FROM refusal_holds WHERE txid = ?";
+    let coins = "SELECT json_array(source_txid, vout, satoshis) FROM refusal_hold_inputs \
+                 WHERE txid = ? ORDER BY 1";
+    let row = sqlx::query_scalar(row).bind(payment).fetch_one(pool);
+    let coins = sqlx::query_scalar(coins).bind(payment).fetch_all(pool);
+    (row.await.unwrap(), coins.await.unwrap())
+}
+
+/// Whether the hold is watched and lists the coin at `txid`.0: what keeps the
+/// coin off for a write that would offer it.
+async fn watched_coin(family: &Family, txid: &str) -> bool {
+    let conn = &mut *family.storage.pool().acquire().await.unwrap();
+    let kept = crate::store::refusal_hold::beaten::watched_lists(conn, txid, 0);
+    kept.await.unwrap()
+}
+
+/// Who finds the competitor's block replaced.
+#[derive(Debug, Clone, Copy)]
+enum By {
+    /// The header service's feed.
+    Event,
+    /// A served pass.
+    Pass,
+    /// The round before a spend.
+    Spend,
+}
+
+impl By {
+    /// Find it, over `services`.
+    async fn finds(self, family: &Family, services: &MockWalletServices) {
+        match self {
+            Self::Event => the_block_is_replaced(family, services, 1).await,
+            Self::Pass => family.pass(services, 2, 1).await,
+            Self::Spend => before_a_spend(family, services).await,
+        }
+    }
+}
+
+/// A hold of another road a competitor ended at the depth is watched like one
+/// of the road `beaten`, and that competitor's block replaced opens it again
+/// (#803): the row it was before the end, column by column, and the coins it
+/// listed, none of the family's later ones among them. It then waits, and is
+/// judged: by the competitor back at the depth, or by our payment's own proof
+/// once the other's is let go.
+#[tokio::test]
+async fn a_replaced_block_opens_a_hold_of_another_road_again_as_it_was() {
+    let words = ("failed", "doubleSpend");
+    for road in [Road::Daemon, Road::Upgrade] {
+        for by in [By::Event, By::Pass, By::Spend] {
+            let case = format!("{road:?}, {by:?}");
+            let (_dir, family, coins) = never_served(road, words).await;
+            let was = stored(&family).await;
+            let deep = family.services(BEATEN_AT + 1, false);
+            before_a_spend(&family, &deep).await;
+            ended_by_the_competitor(&family, road, &coins, &case).await;
+            assert!(watched_coin(&family, &coins[0].0).await, "{case}");
+            assert!(!watched_coin(&family, &family.outside.0).await, "{case}");
+
+            let (markers, _guard) = crate::test_support::Markers::capture();
+            by.finds(&family, &replaced(&family, true)).await;
+            assert_eq!(stored(&family).await, was, "{case}");
+            assert!(coins.iter().all(|(txid, _)| *txid != family.outside.0));
+            assert_eq!(family.offered_at(&deep, 2).await, [family.outside.1]);
+            let lines = markers.named("refusal_held");
+            assert_eq!(lines.len(), 1, "{case}");
+            assert_eq!(lines[0].fields["road"], road.as_str(), "{case}");
+
+            // It waits: a header service still on the old block ends nothing.
+            assert!(waits_until(&family).await.is_some(), "{case}");
+            before_a_spend(&family, &deep).await;
+            assert_eq!(stored(&family).await, was, "{case}");
+            let below = Verdict::Refused(Refusal::BelowDepth(family.parent.clone()));
+            assert_eq!(released(&family, &deep, 2).await, below, "{case}");
+
+            the_wait_is_over(&family).await;
+            if matches!(by, By::Pass) {
+                set_words(&family, &family.parent, "completed", "completed").await;
+                before_a_spend(&family, &replaced(&family, true)).await;
+                let ended = (road.as_str().to_string(), Some("proof".to_string()));
+                assert_eq!(hold_of(&family.storage, &family.parent).await, ended);
+                assert_eq!(listed(&family).await, coins, "{case}");
+            } else {
+                before_a_spend(&family, &deep).await;
+                ended_by_the_competitor(&family, road, &coins, &case).await;
+            }
+        }
+    }
+}
+
+/// The road `beaten` is opened again as before: its family's coins are listed
+/// afresh, one the ended hold did not list among them.
+#[tokio::test]
+async fn a_replaced_block_opens_a_hold_of_the_road_beaten_with_its_family_listed_afresh() {
+    for by in [By::Event, By::Pass, By::Spend] {
+        let (family, _) = let_go(Shape::Ours).await;
+        let all = listed(&family).await;
+        let outside = &family.outside.0;
+        assert!(all.iter().any(|(txid, _)| txid == outside));
+        let forget = "DELETE FROM refusal_hold_inputs WHERE source_txid = ?";
+        super::write(&family.storage, forget, &[outside]).await;
+        by.finds(&family, &replaced(&family, true)).await;
+        let open = ("beaten".to_string(), None);
+        assert_eq!(hold_of(&family.storage, &family.parent).await, open);
+        assert_eq!(listed(&family).await, all, "{by:?}");
     }
 }

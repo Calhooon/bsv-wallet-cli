@@ -25,7 +25,7 @@ mod replaced;
 pub(super) use replaced::lock_the_failed;
 pub use replaced::{
     open_again_on, open_replaced, open_replaced_on, open_unproven_on, watched, watched_lists,
-    HeldUnproven, Replaced,
+    HeldAgain, HeldUnproven, Replaced,
 };
 
 /// The road's word.
