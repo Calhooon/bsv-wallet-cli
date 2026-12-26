@@ -12,10 +12,11 @@ use crate::broadcast_verify::BroadcastVerifier;
 use crate::context::WalletContext;
 use crate::refusal_hold::release::{
     closed_by, open_hold, unanswered_post, unanswered_warning, warning, Refusal, Releaser, Verdict,
-    DRY_RUN_LINE, RELEASE_ASKING, RELEASE_FINAL,
+    BEATEN_WARNING, DRY_RUN_LINE, RELEASE_ASKING, RELEASE_FINAL,
 };
-use crate::refusal_hold::{open_holds, OpenHold};
+use crate::refusal_hold::{open_holds, OpenHold, Road};
 use crate::server::post_word::answers::Unanswered;
+use crate::store::refusal_hold::beaten::judged_first;
 use crate::tracker_host::TickOptions;
 
 /// Which holds the command names.
@@ -182,7 +183,16 @@ pub async fn answers_each(
                 Ok(hold) => unanswered_post(releaser.storage, hold).await?,
                 Err(_) => Vec::new(),
             };
-            each(dry_answer(one, &silent, now));
+            let mut answer = dry_answer(one, &silent, now);
+            if let Ok(hold) = one {
+                let beaten = hold.road != Road::Beaten.as_str()
+                    && judged_first(releaser.storage.pool(), &hold.txid).await?;
+                if beaten {
+                    answer.text = format!("{}\n{BEATEN_WARNING}", answer.text);
+                    answer.json["beatenWarning"] = json!(BEATEN_WARNING);
+                }
+            }
+            each(answer);
             continue;
         }
         let txid = match one {

@@ -4,10 +4,11 @@
 //! 1. The close step ([`super::close_ended`]): a proof present (the store's
 //!    `completed` or the tracker's checked `mined` word) closes the row
 //!    `proof` and frees nothing.
-//!    A hold of road `beaten` whose competitor's checked proof stands is
-//!    refused `below_depth` here, live or failed, as is a refused payment
-//!    whose coin the open hold of a beaten one keeps too; `not_answered`
-//!    before an ask for that proof was answered. With no proof standing the
+//!    A hold of any road whose payment's row keeps a competitor's checked
+//!    proof is refused `below_depth` here, live or failed, as is a refused
+//!    payment whose coin the open hold of a beaten one keeps too;
+//!    `not_answered` before an ask for that proof was answered. With no proof
+//!    standing the
 //!    operator may release it: a payment already `failed` skips steps 3 and
 //!    4, which ask about an absence that is not its reason.
 //! 2. The request reads `sending` (a post in flight): refused.
@@ -456,15 +457,20 @@ impl Releaser<'_> {
     }
 
     /// Nothing is released while a competitor's checked proof stands short of
-    /// the depth: this payment's own, or that of a beaten payment whose open
-    /// hold keeps a coin of this one too. Nor before one was asked for.
+    /// the depth: this payment's own, whatever road holds it, or that of a
+    /// beaten payment whose open hold keeps a coin of this one too. Nor before
+    /// one was asked for, nor while the ask made since one was let go has no
+    /// answer.
     async fn short_of_the_depth(&self, txid: &str, beaten: bool) -> Result<Option<Refusal>> {
+        let row = crate::tracker_host::beaten::read(self.storage, txid).await?;
+        if row.proof.is_some() {
+            return Ok(Some(Refusal::BelowDepth(txid.to_string())));
+        }
+        if row.asks == 0 && (beaten || row.next_at.is_some()) {
+            return Ok(Some(Refusal::NotAsked));
+        }
         if beaten {
-            let row = crate::tracker_host::beaten::read(self.storage, txid).await?;
-            if row.proof.is_some() {
-                return Ok(Some(Refusal::BelowDepth(txid.to_string())));
-            }
-            return Ok((row.asks == 0).then_some(Refusal::NotAsked));
+            return Ok(None);
         }
         let pool = self.storage.pool();
         let other = crate::store::refusal_hold::beaten::holds_a_coin_of(pool, txid).await?;

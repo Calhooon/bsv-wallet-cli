@@ -717,3 +717,45 @@ async fn release_held_execute_is_refused_when_a_broadcaster_took_it() {
     assert_eq!(output_state(&storage, coin).await, (0, Some(t_row)));
     assert!(print(&got, true, false).is_err(), "exits non-zero");
 }
+
+/// The dry run of a refused payment's hold whose payment's row keeps the proof
+/// of a transaction that beat it, or has no answer yet to the ask for one, says
+/// so in the beaten payment's words, whatever the road; with neither it reads
+/// as before (#794).
+#[tokio::test]
+async fn the_dry_run_says_that_another_transaction_beat_a_refused_payment() {
+    use crate::refusal_hold::release::BEATEN_WARNING;
+    let t = "7e".repeat(32);
+    let (storage, ..) = held(&t, "sending", "unsent", Road::Daemon).await;
+    // Makes the tracker's tables.
+    let (services, tick) = (MockWalletServices::new(), TickOptions::default());
+    crate::tracker_host::read_creators(&storage, &services, &tick, &[(t.clone(), None)])
+        .await
+        .unwrap();
+    let verifier = verifier(REJECTED_WORD, NO_RECORD).await;
+    for (verdict, beaten) in [
+        (r#"{"kind":"beaten","proof":{"txid":"aa"},"asks":0}"#, true),
+        (
+            r#"{"kind":"beaten","proof":null,"asks":0,"nextAt":9}"#,
+            true,
+        ),
+        (
+            r#"{"kind":"beaten","proof":null,"asks":1,"nextAt":9}"#,
+            false,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO tracker_states (txid, word, verdict) VALUES (?1, 'conflicted', ?2) \
+             ON CONFLICT(txid) DO UPDATE SET verdict = ?2",
+        )
+        .bind(&t)
+        .bind(verdict)
+        .write_on(&storage)
+        .await
+        .unwrap();
+        let said = run(&storage, &verifier, &Target::One(t.clone()), false).await;
+        assert_eq!(said[0].text.contains(BEATEN_WARNING), beaten, "{verdict}");
+        let field = said[0].json.get("beatenWarning").is_some();
+        assert_eq!(field, beaten, "{verdict}");
+    }
+}
