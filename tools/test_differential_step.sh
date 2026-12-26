@@ -53,7 +53,8 @@ cat > "$WORK/bin/python3" <<'EOF'
 [ "$1" = tools/differential ] || { echo "stand-in python3: unexpected $*" >&2; exit 99; }
 while [ $# -gt 0 ]; do [ "$1" = --out ] && out=$2; shift; done
 case "$FAKE_CODE" in
-  0) echo "DIFFERENTIAL: no differences over 335 calls and 35 commands" > "$out/report.txt" ;;
+  0) printf '%s\n' "NEW at the head, not compared: 1 of 37 scenarios" "COMPARED: 36 of 37 scenarios" "" "a long header" \
+       "DIFFERENTIAL: no differences over 335 calls and 35 commands" > "$out/report.txt" ;;
   1) echo "DIFFERENTIAL: 13 differences over 335 calls and 35 commands" > "$out/report.txt" ;;
   3) echo "DIFFERENTIAL: incomplete recording" > "$out/report.txt" ;;
   *) : ;; # a suite run failed: no report
@@ -100,6 +101,14 @@ case_ "11 the label read fails"      fail  0 false 1 "::error::the PR's labels c
 # A push run: no PR number, so no label read (gh would fail if called); a
 # difference is reported, never failed, even with the refactor failure on.
 case_ "12 a push, differences"      fail  1 true  0 "::notice::" ""
+
+# The summary carries the report's parts, what was not compared before the verdict (#802).
+case_ "12a the parts"               false 0 true  0 "::notice::DIFFERENTIAL: no differences"
+if [ "$(grep -E '^(NEW|COMPARED|a long header|.DIFFERENTIAL)' "$WORK/run/summary" | cut -c1-8 | paste -sd, -)" = 'NEW at t,COMPARED,`DIFFERE' ]; then
+  echo "ok   12b the summary names the parts, NEW first, then the verdict"
+else
+  echo "FAIL 12b the summary: $(cat "$WORK/run/summary")"; fails=$((fails + 1))
+fi
 
 BODY=floor
 case_ "13 the floor, code 0"         fail  0 false 0 "::notice::the floor: DIFFERENTIAL: no differences" ""
