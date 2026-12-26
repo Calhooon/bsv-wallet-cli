@@ -6,7 +6,7 @@
 //! nor the coins the hold lists change. On a store in a file.
 
 use super::edges::{hold_of, set_words};
-use super::our_block_replaced::listed;
+use super::our_block_replaced::{before_a_spend, listed};
 use super::two_writers::proof_kept;
 use super::unread::file_family;
 use super::{first_open, release_of, Family, BEATEN_AT};
@@ -22,13 +22,9 @@ const NO_LONGER_BEATEN: [(&str, &str); 3] = [
     ("failed", "invalid"),
 ];
 
-/// A hold of `road` whose payment was beaten before the first open, the
-/// competitor's proof kept short of the depth by one served pass, and the
-/// library's words for the payment then `words`; and the coins it lists.
-async fn called_since(
-    road: Road,
-    (word, request): (&str, &str),
-) -> (tempfile::TempDir, Family, Vec<(String, i64)>) {
+/// A hold of `road` whose payment was beaten before the first open, and the
+/// coins it lists. Nothing has looked at the store since.
+async fn held_before(road: Road) -> (tempfile::TempDir, Family, Vec<(String, i64)>) {
     let (dir, family) = file_family().await;
     let (storage, payment) = (&family.storage, &family.parent);
     // What the first open of a store of an older version finds.
@@ -43,7 +39,17 @@ async fn called_since(
     first_open(storage).await;
     let coins = listed(&family).await;
     assert_eq!(coins.len(), 2);
+    (dir, family, coins)
+}
 
+/// [`held_before`], the competitor's proof kept short of the depth by one
+/// served pass, and the library's words for the payment then `words`.
+async fn called_since(
+    road: Road,
+    (word, request): (&str, &str),
+) -> (tempfile::TempDir, Family, Vec<(String, i64)>) {
+    let (dir, family, coins) = held_before(road).await;
+    let payment = &family.parent;
     family.pass(&family.services(BEATEN_AT, false), 2, 0).await;
     assert!(proof_kept(&family).await);
     set_words(&family, payment, word, request).await;
@@ -176,5 +182,69 @@ async fn release_held_does_not_pass_a_kept_proof_on_another_road() {
             | ("invalid", Verdict::Refused(Refusal::NotAbsent(_))) => {}
             _ => panic!("{case}: {said:?}"),
         }
+    }
+}
+
+/// [`held_before`] on a store no pass and no `tick` ever looked at: the
+/// competitor's proof is kept by the judge a sweep asks, short of the depth,
+/// and the library's words for the payment are `words`.
+async fn never_served(
+    road: Road,
+    (word, request): (&str, &str),
+) -> (tempfile::TempDir, Family, Vec<(String, i64)>) {
+    let (dir, family, coins) = held_before(road).await;
+    let short = family.services(BEATEN_AT, false);
+    family.named_beaten(&short, &family.competitor).await;
+    assert!(proof_kept(&family).await);
+    set_words(&family, &family.parent, word, request).await;
+    unmoved(&family, road, &coins, "never served").await;
+    (dir, family, coins)
+}
+
+/// [`cases`], and the words the library left.
+fn cases_and_beaten() -> impl Iterator<Item = (Road, (&'static str, &'static str), String)> {
+    let left = ("failed", "doubleSpend");
+    let beaten = [Road::Daemon, Road::Upgrade].map(|road| (road, left, format!("{road:?}, left")));
+    cases().chain(beaten)
+}
+
+/// The hold is ended by the competitor on `road`, and lists `coins` alone.
+async fn ended_by_the_competitor(family: &Family, road: Road, coins: &[(String, i64)], case: &str) {
+    let ended = (road.as_str().to_string(), Some("competitor".to_string()));
+    let hold = hold_of(&family.storage, &family.parent).await;
+    assert_eq!(hold, ended, "{case}");
+    assert_eq!(listed(family).await, coins, "{case}");
+}
+
+/// The round a spending command runs is all that ever looks: short of the
+/// depth the hold stays as it was, and at the depth that round ends it by the
+/// competitor (#803).
+#[tokio::test]
+async fn a_spending_command_ends_a_hold_of_another_road_at_the_depth() {
+    for (road, words, case) in cases_and_beaten() {
+        let (_dir, family, coins) = never_served(road, words).await;
+        before_a_spend(&family, &family.services(BEATEN_AT, false)).await;
+        unmoved(&family, road, &coins, &case).await;
+        before_a_spend(&family, &family.services(BEATEN_AT + 1, false)).await;
+        ended_by_the_competitor(&family, road, &coins, &case).await;
+    }
+}
+
+/// The same store, and the competitor's block is gone: that round lets the
+/// proof go, and the hold stays open on its road; where the library says the
+/// payment is proven, the round ends it by that.
+#[tokio::test]
+async fn a_spending_command_lets_a_replaced_proof_go_on_another_road() {
+    for (road, words, case) in cases_and_beaten() {
+        let (_dir, family, coins) = never_served(road, words).await;
+        before_a_spend(&family, &replaced(&family, true)).await;
+        assert!(!proof_kept(&family).await, "{case}");
+        unmoved(&family, road, &coins, &case).await;
+    }
+    for road in [Road::Daemon, Road::Upgrade] {
+        let (_dir, family, _) = never_served(road, ("completed", "completed")).await;
+        before_a_spend(&family, &replaced(&family, true)).await;
+        let ended = (road.as_str().to_string(), Some("proof".to_string()));
+        assert_eq!(hold_of(&family.storage, &family.parent).await, ended);
     }
 }
