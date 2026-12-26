@@ -15,13 +15,22 @@ use bsv_wallet_toolbox::BROADCAST_STATUS_MINED;
 
 /// The heights the ring does not vouch for.
 pub(super) async fn unvouched(storage: &StorageSqlx) -> Vec<Height> {
-    let heights = crate::store::unvouched_heights(storage.pool()).await;
-    heights.unwrap().into_iter().collect()
+    let stored = "SELECT value FROM tracker_meta WHERE key = 'tips_unvouched'";
+    let value: Option<String> = sqlx::query_scalar(stored)
+        .fetch_optional(storage.pool())
+        .await
+        .unwrap();
+    value.map_or_else(Vec::new, |value| serde_json::from_str(&value).unwrap())
 }
 
 /// The chain of `old` whose blocks from `fork` up are replaced, those at `new`
 /// each by one that holds the payment there.
-fn replaced(old: &[Height], tip: Height, fork: Height, new: &[Height]) -> MockWalletServices {
+pub(super) fn replaced(
+    old: &[Height],
+    tip: Height,
+    fork: Height,
+    new: &[Height],
+) -> MockWalletServices {
     let services = chain_of(old.iter().copied(), tip, Some(fork));
     for height in new {
         let block = header_with_hash(*height, &txid(*height), 1);
@@ -196,10 +205,10 @@ async fn a_payment_proven_in_a_new_block_costs_one_header_at_most() {
 }
 
 /// The header of a payment proven since the last pass is not answered: its row
-/// is as it was, the pass says it could not look, and the ring waits with the
-/// height; answered, the ring moves on and vouches for it.
+/// is as it was, the pass says it could not look, and the height stays recorded
+/// while the ring moves on; answered, the ring vouches for it.
 #[tokio::test]
-async fn an_unvouched_header_not_answered_leaves_the_row_and_the_ring() {
+async fn an_unvouched_header_not_answered_leaves_the_row_and_its_record() {
     let (storage, user) = vouched(&[90], 105).await;
     receive(&storage, user, &[104]).await;
     let ours = |tip| chain_of([90, 104], tip, None);
@@ -208,7 +217,7 @@ async fn an_unvouched_header_not_answered_leaves_the_row_and_the_ring() {
     let report = pass(&storage, &SlowHeaders::silent_at(ours(106), &[104])).await;
     assert_eq!(report.faults, [format!("{UNVOUCHED_UNREAD} 104")]);
     assert_eq!(stored_bytes(&storage, &txid(104)).await, was);
-    assert_eq!(ring_heights(&storage).await, [105]);
+    assert_eq!(ring_heights(&storage).await, [105, 106]);
     assert_eq!(unvouched(&storage).await, [104]);
 
     pass(&storage, &ours(106)).await;
@@ -227,7 +236,7 @@ async fn the_ring_vouches_for_no_row_it_did_not_look_at() {
     pass(&storage, &chain_of([103, 104], 105, None)).await;
     let mut tx = storage.write_tx().await.unwrap();
     let looked_at = [(103, "the hash of another block".to_string())];
-    crate::store::vouch_on(&mut tx, &looked_at, &[])
+    crate::store::unvouched::vouch_on(&mut tx, &looked_at, &[])
         .await
         .unwrap();
     tx.commit().await.unwrap();

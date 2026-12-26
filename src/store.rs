@@ -18,8 +18,6 @@
 //! A store fault that is transient, the store busy, is told apart by its
 //! type ([`is_store_busy`]), never by its words.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use anyhow::Result;
 use sqlx::SqlitePool;
 
@@ -33,6 +31,7 @@ pub mod respend;
 pub mod send_with;
 pub mod shared;
 pub mod subject;
+pub mod unvouched;
 
 /// The table `table` has the column `column`, read on the reader. The
 /// schema helpers ask this first and send their DDL to the writer only
@@ -402,155 +401,6 @@ pub async fn end_dead_row_pauses<'e, E: sqlx::Executor<'e, Database = sqlx::Sqli
     .execute(executor)
     .await?;
     Ok(ended.rows_affected())
-}
-
-/// The condition that a row of `tracker_states` is `mined` at one of the
-/// heights bound as a JSON array.
-pub const MINED_AT_ONE_OF: &str = "(word = 'mined' AND height IN (SELECT value FROM json_each(?)))";
-
-/// The heights of the mined rows the tracker's ring of tips does not vouch for
-/// (#799): this key of `tracker_meta`, a JSON array of heights, each once. A
-/// row's word and its height's record are one write, and so are the ring and
-/// what it vouches for. It holds what was proven since the ring was last
-/// written: a pass without the chain-event feed empties it but for what it
-/// proved itself (`crate::tracker_host`'s `reread`).
-const UNVOUCHED_KEY: &str = "tips_unvouched";
-
-/// A height the tracker's `mined` rows are at, with the hash of the header
-/// they keep; none where two of them keep different ones, or one keeps none.
-pub type MinedBlock = (u32, Option<String>);
-
-/// The row of `txid` is being written `mined` in the block `hash` at `height`:
-/// unless it reads so already, the ring does not vouch for that height. In the
-/// caller's write, ahead of the row's.
-///
-/// # Errors
-///
-/// A failed write.
-pub async fn record_unvouched_on(
-    conn: &mut sqlx::SqliteConnection,
-    txid: &str,
-    height: i64,
-    hash: &str,
-) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO tracker_meta (key, value) SELECT ?1, json_array(?2) \
-         WHERE NOT EXISTS (SELECT 1 FROM tracker_states \
-                           WHERE txid = ?3 AND word = 'mined' AND height = ?2 AND header_hash = ?4) \
-         ON CONFLICT(key) DO UPDATE SET value = json_insert(value, '$[#]', ?2) \
-         WHERE ?2 NOT IN (SELECT j.value FROM json_each(tracker_meta.value) j)",
-    )
-    .bind(UNVOUCHED_KEY)
-    .bind(height)
-    .bind(txid)
-    .bind(hash)
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
-
-/// The heights recorded; none on a store that never recorded one.
-///
-/// # Errors
-///
-/// A failed read, or a value that is no array of heights.
-pub async fn unvouched_heights<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
-    executor: E,
-) -> Result<BTreeSet<u32>> {
-    let stored: Option<String> = sqlx::query_scalar("SELECT value FROM tracker_meta WHERE key = ?")
-        .bind(UNVOUCHED_KEY)
-        .fetch_optional(executor)
-        .await?;
-    Ok(match stored {
-        Some(stored) => serde_json::from_str(&stored)?,
-        None => BTreeSet::new(),
-    })
-}
-
-/// In the write of the ring: forget each recorded height no `mined` row is at
-/// any more, and each whose rows all keep the hash `stand` found there. What
-/// another writer turned `mined` since that look stays recorded, by its hash or
-/// its height. A height of `replaced` a row still reads `mined` at (one held as
-/// stored) is recorded.
-///
-/// # Errors
-///
-/// A failed read or write.
-pub async fn vouch_on(
-    conn: &mut sqlx::SqliteConnection,
-    stand: &[(u32, String)],
-    replaced: &[u32],
-) -> Result<()> {
-    let recorded = unvouched_heights(&mut *conn).await?;
-    let mut looked_at = recorded.clone();
-    looked_at.extend(replaced);
-    if looked_at.is_empty() {
-        return Ok(());
-    }
-    let stand: BTreeMap<u32, &String> = stand.iter().map(|(at, hash)| (*at, hash)).collect();
-    let left: BTreeSet<u32> = mined_blocks_at(&mut *conn, &looked_at)
-        .await?
-        .into_iter()
-        .filter(|(height, kept)| kept.is_none() || kept.as_ref() != stand.get(height).copied())
-        .map(|(height, _)| height)
-        .collect();
-    if left != recorded {
-        sqlx::query(
-            "INSERT INTO tracker_meta (key, value) VALUES (?, ?) \
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        )
-        .bind(UNVOUCHED_KEY)
-        .bind(serde_json::to_string(&left)?)
-        .execute(&mut *conn)
-        .await?;
-    }
-    Ok(())
-}
-
-/// The blocks of the `mined` rows above `floor` when one is given, the highest
-/// first.
-///
-/// # Errors
-///
-/// The reader's `sqlx::Error`.
-pub async fn mined_blocks_above<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
-    executor: E,
-    floor: Option<u32>,
-) -> Result<Vec<MinedBlock>> {
-    let floor = floor.map_or(-1, i64::from).to_string();
-    mined_blocks(
-        executor,
-        "word = 'mined' AND height > CAST(? AS INTEGER)",
-        floor,
-    )
-    .await
-}
-
-/// The blocks of the `mined` rows at `heights`, the highest first.
-///
-/// # Errors
-///
-/// The executor's `sqlx::Error`.
-pub async fn mined_blocks_at<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
-    executor: E,
-    heights: &BTreeSet<u32>,
-) -> Result<Vec<MinedBlock>> {
-    mined_blocks(executor, MINED_AT_ONE_OF, serde_json::to_string(heights)?).await
-}
-
-async fn mined_blocks<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
-    executor: E,
-    which: &str,
-    bound: String,
-) -> Result<Vec<MinedBlock>> {
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT height, CASE WHEN COUNT(DISTINCT header_hash) = 1 \
-                              AND COUNT(header_hash) = COUNT(*) THEN MIN(header_hash) END \
-         FROM tracker_states WHERE {which} GROUP BY height ORDER BY height DESC"
-    )))
-    .bind(bound)
-    .fetch_all(executor)
-    .await?)
 }
 
 /// A record the wallet owes itself for one of its own transactions, as
