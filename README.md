@@ -264,9 +264,25 @@ value there. The file is read whole before any of it is taken:
   file and the line's number, never the line's text, and no setting is taken
   from it. `bsv-wallet config` shows it as its first row, refused, and exits 1;
   `init` alone runs. No file at all is no fault.
+- The file's lines end in LF or CRLF. A carriage return with no line feed after
+  it is refused by its line: save the file with one of those endings. A value
+  meant to span lines is written on one line, `\n` for each line's end, inside
+  double quotes.
+- A working directory that cannot be read (one above it is closed to the
+  wallet) is looked in from where the wallet stands; when no `.env` is there
+  and those above cannot be seen, the wallet does not start and says so.
 - `bsv-wallet-relay` reads its `.env` by the same rule, and `serve-fleet` each
   seat's: one seat's file that cannot be read whole stops the fleet before any
   seat starts.
+- What a seat's `.env` gives its seat in a fleet is its `ROOT_KEY`. Every other
+  setting is the fleet process's own, one value for every seat. A seat's line
+  for one of `ARC_MODE`, `ARCADE`, `ARC_URL`, `PUBLIC_CALLBACK_URL`,
+  `CALLBACK_TOKEN`, `CHAINTRACKS_URL`, `BREAK_GLASS_EXPLORER_HEADERS`,
+  `TAAL_API_KEY`, `MAIN_TAAL_API_KEY`, `AUTH_TOKEN`, `BIND_ADDR` and `RELAY_URL`
+  that differs from the process's value refuses the fleet; a line for any other
+  setting (`SPEND_DEPTH`, `ALLOWED_ORIGINS`, `TLS_CERT_PATH`) is not taken, and
+  the start names the file and the setting in a warning
+  (`fleet_seat_setting_not_taken`).
 - A variable the wallet, the relay or `bsv-wallet-mcp` reads whose value is not
   valid UTF-8 is refused by name.
 
