@@ -54,28 +54,39 @@ async fn settled(wallet: &WalletState, held: &Held, originator: &str) {
 }
 
 /// A held call's stream closed by the client, once its row is open: the
-/// row's id.
+/// row's id and the last instant before the close.
 async fn left(
     wallet: &WalletState,
     (addr, held): (SocketAddr, &Held),
     origin: &str,
     name: &str,
-) -> i64 {
+) -> (i64, Instant) {
     let key = origin.trim_start_matches("http://");
     let before = open_rows(wallet).await.len();
     let mut stream = raw_listing(addr, origin, name).await;
     let id = row_of(&until_open(wallet, before + 1).await, key);
     until_joined(held, id, 1).await;
+    let closing = Instant::now();
     stream.shutdown().await.unwrap();
     drop(stream);
-    id
+    (id, closing)
+}
+
+/// How many rows the store holds under `id`, hidden from the readers or
+/// not: 0 once the row is deleted.
+async fn stored(wallet: &WalletState, id: i64) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM origin_pending WHERE pending_id = ?")
+        .bind(id)
+        .fetch_one(wallet.storage().pool())
+        .await
+        .unwrap()
 }
 
 /// A served wallet and page.example's call on `name`, left: its directory,
 /// the wallet, the address, the held calls and the call's marked row.
 async fn left_alone(name: &str) -> (tempfile::TempDir, WalletState, SocketAddr, Held, PendingRow) {
     let (dir, wallet, addr, held) = window_served().await;
-    let id = left(&wallet, (addr, &held), PAGE, name).await;
+    let (id, _) = left(&wallet, (addr, &held), PAGE, name).await;
     let [row] = until_marked(&wallet, 1).await.try_into().unwrap();
     assert_eq!(row.pending_id, id);
     assert_eq!(held.kept(), [id], "the row holds its call's place");
@@ -205,20 +216,23 @@ async fn a_call_after_the_window_opens_a_new_prompt() {
 
 /// The served timer (the other scenes' windows end by the test's
 /// word): a page gone, its row stays through the window's whole length and
-/// is deleted after it, by no one's word.
+/// is deleted from the store after it, by no one's word. The readers' clock
+/// is stopped, so none of them hides or deletes the row: a timer that never
+/// fires leaves it there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_served_timer_deletes_the_row_after_the_windows_length_and_not_before() {
     let window = Duration::from_millis(800);
+    stopped::stop();
     let (_dir, wallet) = super::wallet().await;
     let (addr, held) = served_with(&wallet, &[], Held::with_window(window)).await;
-    let closed = Instant::now();
-    left(&wallet, (addr, &held), PAGE, "browser gate").await;
-    until_open(&wallet, 0).await;
-    assert!(
-        closed.elapsed() >= window,
-        "deleted {:?} after the close",
-        closed.elapsed()
-    );
+    let (id, closing) = left(&wallet, (addr, &held), PAGE, "browser gate").await;
+    until("the row's deletion", async || {
+        let rows = stored(&wallet, id).await;
+        (rows == 0).then_some(()).ok_or(rows)
+    })
+    .await;
+    let after = closing.elapsed();
+    assert!(after >= window, "deleted {after:?} after the close");
     until_counted(&held, "page.example", (0, 0)).await;
 }
 
@@ -275,13 +289,7 @@ async fn the_readers_hide_a_row_past_its_window_when_the_timer_never_runs() {
     let again = held_listing(addr, PAGE, "browser gate");
     let again_id = row_of(&until_open(&wallet, 1).await, "page.example");
     assert_ne!(again_id, id);
-    let stored: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM origin_pending WHERE pending_id = ?")
-            .bind(id)
-            .fetch_one(wallet.storage().pool())
-            .await
-            .unwrap();
-    assert_eq!(stored, 0, "the next call deleted it");
+    assert_eq!(stored(&wallet, id).await, 0, "the next call deleted it");
     super::powers_tests::answer(&wallet, again_id, grants::Answer::Deny).await;
     assert_eq!(again.await.unwrap().0, 400);
 }
