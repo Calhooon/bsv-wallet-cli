@@ -460,8 +460,11 @@ jobs:
                 git checkout "$rev" -- tools/ratchet tools/ratchet.d
                 # The base's tool does not set aside the three lints this
                 # tree's does (#751); none is a counted one.
-                sed -i '/^\(unwrap_used\|expect_used\|panic\) = "deny"$/d' Cargo.toml
-                git add Cargo.toml
+                if [ -f Cargo.toml ]; then
+                  grep -vE '^(unwrap_used|expect_used|panic) = "deny"$' Cargo.toml > "$RUNNER_TEMP/manifest"
+                  cp "$RUNNER_TEMP/manifest" Cargo.toml
+                  git add Cargo.toml
+                fi
                 git -c user.name=ratchet -c user.email=ratchet@invalid -c commit.gpgsign=false \
                   commit --no-verify -m "ratchet: the base's instrument"
                 echo "ratchet: checking the PR tree with $rev's instrument against the base record"
