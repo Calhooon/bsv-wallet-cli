@@ -3,7 +3,7 @@
   "rule": "A declared-equivalent mutant (#482): no behaviour can tell it from the original, so the Nightly's score counts it as equivalent, neither caught nor missed and outside the denominator (.github/nightly/mutants_score.py --equivalents). An entry is written only by a lane whose cold review confirmed the equivalence, with the PR that declared it, its reason and the review's verdict. A night that catches an entry, or that mutates the entry's file and lists no mutant of its name (a stale entry), is refused by name.",
   "equivalents": [
     {
-      "name": "src/tracker_host.rs:606:9: replace <impl Headers for NoHeaders>::tip_height -> std::result::Result<Height, HeaderError> with Ok(Default::default())",
+      "name": "src/tracker_host.rs:609:9: replace <impl Headers for NoHeaders>::tip_height -> std::result::Result<Height, HeaderError> with Ok(Default::default())",
       "file": "src/tracker_host.rs",
       "line": 606,
       "pr": 475,
@@ -11,7 +11,7 @@
       "review": "VERDICT merge, confidence 0.92: \"14 of 15 caught by my own run; the one miss is identical code (`Height` is `u32`, so the mutant is `Ok(0)`).\""
     },
     {
-      "name": "src/tracker_host.rs:1851:26: replace > with >= in moved_since",
+      "name": "src/tracker_host.rs:1854:26: replace > with >= in moved_since",
       "file": "src/tracker_host.rs",
       "line": 1851,
       "pr": 434,
@@ -19,7 +19,7 @@
       "review": "VERDICT merge, confidence 0.9: \"22 caught, matching the PR's table test for test; 2 missed, and both equivalences are true when you read the code.\""
     },
     {
-      "name": "src/tracker_host.rs:1870:19: replace > with >= in moved_since",
+      "name": "src/tracker_host.rs:1873:19: replace > with >= in moved_since",
       "file": "src/tracker_host.rs",
       "line": 1870,
       "pr": 434,
@@ -27,7 +27,7 @@
       "review": "VERDICT merge, confidence 0.9: \"22 caught, matching the PR's table test for test; 2 missed, and both equivalences are true when you read the code.\""
     },
     {
-      "name": "src/tracker_host.rs:3365:31: replace match guard offered with false in read_creators",
+      "name": "src/tracker_host.rs:3388:31: replace match guard offered with false in read_creators",
       "file": "src/tracker_host.rs",
       "line": 3365,
       "pr": 467,
@@ -35,7 +35,7 @@
       "review": "VERDICT merge, confidence 0.86: \"The three misses are exactly the declared equivalents, and reading the code shows the guarded branch and the new branch's tip are never reached.\""
     },
     {
-      "name": "src/tracker_host.rs:3365:31: replace match guard offered with true in read_creators",
+      "name": "src/tracker_host.rs:3388:31: replace match guard offered with true in read_creators",
       "file": "src/tracker_host.rs",
       "line": 3365,
       "pr": 467,
