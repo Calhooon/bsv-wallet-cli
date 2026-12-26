@@ -277,33 +277,46 @@ fn init_opens_no_file() {
     assert!(!below.join(".env").exists());
 }
 
-/// What a start says on stderr before it opens a `.env` that is a named
-/// pipe.
+/// What `bsv-wallet <args>` writes to stderr, started in a directory whose
+/// `.env` is a named pipe: it says that it waits, with the path alone and
+/// while nobody has written, and is then given `written`, once.
 #[cfg(unix)]
-fn waits_for(pipe: &Path) -> String {
-    let pipe = pipe.display();
-    format!("{pipe} is a named pipe: the start waits until it is written\n")
-}
-
-/// A start whose `.env` is a named pipe says that it waits, before it opens
-/// the pipe and with the path alone, then reads what is written, once.
-#[cfg(unix)]
-#[test]
-fn a_start_says_it_waits_for_a_pipe_and_reads_it_once() {
+fn started_on_a_pipe(args: &[&str], written: &'static str) -> String {
     let dir = TempDir::new().expect("temp dir");
     let pipe = dir.path().canonicalize().expect("dir").join(".env");
     pipe_nobody_writes(&pipe);
-    let mut run = Run::of(wallet(&dir).args(["serve", "--port", "9"]));
-    // Said while nobody has written: the open that waits comes after it.
-    let said = waits_for(&pipe);
+    let mut run = Run::of(wallet(&dir).args(args));
+    // Said before the open that waits.
+    let said = format!(
+        "{} is a named pipe: the start waits until it is written\n",
+        pipe.display()
+    );
     run.until("the line", |run| (run.stderr() == said).then_some(()));
     assert!(run.child.try_wait().expect("wait").is_none(), "it waits");
     // Left to itself: were the pipe not open to read, this would wait.
-    std::thread::spawn(move || std::fs::write(pipe, "BIND_ADDR=0.0.0.0\n"));
+    std::thread::spawn(move || std::fs::write(pipe, written));
     let log = text(&run.ends("the start").stderr);
-    // The setting was taken, and the pipe was not opened again.
-    assert!(log.contains("refusing to bind 0.0.0.0"), "{log}");
+    // A second open would have waited, and said so.
     assert_eq!(log.matches("is a named pipe").count(), 1, "{log}");
+    log
+}
+
+/// A start whose `.env` is a named pipe says that it waits before it opens
+/// the pipe, then takes what is written.
+#[cfg(unix)]
+#[test]
+fn a_start_says_it_waits_for_a_pipe_and_reads_it_once() {
+    let log = started_on_a_pipe(&["serve", "--port", "9"], "BIND_ADDR=0.0.0.0\n");
+    assert!(log.contains("refusing to bind 0.0.0.0"), "{log}");
+}
+
+/// A fleet started in a seat's own directory opens that seat's `.env` once:
+/// the seat is judged by the reading the process started on.
+#[cfg(unix)]
+#[test]
+fn a_fleet_started_in_a_seats_directory_opens_its_file_once() {
+    let log = started_on_a_pipe(&["serve-fleet", "--wallet", ".:9"], "NOTE=x\n");
+    assert!(log.contains("no ROOT_KEY in ./.env"), "{log}");
 }
 
 /// The relay reads the same file by the same rule, before it binds or opens

@@ -139,7 +139,8 @@ pub const SHARED_ENV_KEYS: &[&str] = &[
 ];
 
 /// A seat's `.env`, read once WITHOUT touching process env, so that what is
-/// judged is what is used.
+/// judged is what is used. A seat whose file is the one the process started
+/// on is judged by that reading: no file is opened twice.
 pub struct SeatEnv {
     path: PathBuf,
     variables: Vec<(String, String)>,
@@ -152,7 +153,7 @@ impl SeatEnv {
     pub fn read(env_path: &Path) -> Result<Self> {
         Ok(Self {
             path: env_path.to_path_buf(),
-            variables: EnvFile::read(env_path)?.variables().collect(),
+            variables: EnvFile::variables_at(env_path)?,
         })
     }
 

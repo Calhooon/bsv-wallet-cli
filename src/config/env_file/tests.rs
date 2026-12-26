@@ -178,6 +178,28 @@ fn a_named_pipe_is_read_as_the_file_it_stands_for() {
     writer.join().unwrap();
 }
 
+/// The file a process started on is not opened again: asked for by any of
+/// its names, it gives the reading that was kept, and another file its own.
+#[test]
+fn the_file_a_process_started_on_is_opened_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, other) = (dir.path().join(NAME), dir.path().join("other"));
+    std::fs::write(&path, "A=kept").unwrap();
+    EnvFile::read(&path).unwrap().keep();
+    // Written again in place: a second open would read this.
+    for file in [&path, &other] {
+        std::fs::write(file, "A=read").unwrap();
+    }
+    let value = |path: &Path| EnvFile::variables_at(path).unwrap()[0].1.clone();
+    assert_eq!(value(&other), "read");
+    assert!(EnvFile::variables_at(&dir.path().join("none")).is_err());
+    #[cfg(unix)]
+    {
+        assert_eq!(value(&path), "kept");
+        assert_eq!(value(&dir.path().join(".").join(NAME)), "kept");
+    }
+}
+
 /// A directory that cannot be searched: the working directory's own is
 /// refused, and one above it ends the search with nothing found.
 #[test]
