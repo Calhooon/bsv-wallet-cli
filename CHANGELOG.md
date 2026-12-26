@@ -5,6 +5,21 @@ Releases before 0.7.0 carry their notes in the release commit's message
 
 ## [Unreleased]
 
+## [0.18.16] - 2026-12-26
+
+This release changes how `bsv-wallet` and `bsv-wallet-relay` read their `.env` file at start. It carries the fix of advisory GHSA-82m5-fwhx-pmmv. Who should act: whoever keeps a setting in a `.env` they wrote or edited by hand, `AUTH_TOKEN` first, and whoever runs `serve-fleet`. Upgrade: `cargo install bsv-wallet-cli --version 0.18.16 --locked`; it installs both programs. The binaries on this release's page hold `bsv-wallet` and `bsv-wallet-mcp` and not the relay, so a relay is upgraded by that line. No dependency's version moves in the lock, and nothing a wallet stores changes.
+
+What the first start after the upgrade does, and what to settle before it:
+
+- A `.env` with a line the wallet cannot read stops the start, for every command but `init`, and the refusal names the file and the line's number. Earlier versions skipped such a line and every line below it without a word. Quote a value that holds a space, a quote, `$` or `#`, start a note with `#`, or remove the line; the entry below gives the forms.
+- The settings below such a line take effect at that start, some for the first time. An `AUTH_TOKEN` among them then answers 401 to every caller that does not send it: give your own callers the token before you restart.
+- The wallet looks for a `.env` in the directories above its working directory too, as it always did. One there that cannot be read whole, another program's included, now stops the wallet and is named by its path.
+- A `.env` that is there and that the wallet's own user cannot open stops the start. The likeliest case is a service whose manager reads a root-owned `.env` in the wallet's working directory (an `EnvironmentFile`): make the file readable to the wallet's user, or keep it outside the working directory and the directories above it.
+- A file saved with carriage-return line endings alone is refused: save it with LF or CRLF endings.
+- `serve-fleet` starts as before and now names in a warning, once a seat, each setting in a seat's `.env` that the fleet takes from its own process alone.
+
+The way back: `cargo install bsv-wallet-cli --version 0.18.15 --locked`. It reads the same store; it also reads a `.env` as before, skipping what it cannot read without a word.
+
 ### Security
 
 - **The wallet never starts with less than it was given** (#800). A `.env` file that exists is read whole before any setting of it is taken, and one that cannot be read whole is refused at start: `<path> cannot be read whole: line 7 cannot be parsed. No setting was taken from it.` The refusal names the file and the line's number and never holds the line's text, which may be a secret. Every command that reads a setting refuses it; `init`, which writes the file, runs. `bsv-wallet-relay` reads its `.env` by the same rule, and `serve-fleet` each seat's: one seat's file that cannot be read whole stops the fleet before any seat starts. A file that is there and cannot be opened is refused the same way, a link to nothing among them, and so is a quoted value that runs over a line which sets a variable (a quote left open and closed by a later one). A variable that the wallet or the relay reads and whose value is not valid UTF-8 is refused by name. A directory with no `.env`, and a file whose every line is read, are as before.
