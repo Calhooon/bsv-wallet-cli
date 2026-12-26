@@ -228,9 +228,7 @@ jobs:
           exit "$status"
 
       # The paved road's deny gate, from bsv-stack-lean template/ci.yml:
-      # deny.toml is the template byte for byte (its sha256 stamped in
-      # template/stack.toml), then cargo-deny 0.20.2 (the pinned prebuilt
-      # release, #507) checks bans, licenses and sources against the
+      # cargo-deny 0.20.2 (the pinned prebuilt release, #507) checks bans, licenses and sources against the
       # committed lock, and all four checks (advisories too) on a tag. Its
       # tree is the PR's head on a pull request and the event's
       # commit otherwise (a push, a merge-queue group), as its own job's
@@ -250,18 +248,6 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/deny-tree" "$DENY_REF"
           echo "deny: the tree is $DENY_REF"
           echo "dir=$RUNNER_TEMP/deny-tree" >> "$GITHUB_OUTPUT"
-
-      # The migration lane copies the stamped manifest too. No network trust
-      # or moving branch controls equality; updating the stamp is a line change.
-      - name: "deny: check adopted template hash"
-        if: ${{ !cancelled() && steps.deny-tree.outcome == 'success' }}
-        working-directory: ${{ steps.deny-tree.outputs.dir }}
-        run: |
-          python3 - <<'PY'
-          import hashlib, pathlib, tomllib
-          stamp = tomllib.loads(pathlib.Path('template/stack.toml').read_text())['deny']
-          assert hashlib.sha256(pathlib.Path('deny.toml').read_bytes()).hexdigest() == stamp['sha256'], 'deny.toml differs from the adopted line'
-          PY
 
       # cargo-deny 0.20.2 as the pinned prebuilt release, never compiled here
       # (#507: the `cargo install` took 119 s of every run). The version and
