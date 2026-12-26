@@ -2112,14 +2112,14 @@ async fn the_gate_writes_nothing_after_the_door() {
             ..Default::default()
         });
         let at_door = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let seen = {
+        let seen: std::sync::Arc<dyn Fn() + Send + Sync> = {
             let (counts, at_door) = (counts.clone(), at_door.clone());
             std::sync::Arc::new(move || {
                 *at_door.lock().unwrap() = Some((
                     counts.0.load(Ordering::SeqCst),
                     counts.1.load(Ordering::SeqCst),
                 ));
-            }) as std::sync::Arc<dyn Fn() + Send + Sync>
+            })
         };
         let before = (
             counts.0.load(Ordering::SeqCst),

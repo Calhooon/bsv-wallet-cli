@@ -32,7 +32,7 @@ use bsv_sdk::wallet::{
 };
 use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::{
-    GetStatusForTxidsResult, PoisonOutcome, StorageSqlx, TxStatusDetail, Wallet, WalletServices,
+    GetStatusForTxidsResult, PoisonOutcome, StorageSqlx, TxStatusDetail, Wallet,
     WalletStorageProvider, WalletStorageWriter, BROADCAST_STATUS_ACCEPTED,
     BROADCAST_STATUS_REJECTED, PROVIDER_ARCADE_V2,
 };
@@ -1115,7 +1115,7 @@ async fn the_same_coin_is_selected_once_a_status_source_holds_its_transaction() 
             }))
             .build(),
     );
-    WalletStorageProvider::set_services(&storage, holding.clone() as Arc<dyn WalletServices>);
+    WalletStorageProvider::set_services(&storage, holding.clone());
     sqlx::query("UPDATE proven_tx_reqs SET updated_at = ? WHERE txid = ?")
         .bind(Utc::now() - chrono::Duration::days(1))
         .bind(&p)

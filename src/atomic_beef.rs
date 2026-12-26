@@ -32,18 +32,15 @@ pub fn find_leaf_txid(beef: &Beef) -> Result<Txid> {
         .flat_map(|t| t.input_txids().iter().copied())
         .collect();
     let leaves: Vec<Txid> = beef_txids.difference(&referenced).copied().collect();
-    match leaves.len() {
-        1 => Ok(leaves
-            .into_iter()
-            .next()
-            .expect("the arm matched a list of length one")),
-        0 => Err(anyhow!(
+    match leaves.as_slice() {
+        [leaf] => Ok(*leaf),
+        [] => Err(anyhow!(
             "BEEF has no leaf transaction (every tx is referenced as an input — looks like a cycle)"
         )),
-        n => Err(anyhow!(
+        more => Err(anyhow!(
             "BEEF has {} leaf transactions; ambiguous which one to internalize. \
              Convert to AtomicBEEF first or pass a single-target BEEF.",
-            n
+            more.len()
         )),
     }
 }

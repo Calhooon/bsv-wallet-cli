@@ -9,15 +9,10 @@ mod arch_support;
 
 use arch_support::{calls, calls_any, count, Rule};
 
-/// `(file, today's count, why)`. Only shrinks.
+/// `(file, today's count, why)`. Empty since #751; it stays so. Kept open
+/// over two lines, as `tools/scoreboard` reads an allowlist.
+#[rustfmt::skip]
 const ALLOWED: &[(&str, usize, &str)] = &[
-    ("src/atomic_beef.rs", 1, "the one leaf of a length-one list"),
-    ("src/commands/gift_send.rs", 1, "midnight of a parsed date"),
-    (
-        "src/gift/covenant.rs",
-        1,
-        "the last byte of a non-empty push",
-    ),
 ];
 
 const RULE: Rule = Rule {

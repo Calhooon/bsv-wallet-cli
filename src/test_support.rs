@@ -592,7 +592,8 @@ mod tests {
             .is_valid_root_for_height("other", 0)
             .await
             .unwrap());
-        for tracker in [&rooted as &dyn ChainTracker, &permissive] {
+        let trackers: [&dyn ChainTracker; 2] = [&rooted, &permissive];
+        for tracker in trackers {
             assert_eq!(
                 tracker.current_height().await,
                 original.current_height().await
