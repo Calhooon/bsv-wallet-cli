@@ -148,8 +148,9 @@ async fn our_payment_proven_beside_a_kept_proof_reads_mined_and_what_is_built_on
 /// open, and it stays so at the next close step, though the wallet library
 /// still says the payment is `completed`. Then the look the hold waits for: a
 /// block that stands ends the hold at the depth, one not read leaves it open,
-/// and one that is gone lets the proof go and the word with it; our payment
-/// proven again then reads `mined`.
+/// and one that is gone lets the proof go and the word with it, and in that step
+/// the hold ends by the library's word; our payment proven again then reads
+/// `mined`.
 async fn our_block_replaced(by: By, theirs: Theirs) {
     let case = format!("{by:?}, {theirs:?}");
     let (_dir, family) = proven_beside_the_proof().await;
@@ -179,6 +180,8 @@ async fn our_block_replaced(by: By, theirs: Theirs) {
         Theirs::Unread => assert_eq!((&*word, left), ("conflicted", Left::Open), "{case}"),
         Theirs::Replaced => {
             assert!(["announced", "stale"].contains(&&*word), "{case}: {word}");
+            let ended = ("beaten".into(), Some("proof".into()));
+            assert_eq!(hold_of(&family.storage, &family.parent).await, ended);
             family.track(&ours_in(&family, TIP, 5), 2 * DAY).await;
             assert_eq!(family.word().await, "mined", "{case}: proven again");
         }
@@ -205,6 +208,42 @@ async fn our_block_found_replaced_by_a_pass_leaves_conflicted_and_the_hold_open(
 #[tokio::test]
 async fn our_block_found_replaced_by_the_spend_guard_leaves_conflicted_and_the_hold_open() {
     whatever_is_read_of_theirs(By::Guard).await;
+}
+
+/// Both blocks gone and the competitor's proof let go, the wallet library
+/// saying the payment is live: the hold is left open. It ends by our own proof
+/// once our payment is proven again; and where nothing is proven it stays open
+/// while the competitor is asked for sixteen times, and after that.
+#[tokio::test]
+async fn a_hold_whose_proof_was_let_go_ends_by_our_own_or_stays_open_past_the_asks() {
+    for proven_again in [true, false] {
+        let (_dir, family) = proven_beside_the_proof().await;
+        let gone = ours_out(&family, Theirs::Replaced);
+        find_it_replaced(&family, &gone, By::Guard).await;
+        set_words(&family, &family.parent, "unproven", "unmined").await;
+        family.close_in(&gone, DAY + 12).await;
+        assert!(!proof_kept(&family).await);
+        assert_eq!(family.left().await, Left::Open);
+
+        if proven_again {
+            let back = ours_in(&family, TIP, 5);
+            family.track(&back, 2 * DAY).await;
+            family.close_in(&back, 2 * DAY).await;
+            let ended = ("beaten".into(), Some("proof".into()));
+            assert_eq!(hold_of(&family.storage, &family.parent).await, ended);
+            continue;
+        }
+        let (markers, _guard) = crate::test_support::Markers::capture();
+        for step in 1..=20 {
+            family.close_in(&gone, (step + 1) * DAY).await;
+            assert_eq!(family.left().await, Left::Open, "step {step}");
+        }
+        assert_eq!(gone.call_count("get_merkle_path"), 16);
+        assert_eq!(markers.named("beaten_competitor_never_found").len(), 1);
+        family.open_the_columns().await;
+        let (offered, owed) = (family.offered_at(&gone, 2).await, family.owed());
+        assert!(owed.iter().all(|coin| !offered.contains(coin)));
+    }
 }
 
 /// One step asks for the competitor's proof under a tip below our block;
