@@ -111,6 +111,29 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
+      # The switch judged before it is read (#751): one loosened pattern in
+      # docs_only.sh and every job reports green having run nothing. Ahead of
+      # the diff, so a failure leaves docs_only empty and every job runs.
+      - name: The switch tells code from docs
+        run: |
+          set -euo pipefail
+          wrong=0
+          while read -r want path; do
+            answer=$(mktemp)
+            GITHUB_OUTPUT="$answer" bash .github/ci/docs_only.sh --paths <<< "$path" > /dev/null
+            if ! grep -qx "docs_only=$want" "$answer"; then
+              echo "::error::docs_only.sh: $path must read docs_only=$want, read $(cat "$answer")"
+              wrong=1
+            fi
+          done <<'PATHS'
+          false src/spend_gate.rs
+          false Cargo.lock
+          false GIFT.md
+          false tests/wire/x.md
+          true HANDOFF.md
+          PATHS
+          exit "$wrong"
+
       - name: The changed paths
         id: diff
         env:
