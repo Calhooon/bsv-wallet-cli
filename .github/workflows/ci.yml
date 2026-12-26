@@ -204,11 +204,10 @@ jobs:
           exit "$status"
 
       # The paved road's deny gate, from bsv-stack-lean template/ci.yml:
-      # cargo-deny 0.20.2 (the pinned prebuilt release, #507) checks bans, licenses and sources against the
-      # committed lock, and all four checks (advisories too) on a tag. Its
-      # tree is the PR's head on a pull request and the event's
-      # commit otherwise (a push, a merge-queue group), as its own job's
-      # checkout was.
+      # cargo-deny 0.20.2 (the pinned prebuilt release, #507) checks bans,
+      # licenses and sources against the committed lock, and all four checks
+      # (advisories too) on a tag. Its tree is the PR's head on a pull request
+      # and the event's commit otherwise (a push, a merge-queue group).
       # The owner's ruling of 2026-11-17 (#596; the stack's decisions 27.5):
       # advisories follow the RustSec database, an outside clock, not the
       # tree, so no PR or group reads them; the stack's advisories.yml reads
