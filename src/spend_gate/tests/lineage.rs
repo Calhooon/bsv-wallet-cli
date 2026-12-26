@@ -782,3 +782,24 @@ async fn the_named_door_retries_with_the_allocations_header_calls() {
 }
 
 mod proof_scope;
+
+/// #757: the walk, the frozen record and a named coin each find a transaction
+/// by its txid's index, and find one the store holds in upper case as they
+/// find any other: its dead word, its freeze and its coin are still read.
+#[tokio::test]
+async fn a_txid_stored_in_upper_case_is_found_as_any_other() {
+    let store = wallet_store().await;
+    let dead = Some(Death::Word("conflicted"));
+    let (p, d, _) = parent_and_child(&store, dead).await;
+    sqlx::query("UPDATE transactions SET txid = upper(txid)")
+        .write_on(&store.0)
+        .await
+        .unwrap();
+    let ancestor = p.to_ascii_uppercase();
+    let (services, own) = (quiet_headers(), opts(1, true));
+    held_naming(&store, &services, &own, &d, (&ancestor, "conflicted")).await;
+    freeze(&store.0, &d, 1).await;
+    let frozen = Some("frozen: never offered".to_string());
+    let doors = both_doors(&store, &services, &own, &d).await;
+    assert_eq!(doors, (frozen.clone(), frozen));
+}

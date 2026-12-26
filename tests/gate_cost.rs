@@ -1,34 +1,39 @@
 //! What one read of the spend gate costs with 0, 1 and 100 payments beaten by
 //! a competitor short of the spend depth, on a store of 100,000 transactions:
 //! the same count of statements, no service asked about a competitor, and its
-//! time, printed. Real SQLite in a temporary file and the wallet library's
+//! time, printed. Then the plan of each statement that read ran (#757): one
+//! pass over the outputs and no other walk of what the wallet ever did.
+//! Real SQLite in a temporary file and the wallet library's
 //! `MockWalletServices` alone: nothing reaches the network.
 //!
 //! A test binary of its own: SQLite's statements are logged on its worker
 //! thread, so they are counted by the process's one subscriber.
 
+#[path = "support/statements.rs"]
+mod statements;
+
 use bsv_wallet_toolbox::WriteOne;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use bsv_wallet_cli::spend_gate::{assess, GateOptions, UserCoins};
+use bsv_wallet_cli::spend_gate::{assess, assess_named, GateOptions, UserCoins};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::{StorageSqlx, WalletStorageWriter};
-use tracing_subscriber::layer::{Context, SubscriberExt};
+use statements::Ran;
 
 /// The transactions of the store beside the beaten payments.
 const TRANSACTIONS: i64 = 100_000;
 
 static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
 
-struct Count;
+/// The text of each statement counted.
+static TEXTS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Count {
-    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
-        if event.metadata().target() == "sqlx::query" {
-            STATEMENTS.fetch_add(1, Ordering::SeqCst);
-        }
-    }
+fn count(ran: &Ran) {
+    STATEMENTS.fetch_add(1, Ordering::SeqCst);
+    TEXTS.lock().unwrap().insert(ran.text().to_string());
 }
 
 async fn run(storage: &StorageSqlx, sql: &'static str, args: &[i64]) {
@@ -90,10 +95,28 @@ async fn beat(storage: &StorageSqlx, from: i64, to: i64) {
     }
 }
 
+/// The steps of `texts`' plans that walk a table, or every transaction of a
+/// status: (the step, the statement it is of).
+async fn walks(storage: &StorageSqlx, texts: BTreeSet<String>) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for text in texts.into_iter().filter(|t| !t.starts_with("PRAGMA")) {
+        let explain = format!("EXPLAIN QUERY PLAN {text}");
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(explain))
+            .fetch_all(storage.pool())
+            .await
+            .expect(&text);
+        for (_, _, _, step) in plan {
+            if step.starts_with("SCAN ") || step.contains("idx_transactions_status") {
+                found.push((step, text.clone()));
+            }
+        }
+    }
+    found
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_gate_read_costs_the_same_with_no_one_and_a_hundred_beaten_payments() {
-    let subscriber = tracing_subscriber::registry().with(Count);
-    tracing::subscriber::set_global_default(subscriber).unwrap();
+    statements::listen(count);
     let dir = tempfile::tempdir().unwrap();
     let (storage, user) = store(&dir.path().join("wallet.db")).await;
     let services = MockWalletServices::new();
@@ -148,4 +171,33 @@ async fn one_gate_read_costs_the_same_with_no_one_and_a_hundred_beaten_payments(
     assert!(costs[0].0 > 0, "the statements were counted");
     assert_eq!(costs[0], costs[1]);
     assert_eq!(costs[1], costs[2]);
+
+    // What grows with the wallet's past is walked once, the outputs, for the
+    // coins nothing spends; every transaction is found by an index, a named
+    // coin's too.
+    TEXTS.lock().unwrap().clear();
+    read().await;
+    let named = [(format!("{:064x}", 7), 0).into()];
+    let (coins, opts) = (UserCoins::new(&storage, user), GateOptions::default());
+    let held = assess_named(coins, &services, &opts, &named, &[], false).await;
+    assert!(held.is_ok(), "a coin of this wallet: {held:?}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let texts = std::mem::take(&mut *TEXTS.lock().unwrap());
+    assert!(texts.len() > 8, "the statements were kept: {texts:#?}");
+    let walks = walks(&storage, texts).await;
+    let of = |table: &str| {
+        let steps = walks.iter().filter(|(step, _)| {
+            let mut words = step.split_whitespace();
+            words.next() == Some("SCAN") && words.next() == Some(table)
+        });
+        steps.count()
+    };
+    for table in ["t", "s", "p", "r", "transactions", "outputs", "proven_txs"] {
+        assert_eq!(of(table), 0, "{table} is walked: {walks:#?}");
+    }
+    assert_eq!(of("o"), 1, "the coins' own read, once: {walks:#?}");
+    let by_status = walks.iter().filter(|(step, _)| step.contains("(status=?)"));
+    let by_status: Vec<_> = by_status.collect();
+    assert_eq!(by_status.len(), 1, "the failed alone: {by_status:#?}");
+    assert!(by_status[0].1.contains("t.status = 'failed'"));
 }
