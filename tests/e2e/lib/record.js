@@ -36,6 +36,15 @@ const FILE = process.env.DIFF_RECORD || '';
 const enabled = FILE !== '';
 
 /**
+ * Under DIFF_RECORD a served wallet's own pass (every 60 s) waits an hour,
+ * past any run's end: its calls to the stub would be counted in whichever
+ * phase the clock put them, which moves with the machine's speed (#797, the
+ * sweep's tip reads on CI). The scenarios' own `tick` and
+ * `reconcile-broadcasts` are recorded, and the plain run keeps its passes.
+ */
+if (enabled) process.env.BROADCAST_RECONCILE_INTERVAL_SECS = '3600';
+
+/**
  * A wallet's seat from its harness name (`wallet-A`, `funder`). The browser
  * gate's scenes each start a fresh wallet D, named for its scene
  * (`wallet-D-no-origin`): one seat, one key.
