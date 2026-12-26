@@ -20,6 +20,9 @@ use crate::test_support::coins::{coin, storage_at};
 
 const DAY: i64 = 24 * 60;
 
+/// Whether a phase asks about the coins that read off, and its place.
+const PHASES: [(bool, Phase); 2] = [(false, Phase::On), (true, Phase::Off)];
+
 /// A wallet's file whose coins are the rows 1, 2, 3, in that order.
 struct Store {
     _dir: tempfile::TempDir,
@@ -74,6 +77,11 @@ impl Store {
         .await
         .unwrap();
         (asked.into_inner(), report)
+    }
+
+    /// One statement on the file.
+    async fn sql(&self, sql: &'static str) {
+        run_sql(&self.open().await, sql).await;
     }
 
     /// The place `phase` goes on after, as the file holds it.
@@ -199,17 +207,11 @@ async fn a_bound_below_four_still_goes_on_through_every_coin() {
 async fn rows_that_are_gone_are_stepped_over() {
     for off in [false, true] {
         let store = Store::of(&[3 * DAY; 7], off).await;
-        run_sql(
-            &store.open().await,
-            "DELETE FROM outputs WHERE output_id IN (2, 5)",
-        )
-        .await;
+        store
+            .sql("DELETE FROM outputs WHERE output_id IN (2, 5)")
+            .await;
         assert_eq!(store.passes(1, 2).await, [[1, 3]], "off: {off}");
-        run_sql(
-            &store.open().await,
-            "DELETE FROM outputs WHERE output_id = 3",
-        )
-        .await;
+        store.sql("DELETE FROM outputs WHERE output_id = 3").await;
         assert_eq!(store.passes(2, 2).await, [[4, 6], [7, 1]], "off: {off}");
     }
 }
@@ -218,7 +220,7 @@ async fn rows_that_are_gone_are_stepped_over() {
 /// first.
 #[tokio::test]
 async fn a_place_past_the_last_output_starts_from_the_first() {
-    for (off, phase) in [(false, Phase::On), (true, Phase::Off)] {
+    for (off, phase) in PHASES {
         let store = Store::of(&[3 * DAY; 3], off).await;
         keep_place(&store.open().await, phase, 99).await.unwrap();
         assert_eq!(store.passes(2, 2).await, [[1, 2], [3, 1]], "{phase:?}");
@@ -229,7 +231,7 @@ async fn a_place_past_the_last_output_starts_from_the_first() {
 /// round every output, or asked about none, writes nothing.
 #[tokio::test]
 async fn a_place_that_did_not_move_is_not_written() {
-    for (off, phase) in [(false, Phase::On), (true, Phase::Off)] {
+    for (off, phase) in PHASES {
         let store = Store::of(&[3 * DAY; 3], off).await;
         let fresh = snapshot(&store.open().await).await;
         assert_eq!(store.pass(true, 3).await.0, [1, 2, 3]);
@@ -238,12 +240,12 @@ async fn a_place_that_did_not_move_is_not_written() {
 
         assert_eq!(store.pass(true, 2).await.0, [1, 2]);
         // From here on a write of any place fails the pass.
-        run_sql(
-            &store.open().await,
-            "CREATE TRIGGER no_place BEFORE INSERT ON tracker_meta \
+        store
+            .sql(
+                "CREATE TRIGGER no_place BEFORE INSERT ON tracker_meta \
              BEGIN SELECT RAISE(ABORT, 'a place was written'); END",
-        )
-        .await;
+            )
+            .await;
         assert!(store.pass(true, 0).await.0.is_empty(), "{phase:?}");
         assert_eq!(store.place(phase).await, 2, "{phase:?}");
     }
@@ -253,7 +255,7 @@ async fn a_place_that_did_not_move_is_not_written() {
 /// pass will ask, twice over, and nothing in the store moves.
 #[tokio::test]
 async fn a_dry_run_reads_the_place_and_does_not_move_it() {
-    for (off, phase) in [(false, Phase::On), (true, Phase::Off)] {
+    for (off, phase) in PHASES {
         let store = Store::of(&[3 * DAY; 5], off).await;
         let fresh = snapshot(&store.open().await).await;
         assert_eq!(store.pass(false, 2).await.0, [1, 2]);
