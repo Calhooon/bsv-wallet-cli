@@ -12,6 +12,8 @@
 
 #![allow(dead_code)]
 
+pub mod history;
+
 use std::cell::RefCell;
 use std::ops::AsyncFnMut;
 use std::path::{Path, PathBuf};
