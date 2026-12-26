@@ -101,7 +101,8 @@ async fn mark_of(storage: &StorageSqlx, txid: &str) -> (Option<String>, u32, Opt
 }
 
 /// The header at 900 moves to one whose root is `root`, under a tip at
-/// 901: the pass at 102 reads `moved_from` 900.
+/// 901: the one tip of the ring is gone, so the pass at 102 reads
+/// `moved_from` 0.
 async fn moved_at_900(
     storage: &StorageSqlx,
     services: &MockWalletServices,
@@ -110,7 +111,7 @@ async fn moved_at_900(
     services.set_header_for_height(header(900, root, 0));
     services.set_tip_header(super::tests::header_with_hash(901, &"aa".repeat(32), 0));
     let moved = pass(storage, services, 102).await;
-    assert_eq!(moved.moved_from, Some(900));
+    assert_eq!(moved.moved_from, Some(0));
     moved
 }
 
@@ -368,7 +369,7 @@ async fn a_moved_header_clears_the_revived_rows_reask_after_one_fetch() {
     let moved = pass(&storage, &services, 101).await;
     assert_eq!(
         (moved.moved_from, moved.tracked, moved.asked),
-        (Some(900), 1, 1)
+        (Some(0), 1, 1)
     );
     assert!(moved.faults.is_empty());
     assert_eq!(moved.mined.as_slice(), std::slice::from_ref(&txid));
