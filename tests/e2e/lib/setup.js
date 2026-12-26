@@ -47,7 +47,7 @@ async function startWallet(port, name, { env = {}, grants = [] } = {}) {
   // because its spawned `serve` died "Address already in use" while the
   // health check below answered from the stranger. Refuse before anything
   // is spawned or funded.
-  const stranger = await new WalletClient(port, name).isAuthenticated().catch(() => null);
+  const stranger = await new WalletClient(port, name).isAuthenticated().catch(e => (e.status ? { status: e.status } : null));
   if (stranger !== null) {
     throw new Error(`${name}: port ${port} is already answering (${JSON.stringify(stranger)}); not this harness's wallet. Stop it or move the harness (WALLET_A_PORT, WALLET_B_PORT, WALLET_C_PORT).`);
   }
