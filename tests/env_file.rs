@@ -236,6 +236,47 @@ fn the_command_lines_own_words_open_no_file() {
     }
 }
 
+/// `init` writes the working directory's `.env` and opens none. Beside a
+/// pipe nobody writes it refuses the path at once, as it refuses anything
+/// there; below one it runs. No setting of a file above is taken: a line
+/// there that would stop `init` from its environment does not.
+#[cfg(unix)]
+#[test]
+fn init_opens_no_file() {
+    let dir = TempDir::new().expect("temp dir");
+    let below = dir.path().join("below");
+    std::fs::create_dir(&below).expect("dir");
+    let above = dir.path().join(".env");
+    pipe_nobody_writes(&above);
+    let beside = Run::of(wallet(&dir).arg("init")).ends("beside the pipe");
+    assert_eq!(beside.status.code(), Some(1));
+    assert!(text(&beside.stderr).contains(".env already exists"));
+    assert!(!dir.path().join("wallet.db").exists());
+    let made = |what: &str| {
+        let out = Run::of(wallet(&dir).current_dir(&below).arg("init")).ends(what);
+        assert!(out.status.success(), "{what}: {}", text(&out.stderr));
+        let written = std::fs::read_to_string(below.join(".env")).expect("the new file");
+        assert!(written.starts_with("ROOT_KEY="), "{what}");
+        for written in [".env", "wallet.db"] {
+            std::fs::remove_file(below.join(written)).expect("remove");
+        }
+    };
+    made("below the pipe");
+    std::fs::remove_file(&above).expect("remove");
+    std::fs::write(&above, "E2E_RNG_SEED=1\n").expect("write");
+    made("below a file");
+    // The same setting in its environment stops it, as before.
+    let seeded = wallet(&dir)
+        .current_dir(&below)
+        .env("E2E_RNG_SEED", "1")
+        .arg("init")
+        .output()
+        .expect("run");
+    assert_eq!(seeded.status.code(), Some(1));
+    assert!(text(&seeded.stderr).contains("E2E_RNG_SEED"));
+    assert!(!below.join(".env").exists());
+}
+
 /// The relay reads the same file by the same rule, before it binds or opens
 /// its queue.
 #[test]

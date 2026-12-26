@@ -53,7 +53,14 @@ use tracing_subscriber::{EnvFilter, Layer};
 async fn main() -> Result<()> {
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    let config = match config::Config::load(&flags(&cli, &matches)) {
+    let flags = flags(&cli, &matches);
+    // `init` writes the working directory's `.env` and takes no setting: it
+    // opens none, its own or one above.
+    let config = match &cli.command {
+        Commands::Init { .. } => config::Config::load_without_env_file(&flags),
+        _ => config::Config::load(&flags),
+    };
+    let config = match config {
         Ok(config) => config,
         // A setting, or the `.env` file, refused at start: `config` prints the table with the
         // refused rows marked and exits 1, `init` asks no setting and runs
@@ -91,10 +98,7 @@ async fn main() -> Result<()> {
         )
         .with(BackstopLayer::logging().with_filter(BackstopFilter))
         .init();
-    // `init` writes the working directory's `.env` and takes no setting.
-    if !matches!(cli.command, Commands::Init { .. }) {
-        config.warn_of_env_file();
-    }
+    config.warn_of_env_file();
     config.warn_of_callback_token();
 
     // The wallet the configuration names, for the commands that open one: to
