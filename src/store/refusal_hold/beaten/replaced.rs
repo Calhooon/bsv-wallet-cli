@@ -7,7 +7,7 @@ use anyhow::Result;
 use bsv_wallet_toolbox::StorageSqlx;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::{open_in, verdicts_kept, Member, BEATEN_REASON, FAMILIES};
+use super::{open_in, verdicts_kept, Member, BEATEN, BEATEN_BEFORE_KEY, BEATEN_REASON, FAMILIES};
 use crate::store::competitors::inputs_of;
 use crate::store::refusal_hold::{tables_present, tables_present_on, TABLES};
 
@@ -200,10 +200,16 @@ pub async fn open_replaced_on(
 /// been proven, the competitor is looked at no sooner than `look_at`.
 ///
 /// It is held as beaten whatever road opened it first, since the close step
-/// looks at a competitor's proof on that road alone; and open though it lists
-/// no coin, or though the payment was beaten before the first open and had
-/// none, so that no kept proof is left with nothing to look at it. Answers
-/// whether it was opened. None on a store without the tables.
+/// looks at a competitor's proof on that road alone: one open on another road
+/// is moved to this one, every coin it lists still held. Only a payment
+/// written down as beaten before the first open keeps its road while it reads
+/// `failed` and `doubleSpend`: its hold stays what it was, and the close step
+/// judges it by its competitor as it is. And it is open though it lists no
+/// coin, or though the payment was beaten before the first open and had none,
+/// so that no kept proof is left with nothing to look at it.
+///
+/// Answers what was opened or moved, for the caller to log; `None` when
+/// nothing was, as on a store without the tables.
 ///
 /// # Errors
 ///
@@ -213,25 +219,29 @@ pub async fn open_unproven_on(
     payment: &str,
     left_mined: bool,
     (now, look_at): (i64, i64),
-) -> Result<bool> {
-    if tables_present_on(conn, &TABLES[..2]).await? < 2 {
-        return Ok(false);
+) -> Result<Option<HeldUnproven>> {
+    if tables_present_on(conn, &TABLES).await? < TABLES.len() {
+        return Ok(None);
     }
-    let hold: Option<Option<String>> =
-        sqlx::query_scalar("SELECT ended_by FROM refusal_holds WHERE txid = ?")
+    let was: Option<WasHeld> =
+        sqlx::query_as("SELECT road, reason, ended_by FROM refusal_holds WHERE txid = ?")
             .bind(payment)
             .fetch_optional(&mut *conn)
             .await?;
-    let stands = match hold.as_ref().map(Option::as_deref) {
-        None | Some(Some("proof")) => false,
-        Some(None) => true,
-        Some(Some(_)) => !left_mined,
+    let ended_by_proof = match &was {
+        None => false,
+        Some((road, _, None)) => {
+            if road == BEATEN || judged_on_its_road(conn, payment).await? {
+                return Ok(None);
+            }
+            false
+        }
+        Some((_, _, Some(by))) if by == "proof" => true,
+        Some(_) if left_mined => false,
+        Some(_) => return Ok(None),
     };
-    if stands {
-        return Ok(false);
-    }
     let asked = [payment.to_string()];
-    let proven = left_mined || hold.is_some();
+    let proven = left_mined || ended_by_proof;
     let waits = if proven { &asked[..] } else { &[] };
     hold_again(conn, waits, &asked, now, look_at).await?;
     // The opening ends at once a hold that lists no coin.
@@ -242,7 +252,39 @@ pub async fn open_unproven_on(
     .bind(payment)
     .execute(&mut *conn)
     .await?;
-    Ok(true)
+    Ok(Some(HeldUnproven {
+        payment: payment.to_string(),
+        was,
+    }))
+}
+
+/// A hold's road, its reason and what ended it.
+type WasHeld = (String, String, Option<String>);
+
+/// A hold [`open_unproven_on`] opened, or moved to the road.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldUnproven {
+    /// The payment.
+    pub payment: String,
+    /// The hold it had, whose road and reason the record keeps no more.
+    pub was: Option<WasHeld>,
+}
+
+/// Whether the close step judges the open hold of `payment` by its competitor
+/// on whatever road it is: written down as beaten before the first open, and
+/// still read so.
+async fn judged_on_its_road(conn: &mut SqliteConnection, payment: &str) -> Result<bool> {
+    let read: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM refusal_hold_meta m \
+           JOIN transactions t ON t.txid = ?2 AND t.status = 'failed' \
+           JOIN proven_tx_reqs r ON r.txid = ?2 AND r.status = 'doubleSpend' \
+         WHERE m.key = ?1 || ?2 LIMIT 1",
+    )
+    .bind(BEATEN_BEFORE_KEY)
+    .bind(payment)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(read.is_some())
 }
 
 /// Our payment `payment` is proven, and its hold of the road ends in the
