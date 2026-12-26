@@ -48,18 +48,18 @@ The targets are the epic's table (#106, "The scoreboard"); a target joins this t
 <!-- scoreboard:begin -->
 | row | value | measured | record |
 |---|---:|---|---|
-| ratchet `clippy_pedantic` | 812 |  | `docs/ratchets.json` at d140b9d |
-| ratchet `unwrap_expect_outside_tests` | 3 |  | `docs/ratchets.json` at d140b9d |
-| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at d140b9d |
-| ratchet `duplicated_tokens` | 30933 |  | `docs/ratchets.json` at d140b9d |
-| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at d140b9d |
+| ratchet `clippy_pedantic` | 795 |  | `docs/ratchets.json` at 231ac1f |
+| ratchet `unwrap_expect_outside_tests` | 0 |  | `docs/ratchets.json` at 231ac1f |
+| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at 231ac1f |
+| ratchet `duplicated_tokens` | 30928 |  | `docs/ratchets.json` at 231ac1f |
+| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at 231ac1f |
 | wire fixtures | 319 |  | `tests/wire/MANIFEST.json` |
 | consumers' fixtures | 48 over 7 consumers |  | `tests/wire_consumers/` |
 | architecture rules | 10 |  | `tests/arch_*.rs` |
 | arch rule A1 allowlist | 0 files, 0 sites |  | `tests/arch_env_reads.rs` ALLOWED |
 | arch rule A2 allowlist | 13 files, 231 sites | the rise of `src/relay.rs` recorded, #752: 13 to 13 files, 207 to 231 sites (2026-12-25) | `tests/arch_sql_sites.rs` ALLOWED |
 | arch rule A3 allowlist | 6 files, 48 sites |  | `tests/arch_explorer_sites.rs` ALLOWED |
-| arch rule A4 allowlist | 3 files, 3 sites |  | `tests/arch_no_unwrap.rs` ALLOWED |
+| arch rule A4 allowlist | 0 files, 0 sites |  | `tests/arch_no_unwrap.rs` ALLOWED |
 | arch rule A5 allowlist | 5 files, 11 sites |  | `tests/arch_no_prefix_errors.rs` ALLOWED |
 | arch rule A6 allowlist | 9 files, 13 sites | the rise of `src/relay/serve.rs` recorded, #752: 8 to 9 files, 12 to 13 sites (2026-12-25) | `tests/arch_spawn_sites.rs` ALLOWED |
 | arch rule A7 allowlist | 0 files, 0 sites |  | `tests/arch_config_env.rs` ALLOWED |
