@@ -22,6 +22,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[cfg(test)]
 mod tests;
@@ -30,8 +31,12 @@ mod tests;
 /// directory above it.
 const NAME: &str = ".env";
 
+/// The reading this process started on ([`EnvFile::keep`]).
+static STARTED_ON: OnceLock<EnvFile> = OnceLock::new();
+
 /// A `.env` that was read whole.
 pub struct EnvFile {
+    path: PathBuf,
     text: Vec<u8>,
 }
 
@@ -252,14 +257,37 @@ impl EnvFile {
         if !text.ends_with(b"\n") {
             text.push(b'\n');
         }
-        let file = Self { text };
+        let path = path.to_path_buf();
+        let file = Self { path, text };
         match file.lone_return().or_else(|| file.first_unread()) {
             None => Ok(file),
             Some(why) => Err(EnvFileRefused {
-                path: path.to_path_buf(),
+                path: file.path,
                 why,
             }),
         }
+    }
+
+    /// Keep this reading as the one the process started on: its file is not
+    /// opened again ([`EnvFile::variables_at`]).
+    pub fn keep(self) {
+        // One start a process: a later reading is not kept.
+        let _ = STARTED_ON.set(self);
+    }
+
+    /// The variables the file at `path` sets: by the reading the process
+    /// started on when `path` is that file, so that a file is opened once,
+    /// else by a read of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`EnvFile::read`].
+    pub fn variables_at(path: &Path) -> Result<Vec<(String, String)>, EnvFileRefused> {
+        let is_it = |kept: &&Self| same(&kept.path, path).unwrap_or(false);
+        Ok(match STARTED_ON.get().filter(is_it) {
+            Some(kept) => kept.variables().collect(),
+            None => Self::read(path)?.variables().collect(),
+        })
     }
 
     /// The variables the file sets, in its order, a `$NAME` in a value read
@@ -345,16 +373,22 @@ fn is_pipe(_: std::fs::FileType) -> bool {
 }
 
 /// Whether no directory is above `dir`: the one above the top is the top.
-#[cfg(unix)]
 fn is_top(dir: &Path) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let (here, above) = (std::fs::metadata(dir)?, std::fs::metadata(dir.join(".."))?);
-    Ok((here.dev(), here.ino()) == (above.dev(), above.ino()))
+    same(dir, &dir.join(".."))
 }
 
-/// Not known here, so nothing above an unnamed directory is looked for.
+/// Whether `a` and `b` are one thing on disk, by whatever names.
+#[cfg(unix)]
+fn same(a: &Path, b: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (std::fs::metadata(a)?, std::fs::metadata(b)?);
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+/// Not known here: nothing above an unnamed directory is looked for, and a
+/// file is read by each that asks.
 #[cfg(not(unix))]
-fn is_top(_: &Path) -> io::Result<bool> {
+fn same(_: &Path, _: &Path) -> io::Result<bool> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
