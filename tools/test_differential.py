@@ -206,6 +206,19 @@ class EveryWalletIsSeeded(unittest.TestCase):
         self.assertIn("DIFF_ROOT_KEYS must be 5 64-digit", r.stderr)
 
 
+class NoPassByTheClock(unittest.TestCase):
+    """#797: a recorded wallet's served pass falls in no phase; a run that records nothing keeps its own interval."""
+
+    def test_only_a_recording_puts_the_pass_past_the_run(self):
+        script = (f"require({json.dumps(str(ROOT / 'tests/e2e/lib/record.js'))});"
+                  "console.log(process.env.BROADCAST_RECONCILE_INTERVAL_SECS || 'unset')")
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("DIFF_RECORD", "DIFF_ROOT_KEYS", "BROADCAST_RECONCILE_INTERVAL_SECS")}
+        for extra, want in (({"DIFF_RECORD": os.devnull}, "3600"), ({}, "unset")):
+            r = subprocess.run(["node", "-e", script], env={**env, **extra}, capture_output=True, text=True)
+            self.assertEqual(r.stdout.strip(), want, r.stderr)
+
+
 # The phases whose scenario starts a browser gate's wallet D, and the refusal hold's.
 GATE_PHASES = [n for n, f in zip(SCENARIOS, SCENARIO_FILES) if "g.scene(" in f.read_text()]
 HOLD_PHASE = "refusal-hold"

@@ -202,6 +202,9 @@ EXCLUSIONS = [
 RECORDING_RULES = [
     "the harness's HTTP calls run one at a time, in issue order (record.js serial): "
     "concurrent calls reach the spending lock in the scheduler's order otherwise",
+    "a served wallet's own 60 s pass waits past the run's end (record.js, "
+    "BROADCAST_RECONCILE_INTERVAL_SECS): the stub counts its calls in the phase the clock "
+    "puts them otherwise; the scenarios' own tick and reconcile-broadcasts stay compared",
 ]
 
 TX_KEYS = ("tx", "rawTx", "beef", "atomicBEEF", "inputBEEF")
