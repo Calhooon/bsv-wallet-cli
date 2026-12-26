@@ -8,7 +8,9 @@
 //! `conflicted` beside the proof all the same (#785). Real SQLite and the toolbox's
 //! mock services; nothing reaches the network.
 
-use super::tests::{header, header_with_hash, insert_tx, opts, path_of, wallet_storage};
+use super::tests::{
+    event_header, header, header_with_hash, insert_tx, opts, path_of, wallet_storage,
+};
 use super::*;
 use crate::test_support::first_headers::FirstHeaders;
 use crate::test_support::{fixture_txid, p2pkh, raw_tx, txid_of};
@@ -73,20 +75,22 @@ async fn keep(
         beaten::read(storage, payment).await.unwrap(),
         beaten::Beaten::default()
     );
-    let mut headers = HeaderSnapshot::take(services, []).await;
-    let written = beaten::keep(
-        storage,
-        services,
-        &mut headers,
-        &opts(),
-        payment,
-        (&beaten::Beaten::default(), kept),
-        NOW,
-    )
-    .await
-    .unwrap();
-    assert!(written);
+    let written = keep_first(storage, services, payment, kept).await;
+    assert!(written.unwrap());
     stored_word(storage, payment).await.unwrap().unwrap().0
+}
+
+/// The write of `kept` on a row of `payment` that keeps nothing.
+async fn keep_first(
+    storage: &StorageSqlx,
+    services: &MockWalletServices,
+    payment: &str,
+    kept: &beaten::Beaten,
+) -> Result<bool> {
+    let mut headers = HeaderSnapshot::take(services, []).await;
+    let (none, opts) = (beaten::Beaten::default(), opts());
+    let rows = (&none, kept);
+    beaten::keep(storage, services, &mut headers, &opts, payment, rows, NOW).await
 }
 
 /// The store both tests stand on: our payment, the services whose header at
@@ -418,4 +422,70 @@ async fn a_payment_with_no_hold_and_no_coin_of_ours_is_held_when_it_leaves_mined
     let open = crate::refusal_hold::open_holds(pool).await.unwrap();
     assert_eq!(open.len(), 1);
     assert_eq!((open[0].road.as_str(), open[0].held_inputs), ("beaten", 0));
+}
+
+/// Each write that opens the hold beside a kept proof says so once it is
+/// committed: the first proof kept, a pass's or a guard's write of the row, and
+/// a chain event's. With its commit refused (a constraint the store checks at
+/// the commit alone) the write is an error, the hold is not there and no line
+/// says it is; the same write committed then logs the one line.
+#[tokio::test]
+async fn a_hold_opened_by_a_write_that_does_not_commit_is_not_logged() {
+    for by in ["keep", "row", "event"] {
+        let (storage, payment, _, services, kept) = beaten_payment().await;
+        crate::store::first_open(&storage).await.unwrap();
+        beaten::read(&storage, &payment).await.unwrap();
+        if by != "keep" {
+            keep(&storage, &services, &payment, &kept).await;
+            prove_ours(&storage, &payment).await;
+            let sql = "UPDATE refusal_holds SET ended_at = 1, ended_by = 'proof'";
+            sqlx::query(sql).write_on(&storage).await.unwrap();
+            services.set_header_for_height(header(OURS_AT, &"0d".repeat(32), 0));
+        }
+        let (markers, _guard) = crate::test_support::Markers::capture();
+        for sql in [
+            "CREATE TABLE refused (id INTEGER PRIMARY KEY, \
+               missing INTEGER REFERENCES refused(id) DEFERRABLE INITIALLY DEFERRED)",
+            "CREATE TRIGGER refuse AFTER UPDATE ON refusal_holds \
+             BEGIN INSERT INTO refused (missing) VALUES (99); END",
+        ] {
+            sqlx::query(sql).write_on(&storage).await.unwrap();
+        }
+        for committed in [false, true] {
+            if committed {
+                let sql = "DROP TRIGGER refuse";
+                sqlx::query(sql).write_on(&storage).await.unwrap();
+            }
+            let clock = super::tests::FixedClock(NOW);
+            let written = match by {
+                "keep" => keep_first(&storage, &services, &payment, &kept)
+                    .await
+                    .map(drop),
+                "row" => spend_guard(&storage, &services, &clock, &opts(), &payment)
+                    .await
+                    .map(drop),
+                _ => {
+                    let gone = header_with_hash(OURS_AT, &payment, 0).hash;
+                    let envelope = serde_json::json!({
+                        "v": 1, "kind": "reorg", "forkHeight": OURS_AT, "depth": 1,
+                        "deactivatedHeaders": [event_header(OURS_AT, &gone, &payment)],
+                        "newTip": event_header(HEIGHT + 5, &"b7".repeat(32), &"0a".repeat(32)),
+                    });
+                    let event = serde_json::to_vec(&envelope).unwrap();
+                    let event = bsv_tracker::decode_envelope(&event).unwrap();
+                    deliver_chain_event(&storage, &services, &clock, &opts(), 7, event)
+                        .await
+                        .map(drop)
+                }
+            };
+            match written {
+                Ok(()) => assert!(committed, "{by}"),
+                Err(e) => assert!(format!("{e:#}").contains("FOREIGN KEY"), "{by}: {e:#}"),
+            }
+            let open = stored_hold(&storage, &payment).await.as_deref() == Some("open");
+            assert_eq!(open, committed, "{by}");
+            let lines = markers.named("refusal_held").len();
+            assert_eq!(lines, usize::from(committed), "{by}, committed {committed}");
+        }
+    }
 }

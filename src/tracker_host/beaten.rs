@@ -179,10 +179,11 @@ pub async fn keep<V: WalletServices + ?Sized>(
     }
     let verdict = serde_json::to_string(&row.verdict)?;
     let said = (None, Some(verdict.as_str()));
-    store_verdict_in(&mut tx, said, &row, &state, now, None).await?;
+    let held = store_verdict_in(&mut tx, said, &row, &state, now, None).await?;
     let (at, look_at) = look_again(now)?;
     let opened = dropped && open_replaced_on(&mut tx, txid, at, look_at).await?;
     tx.commit().await?;
+    crate::competitor_depth::log_held_unproven(held);
     if opened {
         crate::competitor_depth::log_held_again(&[txid.to_string()]);
     }
