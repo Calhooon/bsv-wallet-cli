@@ -504,13 +504,13 @@ fn the_relay_reads_its_own_settings() {
     assert_eq!(r.bind_addr, IpAddr::from([0, 0, 0, 0]));
     assert!(r.admin_token.is_none() && !r.require_register);
     let r = RelaySettings::from_vars(vars(&[
-        ("RELAY_ADMIN_TOKEN", "admin"),
+        ("RELAY_ADMIN_TOKEN", "admin-token-0123"),
         ("RELAY_REQUIRE_REGISTER", "TRUE"),
     ]))
     .unwrap();
     assert_eq!(
         r.admin_token.map(|t| t.expose().to_string()).as_deref(),
-        Some("admin")
+        Some("admin-token-0123")
     );
     assert!(r.require_register);
     let e = RelaySettings::from_vars(vars(&[("RELAY_PORT", "99999")])).unwrap_err();
@@ -518,6 +518,63 @@ fn the_relay_reads_its_own_settings() {
     let e = RelaySettings::from_vars(vars(&[("RELAY_PORT", "x"), ("BIND_ADDR", "y")])).unwrap_err();
     let names: Vec<_> = e.0.iter().map(|e| e.variable).collect();
     assert_eq!(names, ["RELAY_PORT", "BIND_ADDR"]);
+}
+
+/// A configured `CALLBACK_TOKEN` no relay would register is read as set,
+/// refuses nothing, and is said once at warn, by the variable's name and
+/// never its value, by a wallet that names a relay or a public webhook and
+/// by no other. One of a relay's shape, and none at all, say nothing.
+#[test]
+fn a_callback_token_no_relay_registers_is_said_at_warn_and_kept() {
+    let said_with = |token: &str, more: &[(&str, &str)]| {
+        let (markers, _capture) = crate::test_support::Markers::capture();
+        let set = [&[("CALLBACK_TOKEN", token)], more].concat();
+        let config = config(&set);
+        let kept = config.services.callback_token.as_ref().map(Secret::expose);
+        assert_eq!(kept, Some(token.trim()).filter(|t| !t.is_empty()));
+        config.warn_of_callback_token();
+        markers.all()
+    };
+    let relay = [("RELAY_URL", "http://relay.example")];
+    let webhook = [("PUBLIC_CALLBACK_URL", "https://hook.example/arc-callback")];
+    let said = |token: &str| said_with(token, &relay);
+    assert_eq!(said_with("short-token-015", &webhook).len(), 1);
+    for none in [&[][..], &[("RELAY_URL", ""), ("PUBLIC_CALLBACK_URL", " ")]] {
+        let lines = said_with("short-token-015", none);
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+    let lines = said(" short-token-015 ");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].level, Some(tracing::Level::WARN));
+    let message = lines[0].message.as_deref().unwrap();
+    assert!(
+        message.starts_with("CALLBACK_TOKEN: token too short (min 16 chars): a relay"),
+        "{message}"
+    );
+    assert!(!format!("{lines:?}").contains("short-token-015"));
+    for quiet in ["token-of-16-char", "", "  "] {
+        assert!(said(quiet).is_empty(), "{quiet:?}");
+    }
+}
+
+/// A `RELAY_ADMIN_TOKEN` under 16 characters is refused at the relay's
+/// start by name, its value never shown; one of 16 is read, and an empty
+/// one leaves `/register` closed, as before.
+#[test]
+fn a_relay_admin_token_under_16_characters_is_refused_by_name() {
+    let e =
+        RelaySettings::from_vars(vars(&[("RELAY_ADMIN_TOKEN", "admin-token-015")])).unwrap_err();
+    assert_eq!(e.0.len(), 1, "{e:?}");
+    assert_eq!(e.0[0].variable, "RELAY_ADMIN_TOKEN");
+    assert!(!e.to_string().contains("admin-token-015"), "{e}");
+    assert!(e.to_string().contains("at least 16 characters"), "{e}");
+    let r = RelaySettings::from_vars(vars(&[("RELAY_ADMIN_TOKEN", "admin-token-0016")])).unwrap();
+    assert_eq!(
+        r.admin_token.as_ref().map(Secret::expose),
+        Some("admin-token-0016")
+    );
+    let r = RelaySettings::from_vars(vars(&[("RELAY_ADMIN_TOKEN", "")])).unwrap();
+    assert!(r.admin_token.is_none());
 }
 
 /// The relay's bounds are read once with its other settings: each its

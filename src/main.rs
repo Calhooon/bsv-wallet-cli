@@ -93,6 +93,7 @@ async fn main() -> Result<()> {
         )
         .with(BackstopLayer::logging().with_filter(BackstopFilter))
         .init();
+    config.warn_of_callback_token();
 
     // The wallet the configuration names, for the commands that open one: to
     // read it, or to spend, receive or settle (a dry run reads).
