@@ -385,6 +385,11 @@ async fn an_open_hold_of_another_road_is_moved_by_the_write_that_keeps_the_proof
     }
 }
 
+/// The stored word of the payment, and what ended its hold.
+async fn word_and_end(family: &Family) -> (String, Option<String>) {
+    (family.word().await, ended_by(family).await)
+}
+
 /// A row an older version left reading `stale` beside the kept proof, its hold
 /// ended by the operator's release or by the competitor at the depth. A write
 /// of the row says `conflicted` and opens neither: whatever ended the hold is
@@ -403,8 +408,8 @@ async fn a_row_left_stale_beside_the_proof_does_not_open_what_was_ended() {
         let (markers, _guard) = crate::test_support::Markers::capture();
         let out = ours_out(&family, Theirs::Stands);
         find_it_replaced(&family, &out, By::Guard).await;
-        assert_eq!(family.word().await, "conflicted", "{by}");
-        assert_eq!(ended_by(&family).await.as_deref(), Some(by));
+        let still = |word: &str| (word.to_string(), Some(by.to_string()));
+        assert_eq!(word_and_end(&family).await, still("conflicted"));
         assert_eq!(markers.named("refusal_held").len(), 0, "{by}");
 
         // Our block is back: the guard replays the path the row still has.
@@ -412,12 +417,11 @@ async fn a_row_left_stale_beside_the_proof_does_not_open_what_was_ended() {
         let tick = opts(2, true).tick();
         let guard = crate::tracker_host::spend_guard(storage, &back, &at, &tick, payment);
         guard.await.unwrap().unwrap();
-        assert_eq!(family.word().await, "mined", "{by}");
-        assert_eq!(ended_by(&family).await.as_deref(), Some(by));
+        assert_eq!(word_and_end(&family).await, still("mined"));
         for _ in 0..2 {
             find_it_replaced(&family, &out, By::Guard).await;
-            assert_eq!(family.word().await, "conflicted", "{by}");
-            assert_eq!(ended_by(&family).await, None, "{by}");
+            let open = ("conflicted".to_string(), None);
+            assert_eq!(word_and_end(&family).await, open, "{by}");
             assert_eq!(markers.named("refusal_held").len(), 1, "{by}");
         }
     }
