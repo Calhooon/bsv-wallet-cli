@@ -8,10 +8,12 @@
 
 use std::sync::Arc;
 
+use super::edges::hold_of;
 use super::unread::{file_family, Left};
 use super::{clock, empty_handed, open_holds, Family, BEATEN_AT};
 use crate::spend_gate::tests::opts;
 use crate::test_support::first_headers::{During, FirstHeaders};
+use crate::tracker_host::tests::header_with_hash;
 
 /// A family whose payment is beaten and its hold open, its coins' columns
 /// open, after one close step with the tip at `tip`.
@@ -43,16 +45,18 @@ async fn proof_kept(family: &Family) -> bool {
 
 /// One step reads the block as replaced and finds the hold still open; before
 /// it lets the proof go, another ends the hold on that proof. The write that
-/// drops the proof opens the hold.
+/// drops the proof opens the hold, and moves the word with it.
 #[tokio::test]
 async fn a_hold_ended_between_the_reopen_check_and_the_drop_is_opened_by_the_drop() {
     let (_dir, family) = held_at(BEATEN_AT).await;
     assert!(proof_kept(&family).await);
+    assert_eq!(family.word().await, "conflicted");
     let replaced = family.services(BEATEN_AT + 60, true);
     let services = FirstHeaders::meanwhile(replaced, During::Path, ends_it(&family, 1));
     family.close_in(&services, 1).await;
     assert!(services.other_ran());
     assert!(!proof_kept(&family).await, "the proof was let go");
+    assert_eq!(family.word().await, "built", "its hints' word");
     family.kept_while_the_competitor_is_out("ended").await;
 }
 
@@ -117,6 +121,102 @@ async fn a_proof_kept_while_the_trackers_pass_holds_the_row_stays() {
     watched_and_opened_when_replaced(&family).await;
 }
 
+/// The tracker's pass loads the row of a payment that is live and asks for its
+/// proof; meanwhile a sweep finds the payment beaten short of the depth, holds
+/// it and writes `conflicted` with the competitor's proof. The pass's write
+/// leaves that word, so the lineage rule keeps the unspent change of a live
+/// payment built on it, which no hold lists: under the served pass, and with
+/// it off, where nothing writes the word again.
+#[tokio::test]
+async fn the_word_a_live_payment_was_beaten_with_stays_and_keeps_the_change_built_on_it() {
+    for served in [true, false] {
+        let (_dir, family) = tracked_live().await;
+        let short = family.services(BEATEN_AT, false);
+        let change = family.change_of_the_child().await;
+        assert_eq!(family.offered_at(&short, 2).await, vec![change]);
+
+        let services = FirstHeaders::meanwhile(
+            family.services(BEATEN_AT, false),
+            During::Path,
+            finds_it_beaten(&family),
+        );
+        if served {
+            family.pass(&services, 2, 60 * 24).await;
+        } else {
+            family.track(&services, 60 * 24).await;
+            family.close_in(&short, 60 * 24).await;
+        }
+        assert!(services.other_ran(), "served {served}");
+        let after = (family.word().await, family.offered_at(&short, 2).await);
+        assert_eq!(after, ("conflicted".into(), vec![]), "served {served}");
+        assert_eq!(family.left().await, Left::Open, "served {served}");
+        assert!(proof_kept(&family).await, "served {served}");
+    }
+}
+
+/// The same window, and what the pass brings is the payment's own proof: the
+/// competitor's block was replaced by one that holds the payment. `mined` is
+/// written over `conflicted`, and the hold ends by the proof.
+#[tokio::test]
+async fn a_payment_proven_after_all_in_that_window_reads_mined_and_its_hold_ends_by_proof() {
+    let (_dir, family) = tracked_live().await;
+    let at = BEATEN_AT + 1;
+    let own = crate::tracker_host::tests::path_of(&family.parent, at);
+    let own = crate::tracker_host::tests::proof_answer(Some(own));
+    let proven = family.services_with(BEATEN_AT + 3, true, own);
+    proven.set_header_for_height(header_with_hash(at, &family.parent, 0));
+    let services = FirstHeaders::meanwhile(proven, During::Path, finds_it_beaten(&family));
+    family.track(&services, 60 * 24).await;
+    assert!(services.other_ran());
+    assert_eq!(family.word().await, "mined");
+    assert_eq!(family.left().await, Left::Open, "the pass ends no hold");
+
+    family.close_in(&services, 60 * 24).await;
+    assert_eq!(family.word().await, "mined");
+    let hold = hold_of(&family.storage, &family.parent).await;
+    assert_eq!(hold, ("beaten".into(), Some("proof".into())));
+}
+
+/// A family live, its payment taken by a broadcaster and tracked from a pass
+/// that saw it so: its age asks for its proof.
+async fn tracked_live() -> (tempfile::TempDir, Arc<Family>) {
+    use bsv_wallet_toolbox::BROADCAST_STATUS_ACCEPTED;
+    let (dir, family) = file_family().await;
+    let took =
+        family
+            .storage
+            .record_broadcast_status(&family.parent, "arcade", BROADCAST_STATUS_ACCEPTED);
+    took.await.unwrap();
+    let short = family.services(BEATEN_AT, false);
+    family.track(&short, 0).await;
+    assert_eq!(family.word().await, "announced");
+    (dir, Arc::new(family))
+}
+
+/// What the sweep does on finding the live payment beaten one block short of
+/// the depth (`cleanup_abandoned::judge_the_beaten`).
+fn finds_it_beaten(family: &Arc<Family>) -> impl std::future::Future<Output = ()> + Send {
+    let family = family.clone();
+    async move {
+        let (storage, payment) = (&family.storage, &family.parent);
+        let short = family.services(BEATEN_AT, false);
+        let now = chrono::Utc::now().timestamp();
+        let coins = [(family.coins[0].0.clone(), 0)];
+        let names = [family.competitor.clone()];
+        crate::store::refusal_hold::beaten::open_seen(storage, payment, &coins, now)
+            .await
+            .unwrap();
+        let tick = opts(2, true).tick();
+        let at = u64::try_from(now).unwrap();
+        let judge = crate::competitor_depth::Judge::begin(storage, &short, &tick, at);
+        let mut judge = judge.await.unwrap();
+        judge.name(payment, (&names, &coins)).await.unwrap();
+        assert_eq!(judge.takes_at_depth(payment).await, None, "short");
+        assert_eq!(family.word().await, "conflicted", "the other wrote it");
+        assert_eq!(family.left().await, Left::Open);
+    }
+}
+
 /// The hold ended with its proof on the row and watched, so the coins are
 /// offered; and a block replaced later opens it.
 async fn watched_and_opened_when_replaced(family: &Family) {
@@ -127,6 +227,21 @@ async fn watched_and_opened_when_replaced(family: &Family) {
 }
 
 impl Family {
+    /// The stored word of the payment.
+    async fn word(&self) -> String {
+        let word = crate::tracker_host::stored_word(&self.storage, &self.parent).await;
+        word.unwrap().unwrap().0
+    }
+
+    /// The unspent change of the payment built on it, an output no hold lists.
+    async fn change_of_the_child(&self) -> i64 {
+        sqlx::query_scalar("SELECT output_id FROM outputs WHERE txid = ? AND spendable = 1")
+            .bind(&self.child)
+            .fetch_one(self.storage.pool())
+            .await
+            .unwrap()
+    }
+
     /// The tracker's pass alone, `minutes` from now.
     async fn track(&self, services: &dyn bsv_wallet_toolbox::WalletServices, minutes: i64) {
         let tick = opts(2, true).tick();

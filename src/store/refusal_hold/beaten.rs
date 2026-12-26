@@ -510,16 +510,22 @@ pub async fn verdict_on(conn: &mut SqliteConnection, txid: &str) -> Result<Optio
     Ok(kept.flatten())
 }
 
-/// Write `verdict` on the tracker's row of `txid`, in the caller's write.
-/// [`crate::tracker_host::beaten::keep`] alone calls it: every other write of
-/// the row leaves a stored `beaten` verdict as it is.
+/// Write `verdict` and the `word` it gives on the tracker's row of `txid`, in
+/// the caller's write. [`crate::tracker_host::beaten::keep`] alone calls it:
+/// every other write of the row leaves a stored `beaten` verdict as it is, and
+/// `conflicted` beside its proof.
 ///
 /// # Errors
 ///
 /// A failed write.
-pub async fn set_verdict(conn: &mut SqliteConnection, txid: &str, verdict: &str) -> Result<()> {
-    sqlx::query("UPDATE tracker_states SET verdict = ? WHERE txid = ?")
+pub async fn set_verdict(
+    conn: &mut SqliteConnection,
+    txid: &str,
+    (verdict, word): (&str, &str),
+) -> Result<()> {
+    sqlx::query("UPDATE tracker_states SET verdict = ?, word = ? WHERE txid = ?")
         .bind(verdict)
+        .bind(word)
         .bind(txid)
         .execute(conn)
         .await?;
