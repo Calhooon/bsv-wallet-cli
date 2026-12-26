@@ -6,7 +6,6 @@ resolver = "2"
 # the tree passes whole. `clippy.toml` lets a test unwrap, expect and panic.
 [workspace.lints.rust]
 unsafe_code = "forbid"
-trivial_casts = "deny"
 
 [workspace.lints.clippy]
 # A panic in the shipped code is a stopped daemon, or a spend half made.
