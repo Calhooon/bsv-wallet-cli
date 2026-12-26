@@ -2,7 +2,7 @@
 //! target's committed seed corpus (`fuzz/corpus/<target>/`) through the
 //! function its `fuzz_target!` calls (`fuzz/src/props/`), so the
 //! assertions the five targets carry over the floored files judge the
-//! Nightly's mutants as any other test target does (docs/NIGHTLY.md).
+//! mutants of tools/mutation-floors as any other test target does.
 //!
 //! The fuzz crate's library is compiled here by `#[path]`: it names no
 //! `libfuzzer-sys`, and its other dependencies are the package's own or

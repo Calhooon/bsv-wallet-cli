@@ -34,10 +34,7 @@ const TEXT_CALLS: &[&str] = &["to_string", "message"];
 const TEXT_NAMES: &[&str] = &["e", "err", "error", "msg", "message", "clean", "text"];
 
 /// `(file, today's count, why)`. Empty at landing (#81); it stays so.
-/// Written open, as `tools/scoreboard` reads an allowlist.
-#[rustfmt::skip]
-const ALLOWED: &[(&str, usize, &str)] = &[
-];
+const ALLOWED: &[(&str, usize, &str)] = &[];
 
 fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'

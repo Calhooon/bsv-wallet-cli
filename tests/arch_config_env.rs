@@ -30,11 +30,8 @@ const READS: &[&str] = &[
     "try_from_default_env",
 ];
 
-/// `(file, today's reads, why)`. Empty at landing (#80); never grows. Kept
-/// open over two lines, as `tools/scoreboard` reads an allowlist.
-#[rustfmt::skip]
-const ALLOWED: &[(&str, usize, &str)] = &[
-];
+/// `(file, today's reads, why)`. Empty at landing (#80); never grows.
+const ALLOWED: &[(&str, usize, &str)] = &[];
 
 const RULE: Rule = Rule {
     name: "A7: no env read outside src/config.rs and mcp/src/config.rs",

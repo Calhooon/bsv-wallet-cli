@@ -21,11 +21,8 @@ mod arch_support;
 
 use arch_support::{calls, Rule};
 
-/// `(file, today's count, why)`. Empty at landing; it stays empty. Kept
-/// open over two lines, as `tools/scoreboard` reads an allowlist.
-#[rustfmt::skip]
-const ALLOWED: &[(&str, usize, &str)] = &[
-];
+/// `(file, today's count, why)`. Empty at landing; it stays empty.
+const ALLOWED: &[(&str, usize, &str)] = &[];
 
 /// The raw writer named on one line of code, its literals blanked: every
 /// call of the name, and the name at the end of a path that is not called

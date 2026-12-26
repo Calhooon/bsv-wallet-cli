@@ -231,8 +231,7 @@ impl ExplorerBases {
 /// CLI's own rungs and of `GorillaPool`, as `crate::config` read them once at
 /// start (`WOC_API_KEY`, `BITAILS_API_KEY`, `BANANABLOCKS_BASE`, `WOC_BASE`,
 /// `BITAILS_BASE`, `ARC_GORILLAPOOL_URL`). The explorers' variables are named
-/// here, to the configuration's reader, since the architecture rule A3 keeps
-/// an explorer's name out of `src/config.rs`; every value is parsed there.
+/// here, to the configuration's reader; every value is parsed there.
 #[derive(Debug, Clone)]
 pub struct ExplorerSettings {
     /// `WOC_API_KEY`, trimmed, when not blank.

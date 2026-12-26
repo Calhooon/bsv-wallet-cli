@@ -3,7 +3,7 @@
 //! package's `tests/fuzz_replay.rs` compiles this crate's library by
 //! `#[path]` on stable and replays each target's committed seed corpus
 //! through the same function: the assertions judge the floored files in
-//! the Nightly's mutation oracle (docs/NIGHTLY.md). Each module's target
+//! the mutation floors' run (tools/mutation-floors). Each module's target
 //! file states its properties.
 //!
 //! The library's own items are reached as `super::super::`, which names
