@@ -208,12 +208,7 @@ pub(super) fn fault_kind(status: &FeedStatus) -> &str {
 #[tokio::test]
 async fn a_reorg_on_the_feed_stales_the_word_and_the_new_proof_mines_it() {
     let (storage, services, txid) = mined_at_900().await;
-    let prior = checked_hash(&storage, &txid).await;
-    let reorg = json!({
-        "v": 1, "kind": "reorg", "forkHeight": 900, "depth": 1,
-        "deactivatedHeaders": [eh(900, &prior, &"b0".repeat(32), &txid)],
-        "newTip": eh(901, &"b3".repeat(32), &"b2".repeat(32), &"ee".repeat(32)),
-    });
+    let reorg = reorg_of_a1(&checked_hash(&storage, &txid).await, &txid);
     // The header service has moved: 900 is another block now.
     services.set_header_for_height(header(900, &"ee".repeat(32), 7));
     let (base, shared) = stub(vec![page_of(&[(1, reorg)], false)]).await;

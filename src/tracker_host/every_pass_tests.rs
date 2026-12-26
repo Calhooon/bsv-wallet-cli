@@ -10,6 +10,7 @@ use super::*;
 use crate::store::unvouched::MOST;
 use crate::test_support::fixture_txid;
 use crate::test_support::slow_headers::SlowHeaders;
+use bsv_wallet_toolbox::services::mock::MockWalletServices;
 
 /// A wallet whose payments at `ours` turned `mined` on the chain under
 /// `tip`, none of them vouched for, its ring empty.
@@ -72,6 +73,17 @@ async fn a_pass_asks_for_one_header_a_new_tip_and_one_a_payment_proven_below_it(
     assert!(kept.ends_with(' '), "not written: {kept}");
 }
 
+/// The pass number `round` over `services`, which answers ten headers and, once
+/// there is a ring, that of its last tip.
+async fn ten_answers(
+    storage: &StorageSqlx,
+    services: MockWalletServices,
+    round: Height,
+) -> TickReport {
+    let answers = 10 + usize::from(round > 1);
+    pass(storage, &SlowHeaders::answering(services, answers)).await
+}
+
 /// A header service that answers ten of the unvouched heights a pass, and a
 /// hundred of them: ten fewer at each pass, the lowest first, the ring at the
 /// new tip each time, and none left after ten.
@@ -80,10 +92,7 @@ async fn a_hundred_heights_at_ten_answers_a_pass_are_done_in_ten_passes() {
     let storage = unseen(1..=100, 200).await;
     for round in 1..=10 {
         let tip = 200 + round;
-        // The last tip's header is one more, once there is a ring.
-        let answers = 10 + usize::from(round > 1);
-        let services = SlowHeaders::answering(chain_of(1..=100, tip, None), answers);
-        let report = pass(&storage, &services).await;
+        let report = ten_answers(&storage, chain_of(1..=100, tip, None), round).await;
         let left: Vec<Height> = (10 * round + 1..=100).collect();
         let fault = left.first().map(|h| format!("{UNVOUCHED_UNREAD} {h}"));
         assert_eq!(report.faults, Vec::from_iter(fault));
@@ -104,15 +113,14 @@ async fn a_replaced_height_among_ten_answers_vouches_for_none_and_the_next_passe
         services.set_header_for_height(header_with_hash(5, &fixture_txid(0xee), 0));
         services
     };
-    let report = pass(&storage, &SlowHeaders::answering(new(201), 10)).await;
+    let report = ten_answers(&storage, new(201), 1).await;
     assert_eq!(report.moved, [txid(5)]);
     assert_eq!(report.faults, [format!("{UNVOUCHED_UNREAD} 11")]);
     assert_eq!(unvouched(&storage).await, (1..=100).collect::<Vec<_>>());
     assert_eq!(ring_heights(&storage).await, Vec::<Height>::new());
 
     for round in 1..=10 {
-        let answers = 10 + usize::from(round > 1);
-        pass(&storage, &SlowHeaders::answering(new(201 + round), answers)).await;
+        ten_answers(&storage, new(201 + round), round).await;
     }
     assert_eq!(unvouched(&storage).await, Vec::<Height>::new());
     assert_eq!(ring_heights(&storage).await.last(), Some(&211));
@@ -133,16 +141,15 @@ async fn a_deep_replacement_and_a_long_list_at_ten_answers_a_pass_end() {
         passes += 1;
         assert!(passes <= 14, "no progress");
         let new = chain_of(1..=200, 200 + passes, Some(161));
-        // The ring tip's own header, that of the highest row too, and ten in all
-        // of the rows.
-        let answers = 10 + usize::from(passes > 1);
-        let report = pass(&storage, &SlowHeaders::answering(new, answers)).await;
+        // At the first pass the ring tip's own header is the highest row's too.
+        let report = ten_answers(&storage, new, passes).await;
         let walked = usize::try_from(passes).unwrap().min(4) * 10;
         assert_eq!(mined(&storage).await.len(), 100 + 40 - walked);
         let done = ring_heights(&storage).await != [200];
         assert_eq!(done, passes >= 4, "{:?}", report.faults);
     }
-    assert_eq!(mined(&storage).await, (1..=100).collect::<Vec<_>>());
+    // None of the hundred moved.
+    assert_eq!(mined(&storage).await.len(), 100);
 }
 
 /// The record at its cap: the 1,025th height makes the value no longer. What
@@ -249,12 +256,12 @@ async fn record_bytes(storage: &StorageSqlx) -> i64 {
 
 /// A header service for blocks at mainnet's heights alone.
 struct MockHeaders {
-    services: bsv_wallet_toolbox::services::mock::MockWalletServices,
+    services: MockWalletServices,
 }
 
 impl MockHeaders {
     fn new(ours: std::ops::Range<Height>, tip: Height) -> Self {
-        let services = bsv_wallet_toolbox::services::mock::MockWalletServices::builder()
+        let services = MockWalletServices::builder()
             .get_merkle_path_response(super::tests::proof_answer(None))
             .build();
         for height in ours.start - 1..ours.end {

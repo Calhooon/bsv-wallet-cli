@@ -144,15 +144,23 @@ async fn an_event_after_the_pass_leaves_a_payment_mined_again_at_a_replaced_heig
     assert_eq!(word(&storage).await, ("mined".into(), Some(104), None));
 }
 
+/// Our payment first proven at 104 of the new branch, by one pass over it: the
+/// store, that branch, and what the pass reported.
+async fn first_proven_on_the_new() -> (StorageSqlx, MockWalletServices, TickReport) {
+    let (storage, user) = wallet_storage().await;
+    proven_coin(&storage, user, &txid(FIRST), 104, 1_000).await;
+    let new = branch(106, Some(104), 1);
+    let report = pass(&storage, &new).await;
+    (storage, new, report)
+}
+
 /// No block of the payment's was replaced and no pass read one again: the
 /// tick proved it for the first time, on the new branch at a height the event
 /// names, one pass before that event arrived.
 #[tokio::test]
 async fn an_event_after_the_tick_first_proved_the_payment_leaves_it_mined() {
-    let (storage, user) = wallet_storage().await;
-    proven_coin(&storage, user, &txid(FIRST), 104, 1_000).await;
-    let new = branch(106, Some(104), 1);
-    assert_eq!(pass(&storage, &new).await.adopted_mined, [txid(FIRST)]);
+    let (storage, new, report) = first_proven_on_the_new().await;
+    assert_eq!(report.adopted_mined, [txid(FIRST)]);
     let was = stored_bytes(&storage, &txid(FIRST)).await;
 
     assert_eq!(deliver(&storage, &new).await.len(), 0);
@@ -161,13 +169,10 @@ async fn an_event_after_the_tick_first_proved_the_payment_leaves_it_mined() {
 
 /// A row that keeps an earlier event is still being judged, on the new branch:
 /// the late one joins it, and the proof is checked against our header, never
-/// against the old block at its height. The next tip clears the mark.
+/// against the old block at its height.
 #[tokio::test]
 async fn an_event_does_not_check_a_marked_row_of_the_new_branch_against_the_old_block() {
-    let (storage, user) = wallet_storage().await;
-    proven_coin(&storage, user, &txid(FIRST), 104, 1_000).await;
-    let new = branch(106, Some(104), 1);
-    pass(&storage, &new).await;
+    let (storage, new, _) = first_proven_on_the_new().await;
     let fork = serde_json::json!({
         "v": 1, "kind": "fork", "height": 104, "depth": 1,
         "competingTips": [
