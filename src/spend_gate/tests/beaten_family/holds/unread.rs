@@ -8,7 +8,7 @@
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices, WalletStorageWriter};
 
-use super::{open_holds, Family, Shape, BEATEN_AT};
+use super::{first_open, open_holds, storage_for, Family, Shape, BEATEN_AT};
 use crate::spend_gate::tests::opts;
 use crate::store::refusal_hold::beaten::watched;
 use crate::test_support::first_headers::FirstHeaders;
@@ -208,4 +208,28 @@ async fn a_header_unread_in_one_step_and_a_block_replaced_in_the_next_open_the_h
         .pass(&family.services(BEATEN_AT + 60, true), 2, 1)
         .await;
     family.kept_while_the_competitor_is_out("next step").await;
+}
+
+/// A payment beaten before this version first opened the store is left as it
+/// is: a refused child's hold has the judge read its competitor's block as
+/// replaced, and that opens no hold of a payment that never had one.
+#[tokio::test]
+async fn a_replaced_block_opens_no_hold_of_a_payment_beaten_before_the_first_open() {
+    let identity = "02".to_string() + &"ab".repeat(32);
+    let (storage, user, basket) = storage_for(&identity).await;
+    let family = Family::beside(&storage, (user, basket), Shape::Ours, (0xa1, 0), BEATEN_AT).await;
+    crate::test_support::holds::hold_open(&storage, &family.child).await;
+    family.beaten_by_the_library().await;
+    family.open_the_columns().await;
+    first_open(&storage).await;
+    let short = family.services(BEATEN_AT, false);
+    family.close_with(&short, 0).await;
+    let kept = crate::tracker_host::beaten::read(&storage, &family.parent).await;
+    assert!(kept.unwrap().proof.is_some(), "the judge kept the proof");
+
+    let replaced = family.services(BEATEN_AT + 60, true);
+    family.close_with(&replaced, 1).await;
+    assert_eq!(family.left().await, Left::Neither, "no hold of it is made");
+    assert_eq!(open_holds(&storage).await, 1, "the child's own hold");
+    assert_eq!(family.offered_at(&replaced, 2).await, vec![family.other()]);
 }
