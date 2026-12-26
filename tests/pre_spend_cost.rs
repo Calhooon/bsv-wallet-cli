@@ -57,8 +57,11 @@ async fn hold(storage: &StorageSqlx, user: i64, from: i64, to: i64) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_round_before_a_spend_costs_no_more_with_no_hold_and_two_reads_with_refused_ones() {
-    statements::listen(|_| {
-        STATEMENTS.fetch_add(1, Ordering::SeqCst);
+    // A connection the pool opens during a round sets itself up by pragmas.
+    statements::listen(|ran| {
+        if !ran.text().starts_with("PRAGMA") {
+            STATEMENTS.fetch_add(1, Ordering::SeqCst);
+        }
     });
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wallet.db");
@@ -80,7 +83,7 @@ async fn the_round_before_a_spend_costs_no_more_with_no_hold_and_two_reads_with_
             usize::try_from(held).unwrap()
         );
         // The fewest of three rounds: the worker logs a statement after it
-        // answers it, and a pool may open a connection during one.
+        // answers it, so a late one may be counted in the next.
         let mut rounds = Vec::new();
         for _ in 0..3 {
             tokio::time::sleep(Duration::from_millis(200)).await;
