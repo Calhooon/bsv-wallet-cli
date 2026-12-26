@@ -51,6 +51,7 @@ async fn main() -> Result<()> {
     // which writes the file and asks no setting.
     if !matches!(cli.command, Commands::Init { .. }) {
         env_file?;
+        environment::require_text(environment::WALLET_VARIABLES)?;
     }
 
     // Init tracing

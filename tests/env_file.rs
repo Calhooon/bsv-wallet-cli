@@ -222,3 +222,70 @@ fn a_file_the_loader_reads_whole_gives_every_setting() {
     let said = self::text(&serve(&dir).stderr);
     assert!(said.contains("refusing to bind 0.0.0.0"), "{said}");
 }
+
+/// A value that is no text is refused by its variable's name, never read as
+/// unset and never replaced by the file's line; one of a variable that is
+/// none of ours is ignored.
+#[cfg(unix)]
+#[test]
+fn a_value_that_is_no_text_is_refused_by_name() {
+    use std::os::unix::ffi::OsStringExt;
+    let no_text = || std::ffi::OsString::from_vec([VALUE.as_bytes(), b"\xe9"].concat());
+    let dir = TempDir::new().expect("temp dir");
+    std::fs::write(
+        dir.path().join(".env"),
+        "ROOT_KEY=11\nAUTH_TOKEN=x\nSPEND_DEPTH=6\n",
+    )
+    .expect("write");
+    for name in ["AUTH_TOKEN", "SPEND_DEPTH"] {
+        for args in [&["balance"][..], &["serve", "--port", "9"]] {
+            let out = wallet(&dir)
+                .env(name, no_text())
+                .args(args)
+                .output()
+                .expect("run");
+            let written = text(&out.stdout) + &text(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{name} {args:?}: {written}");
+            let refusal = format!("{name} is \"<set>\", which is not valid UTF-8 text");
+            assert!(written.contains(&refusal), "{name} {args:?}: {written}");
+            assert!(!written.contains(VALUE), "{name} {args:?}: {written}");
+        }
+    }
+    // One that is another program's, and `init`, which asks no setting.
+    let out = wallet(&dir)
+        .env("LS_COLORS", no_text())
+        .arg("balance")
+        .output()
+        .expect("run");
+    assert!(!text(&out.stderr).contains("UTF-8"));
+    let out = wallet(&dir)
+        .env("AUTH_TOKEN", no_text())
+        .args(["init", "--force"])
+        .output()
+        .expect("run");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+}
+
+/// The relay's own variables, by the same rule, before it opens its queue.
+#[cfg(unix)]
+#[test]
+fn a_relay_value_that_is_no_text_is_refused_by_name() {
+    use std::os::unix::ffi::OsStringExt;
+    let dir = TempDir::new().expect("temp dir");
+    for name in ["RELAY_ADMIN_TOKEN", "BIND_ADDR", "RELAY_REQUIRE_REGISTER"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_bsv-wallet-relay"))
+            .current_dir(dir.path())
+            .env_clear()
+            .env(name, std::ffi::OsString::from_vec(b"Zq7Xv\xe9".to_vec()))
+            // Refused by its shape after them, so that no run of this goes on.
+            .env("RELAY_MAX_TOKENS", "0")
+            .output()
+            .expect("run the relay");
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{name}: {said}");
+        let refusal = format!("{name} is \"<set>\", which is not valid UTF-8 text");
+        assert!(said.contains(&refusal), "{name}: {said}");
+        assert!(!said.contains(VALUE), "{name}: {said}");
+    }
+    assert!(!dir.path().join("relay.db").exists());
+}
