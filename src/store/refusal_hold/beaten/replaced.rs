@@ -65,13 +65,14 @@ pub async fn open_again_on(
 /// Open again the holds of `ended`, and look at each of `all` no sooner than
 /// `look_at`; the block its competitor is in is watched from the start again.
 ///
-/// A wait that is running is not started again: a hold that is open (of
-/// `all`, not of `ended`) and already waits past `now` keeps the time it has,
-/// or a chain event or a pass every minute would put its look off without
-/// end. One with no wait, one whose wait has passed, and one opened again here
-/// wait until `look_at`. `nextAt` is a JSON number in the verdict, so `->>`
-/// reads an integer (null where there is none: no wait) and the comparison
-/// with `now` is of numbers.
+/// A hold that is open (of `all`, not of `ended`) starts a wait only where
+/// its verdict stores none. One that is running keeps its end, or a chain
+/// event or a pass every minute would put its look off without end; one that
+/// has passed stays too, since the judge has not looked yet and is next: its
+/// look is what clears a wait ([`crate::competitor_depth::Judge`]), so between
+/// any two waits the proof is looked at. A hold opened again here waits until
+/// `look_at` whatever its verdict kept. `nextAt` is a JSON number in the
+/// verdict, or null, or absent: `->>` reads the last two as NULL, no wait.
 async fn hold_again(
     conn: &mut SqliteConnection,
     all: &[String],
@@ -81,15 +82,14 @@ async fn hold_again(
 ) -> Result<()> {
     sqlx::query(
         "UPDATE tracker_states SET verdict = json_set(verdict, \
-           '$.nextAt', CASE WHEN verdict ->> '$.nextAt' > ?3 \
-                             AND txid NOT IN (SELECT value FROM json_each(?4)) \
+           '$.nextAt', CASE WHEN verdict ->> '$.nextAt' IS NOT NULL \
+                             AND txid NOT IN (SELECT value FROM json_each(?3)) \
                         THEN verdict ->> '$.nextAt' ELSE ?2 END, \
            '$.settled', json('false')) \
          WHERE txid IN (SELECT value FROM json_each(?1))",
     )
     .bind(serde_json::to_string(all)?)
     .bind(look_at)
-    .bind(now)
     .bind(serde_json::to_string(ended)?)
     .execute(&mut *conn)
     .await?;

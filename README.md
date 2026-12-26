@@ -1015,9 +1015,10 @@ marks them spendable. At the depth the hold ends by itself.
   (`--json`: `heldByBeatenPayments`). A coin two holds keep is counted once.
 - When the competitor's block is replaced, before or after the hold ended, the
   hold stands (or opens again) and the competitor is asked for again. After a
-  replaced block the hold is not judged for ten minutes. An ended hold is looked
-  at again at each close step until the competitor's block has twelve more on it,
-  with or without the header service's feed.
+  replaced block the hold is not judged for ten minutes; a block named again
+  starts no second wait before the competitor's proof was looked at. An ended
+  hold is looked at again at each close step until the competitor's block has
+  twelve more on it, with or without the header service's feed.
 - When your own payment is mined after all, its hold ends, and a coin that a
   failed payment built on it spent is given back only by the locked-input
   re-check.

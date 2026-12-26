@@ -346,10 +346,18 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
         }
         if let Some(proof) = &was.proof {
             match self.look(proof).await {
+                // Nothing was read, so nothing was looked at: a wait that has
+                // passed stays as stored, and the next step looks.
                 Look::Unread => return Ok(Stands::Short),
                 deep @ (Look::Deep | Look::Short) => {
-                    let kept =
-                        !self.take_the_hash(&mut row) || self.keep(txid, (&was, &row)).await?;
+                    // The look ends the wait it waited out, in the write it
+                    // makes or in one of its own: a replaced block named again
+                    // starts a wait only where none is stored
+                    // ([`holds::open_again_on`]), so between any two waits the
+                    // proof is looked at.
+                    let waited = row.next_at.take().is_some();
+                    let moved = self.take_the_hash(&mut row);
+                    let kept = !(moved || waited) || self.keep(txid, (&was, &row)).await?;
                     if !kept || matches!(deep, Look::Short) {
                         return Ok(Stands::Short);
                     }

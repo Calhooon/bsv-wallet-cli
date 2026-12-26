@@ -1,14 +1,17 @@
 //! The wait a replaced block starts on a beaten payment's hold (#799): ten
 //! minutes in which the proof kept is not looked at, so that a header service
-//! behind the others does not end the hold on the old block. A wait that is
-//! running is not started again, by a chain event or by a pass, or its end
-//! would never come; one that has passed, and that of a hold opened again,
-//! is. Each read is of the stored verdict, on a store in a file.
+//! behind the others does not end the hold on the old block. Between any two
+//! waits there is a look. A replaced block starts a wait on an open hold only
+//! where none is stored: one that is running keeps its end, and one that has
+//! passed is the judge's to end, whose look at the proof clears it. So a walk
+//! that stays stopped, or events without end, put the look off by one wait at
+//! most. A hold opened again waits anew. Each read is of the stored verdict,
+//! on a store in a file.
 
 use super::two_writers::proof_kept;
 use super::{beaten, let_go, open_holds, waits_until, Family, Shape, BEATEN_AT};
 use crate::store::refusal_hold::beaten::{open_again_on, Replaced};
-use crate::test_support::first_headers::FirstHeaders;
+use crate::test_support::first_headers::{asked_at, FirstHeaders};
 
 /// The store is told at `now` that every block from the competitor's up was
 /// replaced, as a chain event and a pass tell it; the payments whose hold that
@@ -53,21 +56,37 @@ async fn a_hundred_replaced_blocks_in_a_wait_leave_its_end_and_the_proof_is_look
     }
 }
 
-/// A wait that has passed is started again by the next replaced block, the
-/// hold still open. And a hold a competitor ended is opened again with a wait
-/// of its own, whatever time its verdict kept.
+/// A wait that has passed and was not looked at yet is not started again by
+/// the next replaced block: the judge is next. Its look, of a header service
+/// still on the old block one block deep, keeps the proof and the hold and
+/// clears the wait, and only then does a replaced block start another. The
+/// look that ends the hold at the depth clears that one. And a hold a
+/// competitor ended is opened again with a wait of its own, whatever time its
+/// verdict kept.
 #[tokio::test]
-async fn a_wait_that_has_passed_and_a_hold_opened_again_wait_anew() {
+async fn a_wait_that_has_passed_is_the_judges_to_clear_and_a_hold_opened_again_waits_anew() {
     let (family, t0) = opened_again().await;
     assert_eq!(replaced_at(&family, t0 + 600).await, Vec::<String>::new());
-    assert_eq!(waits_until(&family).await, Some(t0 + 1200), "it had passed");
+    assert_eq!(waits_until(&family).await, Some(t0 + 600), "it stays");
 
-    // A header service still on the old block ends the hold once that wait is
-    // over; the verdict is then given a time yet to come.
+    let behind = family.services(BEATEN_AT, false);
+    family.close_in(&behind, 11).await;
+    assert_eq!(asked_at(&behind, BEATEN_AT), 1, "the judge looked");
+    assert_eq!(waits_until(&family).await, None, "and cleared the wait");
+    assert!(proof_kept(&family).await);
+    assert_eq!(open_holds(&family.storage).await, 1);
+    assert_eq!(replaced_at(&family, t0 + 720).await, Vec::<String>::new());
+    assert_eq!(
+        waits_until(&family).await,
+        Some(t0 + 1320),
+        "none was stored"
+    );
+
     family
-        .close_in(&family.services(BEATEN_AT + 1, false), 21)
+        .close_in(&family.services(BEATEN_AT + 1, false), 23)
         .await;
     assert_eq!(open_holds(&family.storage).await, 0);
+    assert_eq!(waits_until(&family).await, None, "the look that ended it");
     let sql = "UPDATE tracker_states SET verdict = json_set(verdict, '$.nextAt', ?) WHERE txid = ?";
     let later = sqlx::query(sql).bind(t0 + 9000).bind(&family.parent);
     bsv_wallet_toolbox::WriteOne::write_on(later, &family.storage)
