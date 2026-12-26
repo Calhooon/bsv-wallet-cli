@@ -23,7 +23,9 @@ use crate::store::competitors::{inputs_of, queued};
 mod replaced;
 
 pub(super) use replaced::lock_the_failed;
-pub use replaced::{open_again_on, open_replaced, watched, watched_lists, Replaced};
+pub use replaced::{
+    open_again_on, open_replaced, open_replaced_on, watched, watched_lists, Replaced,
+};
 
 /// The road's word.
 pub const BEATEN: &str = "beaten";
@@ -491,6 +493,37 @@ async fn verdicts_kept(conn: &mut SqliteConnection) -> Result<bool> {
     .fetch_optional(&mut *conn)
     .await?;
     Ok(kept.is_some())
+}
+
+/// The verdict the tracker's row of `txid` keeps, as stored, read on `conn`;
+/// `None` with no row, or none kept.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn verdict_on(conn: &mut SqliteConnection, txid: &str) -> Result<Option<String>> {
+    let kept: Option<Option<String>> =
+        sqlx::query_scalar("SELECT verdict FROM tracker_states WHERE txid = ?")
+            .bind(txid)
+            .fetch_optional(conn)
+            .await?;
+    Ok(kept.flatten())
+}
+
+/// Write `verdict` on the tracker's row of `txid`, in the caller's write.
+/// [`crate::tracker_host::beaten::keep`] alone calls it: every other write of
+/// the row leaves a stored `beaten` verdict as it is.
+///
+/// # Errors
+///
+/// A failed write.
+pub async fn set_verdict(conn: &mut SqliteConnection, txid: &str, verdict: &str) -> Result<()> {
+    sqlx::query("UPDATE tracker_states SET verdict = ? WHERE txid = ?")
+        .bind(verdict)
+        .bind(txid)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 /// The outpoints the tracker's rows of `txids` say their competitors take: by

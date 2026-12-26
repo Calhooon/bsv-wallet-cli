@@ -69,11 +69,12 @@ pub(super) async fn close<V: WalletServices + ?Sized>(
         }
     }
     for hold in proven.into_iter().chain(asked) {
-        let Some(why) = lets_go(judge.stands(&hold.txid).await, opts) else {
+        let Some((judged, why)) = lets_go(judge.stands(&hold.txid).await, opts) else {
             continue;
         };
         let by = EndedBy::Competitor;
-        if crate::store::refusal_hold::end(storage, &hold.txid, by.as_str(), now).await? {
+        let on = (hold.txid.as_str(), &judged);
+        if crate::store::refusal_hold::end_by_competitor(storage, &hold.txid, on, now).await? {
             tracing::warn!(
                 marker = "refusal_hold_ended",
                 txid = %hold.txid,
@@ -87,19 +88,23 @@ pub(super) async fn close<V: WalletServices + ?Sized>(
     Ok(())
 }
 
-/// Why a beaten payment's coins are let go where its competitor `stands`,
-/// `None` while they are not.
+/// Why a beaten payment's coins are let go where its competitor `stands`, with
+/// what its row kept when that was judged; `None` while they are not.
 pub(super) fn lets_go(
     stands: crate::competitor_depth::Stands,
     opts: &TickOptions,
-) -> Option<&'static str> {
+) -> Option<(crate::tracker_host::beaten::Beaten, &'static str)> {
     use crate::competitor_depth::Stands;
     match stands {
-        Stands::AtDepth => Some("the transaction that beat it is SPEND_DEPTH blocks deep"),
-        Stands::NeverFound if opts.refused_coins == RefusedPaymentCoins::Release => {
-            Some("its proof was not found again (REFUSED_PAYMENT_COINS=release)")
-        }
-        Stands::NeverFound | Stands::Short | Stands::Unproven => None,
+        Stands::AtDepth(judged) => Some((
+            judged,
+            "the transaction that beat it is SPEND_DEPTH blocks deep",
+        )),
+        Stands::NeverFound(judged) if opts.refused_coins == RefusedPaymentCoins::Release => Some((
+            judged,
+            "its proof was not found again (REFUSED_PAYMENT_COINS=release)",
+        )),
+        Stands::NeverFound(_) | Stands::Short | Stands::Unproven => None,
     }
 }
 

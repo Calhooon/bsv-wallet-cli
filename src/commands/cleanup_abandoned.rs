@@ -10,7 +10,7 @@ use crate::broadcast_verify::{
 use crate::commands::balance::{
     balance_line, basket_beside_holds, tally, tally_lines, BasketTally, BASKET_NAME_SQL,
 };
-use crate::competitor_depth::{Judge, Taker};
+use crate::competitor_depth::{Beaten, Judge, Taker};
 use crate::context::WalletContext;
 
 /// What the chain says about ONE input outpoint of a candidate transaction
@@ -322,7 +322,7 @@ async fn judge_the_beaten(
         return Ok(None);
     };
     judge.name(payment, (&names, &coins)).await?;
-    judge.takes_at_depth(payment).await
+    Ok(judge.takes_at_depth(payment).await)
 }
 
 /// The locking script of one of our own outpoints, from our own rows: the
@@ -598,7 +598,7 @@ where
     let mut dead: Vec<DeadCandidate> = Vec::new();
     // Payments the judge found beaten at the depth, the competitor's proof
     // kept on their rows: their holds end once they are retired.
-    let mut judged: Vec<String> = Vec::new();
+    let mut judged: Vec<(String, Beaten)> = Vec::new();
     let now = chrono::Utc::now().timestamp();
     // The headers are read when the first beaten payment is met, not before.
     let mut judge: Option<Judge<'_, dyn WalletServices + '_>> = None;
@@ -644,7 +644,7 @@ where
                     }
                 }
                 verdict = Verdict::DeadConflict;
-                judged.push(txid.clone());
+                judged.push((txid.clone(), competitor.judged));
             }
         }
         if held && verdict != Verdict::DeadConflict {
@@ -826,9 +826,10 @@ where
         report.reqs_retired += reqs;
         report.phantom_count = phantoms.0;
         report.phantom_sats = phantoms.1;
-        for txid in &judged {
-            crate::refusal_hold::end(storage, txid, crate::refusal_hold::EndedBy::Competitor, now)
-                .await?;
+        // Each on the proof it was judged by: where that is gone by now the
+        // hold stands, and keeps the coins whatever their columns read.
+        for (txid, row) in &judged {
+            crate::refusal_hold::end_under_root(storage, txid, (txid, row), now).await?;
         }
     }
     report.reqs_retired += retire_stale_reqs(storage, &retire_reqs).await?;

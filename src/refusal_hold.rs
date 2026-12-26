@@ -418,11 +418,23 @@ pub async fn end(storage: &StorageSqlx, txid: &str, ended_by: EndedBy, now: i64)
 }
 
 /// End the open hold of `member`, a held payment retired as a member of
-/// `root`, a root of ours a competitor's checked proof killed: `competitor`,
-/// and `refusal_hold_ended` names the root.
-async fn end_under_root(storage: &StorageSqlx, member: &str, root: &str, now: i64) -> Result<bool> {
+/// `root` (or `root` itself), a root of ours a competitor's checked proof
+/// killed, on what the root's row kept when that one was judged
+/// ([`crate::store::refusal_hold::end_by_competitor`]): `competitor`, and
+/// `refusal_hold_ended` names the root.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn end_under_root(
+    storage: &StorageSqlx,
+    member: &str,
+    (root, judged): (&str, &crate::tracker_host::beaten::Beaten),
+    now: i64,
+) -> Result<bool> {
     let by = EndedBy::Competitor.as_str();
-    let ended = crate::store::refusal_hold::end(storage, member, by, now).await?;
+    let on = (root, judged);
+    let ended = crate::store::refusal_hold::end_by_competitor(storage, member, on, now).await?;
     if ended {
         tracing::warn!(
             marker = "refusal_hold_ended",
@@ -678,8 +690,10 @@ async fn close_breached<V: WalletServices + ?Sized>(
     }
     let at = u64::try_from(now).unwrap_or(0);
     let mut judge = crate::competitor_depth::Judge::begin(storage, services, opts, at).await?;
-    let lets_go = beaten::lets_go(judge.stands(&root).await, opts).is_some();
-    if lets_go && end_under_root(storage, &hold.txid, &root, now).await? {
+    let Some((judged, _)) = beaten::lets_go(judge.stands(&root).await, opts) else {
+        return Ok(());
+    };
+    if end_under_root(storage, &hold.txid, (&root, &judged), now).await? {
         report.ended(hold, EndedBy::Competitor);
     }
     Ok(())

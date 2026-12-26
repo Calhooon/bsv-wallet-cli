@@ -450,7 +450,7 @@ pub async fn dead_root_of(reader: &SqlitePool, txid: &str) -> Result<Option<Stri
 }
 
 /// End `txid`'s open hold, `ended_by` one of `proof`, `competitor` or
-/// `operator`. Answers whether an open hold was ended; the inputs' rows
+/// `operator` (a judged competitor's end is [`end_by_competitor`]). Answers whether an open hold was ended; the inputs' rows
 /// stay as the record of what it held. A beaten payment's own `proof` locks
 /// again, in the same write, what the still failed payments built on it spend
 /// ([`beaten::lock_the_failed`]).
@@ -461,16 +461,7 @@ pub async fn dead_root_of(reader: &SqlitePool, txid: &str) -> Result<Option<Stri
 pub async fn end(storage: &StorageSqlx, txid: &str, ended_by: &str, now: i64) -> Result<bool> {
     ensure_schema(storage).await?;
     let mut tx = storage.write_tx().await?;
-    let ended = sqlx::query(
-        "UPDATE refusal_holds SET ended_at = ?, ended_by = ? WHERE txid = ? AND ended_at IS NULL",
-    )
-    .bind(now)
-    .bind(ended_by)
-    .bind(txid)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
-        > 0;
+    let ended = end_in(&mut tx, txid, ended_by, now).await?;
     if ended && ended_by == "proof" {
         let coins = beaten::lock_the_failed(&mut tx, txid).await?;
         if coins > 0 {
@@ -483,6 +474,46 @@ pub async fn end(storage: &StorageSqlx, txid: &str, ended_by: &str, now: i64) ->
             );
         }
     }
+    tx.commit().await?;
+    Ok(ended)
+}
+
+/// The end's one statement, in the caller's write.
+async fn end_in(conn: &mut SqliteConnection, txid: &str, ended_by: &str, now: i64) -> Result<bool> {
+    let ended = sqlx::query(
+        "UPDATE refusal_holds SET ended_at = ?, ended_by = ? WHERE txid = ? AND ended_at IS NULL",
+    )
+    .bind(now)
+    .bind(ended_by)
+    .bind(txid)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(ended > 0)
+}
+
+/// End `txid`'s open hold `competitor`, on what the row of the beaten payment
+/// `beaten` (itself, or the one it is built on) kept when its competitor was
+/// `judged`. Read again inside this write: where the row keeps anything else
+/// by now (the proof let go, or its block said to be replaced), nothing is
+/// ended, and the next look judges afresh. Answers whether an open hold was
+/// ended.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn end_by_competitor(
+    storage: &StorageSqlx,
+    txid: &str,
+    (beaten, judged): (&str, &crate::tracker_host::beaten::Beaten),
+    now: i64,
+) -> Result<bool> {
+    ensure_schema(storage).await?;
+    let mut tx = storage.write_tx().await?;
+    if crate::tracker_host::beaten::read_on(&mut tx, beaten).await? != *judged {
+        return Ok(false);
+    }
+    let ended = end_in(&mut tx, txid, "competitor", now).await?;
     tx.commit().await?;
     Ok(ended)
 }

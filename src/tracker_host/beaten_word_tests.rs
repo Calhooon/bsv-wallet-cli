@@ -69,17 +69,18 @@ async fn keep(
         beaten::Beaten::default()
     );
     let mut headers = HeaderSnapshot::take(services, []).await;
-    beaten::keep(
+    let written = beaten::keep(
         storage,
         services,
         &mut headers,
         &opts(),
         payment,
-        (kept, false),
+        (&beaten::Beaten::default(), kept),
         NOW,
     )
     .await
     .unwrap();
+    assert!(written);
     stored_word(storage, payment).await.unwrap().unwrap().0
 }
 
