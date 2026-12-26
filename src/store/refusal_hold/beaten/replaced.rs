@@ -175,7 +175,7 @@ const STANDS_ON_IT: &str = "(own OR NOT waits)";
 /// The record does not keep which competitor ended a hold; the payments' own
 /// inputs say it. A payment's own hold ends by the proof its row keeps. One
 /// whose row keeps none ended with a payment it is built on
-/// ([`super::super::dead_root_of`]), so it is one of that payment's
+/// ([`super::super::dead_roots_of`]), so it is one of that payment's
 /// descendants: by the outputs that name it their spender, by the inputs the
 /// wallet library recorded, or by the coins its hold lists. Built on two beaten
 /// payments, it is one of each: it may have ended by the other, and is opened
