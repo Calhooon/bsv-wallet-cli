@@ -743,7 +743,7 @@ struct PageItem {
 
 #[cfg(test)]
 #[path = "chain_feed_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "chain_feed_pull_tests.rs"]

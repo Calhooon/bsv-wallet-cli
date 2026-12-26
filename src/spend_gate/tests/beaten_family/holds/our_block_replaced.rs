@@ -337,7 +337,7 @@ async fn before_a_spend(family: &Family, services: &dyn bsv_wallet_toolbox::Wall
 }
 
 /// The wait after a block was replaced is over.
-async fn the_wait_is_over(family: &Family) {
+pub(super) async fn the_wait_is_over(family: &Family) {
     let sql = "UPDATE tracker_states SET verdict = json_remove(verdict, '$.nextAt') WHERE txid = ?";
     super::write(&family.storage, sql, &[&family.parent]).await;
 }

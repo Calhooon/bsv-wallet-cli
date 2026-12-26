@@ -8,10 +8,15 @@
 //! most. A hold opened again waits anew. Each read is of the stored verdict,
 //! on a store in a file.
 
+use super::our_block_replaced::the_wait_is_over;
 use super::two_writers::proof_kept;
-use super::{beaten, let_go, open_holds, waits_until, Family, Shape, BEATEN_AT};
+use super::{beaten, block_replaced, empty_handed, let_go, open_holds, waits_until};
+use super::{Family, Shape, BEATEN_AT};
+use crate::chain_feed::tests::{page_of, stub};
+use crate::chain_feed::FeedPuller;
 use crate::store::refusal_hold::beaten::{open_again_on, Replaced};
 use crate::test_support::first_headers::{asked_at, FirstHeaders};
+use crate::tracker_host::tests::{header_with_hash, FixedClock};
 
 /// The store is told at `now` that every block from the competitor's up was
 /// replaced, as a chain event and a pass tell it; the payments whose hold that
@@ -120,4 +125,113 @@ async fn a_pass_whose_walk_stops_leaves_a_running_wait() {
         assert_eq!(waits_until(&family).await, wait, "minute {minute}");
         assert!(proof_kept(&family).await, "minute {minute}");
     }
+    // The pass that finds the wait ended does not start another ahead of its
+    // own close step: the proof, whose block is gone, is looked at and let go.
+    family.pass(&stalled, 2, 11).await;
+    assert!(!proof_kept(&family).await, "looked at when the wait ended");
+    assert_eq!(open_holds(&family.storage).await, 1);
+}
+
+/// A family whose payment is beaten, its hold open and the competitor's proof
+/// kept one block deep, after a pass at each of two tips: no wait is stored.
+async fn held_one_deep() -> Family {
+    let family = beaten(Shape::Ours).await;
+    for tip in [BEATEN_AT - 1, BEATEN_AT] {
+        family.pass(&family.services(tip, false), 2, 0).await;
+    }
+    assert_eq!(open_holds(&family.storage).await, 1);
+    assert!(proof_kept(&family).await);
+    assert_eq!(waits_until(&family).await, None);
+    family
+}
+
+/// An hour of served passes a minute apart, each made by `pass` at its clock
+/// and answering how many times the header at the competitor's height was
+/// asked for so far: the judge's look at the kept proof is the one ask for it.
+/// A pass that looks leaves no wait stored, the others one; the proof and the
+/// hold are kept throughout. Answers the minutes of the looks.
+async fn looks_in_an_hour<F: AsyncFnMut(FixedClock) -> usize>(
+    family: &Family,
+    mut pass: F,
+) -> Vec<u64> {
+    let t0 = chrono::Utc::now().timestamp().cast_unsigned();
+    let (mut looks, mut asked) = (Vec::new(), 0);
+    for minute in 1..=60 {
+        let now = pass(FixedClock(t0 + minute * 60)).await;
+        let looked = now > asked;
+        if looked {
+            looks.push(minute);
+        }
+        assert_eq!(now - asked, usize::from(looked), "minute {minute}");
+        asked = now;
+        let waits = waits_until(family).await.is_some();
+        assert_eq!(waits, !looked, "minute {minute}");
+        assert!(proof_kept(family).await, "minute {minute}");
+        assert_eq!(open_holds(&family.storage).await, 1, "minute {minute}");
+    }
+    looks
+}
+
+/// The walk stays stopped for an hour: the tip is another block at the
+/// competitor's height that carries it all the same, and the header under it
+/// is not answered, so every pass finds that block replaced again. The first
+/// starts the wait; the pass at its end looks at the proof and the next starts
+/// another: five looks in the hour, eleven minutes apart.
+#[tokio::test]
+async fn a_walk_stopped_for_an_hour_puts_no_look_off_by_more_than_one_wait() {
+    let family = held_one_deep().await;
+    let services = family.services(BEATEN_AT, false);
+    let other = header_with_hash(BEATEN_AT, &family.competitor, 1);
+    services.set_header_for_height(other.clone());
+    services.set_tip_header(other);
+    let unread = std::iter::repeat_n(None, 10_000);
+    let stalled = FirstHeaders::new(services, BEATEN_AT - 1, unread);
+    let pass = async |clock| {
+        family.pass_on(&stalled, 2, &clock, None).await;
+        stalled.asked_at(BEATEN_AT)
+    };
+    let looks = looks_in_an_hour(&family, pass).await;
+    assert_eq!(looks, [11, 22, 33, 44, 55]);
+}
+
+/// The feed's page tells every pass for an hour that the competitor's block
+/// was replaced, and the header service has not seen it: the same five looks,
+/// each of a pass whose pull came before its close step.
+#[tokio::test]
+async fn an_event_at_every_pass_for_an_hour_puts_no_look_off_by_more_than_one_wait() {
+    let family = held_one_deep().await;
+    let event = block_replaced(&family);
+    let pages = (1..=60).map(|cursor| page_of(&[(cursor, event.clone())], false));
+    let (base, _stub) = stub(pages.collect()).await;
+    let mut feed = FeedPuller::open(&base, &family.storage, &FixedClock(0), true).await;
+    let behind = family.services(BEATEN_AT, false);
+    let pass = async |clock| {
+        family.pass_on(&behind, 2, &clock, Some(&mut feed)).await;
+        asked_at(&behind, BEATEN_AT)
+    };
+    let looks = looks_in_an_hour(&family, pass).await;
+    assert_eq!(looks, [11, 22, 33, 44, 55]);
+    let cursor = crate::tracker_host::feed_cursor(&family.storage).await;
+    assert_eq!(cursor.unwrap(), 60, "every event was delivered");
+}
+
+/// A hold whose row keeps no proof is none of a replaced block's: no wait is
+/// started on it. With none stored the judge asks for the competitor at once,
+/// and the wait it then stores is its own, as before.
+#[tokio::test]
+async fn a_hold_with_no_proof_kept_and_no_wait_is_as_before() {
+    let family = beaten(Shape::Ours).await;
+    family.forget_the_proof().await;
+    let nothing = empty_handed(&family, BEATEN_AT + 60);
+    family.close_in(&nothing, 0).await;
+    assert_eq!(open_holds(&family.storage).await, 1);
+    the_wait_is_over(&family).await;
+    let now = chrono::Utc::now().timestamp();
+    assert_eq!(replaced_at(&family, now).await, Vec::<String>::new());
+    assert_eq!(waits_until(&family).await, None, "no proof, no wait");
+    family.close_in(&nothing, 1).await;
+    assert_eq!(nothing.call_count("get_merkle_path"), 2, "asked at once");
+    assert!(waits_until(&family).await.is_some(), "the judge's own");
+    assert!(!proof_kept(&family).await);
+    assert_eq!(open_holds(&family.storage).await, 1);
 }

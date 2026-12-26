@@ -48,7 +48,7 @@ async fn read_status_preserves_query_fault_type() {
 /// One scripted answer of the stub: the status, the body, a delay before
 /// it, and any header beside the three every answer carries.
 #[derive(Default)]
-pub(super) struct Answer {
+pub(crate) struct Answer {
     pub(super) code: u16,
     pub(super) body: String,
     pub(super) delay: Option<Duration>,
@@ -57,7 +57,7 @@ pub(super) struct Answer {
 
 /// What the stub serves, in order, and what it was asked.
 #[derive(Default)]
-pub(super) struct Script {
+pub(crate) struct Script {
     pub(super) pages: VecDeque<Answer>,
     /// `since` of each `GET /events`.
     since: Vec<String>,
@@ -66,7 +66,7 @@ pub(super) struct Script {
     strays: Vec<String>,
 }
 
-pub(super) type Shared = Arc<Mutex<Script>>;
+pub(crate) type Shared = Arc<Mutex<Script>>;
 
 async fn page(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
     let since = q.get("since").cloned().unwrap_or_default();
@@ -110,7 +110,7 @@ async fn stray(State(s): State<Shared>, uri: Uri) -> Response {
 
 /// The header service's stub: `GET /events` alone, on loopback at a port
 /// the system picks, so no request of these tests leaves the host (#637).
-pub(super) async fn stub(pages: Vec<Answer>) -> (String, Shared) {
+pub(crate) async fn stub(pages: Vec<Answer>) -> (String, Shared) {
     let shared: Shared = Arc::new(Mutex::new(Script {
         pages: pages.into(),
         ..Script::default()
@@ -156,7 +156,7 @@ pub(super) fn answer(code: u16, body: &str) -> Answer {
 }
 
 /// A page whose items carry the given cursors, as strings.
-pub(super) fn page_of(events: &[(u64, Value)], has_more: bool) -> Answer {
+pub(crate) fn page_of(events: &[(u64, Value)], has_more: bool) -> Answer {
     let cursor = events
         .last()
         .map(|(c, _)| c.to_string())

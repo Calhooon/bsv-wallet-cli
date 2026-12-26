@@ -58,18 +58,22 @@ impl Family {
 
     /// One served pass at `depth`, `minutes` from now.
     async fn pass(&self, services: &dyn WalletServices, depth: u32, minutes: i64) {
-        let tick = opts(depth, true).tick();
-        crate::broadcast_reconcile::run_served_pass(
-            &self.storage,
-            services,
-            &clock(minutes),
-            &tick,
-            None,
-            None,
-            30,
-        )
-        .await
-        .unwrap();
+        self.pass_on(services, depth, &clock(minutes), None).await;
+    }
+
+    /// [`Self::pass`] on `clock`, the page of `feed` pulled first when there
+    /// is one: the order of a served pass, pull, tick, close step.
+    async fn pass_on(
+        &self,
+        services: &dyn WalletServices,
+        depth: u32,
+        clock: &FixedClock,
+        feed: Option<&mut crate::chain_feed::FeedPuller>,
+    ) {
+        let (storage, tick) = (&self.storage, opts(depth, true).tick());
+        let pass = crate::broadcast_reconcile::run_served_pass;
+        let ran = pass(storage, services, clock, &tick, None, feed, 30).await;
+        ran.unwrap();
     }
 
     /// The output ids the gate offers at `depth`.
@@ -295,16 +299,21 @@ async fn waits_until(family: &Family) -> Option<i64> {
     at
 }
 
-/// The feed's event that the competitor's block was replaced, delivered over
-/// `services`, `minutes` from now.
-async fn the_block_is_replaced(family: &Family, services: &MockWalletServices, minutes: i64) {
+/// The feed's event that the competitor's block was replaced, as its page
+/// carries it.
+fn block_replaced(family: &Family) -> serde_json::Value {
     use crate::tracker_host::tests::event_header;
     let old = event_header(BEATEN_AT, &"aa".repeat(32), &family.competitor);
     let new = event_header(BEATEN_AT, &"bb".repeat(32), &"0d".repeat(32));
-    let envelope = serde_json::json!({
+    serde_json::json!({
         "v": 1, "kind": "reorg", "forkHeight": BEATEN_AT, "depth": 1,
         "deactivatedHeaders": [old], "newTip": new,
-    });
+    })
+}
+
+/// [`block_replaced`], delivered over `services`, `minutes` from now.
+async fn the_block_is_replaced(family: &Family, services: &MockWalletServices, minutes: i64) {
+    let envelope = block_replaced(family);
     let event = bsv_tracker::decode_envelope(&serde_json::to_vec(&envelope).unwrap()).unwrap();
     let (storage, tick) = (&family.storage, opts(2, true).tick());
     let at = clock(minutes);
