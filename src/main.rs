@@ -49,10 +49,13 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     // Refused before anything reads a setting, by every command but `init`,
     // which writes the file and asks no setting.
-    if !matches!(cli.command, Commands::Init { .. }) {
-        env_file?;
+    let not_looked = if matches!(cli.command, Commands::Init { .. }) {
+        None
+    } else {
+        let not_looked = env_file?;
         environment::require_text(environment::WALLET_VARIABLES)?;
-    }
+        not_looked
+    };
 
     // Init tracing
     let filter = if cli.verbose {
@@ -74,6 +77,10 @@ async fn main() -> Result<()> {
         )
         .with(BackstopLayer::logging().with_filter(BackstopFilter))
         .init();
+    // No `.env` was looked for above the working directory: said once.
+    if let Some(not_looked) = not_looked {
+        not_looked.warn();
+    }
     services_env::warn_of_callback_token();
 
     match &cli.command {
