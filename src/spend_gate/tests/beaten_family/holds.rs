@@ -13,6 +13,7 @@ use crate::spend_gate::tests::{assess, opts, UserCoins};
 use crate::test_support::coins::storage_for;
 use crate::tracker_host::tests::FixedClock;
 
+mod beaten_before;
 mod edges;
 mod our_block_replaced;
 mod second_name;

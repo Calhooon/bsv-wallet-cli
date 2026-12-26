@@ -199,12 +199,12 @@ pub async fn open_replaced_on(
 /// `left_mined`: whatever ended it is overtaken then. Where our payment had
 /// been proven, the competitor is looked at no sooner than `look_at`.
 ///
-/// It is held as beaten whatever road opened it first, since the close step
-/// looks at a competitor's proof on that road alone: one open on another road
-/// is moved to this one, every coin it lists still held. Only a payment
-/// written down as beaten before the first open keeps its road while it reads
-/// `failed` and `doubleSpend`: its hold stays what it was, and the close step
-/// judges it by its competitor as it is. And it is open though it lists no
+/// It is held as beaten whatever road opened it first: one open on another road
+/// is moved to this one, every coin it lists still held. Only the open hold of
+/// a payment written down as beaten before the first open stays what it was,
+/// its road and its coins, whatever the wallet library says of the payment
+/// since: the close step judges a kept proof on that road too
+/// (`refusal_hold::settle`). And it is open though it lists no
 /// coin, or though the payment was beaten before the first open and had none,
 /// so that no kept proof is left with nothing to look at it.
 ///
@@ -231,7 +231,7 @@ pub async fn open_unproven_on(
     let ended_by_proof = match &was {
         None => false,
         Some((road, _, None)) => {
-            if road == BEATEN || judged_on_its_road(conn, payment).await? {
+            if road == BEATEN || beaten_before(conn, payment).await? {
                 return Ok(None);
             }
             false
@@ -270,20 +270,17 @@ pub struct HeldUnproven {
     pub was: Option<WasHeld>,
 }
 
-/// Whether the close step judges the open hold of `payment` by its competitor
-/// on whatever road it is: written down as beaten before the first open, and
-/// still read so.
-async fn judged_on_its_road(conn: &mut SqliteConnection, payment: &str) -> Result<bool> {
-    let read: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM refusal_hold_meta m \
-           JOIN transactions t ON t.txid = ?2 AND t.status = 'failed' \
-           JOIN proven_tx_reqs r ON r.txid = ?2 AND r.status = 'doubleSpend' \
-         WHERE m.key = ?1 || ?2 LIMIT 1",
-    )
-    .bind(BEATEN_BEFORE_KEY)
-    .bind(payment)
-    .fetch_optional(&mut *conn)
-    .await?;
+/// Whether the open hold of `payment` stays on the road it has: the payment
+/// was written down as beaten before the first open ([`mark_first_open`]).
+///
+/// [`mark_first_open`]: super::mark_first_open
+async fn beaten_before(conn: &mut SqliteConnection, payment: &str) -> Result<bool> {
+    let read: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM refusal_hold_meta WHERE key = ?1 || ?2")
+            .bind(BEATEN_BEFORE_KEY)
+            .bind(payment)
+            .fetch_optional(&mut *conn)
+            .await?;
     Ok(read.is_some())
 }
 

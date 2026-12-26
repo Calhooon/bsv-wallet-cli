@@ -38,12 +38,16 @@
 //! A row the upgrade pass held (road `upgrade`) was `failed` before it was
 //! held, so that word alone is no breach for it. One whose payment has been
 //! recorded beaten since (its request `doubleSpend`) is judged as any other
-//! road's: it waits for its competitor and ends with it at the depth.
+//! road's: it waits for its competitor and ends with it at the depth. And so
+//! does a hold of any road, whatever the wallet library says of its payment,
+//! while that payment's row keeps a competitor's proof and is not `mined`
+//! ([`judged_first`]).
 
 use anyhow::Result;
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
 use crate::config::RefusedPaymentCoins;
+use crate::store::refusal_hold::beaten::judged_first;
 pub use crate::store::refusal_hold::{is_held, open_holds, OpenHold, Opened, Opening};
 use crate::tracker_host::TickOptions;
 
@@ -616,7 +620,12 @@ pub async fn close_into<V: WalletServices + ?Sized>(
 
 /// End each of the open `holds` its evidence ends, each by its word
 /// ([`word_of`]): the one path of the close step and of a spending command's
-/// round ([`beaten::close_before_spend`]).
+/// round ([`beaten::close_before_spend`]). A hold of another road than `beaten`
+/// whose payment's row keeps a competitor's proof beside a word that is not
+/// `mined` is judged by that proof first, whatever the wallet library says of
+/// the payment ([`judged_first`]): the proof ends it at the depth, and is let go
+/// when its block is gone. Its road's own judgement then runs in the same step.
+/// The hold keeps its road and the coins it lists.
 async fn settle<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
@@ -627,11 +636,19 @@ async fn settle<V: WalletServices + ?Sized>(
     let (mut live, mut beaten, mut breached) = (Vec::new(), Vec::new(), Vec::new());
     let mut proven = Vec::new();
     for hold in holds {
+        let on_the_road = hold.road == Road::Beaten.as_str();
+        let mut waits = !on_the_road && judged_first(storage.pool(), &hold.txid).await?;
+        if waits {
+            if close_by(storage, services, (opts, now), &hold, &hold.txid, report).await? {
+                continue;
+            }
+            waits = judged_first(storage.pool(), &hold.txid).await?;
+        }
         match word_of(&hold) {
             Word::Ends(by) => {
                 if end(storage, &hold.txid, by, now).await? {
                     report.ended(&hold, by);
-                } else {
+                } else if on_the_road {
                     // Its row keeps a competitor's proof and does not say
                     // `mined`: that proof is looked at first.
                     beaten.push(hold.clone());
@@ -647,6 +664,9 @@ async fn settle<V: WalletServices + ?Sized>(
                 }
                 beaten.push(hold);
             }
+            // Beaten, and its competitor short of the depth: no breach, and
+            // no other payment's competitor ends it.
+            Word::Breach if waits => {}
             Word::Breach => breached.push(hold),
         }
     }
@@ -713,15 +733,31 @@ async fn close_breached<V: WalletServices + ?Sized>(
     if !beaten && is_held(pool, &root).await? {
         return Ok(());
     }
+    close_by(storage, services, (opts, now), hold, &root, report).await?;
+    Ok(())
+}
+
+/// End `hold` by the competitor of the beaten payment `beaten` (its own, or
+/// the one it is built on) where that one lets it go ([`beaten::lets_go`]).
+/// Answers whether it did.
+async fn close_by<V: WalletServices + ?Sized>(
+    storage: &StorageSqlx,
+    services: &V,
+    (opts, now): (&TickOptions, i64),
+    hold: &OpenHold,
+    beaten: &str,
+    report: &mut CloseReport,
+) -> Result<bool> {
     let at = u64::try_from(now).unwrap_or(0);
     let mut judge = crate::competitor_depth::Judge::begin(storage, services, opts, at).await?;
-    let Some((judged, _)) = beaten::lets_go(judge.stands(&root).await, opts) else {
-        return Ok(());
+    let Some((judged, _)) = beaten::lets_go(judge.stands(beaten).await, opts) else {
+        return Ok(false);
     };
-    if end_under_root(storage, &hold.txid, (&root, &judged), now).await? {
+    let ended = end_under_root(storage, &hold.txid, (beaten, &judged), now).await?;
+    if ended {
         report.ended(hold, EndedBy::Competitor);
     }
-    Ok(())
+    Ok(ended)
 }
 
 /// The share of the default basket at which the served pass logs the open
