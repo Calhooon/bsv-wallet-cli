@@ -55,7 +55,8 @@ jobs:
     # landing's. A lane runs the differential locally before its PR and its
     # cold review runs it again: those two witnesses stand on every PR; this
     # job is the third, on the refactor ones.
-    runs-on: ubuntu-latest
+    # Pinned to ubuntu-24.04 with ci.yml's e2e-hermetic, for its reason (#654).
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -141,6 +142,31 @@ jobs:
       - name: Install Chromium
         run: node tests/e2e/install-browsers.js --with-deps
 
+      # One binary against itself, first (#797): it must read zero over the
+      # whole suite, or the comparison after it names the harness's noise
+      # beside the wallet's changes. Any exit but 0 fails the job here. A
+      # pair takes minutes, so it is this job's and not `lint`'s, whose
+      # tools/test_differential.py holds the same rule on planted pairs.
+      - name: The floor (the head recorded twice, zero differences)
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/differential-floor"
+          mkdir -p "$out"
+          python3 tools/differential --same \
+            --head-bin "$RUNNER_TEMP/bin-head/bsv-wallet" \
+            --out "$out" && code=0 || code=$?
+          line=$(grep '^DIFFERENTIAL:' "$out/report.txt" 2>/dev/null || echo "DIFFERENTIAL: no report (exit $code)")
+          {
+            echo "### the floor: the head recorded twice"
+            echo
+            echo "\`$line\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" -ne 0 ]; then
+            echo "::error::the floor is not zero (exit $code): $line; no comparison is read until it is"
+            exit 1
+          fi
+          echo "::notice::the floor: $line"
+
       - name: Run the differential
         env:
           # Toolbox #105 and #106 are pinned; the seeded floor is zero.
@@ -213,5 +239,7 @@ jobs:
           name: differential
           path: |
             ${{ runner.temp }}/differential/
+            ${{ runner.temp }}/differential-floor/
             !${{ runner.temp }}/differential/*-wallets/
+            !${{ runner.temp }}/differential-floor/*-wallets/
           if-no-files-found: warn
