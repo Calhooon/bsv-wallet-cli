@@ -9,7 +9,7 @@
 //! mock services; nothing reaches the network.
 
 use super::tests::{
-    event_header, header, header_with_hash, insert_tx, opts, path_of, wallet_storage,
+    block_gone, header, header_with_hash, insert_tx, opts, path_of, wallet_storage,
 };
 use super::*;
 use crate::test_support::first_headers::FirstHeaders;
@@ -465,14 +465,8 @@ async fn a_hold_opened_by_a_write_that_does_not_commit_is_not_logged() {
                     .await
                     .map(drop),
                 _ => {
-                    let gone = header_with_hash(OURS_AT, &payment, 0).hash;
-                    let envelope = serde_json::json!({
-                        "v": 1, "kind": "reorg", "forkHeight": OURS_AT, "depth": 1,
-                        "deactivatedHeaders": [event_header(OURS_AT, &gone, &payment)],
-                        "newTip": event_header(HEIGHT + 5, &"b7".repeat(32), &"0a".repeat(32)),
-                    });
-                    let event = serde_json::to_vec(&envelope).unwrap();
-                    let event = bsv_tracker::decode_envelope(&event).unwrap();
+                    let tip = (HEIGHT + 5, &*"0a".repeat(32));
+                    let event = block_gone(OURS_AT, &payment, tip);
                     deliver_chain_event(&storage, &services, &clock, &opts(), 7, event)
                         .await
                         .map(drop)

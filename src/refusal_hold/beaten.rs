@@ -131,7 +131,7 @@ pub async fn close_before_spend<V: WalletServices + ?Sized>(
         let mut holds = open_holds(storage.pool()).await?;
         holds.retain(|h| h.road == Road::Beaten.as_str());
         let mut report = CloseReport::default();
-        settle(storage, services, opts, now, holds, &mut report).await
+        settle(storage, services, (opts, now), holds, &mut report).await
     };
     match tokio::time::timeout(BEFORE_SPEND, round).await {
         Ok(Ok(())) => {}

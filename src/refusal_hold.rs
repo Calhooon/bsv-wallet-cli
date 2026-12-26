@@ -607,7 +607,7 @@ pub async fn close_into<V: WalletServices + ?Sized>(
     let (mut holds, released) = read.await?;
     holds.extend(reopen_posted_after_release(storage, released, now).await?);
     report.start(&holds, open_satoshis(storage).await?);
-    settle(storage, services, opts, now, holds, report).await?;
+    settle(storage, services, (opts, now), holds, report).await?;
     if report.open > 0 || !report.ended.is_empty() {
         report.open_satoshis = open_satoshis(storage).await?;
     }
@@ -620,8 +620,7 @@ pub async fn close_into<V: WalletServices + ?Sized>(
 async fn settle<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
-    opts: &TickOptions,
-    now: i64,
+    (opts, now): (&TickOptions, i64),
     holds: Vec<OpenHold>,
     report: &mut CloseReport,
 ) -> Result<()> {
