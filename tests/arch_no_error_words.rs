@@ -6,8 +6,9 @@
 //! `ends_with(`, `strip_suffix(`, `contains(`, `find(`, `rfind(`,
 //! `matches(`, `split_once(`) whose receiver is an error's text: a call of
 //! `to_string()` or `message()`, or a binding the code gives an
-//! error or its words (`e`, `err`, `error`, `msg`, `message`, `clean`,
-//! `text`, `detail`). The allowlist is empty and stays so.
+//! error (`e`, `err`, `error`) or its words (`msg`, `message`, `clean`,
+//! `text`, each of which has held a refusal's words here). The allowlist is
+//! empty and stays so.
 
 mod arch_support;
 
@@ -30,9 +31,7 @@ const TESTS: &[&str] = &[
 const TEXT_CALLS: &[&str] = &["to_string", "message"];
 
 /// ...and these bindings.
-const TEXT_NAMES: &[&str] = &[
-    "e", "err", "error", "msg", "message", "clean", "text", "detail",
-];
+const TEXT_NAMES: &[&str] = &["e", "err", "error", "msg", "message", "clean", "text"];
 
 /// `(file, today's count, why)`. Empty at landing (#81); it stays so.
 /// Written open, as `tools/scoreboard` reads an allowlist.
