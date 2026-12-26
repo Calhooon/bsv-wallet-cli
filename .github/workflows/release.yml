@@ -82,9 +82,54 @@ jobs:
       contents: read
       pull-requests: read # ratchet and differential read PR labels through gh.
 
+  # The five parsers of a stranger's bytes, ten minutes each, side by side, on
+  # the corpus checked in (#751): nothing is published over an input that
+  # stops one. The seeds alone replay in Test (tests/fuzz_replay.rs). The
+  # versions are the pair proven to build and run the five targets; a newer
+  # nightly is taken by a pull request that ran them.
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [beef_reader, brc29_remittance, served_json, explorer_bodies, allow_pending]
+    env:
+      FUZZ_NIGHTLY: nightly-2026-10-30
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+        with:
+          toolchain: ${{ env.FUZZ_NIGHTLY }}
+
+      - name: Install cargo-fuzz
+        run: cargo +"$FUZZ_NIGHTLY" install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Ten minutes on the checked-in corpus
+        run: |
+          mkdir -p new crashes
+          cargo +"$FUZZ_NIGHTLY" fuzz run "$TARGET" new "fuzz/corpus/$TARGET" -- \
+            -max_total_time=600 -timeout=60 -print_final_stats=1 -artifact_prefix=crashes/
+
+      - name: Keep the input that stopped it
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: crash-${{ matrix.target }}
+          path: crashes/
+          if-no-files-found: ignore
+
+  # After the binaries (#751): a published version cannot be replaced, so
+  # nothing is published while a target of the matrix does not build.
   publish:
     name: Publish to crates.io
-    needs: [version, ci]
+    needs: [version, ci, build, fuzz]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -154,7 +199,7 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: build
+    needs: [build, fuzz]
     runs-on: ubuntu-latest
     # The one job that writes to the repository: it creates the release.
     permissions:
