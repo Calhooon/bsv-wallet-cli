@@ -3,23 +3,20 @@
 #![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
 use anyhow::{Context, Result};
-use bsv_sdk::script::templates::P2PKH;
 use bsv_sdk::transaction::Beef;
 use bsv_sdk::wallet::{
-    Counterparty, CreateActionArgs, CreateActionOptions, CreateActionOutput, InternalizeActionArgs,
-    InternalizeOutput, KeyDeriver, Protocol, SecurityLevel, WalletInterface, WalletPayment,
+    CreateActionArgs, CreateActionOptions, CreateActionOutput, InternalizeActionArgs,
+    InternalizeOutput, KeyDeriver, WalletInterface, WalletPayment,
 };
 use bsv_sdk::Txid;
 use bsv_wallet_cli::receive_door::{take_in, TakenIn};
 
+use crate::brc29::{DEFAULT_DERIVATION_PREFIX, DEFAULT_DERIVATION_SUFFIX};
 use crate::context::WalletContext;
 use crate::store::refusal_hold::beside::Beside;
 
-const DEFAULT_DERIVATION_PREFIX: &str = "SfKxPIJNgdI=";
-const DEFAULT_DERIVATION_SUFFIX: &str = "NaGLC6fMH50=";
 /// How many outputs an unscoped split is sized from: the listing's own page.
 const SIZED_FROM: usize = 10;
-const BRC29_PROTOCOL: &str = "3241645161d8";
 
 pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
     ctx: &WalletContext<S>,
@@ -99,23 +96,8 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
         );
     }
 
-    // Derive the wallet's own address locking script (same logic as address.rs)
-    let wallet_deriver = KeyDeriver::new(Some(ctx.root_key.clone()));
-    let (_, anyone_pubkey) = KeyDeriver::anyone_key();
-    let protocol = Protocol::new(SecurityLevel::Counterparty, BRC29_PROTOCOL);
-    let key_id = format!(
-        "{} {}",
-        DEFAULT_DERIVATION_PREFIX, DEFAULT_DERIVATION_SUFFIX
-    );
-    let derived_pubkey = wallet_deriver.derive_public_key(
-        &protocol,
-        &key_id,
-        &Counterparty::Other(anyone_pubkey),
-        true,
-    )?;
-    let address = derived_pubkey.to_address();
-    let lock = P2PKH::lock_from_address(&address)?;
-    let lock_bytes = lock.to_binary();
+    // The outputs pay the wallet's own deposit address.
+    let lock_bytes = crate::brc29::deposit_script(&ctx.root_key)?;
 
     // Dynamic fee reserve based on tx size estimate.
     //
