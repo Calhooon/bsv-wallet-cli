@@ -519,3 +519,40 @@ async fn the_follow_up_does_not_hide_a_beaten_family() {
     family.pass(&deep, 2, 1).await;
     assert_eq!(family.offered_at(&deep, 2).await, family.owed());
 }
+
+/// The competitor's block is replaced, and the pass that finds it is stopped by
+/// a fault above it, while it proves another payment in the block of the new
+/// chain between: the next pass opens the hold again all the same (#799).
+#[tokio::test]
+async fn a_payment_proven_over_the_replaced_block_does_not_keep_the_hold_ended() {
+    use crate::test_support::fixture_named;
+    use crate::test_support::slow_headers::SlowHeaders;
+    use crate::tracker_host::tests::{header_with_hash, proven_coin};
+    let (family, _) = let_go(Shape::Ours).await;
+    let (between, above) = (fixture_named("between"), fixture_named("above"));
+    let none = "DELETE FROM tracker_meta WHERE key = 'tips'";
+    super::write(&family.storage, none, &[]).await;
+    family
+        .track(&family.services(BEATEN_AT - 1, false), 1)
+        .await;
+    proven_coin(&family.storage, family.user, &above, BEATEN_AT + 2, 700).await;
+    let old = family.services(BEATEN_AT + 3, false);
+    old.set_header_for_height(header_with_hash(BEATEN_AT + 2, &above, 0));
+    for _ in 0..2 {
+        family.track(&old, 1).await;
+    }
+    let ring = crate::tracker_host::ring_heights(&family.storage).await;
+    assert_eq!(ring, [BEATEN_AT - 1, BEATEN_AT + 3]);
+
+    let new = || {
+        let services = family.services(BEATEN_AT + 4, true);
+        services.set_header_for_height(header_with_hash(BEATEN_AT + 1, &between, 1));
+        services
+    };
+    proven_coin(&family.storage, family.user, &between, BEATEN_AT + 1, 700).await;
+    let stopped = SlowHeaders::silent_at(new(), &[BEATEN_AT + 2]);
+    family.track(&stopped, 2).await;
+    assert_eq!(open_holds(&family.storage).await, 0, "not looked at yet");
+    family.track(&new(), 3).await;
+    assert_eq!(open_holds(&family.storage).await, 1);
+}
