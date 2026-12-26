@@ -11,6 +11,10 @@
 //! absent, so a read never creates the schema and never takes the write
 //! lock: a store written before the hold record opens unchanged.
 
+// A sum, a height or an output number that does not fit is refused or read as nothing, never
+// wrapped (#751).
+#![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+
 use anyhow::Result;
 use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
 use sqlx::{SqliteConnection, SqlitePool};

@@ -179,6 +179,10 @@
 //! the faulted coins could not have covered is the funds' refusal as
 //! before. A named input held on the fault alone is the same answer.
 
+// A sum, a height or an output number that does not fit is refused or read as nothing, never
+// wrapped (#751).
+#![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -1360,7 +1364,7 @@ async fn read_batch<V: WalletServices + ?Sized>(
         .unwrap_or_default();
     tracing::warn!(
         creators = faulted.len(),
-        pause_ms = pause.as_millis() as u64,
+        pause_ms = u64::try_from(pause.as_millis()).unwrap_or(u64::MAX),
         fault = %fault,
         "spend gate: the header service did not answer; reading it once more"
     );
@@ -1402,7 +1406,7 @@ async fn candidates(coins: UserCoins<'_>) -> Result<Vec<Candidate>> {
             output_id: r.get("output_id"),
             txid: r.get::<String, _>("txid").to_ascii_lowercase(),
             vout: r.get("vout"),
-            satoshis: r.get::<i64, _>("satoshis").max(0) as u64,
+            satoshis: u64::try_from(r.get::<i64, _>("satoshis")).unwrap_or(0),
             origin: if r.get::<i64, _>("is_outgoing") != 0 {
                 Origin::Made
             } else {
@@ -1531,7 +1535,7 @@ async fn locked(coins: UserCoins<'_>) -> Result<Vec<HeldCoin>> {
         .iter()
         .map(|r| HeldCoin {
             outpoint: format!("{}.{}", r.get::<String, _>("txid"), r.get::<i64, _>("vout")),
-            satoshis: r.get::<i64, _>("satoshis").max(0) as u64,
+            satoshis: u64::try_from(r.get::<i64, _>("satoshis")).unwrap_or(0),
             word: "locked".to_string(),
             origin: if r.get::<i64, _>("is_outgoing") != 0 {
                 Origin::Made
@@ -1677,8 +1681,13 @@ async fn assess_inner<V: WalletServices + ?Sized>(
             out.unread.push(c.output_id);
             continue;
         };
+        // An output number no transaction has names no coin to judge.
+        let Ok(vout) = u32::try_from(c.vout) else {
+            out.unread.push(c.output_id);
+            continue;
+        };
         // The gate's own holds, then the Genesis hold (#634).
-        let hold = coin_hold(reading, &dead, c.origin, (&c.txid, c.vout as u32), opts)
+        let hold = coin_hold(reading, &dead, c.origin, (&c.txid, vout), opts)
             .map(|(reason, fault)| (reason, fault, None))
             .or_else(|| {
                 opts.genesis_held(c.output_id)
@@ -1902,7 +1911,7 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
         if let Some(reason) = reason {
             held.push(HeldCoin {
                 outpoint: format!("{txid}.{vout}"),
-                satoshis: r.get::<i64, _>("satoshis").max(0) as u64,
+                satoshis: u64::try_from(r.get::<i64, _>("satoshis")).unwrap_or(0),
                 word,
                 origin,
                 age_minutes: r.get::<Option<i64>, _>("age").unwrap_or(0).max(0),
@@ -2475,4 +2484,9 @@ async fn refusal(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a test's own small literals"
+)]
 mod tests;

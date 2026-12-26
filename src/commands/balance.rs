@@ -1,3 +1,7 @@
+// A sum, a height or an output number that does not fit is refused or read as nothing, never
+// wrapped (#751).
+#![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+
 use anyhow::Result;
 use bsv_sdk::wallet::WalletOutput;
 use bsv_wallet_toolbox::{ListOutputsArgs, WalletInterface, WalletServices};
@@ -49,8 +53,8 @@ pub async fn unheld<S: WalletServices + Send + Sync + 'static>(
             .wallet
             .list_outputs(args, Some("bsv-wallet-cli"))
             .await?;
-        offset += listed.outputs.len() as i32;
-        let last = listed.outputs.is_empty() || offset >= listed.total_outputs as i32;
+        offset += i32::try_from(listed.outputs.len())?;
+        let last = listed.outputs.is_empty() || offset >= i32::try_from(listed.total_outputs)?;
         unheld.extend(
             listed
                 .outputs
@@ -125,7 +129,7 @@ pub struct BasketTally {
 
 /// Add one row of `sats` in `basket` to `tallies` (first-seen order).
 pub(crate) fn tally(tallies: &mut Vec<BasketTally>, basket: &str, sats: i64) {
-    let sats = sats.max(0) as u64;
+    let sats = u64::try_from(sats).unwrap_or(0);
     match tallies.iter_mut().find(|t| t.basket == basket) {
         Some(t) => {
             t.rows += 1;

@@ -36,6 +36,10 @@
 //! recorded beaten meanwhile, whose hold no writer has opened yet, keeps its
 //! coins there too.
 
+// A sum, a height or an output number that does not fit is refused or read as nothing, never
+// wrapped (#751).
+#![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+
 use std::collections::HashSet;
 
 use anyhow::Result;
