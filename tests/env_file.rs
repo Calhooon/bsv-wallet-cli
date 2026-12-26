@@ -315,3 +315,18 @@ fn a_value_that_is_no_text_is_refused_by_name() {
         .expect("run");
     assert!(foreign.status.success());
 }
+
+/// `init` writes no key over, or through, anything that is at the file's
+/// path.
+#[cfg(unix)]
+#[test]
+fn init_refuses_anything_at_the_files_path() {
+    let dir = TempDir::new().expect("temp dir");
+    let (file, gone) = (dir.path().join(".env"), dir.path().join("gone"));
+    std::os::unix::fs::symlink(&gone, &file).expect("link");
+    let out = wallet(&dir).arg("init").output().expect("run");
+    let said = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains(".env already exists"), "{said}");
+    assert!(!gone.exists() && !dir.path().join("wallet.db").exists());
+}
