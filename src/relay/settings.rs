@@ -6,10 +6,17 @@ use super::RelayLimits;
 use std::cell::RefCell;
 use std::str::FromStr;
 
+/// The fewest characters of the token the relay's admin presents
+/// (`RELAY_ADMIN_TOKEN`).
+const TOKEN_FLOOR: usize = 16;
+
 /// What the environment sets of the relay.
 pub struct RelaySettings {
     /// What a token, a request and a connection may cost.
     pub limits: RelayLimits,
+    /// `RELAY_ADMIN_TOKEN`, when not empty: enables `POST /register`. One
+    /// under 16 characters is refused at start by name.
+    pub admin_token: Option<String>,
 }
 
 impl RelaySettings {
@@ -30,6 +37,7 @@ impl RelaySettings {
         };
         let settings = Self {
             limits: RelayLimits::read(&raw),
+            admin_token: raw.long_secret("RELAY_ADMIN_TOKEN"),
         };
         let refused = raw.refused.into_inner();
         anyhow::ensure!(refused.is_empty(), refused.join("\n"));
@@ -63,6 +71,18 @@ impl Reader<'_> {
             self.refuse(name, &format!("{value:?}"), expected);
         }
         number
+    }
+
+    /// A secret another party must not guess: the value as set, when it is
+    /// not empty and holds at least [`TOKEN_FLOOR`] characters. A shorter
+    /// one is refused by name, its value shown as `<set>`.
+    fn long_secret(&self, name: &str) -> Option<String> {
+        let secret = (self.env)(name).filter(|value| !value.is_empty())?;
+        if secret.chars().count() < TOKEN_FLOOR {
+            self.refuse(name, "\"<set>\"", "a token of at least 16 characters");
+            return None;
+        }
+        Some(secret)
     }
 
     fn refuse(&self, name: &str, shown: &str, expected: &str) {
@@ -144,5 +164,24 @@ mod tests {
         );
         let two = [("RELAY_MAX_TOKENS", "many"), ("RELAY_CONN_MAX_SECS", "0")];
         assert_eq!(refused(&two).len(), 2);
+    }
+
+    /// A `RELAY_ADMIN_TOKEN` under 16 characters is refused at the relay's
+    /// start by name, its value never shown; one of 16 is read, and an empty
+    /// one leaves `/register` closed, as before.
+    #[test]
+    fn a_relay_admin_token_under_16_characters_is_refused_by_name() {
+        assert_eq!(
+            refused(&[("RELAY_ADMIN_TOKEN", "admin-token-015")]),
+            [
+                "RELAY_ADMIN_TOKEN is \"<set>\", which is not a token of at least 16 characters: \
+                 set it so, or unset it for the default"
+            ]
+        );
+        let admin = |pairs: &[(&str, &str)]| read(pairs).expect("read").admin_token;
+        let long = "admin-token-0016";
+        assert_eq!(admin(&[("RELAY_ADMIN_TOKEN", long)]).as_deref(), Some(long));
+        assert_eq!(admin(&[("RELAY_ADMIN_TOKEN", "")]), None);
+        assert_eq!(admin(&[]), None);
     }
 }

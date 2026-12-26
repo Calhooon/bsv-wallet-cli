@@ -129,7 +129,7 @@ mod read;
 mod serve;
 mod settings;
 
-pub(crate) use read::token_shape;
+pub use read::token_shape;
 use read::{nested_deeper_than, CallbackWords, NESTING_MAX, TOO_DEEP};
 pub use serve::serve;
 pub use settings::RelaySettings;
