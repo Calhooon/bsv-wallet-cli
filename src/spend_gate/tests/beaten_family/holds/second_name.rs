@@ -8,6 +8,7 @@
 use super::two_writers::{finds_it_beaten, proof_kept, tracked_live};
 use super::unread::Left;
 use super::{Family, BEATEN_AT};
+use crate::store::refusal_hold::beaten::{open_again_on, Replaced};
 use crate::test_support::first_headers::FirstHeaders;
 use crate::test_support::{p2pkh, raw_tx, txid_of};
 use crate::tracker_host::tests::{header_with_hash, path_of, proof_answer};
@@ -137,6 +138,32 @@ async fn a_second_name_whose_block_replaced_the_first_is_judged_by_its_own_proof
     let short = family.services(BEATEN_AT, false);
     let after = (row_of(&family).await, family.offered_at(&short, 2).await);
     assert_eq!(after, (("conflicted".into(), Some(second)), vec![]));
+    assert_eq!(family.left().await, Left::Open);
+}
+
+/// A reorganisation is told of: the proof stays and is looked at again after a
+/// wait. A second competitor is named in that wait, the header read as another
+/// block's and the tip above it: the proof is still kept, so the word is still
+/// `conflicted`. The chain then returns to the first block, short of the depth,
+/// and nothing of the family is offered. Only the look that finds the block
+/// gone after the wait lets the proof go, and moves the word with it.
+#[tokio::test]
+async fn a_second_name_in_the_wait_after_a_replaced_block_leaves_the_word_of_the_proof_kept() {
+    let (_dir, family) = tracked_live().await;
+    finds_it_beaten(&family).await;
+    let now = chrono::Utc::now().timestamp();
+    let mut tx = family.storage.write_tx().await.unwrap();
+    let gone = Replaced::From(BEATEN_AT);
+    let opened = open_again_on(&mut tx, &gone, now, now + 600).await;
+    assert_eq!(opened.unwrap(), Vec::<String>::new(), "it was open");
+    tx.commit().await.unwrap();
+
+    let replaced = family.services(BEATEN_AT + 60, true);
+    family.named_beaten(&replaced, &second_of(&family).0).await;
+    stays_beaten(&family, "in the wait").await;
+
+    family.close_in(&replaced, 12).await;
+    assert_eq!(row_of(&family).await, ("announced".into(), None));
     assert_eq!(family.left().await, Left::Open);
 }
 
