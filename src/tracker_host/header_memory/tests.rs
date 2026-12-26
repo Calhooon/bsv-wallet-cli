@@ -4,9 +4,10 @@
 use std::time::Duration;
 
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
-use bsv_wallet_toolbox::{StorageSqlx, WalletStorageWriter};
+use bsv_wallet_toolbox::StorageSqlx;
 
 use super::*;
+use crate::test_support::coins::storage_at;
 use crate::test_support::slow_headers::SlowHeaders;
 use crate::test_support::{fixture_txid, mock_services, Fixture};
 use crate::tracker_host::tests::{header_with_hash, insert_tx, opts, path_of, stale_row};
@@ -39,15 +40,11 @@ impl World {
     /// The header service at 1000 with the creators' blocks at `heights`.
     async fn with(heights: &[Height]) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("wallet.db");
-        let storage = StorageSqlx::open(path.to_str().unwrap()).await.unwrap();
         let identity = "02".to_string() + &"ab".repeat(32);
-        storage.migrate("header-memory", &identity).await.unwrap();
-        storage.make_available().await.unwrap();
-        let user = storage.find_or_insert_user(&identity).await.unwrap().0;
+        let (storage, user, _) = storage_at(&dir.path().join("wallet.db"), &identity).await;
         let services = MockWalletServices::new();
         for height in heights {
-            insert_tx(&storage, user.user_id, &txid(*height), "completed").await;
+            insert_tx(&storage, user, &txid(*height), "completed").await;
             services.set_header_for_height(header_with_hash(*height, &txid(*height), 0));
         }
         let world = Self {
@@ -91,6 +88,14 @@ impl World {
         (readings.collect(), asked)
     }
 
+    /// One read of `heights` that offers every one of them and asks the
+    /// service for `asks` alone.
+    async fn offers(&self, heights: &[Height], asks: &[Height]) {
+        let (read, asked) = self.read(heights).await;
+        assert!(read.iter().all(CreatorReading::offered), "{read:?}");
+        assert_eq!(asked, asks);
+    }
+
     async fn deliver(&self, cursor: u64, envelope: serde_json::Value) {
         let event = bsv_tracker::decode_envelope(envelope.to_string().as_bytes()).unwrap();
         deliver_chain_event(
@@ -106,33 +111,24 @@ impl World {
     }
 }
 
-fn all_offered(readings: &[CreatorReading]) -> bool {
-    readings.iter().all(CreatorReading::offered)
-}
-
 #[tokio::test]
 async fn a_deep_header_is_asked_once_for_many_reads() {
     let world = World::with(&[DEEP, DEEP + 1]).await;
-    let (read, asked) = world.read(&[DEEP, DEEP + 1]).await;
-    assert!(all_offered(&read), "{read:?}");
-    assert_eq!(asked, [DEEP, DEEP + 1]);
+    world.offers(&[DEEP, DEEP + 1], &[DEEP, DEEP + 1]).await;
     for _ in 0..3 {
-        let (again, asked) = world.read(&[DEEP, DEEP + 1]).await;
-        assert_eq!((again, asked), (read.clone(), vec![]), "in the same block");
+        world.offers(&[DEEP, DEEP + 1], &NONE).await;
     }
     // A new block: the header at the last tip alone, which says that nothing
     // under it was replaced.
     world.tip(1001, 0);
-    let (read, asked) = world.read(&[DEEP, DEEP + 1]).await;
-    assert!(all_offered(&read), "{read:?}");
-    assert_eq!(asked, [1000]);
-    assert_eq!(world.read(&[DEEP, DEEP + 1]).await.1, NONE);
+    world.offers(&[DEEP, DEEP + 1], &[1000]).await;
+    world.offers(&[DEEP, DEEP + 1], &NONE).await;
     // Another process's memory is its own.
     let other = World {
         opts: opts(),
         ..world
     };
-    assert_eq!(other.read(&[DEEP]).await.1, [DEEP]);
+    other.offers(&[DEEP], &[DEEP]).await;
 }
 
 #[tokio::test]
@@ -141,11 +137,9 @@ async fn a_header_within_the_rings_depth_is_asked_again_once_the_tip_moved() {
     let heights = [DEEP, 988, 989, SHALLOW, 1000];
     let world = World::with(&heights[..4]).await;
     world.read(&heights[..4]).await;
-    assert_eq!(world.read(&heights[..4]).await.1, NONE, "the same tip");
+    world.offers(&heights[..4], &NONE).await;
     world.tip(1001, 0);
-    let (read, asked) = world.read(&heights[..4]).await;
-    assert!(all_offered(&read), "{read:?}");
-    assert_eq!(asked, [989, SHALLOW, 1000]);
+    world.offers(&heights[..4], &[989, SHALLOW, 1000]).await;
 }
 
 /// Whether the tip rose, stayed at its height or fell, and with no word from a
@@ -154,7 +148,7 @@ async fn a_header_within_the_rings_depth_is_asked_again_once_the_tip_moved() {
 async fn a_replaced_block_is_never_answered_from_the_memory() {
     for tip in [1001, 1000, 999] {
         let world = World::with(&[DEEP, DEEP + 1]).await;
-        assert!(all_offered(&world.read(&[DEEP, DEEP + 1]).await.0));
+        world.offers(&[DEEP, DEEP + 1], &[DEEP, DEEP + 1]).await;
         // From 901 up another branch: its blocks hold other transactions.
         let replaced = header_with_hash(DEEP + 1, &"ee".repeat(32), 1);
         world.services.set_header_for_height(replaced);
@@ -189,7 +183,7 @@ async fn an_unanswered_look_at_the_last_tip_uses_nothing_remembered() {
         .unwrap();
     let read = &read[&txid(DEEP)];
     assert!(read.headers_fault && !read.offered(), "{read:?}");
-    assert_eq!(world.read(&[DEEP]).await.1, [1000]);
+    world.offers(&[DEEP], &[1000]).await;
 }
 
 #[tokio::test]
@@ -211,9 +205,8 @@ async fn a_fault_is_not_remembered() {
         assert!(failed.headers_fault && !failed.offered(), "{failed:?}");
         assert!(answered.offered(), "{answered:?}");
     }
-    let (read, asked) = world.read(&[DEEP, DEEP + 1]).await;
-    assert!(all_offered(&read), "{read:?}");
-    assert_eq!(asked, [DEEP], "the answered one alone was remembered");
+    // The answered one alone was remembered.
+    world.offers(&[DEEP, DEEP + 1], &[DEEP]).await;
 }
 
 /// A tip not read: nothing is remembered under it and nothing recalled.
@@ -226,7 +219,7 @@ async fn a_read_with_no_tip_asks_for_everything_and_keeps_nothing() {
     assert!(!read.iter().any(CreatorReading::offered), "{read:?}");
     assert_eq!(asked, [DEEP, DEEP + 1]);
     world.tip(1000, 0);
-    assert_eq!(world.read(&[DEEP, DEEP + 1]).await.1, [DEEP + 1]);
+    world.offers(&[DEEP, DEEP + 1], &[DEEP + 1]).await;
 }
 
 #[tokio::test]
@@ -255,10 +248,9 @@ async fn an_open_split_keeps_the_memory_out_at_and_above_it() {
         "v": 2, "kind": "splitResolved", "key": key, "forkHeight": DEEP + 1,
     });
     world.deliver(2, resolved).await;
-    let (read, asked) = world.read(&heights).await;
-    assert!(all_offered(&read), "{read:?}");
-    assert_eq!(asked, [DEEP + 1, DEEP + 2], "none was kept under the split");
-    assert_eq!(world.read(&heights).await.1, NONE);
+    // None was kept under the split.
+    world.offers(&heights, &[DEEP + 1, DEEP + 2]).await;
+    world.offers(&heights, &NONE).await;
 }
 
 /// A row that keeps a chain event has its height asked at every read.

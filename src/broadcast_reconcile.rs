@@ -1996,15 +1996,7 @@ mod tests {
                 self.0
             }
         }
-        let opts = TickOptions {
-            age_threshold: 600,
-            max_asks: 20,
-            refused_coins: crate::config::RefusedPaymentCoins::Hold,
-            spend_depth: crate::tracker_host::DEFAULT_SPEND_DEPTH,
-            feed_held: false,
-            monitor_runs: false,
-            headers: Default::default(),
-        };
+        let opts = TickOptions::default();
         let now = Utc::now().timestamp() as u64;
         let report = run_served_pass(
             &storage,

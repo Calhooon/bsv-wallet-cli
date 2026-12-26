@@ -26,7 +26,7 @@ struct Chainwork {
 }
 
 pub struct FarHeaders {
-    base: String,
+    port: u16,
     chain: Arc<Chainwork>,
 }
 
@@ -68,20 +68,21 @@ impl FarHeaders {
             tip: AtomicU32::new(TIP_HEIGHT),
             requests: AtomicUsize::new(0),
         });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
         let app = Router::new()
             .route("/findChainTipHeaderHex", get(tip))
             .route("/findHeaderHexForHeight", get(by_height))
             .with_state(chain.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
-        Self { base, chain }
+        Self { port, chain }
     }
 
     /// The wallet library's services, their header service this one; the gate
     /// asks them for nothing else.
     pub fn services(&self) -> Services {
-        let options = ServicesOptions::mainnet().with_chaintracks_url(self.base.clone());
+        let base = format!("http://127.0.0.1:{}", self.port);
+        let options = ServicesOptions::mainnet().with_chaintracks_url(base);
         Services::with_options(Chain::Main, options).unwrap()
     }
 
