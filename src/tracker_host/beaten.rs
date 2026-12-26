@@ -142,8 +142,8 @@ pub(crate) async fn read_on(conn: &mut SqliteConnection, txid: &str) -> Result<B
 /// is `false`.
 ///
 /// The one place a competitor's proof leaves a row. A write without the proof
-/// `was` had opens again, itself, the hold that proof ended, so no order of
-/// two writers leaves a hold ended on a proof that is gone; and the re-ask for
+/// `was` had opens again, itself, the holds that proof ended, so no order of
+/// two writers leaves one ended on a proof that is gone; and the re-ask for
 /// the payment's own proof starts over.
 ///
 /// # Errors
@@ -183,7 +183,7 @@ pub async fn keep<V: WalletServices + ?Sized>(
     let (at, look_at) = look_again(now)?;
     let opened = match dropped {
         true => open_replaced_on(&mut tx, txid, at, look_at).await?,
-        false => None,
+        false => Vec::new(),
     };
     tx.commit().await?;
     crate::competitor_depth::log_held_unproven(held);
