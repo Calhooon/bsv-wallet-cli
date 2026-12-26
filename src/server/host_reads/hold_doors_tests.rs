@@ -205,7 +205,9 @@ async fn health_of(storage: &StorageSqlx) -> (axum::http::StatusCode, serde_json
 
 /// T27 (change 5): `GET /health` names the open holds and the share: zeros
 /// with no hold; with the held sum at a quarter of the basket, `pastShare`
-/// true; 200 while another connection holds the write lock.
+/// true; 200 while another connection holds the write lock. The hold is dated
+/// an hour back, so its `since` is the opening time the store has and no
+/// reading's own clock (#802).
 #[tokio::test]
 async fn health_names_the_open_holds_and_the_share() {
     use bsv_wallet_toolbox::WalletStorageWriter;
@@ -230,6 +232,8 @@ async fn health_names_the_open_holds_and_the_share() {
         .unwrap()
         .basket_id;
     held_beside(&storage, (user.user_id, basket)).await;
+    let dated = sqlx::query("UPDATE refusal_holds SET opened_at = opened_at - 3600");
+    dated.write_on(&storage).await.unwrap();
     let since: i64 = sqlx::query_scalar("SELECT opened_at FROM refusal_holds")
         .fetch_one(storage.pool())
         .await
