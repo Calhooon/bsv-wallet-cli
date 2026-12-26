@@ -19,6 +19,7 @@
 //! See `bsv_wallet_cli::relay` for the endpoint contract.
 
 use anyhow::Result;
+use bsv_wallet_cli::environment::load_env_file;
 use bsv_wallet_cli::relay::{
     drop_aged_rows, make_relay_router, open_relay_db, serve, RelaySettings, RelayState,
 };
@@ -28,7 +29,9 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    dotenvy::dotenv().ok();
+    // The `.env` file, all of it or none: one that cannot be read
+    // whole is refused here, before anything reads a setting.
+    load_env_file()?;
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
