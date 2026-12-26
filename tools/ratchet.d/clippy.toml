@@ -1,5 +1,0 @@
-# The ratchet's clippy configuration (tools/ratchet sets CLIPPY_CONF_DIR here
-# for its own pass only; the gate's clippy reads the repository's clippy.toml).
-# A function whose cognitive complexity is over 25 is counted
-# (clippy::cognitive_complexity).
-cognitive-complexity-threshold = 25

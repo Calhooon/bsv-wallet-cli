@@ -56,7 +56,7 @@ that is not JSON, or a phase whose call count differs between the two): an
 incomplete recording is never read as zero differences, nor as a difference.
 
 docs/DIFFERENTIAL.md says how a lane runs it and what the label rule is. A Python
-script with the standard library only, like tools/ratchet.
+script with the standard library only.
 """
 
 import argparse

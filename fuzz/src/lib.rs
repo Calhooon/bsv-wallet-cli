@@ -90,9 +90,7 @@ pub fn brc29_key(
 /// touched. Mirror of bsv-wallet-toolbox-rs 0.14.0-beta.1
 /// `src/wallet/wallet.rs` `internalize_action` (the derivation checks, the
 /// "death spiral prevention"; the lines unchanged from 0.13.0), with the
-/// deriver at `root`. The copy's branch order and one binding's name
-/// (`expected`) are clippy's pedantic lints', which the package's ratchet
-/// counts here since `tests/fuzz_replay.rs` compiles this file (#396).
+/// deriver at `root`.
 pub fn internalize_precheck(args: &InternalizeActionArgs, root: &PrivateKey) -> Result<(), String> {
     for output in &args.outputs {
         if let Some(ref payment) = output.payment_remittance {

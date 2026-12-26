@@ -29,7 +29,7 @@ env:
 
 jobs:
   # The differential oracle (#70, docs/DIFFERENTIAL.md): the PR's base branch
-  # at its tip and the PR's head, both built here with the ratchet's pinned
+  # at its tip and the PR's head, both built here with the pinned
   # toolchain, each run once through the hermetic suite with the same keys,
   # ports and stub, the two recordings compared byte for byte after the
   # normalizations tools/differential lists (`--exclusions`). It is to fail
@@ -94,7 +94,7 @@ jobs:
             rev="$BEFORE"
           else
             # A new branch, a tag (workflow_call), or a `before` the remote no
-            # longer serves: the commit before this one (as bench and ratchet
+            # longer serves: the commit before this one (as bench
             # fall back), fetched by this sha alone, never every branch.
             if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
               echo "::warning::the push's before ($BEFORE) could not be fetched; the base is HEAD~1"
