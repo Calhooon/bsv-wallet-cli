@@ -31,7 +31,7 @@ use tracing_subscriber::EnvFilter;
 async fn main() -> Result<()> {
     // The `.env` file, all of it or none, and every variable held to be
     // text: refused here, before anything reads one.
-    load_env_file()?;
+    let not_looked = load_env_file()?;
     require_text(RELAY_VARIABLES)?;
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -39,6 +39,10 @@ async fn main() -> Result<()> {
         )
         .with_writer(std::io::stderr)
         .init();
+    // No `.env` was looked for above the working directory: said once.
+    if let Some(not_looked) = not_looked {
+        not_looked.warn();
+    }
     // Read once, before anything opens or binds: a malformed value is
     // refused here, naming the variable.
     let settings = RelaySettings::load()?;
