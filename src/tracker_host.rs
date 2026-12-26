@@ -1274,9 +1274,8 @@ async fn store_verdict_in(
     .await?;
     if unproven {
         let at = look_again(now)?;
-        if refusal_hold::beaten::open_unproven_on(conn, &row.txid, left_mined, at).await? {
-            crate::competitor_depth::log_unproven_again(&row.txid);
-        }
+        let held = refusal_hold::beaten::open_unproven_on(conn, &row.txid, left_mined, at).await?;
+        crate::competitor_depth::log_held_unproven(held);
     }
     Ok(())
 }

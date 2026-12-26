@@ -295,3 +295,58 @@ async fn a_spending_command_lets_a_replaced_proof_go_and_ends_the_hold_by_our_ow
         );
     }
 }
+
+/// The coins the hold of the payment lists.
+async fn listed(family: &Family) -> Vec<(String, i64)> {
+    sqlx::query_as("SELECT source_txid, vout FROM refusal_hold_inputs WHERE txid = ? ORDER BY 1, 2")
+        .bind(&family.parent)
+        .fetch_all(family.storage.pool())
+        .await
+        .unwrap()
+}
+
+/// The open hold of a payment refused, or retired before the hold setting, and
+/// its row comes to keep a competitor's proof: that write moves the hold to the
+/// road `beaten`, every coin it listed still held, its former road and reason
+/// on the line it logs. The close step then looks at that proof, and ends the
+/// hold at the depth.
+#[tokio::test]
+async fn an_open_hold_of_another_road_is_moved_by_the_write_that_keeps_the_proof() {
+    use crate::refusal_hold::Road;
+    for (road, words) in [
+        (Road::Upgrade, ("failed", "invalid")),
+        (Road::Daemon, ("sending", "unsent")),
+    ] {
+        let (_dir, family) = super::unread::file_family().await;
+        let (storage, payment, road_word) = (&family.storage, &family.parent, road.as_str());
+        let now = chrono::Utc::now().timestamp();
+        let opened = crate::refusal_hold::open(storage, payment, road, "its reason", now).await;
+        assert!(opened.unwrap().is_some());
+        set_words(&family, payment, words.0, words.1).await;
+        let before = listed(&family).await;
+        assert_eq!(before.len(), 2);
+
+        let (markers, _guard) = crate::test_support::Markers::capture();
+        let short = family.services(BEATEN_AT, false);
+        family.named_beaten(&short, &family.competitor).await;
+        assert!(proof_kept(&family).await);
+        let moved = ("beaten".to_string(), None);
+        assert_eq!(hold_of(storage, payment).await, moved, "{road_word}");
+        let after = listed(&family).await;
+        assert!(before.iter().all(|coin| after.contains(coin)), "{after:?}");
+        let lines = markers.named("refusal_held");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].fields["was_road"], road_word);
+        assert_eq!(lines[0].fields["was_reason"], "its reason");
+        family.open_the_columns().await;
+        assert_eq!(family.offered_at(&short, 2).await, Vec::<i64>::new());
+
+        family.close_in(&short, 0).await;
+        assert_eq!(hold_of(storage, payment).await, moved, "{road_word}");
+        family
+            .close_in(&family.services(BEATEN_AT + 1, false), 0)
+            .await;
+        let ended = ("beaten".to_string(), Some("competitor".to_string()));
+        assert_eq!(hold_of(storage, payment).await, ended, "{road_word}");
+    }
+}
