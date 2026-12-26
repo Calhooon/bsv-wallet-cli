@@ -26,7 +26,8 @@ pub(super) async fn replaced_at(family: &Family, now: i64) -> Vec<String> {
     let gone = Replaced::From(BEATEN_AT);
     let opened = open_again_on(&mut tx, &gone, now, now + 600).await;
     tx.commit().await.unwrap();
-    opened.unwrap()
+    let opened = opened.unwrap().into_iter();
+    opened.map(|held| held.payment).collect()
 }
 
 /// A family whose hold a competitor ended and a replaced block opened again

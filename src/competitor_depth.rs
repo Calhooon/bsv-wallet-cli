@@ -108,9 +108,7 @@ pub async fn watch<V: WalletServices + ?Sized>(
         match judge.still_there(&payment).await {
             Ok(true) => {}
             Ok(false) => {
-                if holds::open_replaced(storage, &payment, now, look_at).await? {
-                    log_held_again(&[payment]);
-                }
+                log_held_again(holds::open_replaced(storage, &payment, now, look_at).await?);
             }
             Err(e) => tracing::warn!(
                 marker = "beaten_not_judged",
@@ -370,8 +368,9 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
                     // have read nothing this step. One that ends from here on
                     // is opened by the write that lets the proof go.
                     let (now, look_at) = look_again(self.now)?;
-                    if holds::open_replaced(self.storage, txid, now, look_at).await? {
-                        log_held_again(&[txid.to_string()]);
+                    let opened = holds::open_replaced(self.storage, txid, now, look_at).await?;
+                    if opened.is_some() {
+                        log_held_again(opened);
                         return Ok(Stands::Short);
                     }
                     log_replaced(txid, proof);
@@ -663,17 +662,18 @@ fn taker(judged: Beaten) -> Option<Taker> {
     })
 }
 
-/// Log each payment held again because its competitor's block was replaced.
-pub(crate) fn log_held_again(payments: &[String]) {
-    for txid in payments {
+/// Log each payment held again because its competitor's block was replaced,
+/// with the road its hold is on.
+pub(crate) fn log_held_again(held: impl IntoIterator<Item = holds::HeldAgain>) {
+    for holds::HeldAgain { payment, road } in held {
         tracing::warn!(
             marker = "refusal_held",
-            txid = %txid,
-            road = "beaten",
+            txid = %payment,
+            road,
             reopened = true,
-            "payment held again: the block of the transaction that beat it was replaced; its \
-             coins, and those of what was built on it, wait until that transaction is mined \
-             again and SPEND_DEPTH blocks deep, or this payment is"
+            "payment held again: the block of the transaction that beat it was replaced; the \
+             coins its hold lists wait until that transaction is mined again and SPEND_DEPTH \
+             blocks deep, or this payment is"
         );
     }
 }

@@ -2018,7 +2018,7 @@ pub(crate) async fn ring_learns<V: WalletServices + ?Sized>(
     Ok(())
 }
 
-/// The ring of tips says a block from `height` up was replaced, so each hold of a beaten payment that ended on a
+/// The ring of tips says a block from `height` up was replaced, so each hold that ended on a
 /// competitor mined there is opened again and judged anew
 /// ([`crate::store::refusal_hold::beaten::open_again_on`]).
 async fn held_again(storage: &StorageSqlx, height: Height, now: Timestamp) -> Result<()> {
@@ -2030,7 +2030,7 @@ async fn held_again(storage: &StorageSqlx, height: Height, now: Timestamp) -> Re
     let from = Replaced::From(height);
     let held = refusal_hold::beaten::open_again_on(&mut tx, &from, now, look_at).await?;
     tx.commit().await?;
-    crate::competitor_depth::log_held_again(&held);
+    crate::competitor_depth::log_held_again(held);
     Ok(())
 }
 
@@ -4162,7 +4162,7 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    crate::competitor_depth::log_held_again(&held);
+    crate::competitor_depth::log_held_again(held);
     crate::competitor_depth::log_held_unproven(unproven);
     Ok(ChainDelivery {
         cursor,

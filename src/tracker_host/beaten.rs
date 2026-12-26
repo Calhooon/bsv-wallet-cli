@@ -181,11 +181,12 @@ pub async fn keep<V: WalletServices + ?Sized>(
     let said = (None, Some(verdict.as_str()));
     let held = store_verdict_in(&mut tx, said, &row, &state, now, None).await?;
     let (at, look_at) = look_again(now)?;
-    let opened = dropped && open_replaced_on(&mut tx, txid, at, look_at).await?;
+    let opened = match dropped {
+        true => open_replaced_on(&mut tx, txid, at, look_at).await?,
+        false => None,
+    };
     tx.commit().await?;
     crate::competitor_depth::log_held_unproven(held);
-    if opened {
-        crate::competitor_depth::log_held_again(&[txid.to_string()]);
-    }
+    crate::competitor_depth::log_held_again(opened);
     Ok(true)
 }
