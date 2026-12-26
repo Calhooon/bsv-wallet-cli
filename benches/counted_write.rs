@@ -13,6 +13,12 @@
 //! cargo bench --locked --bench counted_write
 //! ```
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a bench fails as a test does"
+)]
+
 mod common;
 #[path = "../tests/support/statements.rs"]
 mod statements;

@@ -1,6 +1,12 @@
 //! `list_outputs` (#71): `listOutputs` of the default basket, limit 100, on
 //! a wallet of 1,000 and of 10,000 coins.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a bench fails as a test does"
+)]
+
 mod common;
 
 use std::time::Duration;
