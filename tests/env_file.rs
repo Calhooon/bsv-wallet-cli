@@ -256,6 +256,35 @@ fn init_opens_no_file() {
     assert!(!logged.contains("DEBUG"), "{logged}");
 }
 
+/// What a start says on stderr before it opens a `.env` that is a named
+/// pipe.
+#[cfg(unix)]
+fn waits_for(pipe: &Path) -> String {
+    let pipe = pipe.display();
+    format!("{pipe} is a named pipe: the start waits until it is written\n")
+}
+
+/// A start whose `.env` is a named pipe says that it waits, before it opens
+/// the pipe and with the path alone, then reads what is written, once.
+#[cfg(unix)]
+#[test]
+fn a_start_says_it_waits_for_a_pipe_and_reads_it_once() {
+    let dir = TempDir::new().expect("temp dir");
+    let pipe = dir.path().canonicalize().expect("dir").join(".env");
+    pipe_nobody_writes(&pipe);
+    let mut run = Run::of(wallet(&dir).args(["serve", "--port", "9"]));
+    // Said while nobody has written: the open that waits comes after it.
+    let said = waits_for(&pipe);
+    run.until("the line", |run| (run.stderr() == said).then_some(()));
+    assert!(run.child.try_wait().expect("wait").is_none(), "it waits");
+    // Left to itself: were the pipe not open to read, this would wait.
+    std::thread::spawn(move || std::fs::write(pipe, "BIND_ADDR=0.0.0.0\n"));
+    let log = text(&run.ends("the start").stderr);
+    // The setting was taken, and the pipe was not opened again.
+    assert!(log.contains("refusing to bind 0.0.0.0"), "{log}");
+    assert_eq!(log.matches("is a named pipe").count(), 1, "{log}");
+}
+
 /// The relay reads the same file by the same rule, before it binds or opens
 /// its queue.
 #[test]
