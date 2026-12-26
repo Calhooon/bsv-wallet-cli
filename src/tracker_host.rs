@@ -1147,6 +1147,11 @@ async fn store_row_in<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
 /// [`store_row_in`], with `kept_word` written in place of the state's word:
 /// the dead word a failed check of the toolbox's proof leaves standing
 /// ([`adopt_proven`]).
+///
+/// A stored `beaten` verdict stands whatever `row` carries: every pass reads
+/// its rows, asks its services and writes them back, and a competitor's proof
+/// kept in between, with the hold it ended, would be written over by the
+/// verdict as it was read. That verdict is [`beaten::keep`]'s alone to change.
 async fn store_word_in<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
     executor: E,
     kept_word: Option<&str>,
@@ -1172,7 +1177,11 @@ async fn store_word_in<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
             header_hash = excluded.header_hash, reask = excluded.reask, asks = excluded.asks, \
             next_ask_at = excluded.next_ask_at, reannounce_beef = excluded.reannounce_beef, \
             reannounce_at = excluded.reannounce_at, on_accept = excluded.on_accept, \
-            chain = excluded.chain, verdict = excluded.verdict, follow_up = excluded.follow_up, \
+            chain = excluded.chain, \
+            verdict = CASE WHEN CASE WHEN json_valid(tracker_states.verdict) \
+                  THEN tracker_states.verdict ->> '$.kind' = 'beaten' ELSE 0 END \
+               THEN tracker_states.verdict ELSE excluded.verdict END, \
+            follow_up = excluded.follow_up, \
             updated_at = excluded.updated_at",
     )
     .bind(&row.txid)

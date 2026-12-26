@@ -9,10 +9,13 @@ use bsv_sdk::transaction::MerklePath;
 use bsv_tracker::{CheckError, Height, Proof, Timestamp, TxId};
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 use serde::{Deserialize, Serialize};
+use sqlx::SqliteConnection;
 
 use super::{
-    ensure_tables, load_row, store_row, HeaderSnapshot, StoredVerdict, TickOptions, TrackedRow,
+    ensure_tables, load_row, look_again, store_row_in, HeaderSnapshot, StoredVerdict, TickOptions,
+    TrackedRow,
 };
+use crate::store::refusal_hold::beaten::{open_replaced_on, set_verdict, verdict_on};
 
 /// A competitor's proof as the row keeps it. The bytes are kept with the
 /// path: the crate measures a competitor by its own bytes, never by a length
@@ -44,6 +47,12 @@ impl CompetitorProof {
         let raw = hex::decode(&self.raw).map_err(|e| bad(e.to_string()))?;
         let path = MerklePath::from_hex(&self.path).map_err(|e| bad(e.to_string()))?;
         Proof::new(&raw, path)
+    }
+
+    /// Whether `other` proves the same transaction at the same height under
+    /// the same root: the hash alone may differ ([`Self::header_hash`]).
+    fn same_place(&self, other: &Self) -> bool {
+        (&self.txid, self.height, &self.path) == (&other.txid, other.height, &other.path)
     }
 }
 
@@ -89,11 +98,35 @@ pub async fn read(storage: &StorageSqlx, txid: &str) -> Result<Beaten> {
     )
 }
 
-/// Keep `kept` on the row of `txid`, a new one when it has none, and write
-/// the word its replay gives against `headers`: `conflicted` while the
-/// competitor's proof checks, else the word of its hints, whose own re-ask
-/// then looks for the payment's own proof. When the proof is `dropped` that
-/// re-ask starts over.
+/// [`read`] on `conn`: what a write that depends on it reads inside its own
+/// transaction. The row's hints are not read, so one held as stored answers
+/// what it keeps too.
+///
+/// # Errors
+///
+/// A failed read.
+pub(crate) async fn read_on(conn: &mut SqliteConnection, txid: &str) -> Result<Beaten> {
+    let verdict = verdict_on(conn, &txid.to_ascii_lowercase()).await?;
+    Ok(
+        match verdict.and_then(|stored| serde_json::from_str(&stored).ok()) {
+            Some(StoredVerdict::Beaten(kept)) => kept,
+            _ => Beaten::default(),
+        },
+    )
+}
+
+/// Keep `kept` on the row of `txid`, a new one when it has none, in place of
+/// `was`, what its writer read there; and write the word its replay gives
+/// against `headers`: `conflicted` while the competitor's proof checks, else
+/// the word of its hints, whose own re-ask then looks for the payment's own
+/// proof. Where the row keeps something else than `was` by now, another
+/// writer was here since the read: nothing is written, and the answer is
+/// `false`.
+///
+/// The one place a competitor's proof leaves a row. A write without the proof
+/// `was` had opens again, itself, the hold that proof ended, so no order of
+/// two writers leaves a hold ended on a proof that is gone; and the re-ask for
+/// the payment's own proof starts over.
 ///
 /// # Errors
 ///
@@ -104,9 +137,13 @@ pub async fn keep<V: WalletServices + ?Sized>(
     headers: &mut HeaderSnapshot,
     opts: &TickOptions,
     txid: &str,
-    (kept, dropped): (&Beaten, bool),
+    (was, kept): (&Beaten, &Beaten),
     now: Timestamp,
-) -> Result<()> {
+) -> Result<bool> {
+    let dropped = was.proof.as_ref().is_some_and(|old| {
+        let stays = kept.proof.as_ref().is_some_and(|new| new.same_place(old));
+        !stays
+    });
     let mut row = match load_row(storage, txid).await? {
         Some(row) => row,
         None => TrackedRow::new(txid),
@@ -118,5 +155,18 @@ pub async fn keep<V: WalletServices + ?Sized>(
     }
     headers.extend(services, row.heights()).await;
     let (state, _) = row.replay(&opts.params(), headers);
-    store_row(storage, &row, &state, now).await
+    let mut tx = storage.write_tx().await?;
+    if read_on(&mut tx, txid).await? != *was {
+        return Ok(false);
+    }
+    store_row_in(&mut *tx, &row, &state, now, None).await?;
+    // The one write of this verdict: [`store_row_in`] leaves a stored one.
+    set_verdict(&mut tx, &row.txid, &serde_json::to_string(&row.verdict)?).await?;
+    let (at, look_at) = look_again(now)?;
+    let opened = dropped && open_replaced_on(&mut tx, txid, at, look_at).await?;
+    tx.commit().await?;
+    if opened {
+        crate::competitor_depth::log_held_again(&[txid.to_string()]);
+    }
+    Ok(true)
 }

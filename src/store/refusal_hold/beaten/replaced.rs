@@ -155,19 +155,39 @@ pub async fn open_replaced(
     look_at: i64,
 ) -> Result<bool> {
     let mut tx = storage.write_tx().await?;
+    let opened = open_replaced_on(&mut tx, payment, now, look_at).await?;
+    tx.commit().await?;
+    Ok(opened)
+}
+
+/// [`open_replaced`], in the caller's write: the write that lets a proof go
+/// opens the hold it ended ([`crate::tracker_host::beaten::keep`]). None on a
+/// store without the tables.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn open_replaced_on(
+    conn: &mut SqliteConnection,
+    payment: &str,
+    now: i64,
+    look_at: i64,
+) -> Result<bool> {
+    if tables_present_on(conn, &TABLES[..2]).await? < 2 {
+        return Ok(false);
+    }
     let ended: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM refusal_holds WHERE txid = ? AND road = 'beaten' \
          AND held_inputs > 0 AND ended_by = 'competitor'",
     )
     .bind(payment)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut *conn)
     .await?;
     if ended.is_none() {
         return Ok(false);
     }
     let payment = [payment.to_string()];
-    hold_again(&mut tx, &payment, &payment, now, look_at).await?;
-    tx.commit().await?;
+    hold_again(conn, &payment, &payment, now, look_at).await?;
     Ok(true)
 }
 

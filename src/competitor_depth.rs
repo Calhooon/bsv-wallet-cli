@@ -32,26 +32,32 @@ use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
 use crate::store::competitors::inputs_of;
 use crate::store::refusal_hold::beaten as holds;
-use crate::tracker_host::beaten::{self as kept, Beaten, CompetitorProof};
+use crate::tracker_host::beaten::{self as kept, CompetitorProof};
 use crate::tracker_host::{
     backoff, look_again, open_split_floor, ring_learns, HeaderSnapshot, TickOptions,
     DEFAULT_AGE_SECS, DEFAULT_SPEND_DEPTH, MAX_ASKS_PER_TX, TIP_RING,
 };
 
+/// What a payment's row keeps of its competitors, as a [`Stands`] carries it.
+pub use crate::tracker_host::beaten::Beaten;
+
 /// How many payments one pass asks about.
 const ASKED_A_PASS: usize = 20;
 
-/// Where the competitor of a beaten payment stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where the competitor of a beaten payment stands. A word that may end a hold
+/// carries what the payment's row kept when it was judged: the write that ends
+/// one asks that the row still keeps it
+/// ([`crate::store::refusal_hold::end_by_competitor`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stands {
     /// Its checked proof is at the spend depth.
-    AtDepth,
+    AtDepth(Beaten),
     /// Its checked proof is short of the depth, or its header was not read.
     Short,
     /// No proof of it stands, and it is asked for again.
     Unproven,
     /// No proof of it stands, and the asking is over.
-    NeverFound,
+    NeverFound(Beaten),
 }
 
 /// A competitor whose checked proof is at the spend depth.
@@ -61,6 +67,8 @@ pub struct Taker {
     pub txid: String,
     /// The outpoints its bytes spend.
     pub takes: Vec<(String, i64)>,
+    /// What the payment's row kept when it was judged ([`Stands`]).
+    pub judged: Beaten,
 }
 
 /// One pass's reads, shared by the payments it judges.
@@ -178,16 +186,11 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
     /// The competitor of `payment` and what it takes, by the bytes of its
     /// checked proof, once that proof is at the depth and kept on the row;
     /// `None` while it is not ([`Self::stands`]).
-    ///
-    /// # Errors
-    ///
-    /// A failed read of the row.
-    pub async fn takes_at_depth(&mut self, payment: &str) -> Result<Option<Taker>> {
-        if self.stands(payment).await != Stands::AtDepth {
-            return Ok(None);
+    pub async fn takes_at_depth(&mut self, payment: &str) -> Option<Taker> {
+        match self.stands(payment).await {
+            Stands::AtDepth(row) => taker(row),
+            _ => None,
         }
-        let row = kept::read(self.storage, payment).await?;
-        Ok(row.proof.map(taker))
     }
 
     /// What [`Self::takes_at_depth`] would answer were `names` kept on the
@@ -226,8 +229,11 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
         let Some(proof) = proof else {
             return Ok(None);
         };
-        let deep = matches!(self.look(&proof).await, Look::Deep);
-        Ok(deep.then(|| taker(proof)))
+        if !matches!(self.look(&proof).await, Look::Deep) {
+            return Ok(None);
+        }
+        row.proof = Some(proof);
+        Ok(taker(row))
     }
 
     /// Keep `names`, which a chain index gave as mined spends of the inputs
@@ -242,18 +248,24 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
         payment: &str,
         (names, taken): (&[String], &[(String, i64)]),
     ) -> Result<()> {
-        let mut row = kept::read(self.storage, payment).await?;
-        let known = row.taken.len();
-        let new = add_names(&mut row, names);
-        if row.proof.is_none() {
-            row.taken.extend(taken.iter().cloned());
-            row.taken.sort();
-            row.taken.dedup();
+        loop {
+            let was = kept::read(self.storage, payment).await?;
+            let mut row = was.clone();
+            let new = add_names(&mut row, names);
+            if row.proof.is_none() {
+                row.taken.extend(taken.iter().cloned());
+                row.taken.sort();
+                row.taken.dedup();
+            }
+            if !new && row.taken.len() == was.taken.len() {
+                return Ok(());
+            }
+            // Not kept: another writer was here since the read. Its row is
+            // read, and the names are added to that.
+            if self.keep(payment, (&was, &row)).await? {
+                return Ok(());
+            }
         }
-        if !new && row.taken.len() == known {
-            return Ok(());
-        }
-        self.keep(payment, &row, false).await
     }
 
     /// The outpoints `payment` spends by its bytes, and every name its
@@ -274,7 +286,8 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
     /// in our chain, as far as could be read. Past the reach of a
     /// reorganisation the row says so and is looked at no more.
     async fn still_there(&mut self, txid: &str) -> Result<bool> {
-        let mut row = kept::read(self.storage, txid).await?;
+        let was = kept::read(self.storage, txid).await?;
+        let mut row = was.clone();
         let Some(proof) = &row.proof else {
             return Ok(true);
         };
@@ -292,7 +305,9 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
         let settled = self.deeper_than(height, TIP_RING as u64);
         if self.take_the_hash(&mut row) || settled {
             row.settled = settled;
-            self.keep(txid, &row, false).await?;
+            // Not kept where another writer was here since the read: the next
+            // step looks again.
+            self.keep(txid, (&was, &row)).await?;
         }
         Ok(true)
     }
@@ -321,30 +336,31 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
     }
 
     async fn payment(&mut self, txid: &str) -> Result<Stands> {
-        let mut row = kept::read(self.storage, txid).await?;
+        let was = kept::read(self.storage, txid).await?;
+        let mut row = was.clone();
         if row.next_at.is_some_and(|at| at > self.now) {
             return Ok(match row.proof {
                 Some(_) => Stands::Short,
                 None => Stands::Unproven,
             });
         }
-        let mut dropped = false;
-        if let Some(proof) = &row.proof {
+        if let Some(proof) = &was.proof {
             match self.look(proof).await {
                 Look::Unread => return Ok(Stands::Short),
                 deep @ (Look::Deep | Look::Short) => {
-                    if self.take_the_hash(&mut row) {
-                        self.keep(txid, &row, false).await?;
-                    }
-                    if matches!(deep, Look::Short) {
+                    let kept =
+                        !self.take_the_hash(&mut row) || self.keep(txid, (&was, &row)).await?;
+                    if !kept || matches!(deep, Look::Short) {
                         return Ok(Stands::Short);
                     }
                     ring_learns(self.storage, self.services, &mut self.headers).await?;
-                    return Ok(Stands::AtDepth);
+                    return Ok(Stands::AtDepth(row));
                 }
                 Look::Replaced => {
-                    // A hold this proof ended is opened again before the proof
-                    // is let go: the watch may have read nothing this step.
+                    // A hold this proof ended is opened again now, ahead of any
+                    // ask, and the proof kept for the next look: the watch may
+                    // have read nothing this step. One that ends from here on
+                    // is opened by the write that lets the proof go.
                     let (now, look_at) = look_again(self.now)?;
                     if holds::open_replaced(self.storage, txid, now, look_at).await? {
                         log_held_again(&[txid.to_string()]);
@@ -355,17 +371,16 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
                         competitors: row.competitors,
                         ..Beaten::default()
                     };
-                    dropped = true;
                 }
             }
         }
         let (inputs, names) = self.asked_for(txid, &row).await?;
         let asked = match self.in_the_store(&names, &inputs).await? {
             Some(proof) => Asked::Found(proof),
-            None if row.asks >= MAX_ASKS_PER_TX => return Ok(Stands::NeverFound),
+            None if row.asks >= MAX_ASKS_PER_TX => return Ok(Stands::NeverFound(row)),
             None if self.asks_left == 0 => {
-                if dropped {
-                    self.keep(txid, &row, dropped).await?;
+                if row != was {
+                    self.keep(txid, (&was, &row)).await?;
                 }
                 return Ok(Stands::Unproven);
             }
@@ -375,8 +390,12 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
             }
         };
         let stands = self.record(txid, &mut row, asked).await?;
-        self.keep(txid, &row, dropped).await?;
-        if stands == Stands::AtDepth {
+        if !self.keep(txid, (&was, &row)).await? {
+            // Another writer was here since the read: what it wrote stands,
+            // and the next look judges by that.
+            return Ok(Stands::Short);
+        }
+        if matches!(stands, Stands::AtDepth(_)) {
             ring_learns(self.storage, self.services, &mut self.headers).await?;
         }
         Ok(stands)
@@ -387,17 +406,18 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
     async fn record(&mut self, txid: &str, row: &mut Beaten, asked: Asked) -> Result<Stands> {
         match asked {
             Asked::Found(proof) => {
-                let stands = match self.look(&proof).await {
-                    Look::Deep => Stands::AtDepth,
-                    _ => Stands::Short,
-                };
+                let deep = matches!(self.look(&proof).await, Look::Deep);
                 holds::taken(self.storage, txid, &takes(&proof)).await?;
                 *row = Beaten {
                     competitors: std::mem::take(&mut row.competitors),
                     proof: Some(proof),
                     ..Beaten::default()
                 };
-                return Ok(stands);
+                return Ok(if deep {
+                    Stands::AtDepth(row.clone())
+                } else {
+                    Stands::Short
+                });
             }
             Asked::Fault => row.next_at = Some(self.now.saturating_add(DEFAULT_AGE_SECS)),
             Asked::Nothing => {
@@ -416,22 +436,16 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
             asks = row.asks,
             "the transaction that beat this payment was asked for {MAX_ASKS_PER_TX} times and no proof of it was found; it is asked for no more"
         );
-        Ok(Stands::NeverFound)
+        Ok(Stands::NeverFound(row.clone()))
     }
 
-    async fn keep(&mut self, txid: &str, row: &Beaten, dropped: bool) -> Result<()> {
+    /// Keep the second of `rows` on the row of `txid` in place of the first,
+    /// what was read there; `false`, and nothing written, where another writer
+    /// was here since ([`kept::keep`]).
+    async fn keep(&mut self, txid: &str, rows: (&Beaten, &Beaten)) -> Result<bool> {
         let (storage, services, opts) = (self.storage, self.services, self.opts);
-        let kept = (row, dropped);
-        kept::keep(
-            storage,
-            services,
-            &mut self.headers,
-            opts,
-            txid,
-            kept,
-            self.now,
-        )
-        .await
+        let headers = &mut self.headers;
+        kept::keep(storage, services, headers, opts, txid, rows, self.now).await
     }
 
     /// Where `proof` stands against our tip and our header at its height.
@@ -631,12 +645,14 @@ fn takes(proof: &CompetitorProof) -> Vec<(String, i64)> {
     raw.and_then(|raw| inputs_of(&raw)).unwrap_or_default()
 }
 
-fn taker(proof: CompetitorProof) -> Taker {
-    let takes = takes(&proof);
-    Taker {
-        txid: proof.txid,
-        takes,
-    }
+/// The competitor whose proof `judged` keeps.
+fn taker(judged: Beaten) -> Option<Taker> {
+    let proof = judged.proof.as_ref()?;
+    Some(Taker {
+        txid: proof.txid.clone(),
+        takes: takes(proof),
+        judged,
+    })
 }
 
 /// Log each payment held again because its competitor's block was replaced.
@@ -708,15 +724,21 @@ mod tests {
             asks: MAX_ASKS_PER_TX,
             ..Beaten::default()
         };
-        judge.keep(&payment, &over, false).await.unwrap();
-        for (named, stands) in [
-            ("98".repeat(32), Stands::NeverFound),
-            (competitor, Stands::AtDepth),
-        ] {
+        assert!(judge
+            .keep(&payment, (&Beaten::default(), &over))
+            .await
+            .unwrap());
+        for (named, found) in [("98".repeat(32), false), (competitor, true)] {
             judge.name(&payment, (&[named], &[])).await.unwrap();
-            assert_eq!(judge.stands(&payment).await, stands);
+            let kept = kept::read(&storage, &payment).await.unwrap();
+            let stands = judge.stands(&payment).await;
+            if found {
+                assert!(matches!(stands, Stands::AtDepth(_)), "{stands:?}");
+            } else {
+                assert_eq!(stands, Stands::NeverFound(kept));
+            }
         }
-        let taken = judge.takes_at_depth(&payment).await.unwrap();
+        let taken = judge.takes_at_depth(&payment).await;
         assert_eq!(taken.unwrap().takes, [(coin, 0)]);
     }
 }

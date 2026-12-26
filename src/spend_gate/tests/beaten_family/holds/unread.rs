@@ -16,7 +16,7 @@ use crate::tracker_host::tests::header_with_hash;
 
 /// What an ended hold of the beaten payment is left as.
 #[derive(Debug, PartialEq, Eq)]
-enum Left {
+pub(super) enum Left {
     /// Open again: the coins it lists are kept.
     Open,
     /// Ended, its competitor's block looked at again at the next step.
@@ -25,10 +25,8 @@ enum Left {
     Neither,
 }
 
-/// A family on a store in a file (kept by the directory), its payment beaten
-/// and its hold ended by the competitor two blocks deep in a spending
-/// command's round, which leaves the hold of its refused child open.
-async fn ended_by_a_spend() -> (tempfile::TempDir, Family) {
+/// A family live on a store in a file (kept by the directory).
+pub(super) async fn file_family() -> (tempfile::TempDir, Family) {
     let identity = "02".to_string() + &"ab".repeat(32);
     let (dir, db) = crate::test_support::temp_db();
     // `init`'s step: the schema and the wallet's rows, then the file closed.
@@ -38,14 +36,21 @@ async fn ended_by_a_spend() -> (tempfile::TempDir, Family) {
         .await
         .unwrap();
     let family = Family::beside(&storage, (user, basket), Shape::Ours, (0xa1, 0), BEATEN_AT).await;
-    crate::test_support::holds::hold_open(&storage, &family.child).await;
-    family.beaten_by_the_library().await;
-    family.open_the_columns().await;
+    (dir, family)
+}
+
+/// [`file_family`], its payment beaten and its hold ended by the competitor
+/// two blocks deep in a spending command's round, which leaves the hold of its
+/// refused child open.
+async fn ended_by_a_spend() -> (tempfile::TempDir, Family) {
+    let (dir, family) = file_family().await;
+    let storage = &family.storage;
+    family.beaten_with_its_child_held().await;
 
     let deep = family.services(BEATEN_AT + 1, false);
-    crate::spend_gate::heal_before_spend(&storage, &deep, &opts(2, true).tick()).await;
+    crate::spend_gate::heal_before_spend(storage, &deep, &opts(2, true).tick()).await;
     assert_eq!(family.left().await, Left::Watched);
-    assert_eq!(open_holds(&storage).await, 1, "the child's own hold");
+    assert_eq!(open_holds(storage).await, 1, "the child's own hold");
     assert_eq!(family.offered_at(&deep, 2).await, vec![family.other()]);
     (dir, family)
 }
@@ -57,8 +62,27 @@ impl Family {
         self.ours.as_ref().unwrap().1
     }
 
+    /// Its child held as refused, and then the payment beaten; both coins'
+    /// columns open.
+    async fn beaten_with_its_child_held(&self) {
+        crate::test_support::holds::hold_open(&self.storage, &self.child).await;
+        self.beaten_by_the_library().await;
+        self.open_the_columns().await;
+    }
+
+    /// The coins are offered while the competitor's block stands; and that
+    /// block replaced later opens the hold.
+    pub(super) async fn offered_until_replaced(&self) {
+        let deep = self.services(BEATEN_AT + 1, false);
+        assert_eq!(self.offered_at(&deep, 2).await, self.owed());
+        let replaced = self.services(BEATEN_AT + 60, true);
+        self.close_in(&replaced, 1).await;
+        self.kept_while_the_competitor_is_out("replaced later")
+            .await;
+    }
+
     /// What the hold of the beaten payment is left as.
-    async fn left(&self) -> Left {
+    pub(super) async fn left(&self) -> Left {
         let pool = self.storage.pool();
         if crate::refusal_hold::is_held(pool, &self.parent)
             .await
@@ -74,7 +98,7 @@ impl Family {
 
     /// The hold is open and the gate, by whatever services it reads, offers
     /// nothing of the family; and so it stays while the competitor is in no block.
-    async fn kept_while_the_competitor_is_out(&self, case: &str) {
+    pub(super) async fn kept_while_the_competitor_is_out(&self, case: &str) {
         let stale = self.services(BEATEN_AT + 1, false);
         let after = (self.left().await, self.offered_at(&stale, 2).await);
         assert_eq!(after, (Left::Open, vec![]), "{case}");
@@ -159,14 +183,7 @@ async fn a_header_unread_and_a_standing_block_leave_the_hold_watched() {
     assert!(services.all_read());
     assert_eq!(family.left().await, Left::Watched);
     assert_eq!(open_holds(&family.storage).await, 0, "the child's ended");
-    let deep = family.services(BEATEN_AT + 1, false);
-    assert_eq!(family.offered_at(&deep, 2).await, family.owed());
-
-    let replaced = family.services(BEATEN_AT + 60, true);
-    family.close_in(&replaced, 1).await;
-    family
-        .kept_while_the_competitor_is_out("replaced later")
-        .await;
+    family.offered_until_replaced().await;
 }
 
 /// The block replaced and the header read: the watch opens the hold.
@@ -189,6 +206,8 @@ async fn a_header_unread_in_one_step_and_a_block_replaced_in_the_next_open_the_h
     assert!(unread.all_read());
     assert_eq!(family.left().await, Left::Watched);
     assert_eq!(open_holds(&family.storage).await, 1, "the child's stands");
+    let deep = family.services(BEATEN_AT + 1, false);
+    assert_eq!(family.offered_at(&deep, 2).await, vec![family.other()]);
 
     family
         .pass(&family.services(BEATEN_AT + 60, true), 2, 1)
@@ -203,9 +222,7 @@ async fn a_header_unread_in_one_step_and_a_block_replaced_in_the_next_open_the_h
 async fn a_replaced_block_opens_no_hold_of_a_payment_beaten_before_the_first_open() {
     let family = unopened().await;
     let storage = &family.storage;
-    crate::test_support::holds::hold_open(storage, &family.child).await;
-    family.beaten_by_the_library().await;
-    family.open_the_columns().await;
+    family.beaten_with_its_child_held().await;
     first_open(storage).await;
     let short = family.services(BEATEN_AT, false);
     family.close_in(&short, 0).await;
