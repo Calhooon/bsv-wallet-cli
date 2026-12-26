@@ -9,8 +9,8 @@ name: cache-beta
 # it (#472): the same shared key (or job id), the same toolchains, the same
 # CARGO* environment and the same workspaces, so the key is the one a group
 # run computes from beta's tree and the group restores it with
-# "full match: true". The three keys cover ci.yml's six jobs:
-#   test     v0-rust-test-Linux-x64-...     Test (wire and vectors restore it)
+# "full match: true". The three keys cover ci.yml's four jobs:
+#   test     v0-rust-test-Linux-x64-...     Test
 #   lint     v0-rust-lint-Linux-x64-...     lint (its job id; no shared-key)
 #   release  v0-rust-release-Linux-x64-...  Build (e2e-hermetic restores it)
 #
@@ -99,8 +99,7 @@ jobs:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Test's compile, the superset: wire's `--test wire` and vectors'
-      # filters build within it.
+      # Test's compile.
       - name: Build the workspace's tests
         run: cargo test --workspace --locked --no-run
 
