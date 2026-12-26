@@ -1127,9 +1127,16 @@ can still be replaced, a frozen coin, the wallet library's own re-check, a
 transaction of this wallet's that spends it): each coin left off is named
 with why (`left off: <txid>.<vout>: <why>`). An output with no basket, one the wallet let go or made for somebody
 else, is never turned on. `--max-chain-checks` bounds each phase by itself:
-phase (c) asks about that many coins that read off at most, the most recently
-changed first, phase (b) about that many spendable ones, and each says how
-many it left unasked. With `--execute` the command first looks once at the
+phase (c) asks about that many coins that read off at most, phase (b) about
+that many spendable ones, and each says how many it left unasked. Run it again
+to go on: each phase goes through the outputs by row from where its last pass
+with `--execute` stopped and, past the last one, starts again from the first,
+so repeated passes reach every output of a store at any bound of four or more.
+Phase (c) takes the coins changed in the last day first at every pass, the
+newest first, up to three quarters of its bound. Each phase prints where it
+stands (`by output row: 201 to 400; 37 left before it starts again from the
+first; the next pass goes on after 400`). The place is kept in the wallet's
+database; a run without `--execute` starts from it and does not move it. With `--execute` the command first looks once at the
 holds of beaten payments, as `send` does before it spends, so a hold whose
 competitor's block was replaced is open again before its coins are asked
 about. Without `--execute` it prints what it would turn on, writes nothing and
