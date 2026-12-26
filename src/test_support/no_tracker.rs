@@ -8,12 +8,8 @@
 //! header source, #509); a test of that mode reads what the mock was asked
 //! (nothing posted, nothing fetched).
 
-use std::sync::Arc;
-
 use bsv_sdk::transaction::ChainTracker;
-use bsv_wallet_toolbox::services::broadcast_memory::BroadcastMemory;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
-use bsv_wallet_toolbox::services::PostBeefResult;
 use bsv_wallet_toolbox::{Error, Result};
 
 /// [`MockWalletServices`] with no chain tracker.
@@ -57,8 +53,42 @@ impl Default for NoTracker {
 /// `broadcast_memory`, which each double writes itself ([`NoTracker`] here,
 /// `tests/support/remembering.rs`'s `Remembering`): `forward_to_the_mock!(T,
 /// { its own methods })` is the whole `#[async_trait] impl WalletServices
-/// for T`, the attribute inside so it reads the forwarded methods too.
+/// for T`, the attribute inside so it reads the forwarded methods too. A
+/// double that broadcasts as the mock does writes `broadcasts` before its own
+/// methods, and of the four `get_chain_tracker` alone.
 macro_rules! forward_to_the_mock {
+    ($double:ty, broadcasts, { $($own:tt)* }) => {
+        forward_to_the_mock!($double, {
+            $($own)*
+
+            async fn post_beef(
+                &self,
+                beef: &[u8],
+                txids: &[String],
+            ) -> ::bsv_wallet_toolbox::Result<Vec<::bsv_wallet_toolbox::services::PostBeefResult>> {
+                self.0.post_beef(beef, txids).await
+            }
+
+            fn set_broadcast_memory(
+                &self,
+                memory: ::std::sync::Arc<
+                    dyn ::bsv_wallet_toolbox::services::broadcast_memory::BroadcastMemory,
+                >,
+            ) {
+                self.0.set_broadcast_memory(memory);
+            }
+
+            fn broadcast_memory(
+                &self,
+            ) -> Option<
+                ::std::sync::Arc<
+                    dyn ::bsv_wallet_toolbox::services::broadcast_memory::BroadcastMemory,
+                >,
+            > {
+                self.0.broadcast_memory()
+            }
+        });
+    };
     ($double:ty, { $($own:tt)* }) => {
         #[::async_trait::async_trait]
         impl ::bsv_wallet_toolbox::services::WalletServices for $double {
@@ -209,20 +239,8 @@ macro_rules! forward_to_the_mock {
     };
 }
 
-forward_to_the_mock!(NoTracker, {
+forward_to_the_mock!(NoTracker, broadcasts, {
     async fn get_chain_tracker(&self) -> Result<&dyn ChainTracker> {
         Err(self.not_configured())
-    }
-
-    async fn post_beef(&self, beef: &[u8], txids: &[String]) -> Result<Vec<PostBeefResult>> {
-        self.0.post_beef(beef, txids).await
-    }
-
-    fn set_broadcast_memory(&self, memory: Arc<dyn BroadcastMemory>) {
-        self.0.set_broadcast_memory(memory);
-    }
-
-    fn broadcast_memory(&self) -> Option<Arc<dyn BroadcastMemory>> {
-        self.0.broadcast_memory()
     }
 });

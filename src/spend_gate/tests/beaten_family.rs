@@ -17,7 +17,7 @@ use crate::tracker_host::tests::{path_of, proof_answer};
 use bsv_sdk::transaction::MerklePath;
 use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::services::GetMerklePathResult;
-use bsv_wallet_toolbox::{MonitorStorage, StorageSqlx, WalletStorageProvider};
+use bsv_wallet_toolbox::{MonitorStorage, StorageSqlx, WalletServices, WalletStorageProvider};
 
 mod holds;
 
@@ -342,7 +342,12 @@ impl Family {
 
     /// The holds' close step at `SPEND_DEPTH` 2.
     async fn close(&self, services: &MockWalletServices) {
-        let now = chrono::Utc::now().timestamp();
+        self.close_in(services, 0).await;
+    }
+
+    /// [`Self::close`], `minutes` from now.
+    async fn close_in(&self, services: &dyn WalletServices, minutes: i64) {
+        let now = chrono::Utc::now().timestamp() + minutes * 60;
         let tick = opts(2, true).tick();
         crate::refusal_hold::close_ended(&self.storage, services, &tick, now)
             .await

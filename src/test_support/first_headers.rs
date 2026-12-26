@@ -3,12 +3,11 @@
 //! and every read after them is the mock's.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use bsv_sdk::transaction::ChainTracker;
-use bsv_wallet_toolbox::services::broadcast_memory::BroadcastMemory;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
-use bsv_wallet_toolbox::services::{BlockHeader, PostBeefResult};
+use bsv_wallet_toolbox::services::BlockHeader;
 use bsv_wallet_toolbox::{Error, Result};
 
 /// The mock, and what the first reads of the header at one height answer.
@@ -69,20 +68,8 @@ impl Headers {
     }
 }
 
-forward_to_the_mock!(FirstHeaders, {
+forward_to_the_mock!(FirstHeaders, broadcasts, {
     async fn get_chain_tracker(&self) -> Result<&dyn ChainTracker> {
         self.0.get_chain_tracker().await
-    }
-
-    async fn post_beef(&self, beef: &[u8], txids: &[String]) -> Result<Vec<PostBeefResult>> {
-        self.0.post_beef(beef, txids).await
-    }
-
-    fn set_broadcast_memory(&self, memory: Arc<dyn BroadcastMemory>) {
-        self.0.set_broadcast_memory(memory);
-    }
-
-    fn broadcast_memory(&self) -> Option<Arc<dyn BroadcastMemory>> {
-        self.0.broadcast_memory()
     }
 });

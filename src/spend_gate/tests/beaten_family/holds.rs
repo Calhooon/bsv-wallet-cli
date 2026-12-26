@@ -105,6 +105,13 @@ fn empty_handed(family: &Family, tip: u32) -> MockWalletServices {
     family.services_with(tip, false, crate::tracker_host::tests::proof_answer(None))
 }
 
+/// A family live on a store no writer of this version has opened yet.
+async fn unopened() -> Family {
+    let identity = "02".to_string() + &"ab".repeat(32);
+    let (storage, user, basket) = storage_for(&identity).await;
+    Family::beside(&storage, (user, basket), Shape::Ours, (0xa1, 0), BEATEN_AT).await
+}
+
 /// A store of an older library, opened by this version after the library
 /// ended its payment: the competitor's name on the request, its proof thrown
 /// away, both coins open. And the user and basket.
