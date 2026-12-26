@@ -60,7 +60,7 @@ impl std::fmt::Debug for HeaderMemory {
 
 /// Is the block at `height` settled under a tip at `tip`: out of the reach a
 /// reorganisation is looked for in?
-pub(super) fn settled(height: Height, tip: Height) -> bool {
+fn settled(height: Height, tip: Height) -> bool {
     (u64::from(tip) + 1).saturating_sub(u64::from(height)) > TIP_RING as u64
 }
 

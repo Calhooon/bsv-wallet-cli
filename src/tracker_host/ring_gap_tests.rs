@@ -23,7 +23,7 @@ fn chain(tip: Height, fork: Option<Height>) -> MockWalletServices {
 }
 
 /// [`chain`], each block at a height of `ours` holding the payment there.
-fn chain_of(
+pub(super) fn chain_of(
     ours: impl IntoIterator<Item = Height>,
     tip: Height,
     fork: Option<Height>,
@@ -44,19 +44,25 @@ fn chain_of(
     services
 }
 
-fn txid(height: Height) -> String {
+pub(super) fn txid(height: Height) -> String {
     fixture_named(&format!("our payment at {height}"))
 }
 
 /// A wallet with a mined payment at [`LOW`] and one at [`OURS`], after one
-/// pass without the feed at each of `tips`.
+/// pass without the feed at each of `tips`; each payment is there from the
+/// first of them that is not below it, so the ring vouches for both.
 async fn passes_at(tips: &[Height]) -> StorageSqlx {
     let (storage, user) = wallet_storage().await;
     ensure_tables(&storage).await.unwrap();
-    mine(&storage, user, [LOW, OURS], &chain(110, None)).await;
+    let mut ours = vec![LOW, OURS];
     for tip in tips {
+        let (under, over) = ours.into_iter().partition(|height| height <= tip);
+        let under: Vec<Height> = under;
+        ours = over;
+        mine(&storage, user, under, &chain(110, None)).await;
         pass(&storage, &chain(*tip, None)).await;
     }
+    mine(&storage, user, ours, &chain(110, None)).await;
     assert_eq!(ring_heights(&storage).await, tips);
     assert_eq!(mined(&storage).await, [LOW, OURS]);
     storage
@@ -83,14 +89,14 @@ async fn mine(
     }
 }
 
-async fn pass(storage: &StorageSqlx, services: &impl WalletServices) -> TickReport {
+pub(super) async fn pass(storage: &StorageSqlx, services: &impl WalletServices) -> TickReport {
     tick(storage, services, &FixedClock(1_800_000_000), &opts())
         .await
         .unwrap()
 }
 
 /// The heights of the rows that read `mined`.
-async fn mined(storage: &StorageSqlx) -> Vec<Height> {
+pub(super) async fn mined(storage: &StorageSqlx) -> Vec<Height> {
     sqlx::query_scalar("SELECT height FROM tracker_states WHERE word = 'mined' ORDER BY height")
         .fetch_all(storage.pool())
         .await
@@ -99,7 +105,7 @@ async fn mined(storage: &StorageSqlx) -> Vec<Height> {
 
 /// What one pass over `services` does: where it reads mined rows again from,
 /// how many it reads, the headers it asks for, and the rows left `mined`.
-async fn next_pass(
+pub(super) async fn next_pass(
     storage: &StorageSqlx,
     services: &MockWalletServices,
 ) -> (Option<Height>, usize, usize, Vec<Height>) {
@@ -149,13 +155,14 @@ async fn with_the_one_ring_tip_replaced_the_rows_own_headers_say_how_far_down() 
     assert_eq!(read, (Some(LOW + 1), 1, 3, vec![LOW]));
 }
 
-/// An empty ring saw no block that could be gone: the pass reads no mined row
-/// again and its tip is the ring's first.
+/// An empty ring vouches for no row: before its first tip is written each
+/// mined row is looked at by its own header, and the one whose block is
+/// replaced is read again.
 #[tokio::test]
-async fn an_empty_ring_reads_no_mined_row_again() {
+async fn an_empty_ring_looks_at_every_mined_row_once() {
     let storage = passes_at(&[]).await;
     let read = next_pass(&storage, &chain(106, Some(102))).await;
-    assert_eq!(read, (None, 0, 0, vec![LOW, OURS]));
+    assert_eq!(read, (None, 1, 2, vec![LOW]));
     assert_eq!(ring_heights(&storage).await, [106]);
 }
 
@@ -232,7 +239,10 @@ async fn a_thousand() -> StorageSqlx {
     ensure_tables(&storage).await.unwrap();
     let services = chain_of(1..=1000, 1000, None);
     mine(&storage, user, 1..=1000, &services).await;
+    // Each looked at once, by its own header, before the ring vouches for it:
+    // the tip's is the one the pass has.
     pass(&storage, &services).await;
+    assert_eq!(services.call_count("get_header_for_height"), 1000 + 999);
     assert_eq!(ring_heights(&storage).await, [1000]);
     storage
 }

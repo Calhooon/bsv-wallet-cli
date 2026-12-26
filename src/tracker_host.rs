@@ -46,8 +46,8 @@
 //! rechecks only a word not marked suspect; a suspect word (a fork or a
 //! split at or below its height, a reorg's open recheck) is refused as it
 //! stands, and only the tracker's own steps clear the mark (#164). Under `serve`,
-//! which holds no feed, the pass keeps the last twelve tips and reads the
-//! mined rows at or above a header that moved.
+//! which holds no feed, the pass keeps the last twelve tips and reads again
+//! the mined rows whose own block was replaced ([`reread`]).
 //!
 //! Beside adopting creators the toolbox already proved, each pass hands
 //! that stored proof to an existing `rejected`, `conflicted` or `abandoned`
@@ -207,6 +207,11 @@ pub const RECORD_HELD_WITHOUT_A_TRACKER: &str = "mined, and its record in the wa
 /// down: the height whose header was not answered follows.
 const HEADER_UNREAD: &str = "a block was replaced and how far down could not be read: the mined \
      rows not reached stay as stored and are looked at again at the next pass; no header at";
+/// The fault of a pass that could not read whether the block of a payment
+/// proven since the ring of tips was last written stands.
+const UNVOUCHED_UNREAD: &str = "whether the block of a payment proven since the last pass that \
+     could look still stands could not be read: its row stays as stored and is looked at again at \
+     the next pass; no header at";
 /// Recent tips kept to see a moved header (without the feed).
 pub(crate) const TIP_RING: usize = 12;
 /// Headers one read asks the header service for at once, at most: one batch of
@@ -1240,6 +1245,9 @@ async fn store_verdict_in(
         ),
         _ => (None, None),
     };
+    if let ("mined", Some(height), Some(hash)) = (word, height, &header_hash) {
+        crate::store::record_unvouched_on(conn, &row.txid, height, hash).await?;
+    }
     sqlx::query(
         "INSERT INTO tracker_states \
             (txid, built, hints, bump, word, height, header_hash, reask, asks, next_ask_at, \
@@ -1895,14 +1903,23 @@ pub(crate) async fn ring_heights(storage: &StorageSqlx) -> Vec<Height> {
     ring.into_iter().map(|(height, _)| height).collect()
 }
 
-async fn write_ring(storage: &StorageSqlx, ring: &[(Height, String)]) -> Result<()> {
+/// Keep `ring`, and in the same write say of the heights `seen` found standing
+/// under its last tip that the ring vouches for them.
+async fn write_ring(
+    storage: &StorageSqlx,
+    ring: &[(Height, String)],
+    seen: &reread::Seen,
+) -> Result<()> {
+    let mut tx = storage.write_tx().await?;
+    seen.vouch_on(&mut tx).await?;
     sqlx::query(
         "INSERT INTO tracker_meta (key, value) VALUES ('tips', ?) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .bind(serde_json::to_string(ring)?)
-    .write_on(storage)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -1927,7 +1944,6 @@ async fn moved_since<V: WalletServices + ?Sized>(
     let Some((tip_height, tip_hash)) = snapshot.tip().map(|(h, hash)| (h, hash.to_string())) else {
         return (None, None);
     };
-    let last = ring.last().map_or(0, |(height, _)| *height);
     let mut replaced = None;
     let mut stands = None;
     let mut unread = None;
@@ -1956,7 +1972,6 @@ async fn moved_since<V: WalletServices + ?Sized>(
     }
     let replaced = replaced.map(|lowest| Replacement {
         lowest,
-        last,
         stands,
         unread,
     });
@@ -1976,7 +1991,8 @@ async fn moved_since<V: WalletServices + ?Sized>(
 /// A hold ended on the tip of `snapshot`, which may be newer than the last one
 /// a pass saw: the ring learns it, so that the next pass sees that block
 /// replaced. Where a block the ring holds is gone already the ring is left as
-/// it is, for the pass to find.
+/// it is, for the pass to find. The heights the ring does not vouch for stay
+/// so: this looks at none of them.
 pub(crate) async fn ring_learns<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
@@ -1985,7 +2001,7 @@ pub(crate) async fn ring_learns<V: WalletServices + ?Sized>(
     let kept = read_ring(storage).await;
     if let (None, Some(ring)) = moved_since(services, snapshot, kept.clone()).await {
         if ring != kept {
-            write_ring(storage, &ring).await?;
+            write_ring(storage, &ring, &reread::Seen::default()).await?;
         }
     }
     Ok(())
@@ -2070,11 +2086,20 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     } else {
         moved_since(services, &mut snapshot, read_ring(storage).await).await
     };
-    let mut replaced_heights = Vec::new();
+    // The rows proven since the ring was last written, each by its own header:
+    // the ring says nothing of them until it is written after this look.
+    let mut seen = match ring {
+        Some(_) => reread::unvouched(storage, services, &mut snapshot).await?,
+        None => reread::Seen::default(),
+    };
+    if let Some(height) = seen.unread {
+        report.faults.push(format!("{UNVOUCHED_UNREAD} {height}"));
+        ring = None;
+    }
     if let Some(replaced) = replaced {
-        let reread = reread::walk(storage, services, &mut snapshot, &replaced).await?;
+        let reread = reread::walk(storage, services, &mut snapshot, &replaced, &seen).await?;
         report.moved_from = Some(reread.from);
-        replaced_heights = reread.heights;
+        seen.replaced.extend(reread.heights);
         if let Some(height) = reread.stopped {
             // Could not look: the next pass walks again from the top.
             report.faults.push(format!("{HEADER_UNREAD} {height}"));
@@ -2092,7 +2117,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
              ORDER BY txid",
             crate::store::MINED_AT_ONE_OF
         )))
-        .bind(serde_json::to_string(&replaced_heights)?)
+        .bind(serde_json::to_string(&seen.replaced)?)
         .fetch_all(storage.pool())
         .await?
         .iter()
@@ -2372,7 +2397,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     }
     adopt_proven(storage, services, &mut snapshot, &params, now, &mut report).await?;
     if let Some(ring) = ring {
-        write_ring(storage, &ring).await?;
+        write_ring(storage, &ring, &seen).await?;
     }
     // Last, so the pass's own work is stored whatever this step meets, and
     // a row this pass proved or adopted as `mined` is seen.
@@ -4477,7 +4502,7 @@ pub(crate) mod tests {
         services.set_header_for_height(header(200, &high, 0));
         let stands = header_with_hash(150, &crate::test_support::fixture_txid(0xe5), 0);
         ensure_tables(&storage).await.unwrap();
-        write_ring(&storage, &[(150, stands.hash.clone())])
+        write_ring(&storage, &[(150, stands.hash.clone())], &Default::default())
             .await
             .unwrap();
         services.set_header_for_height(stands);

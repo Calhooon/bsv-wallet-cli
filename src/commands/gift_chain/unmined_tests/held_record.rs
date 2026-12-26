@@ -354,11 +354,11 @@ async fn a_mined_claims_record_is_held_and_named_while_no_chain_tracker_is_confi
     use crate::test_support::NoTracker;
 
     let (_, claim_txid, ctx, start) = handed_over_and_not_made().await;
-    let off = NoTracker(
-        MockWalletServices::builder()
-            .height(CLAIM_HEIGHT + 5)
-            .build(),
-    );
+    let same_chain = MockWalletServices::builder()
+        .height(CLAIM_HEIGHT + 5)
+        .build();
+    mine_the_claim(&same_chain, &claim_txid);
+    let off = NoTracker(same_chain);
     let report = tracker_host::tick(ctx.wallet.storage(), &off, &At(start + 600), &opts())
         .await
         .unwrap();
