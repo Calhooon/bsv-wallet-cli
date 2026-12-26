@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""The mutation floors (#751; the owner's ruling of 2026-11-01), by hand before a minor's tag.
+
+  tools/mutation-floors                  run cargo mutants on the five files, then judge
+  tools/mutation-floors OUTCOMES.json..  judge outcomes already made (one file a shard)
+
+The five files decide what is offered and when a payment's coins come back; the
+floor is the least share of a file's changed lines the tests must notice:
+caught / (caught + missed + timed out). An unviable mutant did not build and is
+not counted. Exit 1 under a floor, or when a file has no mutant judged. The run
+is long (923 mutants on 2026-11-03); its record is left in target/mutants.out.
+
+The tests that read the source as text are left out: they would see a mutant by
+its text, not by what it does.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+FLOORS = {
+    "src/spend_gate.rs": 90,
+    "src/tracker_host.rs": 75,
+    "src/server/handlers.rs": 100,
+    "src/broadcast_verify.rs": 86,
+    "src/explorers.rs": 82,
+}
+
+
+def run():
+    command = ["cargo", "mutants", "--baseline", "run", "--timeout-multiplier", "2",
+               "--build-timeout", "900", "--test-workspace", "false"]
+    for file in FLOORS:
+        command += ["-f", file]
+    tests = [p.stem for p in Path("tests").glob("*.rs")
+             if p.stem != "rule_28_sites" and "mod arch_support;" not in p.read_text()]
+    tests += [p.parent.name for p in Path("tests").glob("*/main.rs")]
+    tests = [word for test in sorted(tests) for word in ("--test", test)]
+    os.makedirs("target", exist_ok=True)
+    # 0: every mutant caught; 2: one missed; 3: one timed out. Any other code judged nothing.
+    code = subprocess.run(command + ["--output", "target", "--", "--locked", "--lib", "--bins", *tests,
+                                     "--bench", "gate_assess", "--bench", "create_action_signed"]).returncode
+    if code not in (0, 2, 3):
+        sys.exit(f"mutation-floors: cargo mutants exit {code}: no outcome to judge")
+    return ["target/mutants.out/outcomes.json"]
+
+
+counts = {file: {} for file in FLOORS}
+for path in sys.argv[1:] or run():
+    with open(path) as f:
+        for outcome in json.load(f)["outcomes"]:
+            mutant = outcome["scenario"]
+            mutant = mutant.get("Mutant") if isinstance(mutant, dict) else None
+            if mutant and mutant["file"] in counts:
+                seen = counts[mutant["file"]]
+                seen[outcome["summary"]] = seen.get(outcome["summary"], 0) + 1
+
+failed = False
+for file, floor in FLOORS.items():
+    caught = counts[file].get("CaughtMutant", 0)
+    judged = caught + counts[file].get("MissedMutant", 0) + counts[file].get("Timeout", 0)
+    under = judged == 0 or 100 * caught < floor * judged
+    failed |= under
+    score = f"{100 * caught / judged:.1f}" if judged else "no mutant judged"
+    print(f"{file}: {caught} of {judged}, {score}, floor {floor}{': UNDER' if under else ''}")
+sys.exit(failed)
