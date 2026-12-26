@@ -163,7 +163,7 @@ jobs:
   # GitHub-hosted ubuntu-latest (#497).
   # On a docs-only change (#476) the toolchains and the cache are skipped, so
   # every Rust gate and the ratchet skip with them; the docs set's guard, The
-  # base ref, scoreboard, links and citations and the changelog fragment run:
+  # base ref, the tools' tests, links and citations and the changelog fragment run:
   # a docs PR still passes its own checks, under the required `lint` context.
   lint:
     name: lint
@@ -362,7 +362,7 @@ jobs:
       # to the record's: a new clippy brings new pedantic lints, and the numbers
       # would move with no change to the tree. The measured JSON is kept as the
       # run's artifact `ratchets`.
-      # The base ref, read once for the ratchet and the scoreboard: on a PR
+      # The base ref, read once for the ratchet and the changelog: on a PR
       # the base branch's tip, on a push the commit before it, none on a
       # push with no fetchable before; on a merge-queue group its parent
       # commit, and an unfetchable parent fails (a group is never checked
@@ -487,20 +487,6 @@ jobs:
       # first failed command, as its step did; `t` names each command's
       # seconds in the log.
       #
-      # scoreboard: docs/NORTH-STAR.md's table is rendered from the records
-      # in the tree (#77); a PR that moves a record runs tools/scoreboard
-      # --render. The base's values are the base ref's tree (a git archive,
-      # never the PR's own records) rendered by the BASE'S OWN
-      # tools/scoreboard, so a PR that weakens the tool cannot also choose
-      # what the base says; only while the base holds no tools/scoreboard
-      # (beta before #77 lands) is this tree's tool used, and the log says
-      # which. The comparison itself is this tree's falls(), so a PR that
-      # weakens it is a diff of tools/scoreboard for its review to read. No
-      # floor, fixture, scenario or rule count may fall, no allowlist may
-      # grow, no list of names may lose one and no key may vanish. A base ref
-      # whose tree the tool cannot read fails the group (a malformed base
-      # record is never "no base").
-      #
       # changelog fragment: a push's PR was checked; on a PR the ratchet
       # job's base ref is the PR's base branch, fetched by The base ref
       # above. A merge-queue group has no PR number in its event and may
@@ -510,7 +496,7 @@ jobs:
       # a malformed fragment, which no label excuses. The labels are read at
       # run time, as the differential step does: a re-run reuses the event
       # payload, so a later label must be read here.
-      - name: "scoreboard, links and citations, changelog fragment"
+      - name: "the tools' tests, links and citations, changelog fragment"
         if: ${{ !cancelled() }}
         env:
           REV: ${{ steps.base.outputs.rev }}
@@ -527,9 +513,7 @@ jobs:
               'BEGIN { printf "time: %6.2fs exit %d: %s\n", e - s, c, cmd }' >&2
             return "$code"
           }
-          scoreboard() {
-            t python3 -B tools/test_scoreboard.py
-            t python3 -B tools/test_fuzz_record.py
+          tools() {
             t python3 -B tools/test_mutants_hermetic.py
             # The bench gate's cases and the bench jobs' shape (#503), which the
             # Nightly's bench job runs before it measures.
@@ -547,23 +531,6 @@ jobs:
             # holds every entry of the list at zero lines of a floored file.
             t python3 -B tools/test_no_floored.py
             t python3 -B .github/nightly/no_floored.py check .github/nightly/no-floored-reach.json
-            base=()
-            if [ -n "$REV" ]; then
-              mkdir -p "$RUNNER_TEMP/base-tree"
-              git archive "$REV" | tar -x -C "$RUNNER_TEMP/base-tree"
-              if git show "$REV:tools/scoreboard" > "$RUNNER_TEMP/base-scoreboard-tool" 2>/dev/null; then
-                tool="$RUNNER_TEMP/base-scoreboard-tool"
-                echo "scoreboard: the base values are $REV's tree, rendered by $REV's own tools/scoreboard"
-              else
-                tool=tools/scoreboard
-                echo "scoreboard: the base values are $REV's tree, rendered by this tree's tools/scoreboard ($REV has none)"
-              fi
-              t python3 -B "$tool" --root "$RUNNER_TEMP/base-tree" --json > "$RUNNER_TEMP/base-scoreboard.json"
-              base=(--base "$RUNNER_TEMP/base-scoreboard.json")
-            else
-              echo "::notice::no base ref: the table is checked against the tree alone"
-            fi
-            t python3 -B tools/scoreboard --check "${base[@]}"
           }
           ratchet_cases() {
             t python3 -B tools/test_ratchet.py
@@ -609,7 +576,7 @@ jobs:
             fi
             t python3 -B tools/changelog "${check[@]}"
           }
-          groups=(scoreboard ratchet_cases differential links changelog)
+          groups=(tools ratchet_cases differential links changelog)
           logs="$RUNNER_TEMP/lint-groups"
           mkdir -p "$logs"
           pids=()

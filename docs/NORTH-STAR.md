@@ -45,44 +45,6 @@ Since the hygiene pass of 2026-10-27 (#316) the milestones name the lines (`0.19
 
 The targets are the epic's table (#106, "The scoreboard"); a target joins this table as a row when its measure exists in the tree (the bench baseline of #71, the load test of #96). The rows below are the records as they stand, rendered by [tools/scoreboard](../tools/scoreboard) and never edited by hand: a PR that moves a record (re-records [ratchets.json](ratchets.json), adds a fixture, moves a floor in [nightly.yml](../.github/workflows/nightly.yml)) runs `python3 tools/scoreboard --render` and commits the table with it; the CI job `ratchet` runs `--check` and fails on a stale table, and on any number that moved the wrong way from the base ref's tree (`--base`: no floor, fixture count, scenario count or rule count may fall, and no allowlist may grow but by a recorded exception: a row of [allowlist-exceptions.json](scoreboard/allowlist-exceptions.json) naming the rule, the file and the exact counts at the base and in the tree, one row per rise, whose issue the rule's row below names, #546). The ratchet record names its instrument (#127): the sha256 of `tools/ratchet` and its clippy config, so `tools/ratchet --check` refuses a record another tool made and a PR that changes the tool re-records in its own commit after the tool's, in the same PR, with the reason. If the instruments differ, CI also checks the PR's tree with the base's tool against the base's record. A record that is absent renders as a row that says so; a record that is present and does not parse fails the job, naming its file and field. The architecture rows count the `ALLOWED` literals of `tests/arch_*.rs` themselves, never a doc's prose. The measured column of the floors is `docs/scoreboard/mutants.json`, copied from a measurement run's own artifacts in the shape the tool's header defines; until it exists every floor reads "unmeasured". A floor moves only on a record a measurement produced: the schedule is gone since #303, so that is a dispatched run, or run 40473522272, the last scheduled one. The census cells (#380) are two more records in the same way, each written by the captain or a lane from the run it names and in the shape the tool's header defines: `docs/scoreboard/fuzz.json`, the fuzz hours of each target of `fuzz/Cargo.toml` from a dispatched Nightly, the output of `tools/fuzz-record <run>` and never typed (#445; its executions, corpus additions and crashes, a crash never hidden; a target the record does not name reads "unmeasured"), and `docs/scoreboard/differential.json`, `tools/differential`'s verdict line and its `--same` floor from a Differential run ("no report yet" until it exists; an INCOMPLETE report renders INCOMPLETE, never a verdict). Against the base, no measured fuzz target may be lost, no crash count and no same-build floor may rise, and a complete report may not turn incomplete. How each number is counted: [RATCHETS.md](RATCHETS.md), [WIRE.md](WIRE.md), [NIGHTLY.md](NIGHTLY.md).
 
-<!-- scoreboard:begin -->
-| row | value | measured | record |
-|---|---:|---|---|
-| ratchet `clippy_pedantic` | 795 |  | `docs/ratchets.json` at 231ac1f |
-| ratchet `unwrap_expect_outside_tests` | 0 |  | `docs/ratchets.json` at 231ac1f |
-| ratchet `cognitive_complexity_over_25` | 18 |  | `docs/ratchets.json` at 231ac1f |
-| ratchet `duplicated_tokens` | 30928 |  | `docs/ratchets.json` at 231ac1f |
-| ratchet `missing_docs` | 126 |  | `docs/ratchets.json` at 231ac1f |
-| wire fixtures | 319 |  | `tests/wire/MANIFEST.json` |
-| consumers' fixtures | 48 over 7 consumers |  | `tests/wire_consumers/` |
-| architecture rules | 10 |  | `tests/arch_*.rs` |
-| arch rule A1 allowlist | 0 files, 0 sites |  | `tests/arch_env_reads.rs` ALLOWED |
-| arch rule A2 allowlist | 13 files, 231 sites | the rise of `src/relay.rs` recorded, #752: 13 to 13 files, 207 to 231 sites (2026-12-25) | `tests/arch_sql_sites.rs` ALLOWED |
-| arch rule A3 allowlist | 6 files, 48 sites |  | `tests/arch_explorer_sites.rs` ALLOWED |
-| arch rule A4 allowlist | 0 files, 0 sites |  | `tests/arch_no_unwrap.rs` ALLOWED |
-| arch rule A5 allowlist | 5 files, 11 sites |  | `tests/arch_no_prefix_errors.rs` ALLOWED |
-| arch rule A6 allowlist | 9 files, 13 sites | the rise of `src/relay/serve.rs` recorded, #752: 8 to 9 files, 12 to 13 sites (2026-12-25) | `tests/arch_spawn_sites.rs` ALLOWED |
-| arch rule A7 allowlist | 0 files, 0 sites |  | `tests/arch_config_env.rs` ALLOWED |
-| arch rule A8 allowlist | 0 files, 0 sites |  | `tests/arch_no_error_words.rs` ALLOWED |
-| arch rule A9 allowlist | 1 files, 2 sites |  | `tests/arch_tracker_doors.rs` ALLOWED |
-| arch rule A10 allowlist | 0 files, 0 sites |  | `tests/arch_raw_writer.rs` ALLOWED |
-| mutation floor `src/broadcast_verify.rs` | 86 | 86.0 at be4906a | `.github/workflows/nightly.yml` |
-| mutation floor `src/explorers.rs` | 82 | 100.0 at be4906a | `.github/workflows/nightly.yml` |
-| mutation floor `src/server/handlers.rs` | 100 | 100.0 at be4906a | `.github/workflows/nightly.yml` |
-| mutation floor `src/spend_gate.rs` | 90 | 91.2 at be4906a | `.github/workflows/nightly.yml` |
-| mutation floor `src/tracker_host.rs` | 75 | 97.6 at be4906a (6 equivalent) | `.github/workflows/nightly.yml` |
-| fuzz hours `beef_reader` | 0.2 | 2505352 executions, 589 corpus, 0 crashes at be4906a | https://github.com/Calhooon/bsv-wallet-cli/actions/runs/41684822793 |
-| fuzz hours `brc29_remittance` | 0.2 | 404211 executions, 361 corpus, 0 crashes at be4906a | https://github.com/Calhooon/bsv-wallet-cli/actions/runs/41684822793 |
-| fuzz hours `served_json` | 0.2 | 23107017 executions, 4001 corpus, 0 crashes at be4906a | https://github.com/Calhooon/bsv-wallet-cli/actions/runs/41684822793 |
-| fuzz hours `explorer_bodies` | 0.2 | 2116 executions, 173 corpus, 0 crashes at be4906a | https://github.com/Calhooon/bsv-wallet-cli/actions/runs/41684822793 |
-| fuzz hours `allow_pending` | 0.2 | 21315611 executions, 2755 corpus, 0 crashes at be4906a | https://github.com/Calhooon/bsv-wallet-cli/actions/runs/41684822793 |
-| bench baseline `ubuntu-latest-amd-epyc-9v74-80-core-processor-4-cores` | 10 benches, 1 runs |  | `benches/baseline.json` |
-| bench baseline `ubuntu-latest-intel-r-xeon-r-6975p-c-4-cores` | 10 benches, 1 runs |  | `benches/baseline.json` |
-| e2e scenarios | 37 |  | `tests/e2e/scenarios/` |
-| hermetic flag `E2E_HERMETIC` | present |  | `tests/e2e/lib/browsers.js` |
-| differential `45fecea` against `e5bf424` | 0 | 375 calls, 37 commands; the same-build floor 0; complete | https://github.com/Calhooon/bsv-wallet-cli/actions/runs/41253245406 |
-<!-- scoreboard:end -->
-
 ## 5. The three crates and the stack
 
 One scoreboard, three crate rows: this one, `Calhooon/bsv-wallet-toolbox-rs#80` and `Calhooon/bsv-rs#101`, the same standard on all three; the libraries' lanes and landings are the stack keeper's (#106, "The three crates and their dependents"). A change to a transition, a word or the evidence rule is a witness scenario in the stack before it is a CLI change; every issue carries a **Stack alignment** line naming the charter section, the tests T1 to T6 or the ruling it refines (#106, "Staying in line with bsv-stack-lean").
