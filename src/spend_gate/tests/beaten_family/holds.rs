@@ -14,6 +14,7 @@ use crate::test_support::coins::storage_for;
 use crate::tracker_host::tests::FixedClock;
 
 mod edges;
+mod unread;
 
 /// What every store's first open under this version writes.
 async fn first_open(storage: &StorageSqlx) {

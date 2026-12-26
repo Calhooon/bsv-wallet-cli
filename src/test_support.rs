@@ -26,6 +26,7 @@ mod chain_tracker;
 pub use chain_tracker::TestChainTracker;
 #[macro_use]
 mod no_tracker;
+pub(crate) mod first_headers;
 // The binary's tests read it; the library's do not.
 #[allow(unused_imports)]
 pub use no_tracker::NoTracker;
