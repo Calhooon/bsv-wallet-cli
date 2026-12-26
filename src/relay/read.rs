@@ -37,15 +37,16 @@ pub(crate) fn token_shape(token: &str) -> Result<(), &'static str> {
 /// payload in two more and its reader, the JSON parser's own limit, takes
 /// 127: a payload within this bound never stops its page from being read.
 /// An event with a merkle path nests a handful.
-pub(super) const NESTING_MAX: usize = 64;
+pub(crate) const NESTING_MAX: usize = 64;
 
 /// The answer to a callback nested deeper, worded as the framework words a
 /// body that is not JSON.
-pub(super) const TOO_DEEP: &str =
+pub(crate) const TOO_DEEP: &str =
     "Failed to parse the request body as JSON: nested deeper than 64 levels";
 
-/// Whether `json`, which has parsed as JSON, nests more than `most` levels.
-pub(super) fn nested_deeper_than(most: usize, json: &[u8]) -> bool {
+/// Whether `json` nests more than `most` levels. Nothing is allocated. Of a
+/// text that is not JSON the count is right up to the byte a parser stops at.
+pub(crate) fn nested_deeper_than(most: usize, json: &[u8]) -> bool {
     let (mut depth, mut in_string, mut escaped) = (0_usize, false, false);
     for byte in json {
         match byte {

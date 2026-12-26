@@ -29,6 +29,7 @@ use std::time::Duration;
 use tower_http::trace::TraceLayer;
 
 use crate::config::{Config, ServerSettings};
+use handlers::json_body::{Bounded, TooDeep};
 use handlers::WalletState;
 pub use origin_gate::{AllowedOrigins, OriginatorRule};
 
@@ -395,10 +396,14 @@ pub fn make_router_owing(wallet: WalletState, config: ServerConfig, owed: HealOw
         // (it answers every parsed Origin's OPTIONS and echoes it on every
         // answer, #414 L5b; a preflight carries no bearer, and the echo rides
         // a 401 so a browser reads it: #138), auth, the browser gate (#411,
-        // #414), both BEFORE the body is read, the body; each door then asks
-        // its powers (`powers`).
+        // #414), a revoked row the body cannot change (#753), all BEFORE the
+        // body is read, the body; each door then asks its powers (`powers`).
         .layer(middleware::from_fn_with_state(wallet.clone(), heal_owed))
         .layer(middleware::from_fn(lenient_json_body))
+        .layer(middleware::from_fn_with_state(
+            wallet.clone(),
+            powers::refuse_revoked,
+        ))
         .layer(middleware::from_fn(origin_gate::gate))
         .layer(middleware::from_fn(auth_middleware))
         .layer(cors)
@@ -491,28 +496,48 @@ async fn arc_callback_with_deadline(
             .into_response();
     }
 
-    let bytes = match axum::body::to_bytes(request.into_body(), 1_000_000).await {
-        Ok(b) => b,
-        Err(_) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                Json(json!({"code": "TOO_LARGE", "message": "payload too large"})),
-            )
-                .into_response();
-        }
-    };
-    let payload: serde_json::Value = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"code": "BAD_JSON", "message": e.to_string()})),
-            )
-                .into_response();
-        }
-    };
+    match arc_payload(request).await {
+        Ok(payload) => ingest_arc_before_deadline(wallet.storage(), &payload, deadline).await,
+        Err(refused) => refused,
+    }
+}
 
-    ingest_arc_before_deadline(wallet.storage(), &payload, deadline).await
+/// The most bytes of an accepted callback's body that are read.
+const CALLBACK_CAP: usize = 1_000_000;
+
+/// An accepted callback's payload: its body read, [`CALLBACK_CAP`] bytes at
+/// most, bounded in depth, then parsed; the refusal otherwise. A body with a
+/// content type is cleaned as the doors' are.
+#[allow(clippy::result_large_err)] // The response is the refusal.
+async fn arc_payload(request: Request) -> Result<serde_json::Value, Response> {
+    let typed = (request.headers()).contains_key(axum::http::header::CONTENT_TYPE);
+    let bytes = axum::body::to_bytes(request.into_body(), CALLBACK_CAP)
+        .await
+        .map_err(|_| too_large())?;
+    let bad_json = |message: String| {
+        let body = json!({"code": "BAD_JSON", "message": message});
+        (StatusCode::BAD_REQUEST, Json(body)).into_response()
+    };
+    let too_deep = |_| bad_json(TooDeep::WORDS.into());
+    let body = Bounded::of(&bytes).map_err(too_deep)?;
+    let fixed = match sanitize_lone_surrogates(&bytes) {
+        std::borrow::Cow::Owned(fixed) if typed => Some(fixed),
+        _ => None,
+    };
+    let body = match &fixed {
+        Some(fixed) => Bounded::of(fixed).map_err(too_deep)?,
+        None => body,
+    };
+    serde_json::from_slice(body.to_parse()).map_err(|e| bad_json(e.to_string()))
+}
+
+/// The refusal of a body past the bytes its door reads.
+fn too_large() -> Response {
+    (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        Json(json!({"code": "TOO_LARGE", "message": "payload too large"})),
+    )
+        .into_response()
 }
 
 async fn ingest_arc_before_deadline(
@@ -640,12 +665,13 @@ const BODY_CAP: usize = 50 * 1024 * 1024;
 /// extractors see them (see [`sanitize_lone_surrogates`]): any content type,
 /// as the doors read JSON under any (#122 item 3); with none, `{}` is read.
 /// A body whose `originator` disagrees with the admitted `Origin` is
-/// refused here, once it is read (#411).
+/// refused here, once it is read (#411). A body past the cap is 413
+/// `TOO_LARGE`, and one nested deeper than 64 levels is refused as a body
+/// that is not JSON, each before anything is parsed of it (#753). The
+/// callback's body is not read here: its door judges its token first.
 async fn lenient_json_body(request: Request, next: Next) -> Response {
-    if !request
-        .headers()
-        .contains_key(axum::http::header::CONTENT_TYPE)
-    {
+    let typed = (request.headers()).contains_key(axum::http::header::CONTENT_TYPE);
+    if !typed || request.uri().path() == origin_gate::EXEMPT {
         return next.run(request).await;
     }
     let (parts, body) = request.into_parts();
@@ -656,13 +682,11 @@ async fn lenient_json_body(request: Request, next: Next) -> Response {
     };
     let bytes = match axum::body::to_bytes(body, cap).await {
         Ok(b) => b,
-        Err(_) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                Json(json!({"code": "TOO_LARGE", "message": "payload too large"})),
-            )
-                .into_response();
-        }
+        Err(_) => return too_large(),
+    };
+    let body = match Bounded::of(&bytes) {
+        Ok(body) => body,
+        Err(deep) => return deep.into_response(),
     };
     let fixed = match sanitize_lone_surrogates(&bytes) {
         std::borrow::Cow::Borrowed(_) => None,
@@ -675,7 +699,10 @@ async fn lenient_json_body(request: Request, next: Next) -> Response {
         }
     };
     // The body as the door reads it: its originator is judged there.
-    let read = fixed.as_deref().unwrap_or(&bytes);
+    let read = match fixed.as_deref().map_or(Ok(body), Bounded::of) {
+        Ok(read) => read,
+        Err(deep) => return deep.into_response(),
+    };
     if let Some(refused) = origin_gate::refuse_body(&parts.extensions, read) {
         return refused;
     }
@@ -786,6 +813,9 @@ fn host_route_fault(e: &anyhow::Error, code: &str) -> Response {
 
 #[cfg(test)]
 mod lenient_json_tests;
+
+#[cfg(test)]
+mod body_order_tests;
 
 #[cfg(test)]
 mod bind_guard_tests;

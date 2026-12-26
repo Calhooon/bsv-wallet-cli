@@ -72,7 +72,7 @@ use std::sync::Arc;
 pub use super::error::AppError;
 use super::error::Kind;
 use super::page_bounds::check_page_bounds;
-use super::powers::{Ask, Asker};
+use super::powers::{Ask, Asker, CERTIFICATE_LIST, IDENTITY_RESOLUTION};
 use super::types::*;
 use crate::receive_door::TakenIn;
 use crate::spend_gate::send_with;
@@ -1561,7 +1561,7 @@ pub async fn list_certificates(
         .ask(
             "/listCertificates",
             None,
-            vec![Ask::named("certificate list", "generic")],
+            vec![Ask::named(CERTIFICATE_LIST, "generic")],
         )
         .await?;
     let result = wallet
@@ -1644,7 +1644,7 @@ pub async fn discover_by_identity_key(
         .ask(
             "/discoverByIdentityKey",
             None,
-            vec![Ask::named("identity resolution", "generic")],
+            vec![Ask::named(IDENTITY_RESOLUTION, "generic")],
         )
         .await?;
     let result = wallet
@@ -1667,7 +1667,7 @@ pub async fn discover_by_attributes(
         .ask(
             "/discoverByAttributes",
             None,
-            vec![Ask::named("identity resolution", "generic")],
+            vec![Ask::named(IDENTITY_RESOLUTION, "generic")],
         )
         .await?;
     let result = wallet
