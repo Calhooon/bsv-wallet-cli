@@ -553,8 +553,8 @@ pub struct Kept {
     /// Each coin a hold lists, with every hold that lists it, the oldest
     /// first: the txid of the payment that holds it and its hold's road.
     pub listed: HashMap<(String, i64), Vec<(String, String)>>,
-    /// Each output the family of a beaten payment of our own making made, with
-    /// that payment ([`beaten::Produced`]).
+    /// Each output that a payment of our own making in a beaten payment's family
+    /// made, with the beaten payment ([`beaten::Produced`]).
     pub produced: HashMap<(String, i64), String>,
 }
 
