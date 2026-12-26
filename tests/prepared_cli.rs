@@ -31,6 +31,12 @@ use bsv_wallet_toolbox::{StorageSqlx, Wallet, WalletStorageWriter};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
+#[path = "../src/test_support/no_tracker.rs"]
+#[allow(dead_code)]
+#[macro_use]
+mod no_tracker;
+#[path = "prepared_cli/posts.rs"]
+mod posts;
 #[path = "prepared_cli/reads.rs"]
 mod reads;
 
@@ -103,8 +109,9 @@ impl Prepared {
     }
 }
 
-/// The wallet of one coin with one prepared, unsent payment holding it.
-async fn prepared() -> Prepared {
+/// A new wallet of one mined coin on a file: its directory, its root key,
+/// its store and the coin's txid.
+async fn of_one_coin() -> (TempDir, PrivateKey, StorageSqlx, String) {
     let dir = TempDir::new().unwrap();
     let root = PrivateKey::random();
     let storage = StorageSqlx::open(&dir.path().join("wallet.db").to_string_lossy())
@@ -116,6 +123,12 @@ async fn prepared() -> Prepared {
         .unwrap();
     storage.make_available().await.unwrap();
     let coin = seed_coin(&storage, &root, 0).await;
+    (dir, root, storage, coin)
+}
+
+/// The wallet of one coin with one prepared, unsent payment holding it.
+async fn prepared() -> Prepared {
+    let (dir, root, storage, coin) = of_one_coin().await;
     let (txid, reference, change) = pay(storage, &root, DESCRIPTION, PAYMENT).await;
     Prepared {
         dir,
@@ -145,38 +158,12 @@ async fn pay(
     description: &str,
     sats: i64,
 ) -> (String, String, i64) {
-    let wallet = Wallet::new(
-        Some(root.clone()),
-        storage,
-        MockWalletServices::builder().build(),
-    )
-    .await
-    .unwrap();
-    let output = CreateActionOutput {
-        locking_script: LockingScript::from_hex("51").unwrap().to_binary(),
-        satoshis: u64::try_from(sats).unwrap(),
-        output_description: "the payment".into(),
-        basket: None,
-        custom_instructions: None,
-        tags: None,
-    };
-    let options = CreateActionOptions {
-        no_send: Some(true),
-        accept_delayed_broadcast: Some(false),
-        ..Default::default()
-    };
-    let args = CreateActionArgs {
-        description: description.into(),
-        outputs: Some(vec![output]),
-        options: Some(options),
-        input_beef: None,
-        inputs: None,
-        lock_time: None,
-        version: None,
-        labels: None,
-    };
+    let services = MockWalletServices::builder().build();
+    let wallet = Wallet::new(Some(root.clone()), storage, services)
+        .await
+        .unwrap();
     let made = wallet
-        .create_action(args, Some("app.example"))
+        .create_action(payment_args(description, sats, true), Some("app.example"))
         .await
         .unwrap();
     let txid = made.txid.unwrap().to_string();
@@ -190,6 +177,34 @@ async fn pay(
     .await
     .unwrap();
     (txid, reference, change)
+}
+
+/// `createAction`'s arguments for one `sats` output: `noSend`, or posted at
+/// once.
+fn payment_args(description: &str, sats: i64, no_send: bool) -> CreateActionArgs {
+    let output = CreateActionOutput {
+        locking_script: LockingScript::from_hex("51").unwrap().to_binary(),
+        satoshis: u64::try_from(sats).unwrap(),
+        output_description: "the payment".into(),
+        basket: None,
+        custom_instructions: None,
+        tags: None,
+    };
+    let options = CreateActionOptions {
+        no_send: Some(no_send),
+        accept_delayed_broadcast: Some(false),
+        ..Default::default()
+    };
+    CreateActionArgs {
+        description: description.into(),
+        outputs: Some(vec![output]),
+        options: Some(options),
+        input_beef: None,
+        inputs: None,
+        lock_time: None,
+        version: None,
+        labels: None,
+    }
 }
 
 /// The `n`th coin's locking script (the wallet's change key at
@@ -731,8 +746,8 @@ fn abort_action_refuses_a_payment_a_broadcaster_took() {
     });
 }
 
-/// The post of `txid` as the wallet library records it on the payment's
-/// request: one broadcaster, its definitive refusal.
+/// The post of `txid` as the wallet library recorded one before it kept a
+/// post record: the note of its words alone, one definitive refusal.
 async fn posted(storage: &StorageSqlx, txid: &str) {
     use bsv_wallet_toolbox::services::{PostBeefResult, PostTxResultForTxid};
     let refusal = PostBeefResult {
@@ -764,8 +779,8 @@ async fn posted(storage: &StorageSqlx, txid: &str) {
     assert_eq!(wrote.unwrap().rows_affected(), 1, "the payment's request");
 }
 
-/// Issue 746, before the act: `abort-action` of a payment that was posted
-/// prints, with its result, that a broadcaster may still hold it and that
+/// Issue 746, before the act: `abort-action` of a payment an older version
+/// posted (its notes on record, no post record) prints, with its result, that a broadcaster may still hold it and that
 /// the payee may be paid twice; under `--json` the answer gains `posted`
 /// and `warning`. It stays one step. A payment never posted prints neither
 /// (the two tests above compare its whole answer).
