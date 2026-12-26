@@ -191,15 +191,16 @@ async fn release_held_does_not_pass_a_kept_proof_on_another_road() {
 /// and the library's words for the payment are `words`.
 async fn never_served(
     road: Road,
-    (word, request): (&str, &str),
+    words: (&str, &str),
 ) -> (tempfile::TempDir, Family, Vec<(String, i64)>) {
-    let (dir, family, coins) = held_before(road).await;
-    let short = family.services(BEATEN_AT, false);
-    family.named_beaten(&short, &family.competitor).await;
-    assert!(proof_kept(&family).await);
-    set_words(&family, &family.parent, word, request).await;
-    unmoved(&family, road, &coins, "never served").await;
-    (dir, family, coins)
+    let held = held_before(road).await;
+    let (_, family, coins) = &held;
+    let (short, by) = (family.services(BEATEN_AT, false), &family.competitor);
+    family.named_beaten(&short, by).await;
+    set_words(family, &family.parent, words.0, words.1).await;
+    assert!(proof_kept(family).await);
+    unmoved(family, road, coins, "never served").await;
+    held
 }
 
 /// [`cases`], and the words the library left.
@@ -209,12 +210,11 @@ fn cases_and_beaten() -> impl Iterator<Item = (Road, (&'static str, &'static str
     cases().chain(beaten)
 }
 
-/// The hold is ended by the competitor on `road`, and lists `coins` alone.
-async fn ended_by_the_competitor(family: &Family, road: Road, coins: &[(String, i64)], case: &str) {
-    let ended = (road.as_str().to_string(), Some("competitor".to_string()));
-    let hold = hold_of(&family.storage, &family.parent).await;
-    assert_eq!(hold, ended, "{case}");
-    assert_eq!(listed(family).await, coins, "{case}");
+/// The hold is ended on `road` `by` this, and lists `coins` alone.
+async fn ended(family: &Family, (road, by): (Road, &str), coins: &[(String, i64)], case: &str) {
+    let (on, end) = hold_of(&family.storage, &family.parent).await;
+    let read = (on.as_str(), end.as_deref(), listed(family).await);
+    assert_eq!(read, (road.as_str(), Some(by), coins.to_vec()), "{case}");
 }
 
 /// The round a spending command runs is all that ever looks: short of the
@@ -227,7 +227,7 @@ async fn a_spending_command_ends_a_hold_of_another_road_at_the_depth() {
         before_a_spend(&family, &family.services(BEATEN_AT, false)).await;
         unmoved(&family, road, &coins, &case).await;
         before_a_spend(&family, &family.services(BEATEN_AT + 1, false)).await;
-        ended_by_the_competitor(&family, road, &coins, &case).await;
+        ended(&family, (road, "competitor"), &coins, &case).await;
     }
 }
 
@@ -238,15 +238,15 @@ async fn a_spending_command_ends_a_hold_of_another_road_at_the_depth() {
 async fn a_spending_command_lets_a_replaced_proof_go_on_another_road() {
     for (road, words, case) in cases_and_beaten() {
         let (_dir, family, coins) = never_served(road, words).await;
-        before_a_spend(&family, &replaced(&family, true)).await;
-        assert!(!proof_kept(&family).await, "{case}");
+        let gone = replaced(&family, true);
+        before_a_spend(&family, &gone).await;
         unmoved(&family, road, &coins, &case).await;
+        assert!(!proof_kept(&family).await, "{case}");
     }
     for road in [Road::Daemon, Road::Upgrade] {
-        let (_dir, family, _) = never_served(road, ("completed", "completed")).await;
+        let (_dir, family, coins) = never_served(road, ("completed", "completed")).await;
         before_a_spend(&family, &replaced(&family, true)).await;
-        let ended = (road.as_str().to_string(), Some("proof".to_string()));
-        assert_eq!(hold_of(&family.storage, &family.parent).await, ended);
+        ended(&family, (road, "proof"), &coins, "proven").await;
     }
 }
 
@@ -308,7 +308,7 @@ async fn a_replaced_block_opens_a_hold_of_another_road_again_as_it_was() {
             let was = stored(&family).await;
             let deep = family.services(BEATEN_AT + 1, false);
             before_a_spend(&family, &deep).await;
-            ended_by_the_competitor(&family, road, &coins, &case).await;
+            ended(&family, (road, "competitor"), &coins, &case).await;
             assert!(watched_coin(&family, &coins[0].0).await, "{case}");
             assert!(!watched_coin(&family, &family.outside.0).await, "{case}");
 
@@ -332,12 +332,10 @@ async fn a_replaced_block_opens_a_hold_of_another_road_again_as_it_was() {
             if matches!(by, By::Pass) {
                 set_words(&family, &family.parent, "completed", "completed").await;
                 before_a_spend(&family, &replaced(&family, true)).await;
-                let ended = (road.as_str().to_string(), Some("proof".to_string()));
-                assert_eq!(hold_of(&family.storage, &family.parent).await, ended);
-                assert_eq!(listed(&family).await, coins, "{case}");
+                ended(&family, (road, "proof"), &coins, &case).await;
             } else {
                 before_a_spend(&family, &deep).await;
-                ended_by_the_competitor(&family, road, &coins, &case).await;
+                ended(&family, (road, "competitor"), &coins, &case).await;
             }
         }
     }

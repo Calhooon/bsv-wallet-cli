@@ -63,14 +63,16 @@ async fn the_round_before_a_spend_costs_no_more_with_no_hold_and_two_reads_with_
             STATEMENTS.fetch_add(1, Ordering::SeqCst);
         }
     });
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("wallet.db");
-    let storage = StorageSqlx::open(path.to_str().unwrap()).await.unwrap();
-    let identity = "02".to_string() + &"ab".repeat(32);
+    let (dir, identity) = (
+        tempfile::tempdir().unwrap(),
+        format!("02{}", "ab".repeat(32)),
+    );
+    let db = dir.path().join("wallet.db").display().to_string();
+    let storage = StorageSqlx::open(&db).await.unwrap();
     storage.migrate("round-cost", &identity).await.unwrap();
     storage.make_available().await.unwrap();
-    let user = storage.find_or_insert_user(&identity).await.unwrap().0;
     bsv_wallet_cli::store::first_open(&storage).await.unwrap();
+    let (user, _) = storage.find_or_insert_user(&identity).await.unwrap();
     // The tracker's tables, as any earlier pass or guard leaves them.
     feed_cursor(&storage).await.unwrap();
 
