@@ -819,6 +819,9 @@ mod lenient_json_tests;
 mod body_order_tests;
 
 #[cfg(test)]
+mod bearer_tests;
+
+#[cfg(test)]
 mod bind_guard_tests;
 
 #[cfg(test)]

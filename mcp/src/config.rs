@@ -105,9 +105,8 @@ pub struct Config {
     /// carries, not blank (default `http://localhost`).
     pub wallet_origin: String,
     /// `WALLET_AUTH_TOKEN`: the wallet's bearer (its `AUTH_TOKEN`), sent on
-    /// the owner's routes (`/origins`), when set and not empty. One of
-    /// whitespace only, or that begins or ends with whitespace, is refused:
-    /// no wallet starts on such a token (#800).
+    /// the owner's routes (`/origins`), when set and not empty. One no
+    /// caller could ever send is refused, as the wallet refuses it (#800).
     pub wallet_auth_token: Option<Secret>,
     /// `RELAY_URL`: the callback relay (`bsv-wallet-relay`), an http or
     /// https URL; unset or empty is no relay.

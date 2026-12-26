@@ -466,11 +466,12 @@ fn an_empty_relay_url_is_no_relay_and_an_empty_token_none() {
 /// #800: a `WALLET_AUTH_TOKEN` no wallet starts on is refused by name, its
 /// characters never shown; an empty one stays no bearer (above).
 #[test]
-fn a_wallet_auth_token_with_whitespace_around_it_is_refused_by_name() {
+fn a_wallet_auth_token_no_caller_could_send_is_refused_by_name() {
     for (value, which) in [
         ("  ", "it is whitespace only"),
-        ("bearer-bytes ", "it begins or ends with whitespace"),
-        (" bearer-bytes", "it begins or ends with whitespace"),
+        ("bearer-bytes ", "it ends with whitespace"),
+        ("bearer-bytes\u{1}k", "it holds a control character"),
+        ("bearer-bytes\u{e9}", "it holds a character outside ASCII"),
     ] {
         let config::Refused { errors, config: c } =
             config(&[("WALLET_AUTH_TOKEN", value)]).unwrap_err();
@@ -489,6 +490,14 @@ fn a_wallet_auth_token_with_whitespace_around_it_is_refused_by_name() {
             "{table}"
         );
         assert!(!table.contains("bearer-bytes"), "{table}");
+    }
+    // Whitespace before or inside a token can be sent: taken as set.
+    for value in [" bearer-bytes", "bearer\tbytes"] {
+        let c = config(&[("WALLET_AUTH_TOKEN", value)]).unwrap();
+        assert_eq!(
+            c.wallet_auth_token.as_ref().map(config::Secret::expose),
+            Some(value)
+        );
     }
 }
 

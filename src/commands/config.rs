@@ -143,14 +143,20 @@ mod tests {
         assert!(run(&Config::default(), true).is_ok());
     }
 
-    /// #800: the three shapes of an unusable `AUTH_TOKEN` are marked as any
+    /// #800: the shapes of an unusable `AUTH_TOKEN` are marked as any
     /// refused row is, the token's characters never printed.
     #[test]
     fn a_refused_auth_token_is_marked_and_never_printed() {
         for (value, shown, which) in [
             ("", "empty", "it is empty"),
             ("  ", "<set>", "it is whitespace only"),
-            ("tok-auth ", "<set>", "it begins or ends with whitespace"),
+            ("tok-auth ", "<set>", "it ends with whitespace"),
+            ("tok-auth\u{1}k", "<set>", "it holds a control character"),
+            (
+                "tok-auth\u{e9}",
+                "<set>",
+                "it holds a character outside ASCII",
+            ),
         ] {
             let refused = Config::from_pairs(&[("AUTH_TOKEN", value)]).unwrap_err();
             let out = table(&refused.config.knobs());

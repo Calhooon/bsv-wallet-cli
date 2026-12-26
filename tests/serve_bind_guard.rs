@@ -213,8 +213,7 @@ fn a_bad_allowed_origins_entry_refuses_the_start_by_its_rule() {
     }
 }
 
-/// #800: an `AUTH_TOKEN` that is empty, whitespace only, or begins or ends
-/// with whitespace refuses the start by name, one line on stderr and exit 1,
+/// #800: an `AUTH_TOKEN` no caller could ever send refuses the start by name, one line on stderr and exit 1,
 /// at an open bind (where whitespace once passed the guard as a token) and
 /// for a command that serves nothing; `config` prints its row and exits 1,
 /// and `init` runs.
@@ -233,7 +232,9 @@ fn an_unusable_auth_token_refuses_the_start_by_name() {
     for (token, shown, which) in [
         ("", "", "it is empty"),
         ("  ", "<set>", "it is whitespace only"),
-        ("tok ", "<set>", "it begins or ends with whitespace"),
+        ("tok ", "<set>", "it ends with whitespace"),
+        ("to\u{1}k", "<set>", "it holds a control character"),
+        ("tok\u{e9}", "<set>", "it holds a character outside ASCII"),
     ] {
         let line = format!(
             "Error: AUTH_TOKEN is \"{shown}\", which is not a bearer token ({which}): give it \
