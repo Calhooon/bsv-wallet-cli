@@ -106,9 +106,7 @@ jobs:
 
   # lint's key (#494): no shared-key in ci.yml, so rust-cache names it by the
   # job id, `lint`; `shared-key: lint` here yields the same prefix,
-  # v0-rust-lint-Linux-x64. lint compiles two builds into it: Clippy on
-  # stable (the gate) and the ratchet's clippy and rustdoc on the pinned
-  # toolchain (tools/ratchet's own invocations, measured and not checked).
+  # v0-rust-lint-Linux-x64. lint compiles Clippy's build into it, on stable.
   lint-key:
     name: beta's lint build under main's scope
     if: ${{ contains(fromJSON('["all", "lint"]'), inputs.key || 'all') }}
@@ -116,7 +114,6 @@ jobs:
     env:
       KEY_CI_JOBS: lint
       KEY_NAME: lint
-      KEY_PINNED: 1.98.1
       KEY_WORKSPACES: . -> target
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -182,7 +179,7 @@ jobs:
 
           have = {
               "key": os.environ["KEY_NAME"],
-              "toolchains": [os.environ["KEY_PINNED"], "stable"],
+              "toolchains": ["stable"],
               "env": {k: v for k, v in os.environ.items()
                       if k.startswith(keyed) and k not in ("CARGO_HOME", "RUSTUP_HOME")},
               "workspaces": workspaces(os.environ["KEY_WORKSPACES"]),
@@ -203,11 +200,6 @@ jobs:
       # hashes each installed toolchain's rustc -vV).
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:
-          toolchain: ${{ env.KEY_PINNED }}
-          components: clippy
-
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
-        with:
           toolchain: stable
           components: rustfmt, clippy
 
@@ -219,13 +211,6 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      # The ratchet's measurement alone: the same clippy and rustdoc runs as
-      # lint's step, its JSON kept off the tree.
-      - name: The ratchet's clippy and rustdoc (pinned toolchain)
-        env:
-          RUSTUP_TOOLCHAIN: ${{ env.KEY_PINNED }}
-        run: python3 tools/ratchet --out "$RUNNER_TEMP/ratchets.json" > /dev/null
 
   # Build's key, `release` (#494), which e2e-hermetic restores: the same two
   # toolchains in order and the two workspaces (`fuzz -> target` is

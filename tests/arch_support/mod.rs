@@ -13,8 +13,7 @@
 //!
 //! Test code is every item a `#[cfg(test)]` attribute carries (a
 //! `mod tests { .. }` block, a function, a statement, a field, a variant, a
-//! match arm) and every file that is test code whole, as `tools/ratchet`'s
-//! `test_files` reads it: a file under the crate's top-level `tests/`,
+//! match arm) and every file that is test code whole: a file under the crate's top-level `tests/`,
 //! `benches/` or `fuzz/`; a file a `#[cfg(test)] mod x;` declares (`x.rs` or
 //! `x/mod.rs`, or its `#[path = ".."]`); a file a plain `mod y;` declares
 //! inside a file that is already test code; and every file under such a
@@ -102,8 +101,7 @@ pub fn every_source() -> Vec<Source> {
 /// The attribute that makes an item, or the file it declares, test code.
 const CFG_TEST: &str = "#[cfg(test)]";
 
-/// The files that are test code whole, as `tools/ratchet`'s `test_files`
-/// reads them: a file under the crate's top-level `tests/`, `benches/` or
+/// The files that are test code whole: a file under the crate's top-level `tests/`, `benches/` or
 /// `fuzz/`; a file a `#[cfg(test)] mod x;` declares (`x.rs` or `x/mod.rs`,
 /// or its `#[path]`); a file a plain `mod y;` declares inside a file that
 /// is already test code; and every file of `paths` under such a module's

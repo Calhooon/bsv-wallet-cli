@@ -456,13 +456,9 @@ class TheJobsInputs(unittest.TestCase):
         self.assertIn("rustc 1.99.0", r.stderr)
 
     def test_the_pin_is_the_jobs(self):
-        # The bench job is bench.yml's since 7b32844 (it left ci.yml for a
-        # dispatch); the ratchet runs in ci.yml's lint job (#471).
         bench = job("bench.yml", "bench")
-        ratchet = job("ci.yml", "lint")
         self.assertIn(f"RUSTUP_TOOLCHAIN: {bc.TOOLCHAIN_PIN}\n", bench)
         self.assertIn(f"toolchain: {bc.TOOLCHAIN_PIN}\n", bench)
-        self.assertIn(f"toolchain: {bc.TOOLCHAIN_PIN}\n", ratchet)
 
     def test_the_nights_bench_is_the_bench_jobs_measure(self):
         # #142: the Nightly's bench job measures as bench.yml's does, on the

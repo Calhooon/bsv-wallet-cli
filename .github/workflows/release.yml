@@ -80,7 +80,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
-      pull-requests: read # ratchet and differential read PR labels through gh.
+      pull-requests: read # ci.yml's lint job asks for it to read a PR's labels.
 
   # The five parsers of a stranger's bytes, ten minutes each, side by side, on
   # the corpus checked in (#751): nothing is published over an input that

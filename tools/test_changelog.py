@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Planted cases for tools/changelog (#195), each in its own git repository
 under $TMPDIR, with a base and a head commit. No network or bytecode in the
-checkout. Run by the CI job ratchet: python3 -B tools/test_changelog.py
+checkout. Run by the CI job lint: python3 -B tools/test_changelog.py
 
 The simple heading rule deliberately refuses some lines that CommonMark
 would not render as headings: "    # x", "#hashtag", "- - -", "Foo\n- - -",

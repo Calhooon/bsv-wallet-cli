@@ -46,8 +46,7 @@ MIN_CALLS = 100
 # The runner runs an entry carries before the job gates on it; with fewer it
 # warns and passes (docs/BENCHES.md: a hosted runner's noise is unproven).
 MIN_RUNS = 5
-# The gate's compiler: the ratchet job's pin, and the bench job's
-# RUSTUP_TOOLCHAIN. --ci refuses any other rustc -V, so a PR adding a
+# The gate's compiler: the bench job's RUSTUP_TOOLCHAIN. --ci refuses any other rustc -V, so a PR adding a
 # rust-toolchain.toml cannot move the run off the entry's toolchain and
 # turn it into a warning.
 TOOLCHAIN_PIN = "1.98.1"
