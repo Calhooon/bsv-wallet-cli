@@ -9,7 +9,8 @@ use super::edges::{hold_of, set_words};
 use super::our_block_replaced::listed;
 use super::two_writers::proof_kept;
 use super::unread::file_family;
-use super::{first_open, Family, BEATEN_AT};
+use super::{first_open, release_of, Family, BEATEN_AT};
+use crate::refusal_hold::release::{Refusal, Verdict};
 use crate::refusal_hold::Road;
 use bsv_wallet_toolbox::services::mock::{MockErrorKind, MockResponse, MockWalletServices};
 
@@ -129,5 +130,51 @@ async fn a_replaced_proof_is_let_go_and_the_road_judges_in_that_step() {
         assert!(!proof_kept(&family).await);
         let hold = hold_of(&family.storage, &family.parent).await;
         assert_eq!(hold, ends(road));
+    }
+}
+
+/// Which coins of the store read spendable, and by whom each is spent.
+async fn columns(family: &Family) -> Vec<(i64, i64, Option<i64>)> {
+    sqlx::query_as("SELECT output_id, spendable, spent_by FROM outputs ORDER BY output_id")
+        .fetch_all(family.storage.pool())
+        .await
+        .unwrap()
+}
+
+/// `release-held --execute`, `minutes` from now.
+async fn released(family: &Family, services: &MockWalletServices, minutes: i64) -> Verdict {
+    let now = chrono::Utc::now().timestamp() + minutes * 60;
+    release_of(family, &family.parent, services, now).await
+}
+
+/// `release-held --execute` on each of those holds: refused `below_depth`
+/// while the proof is short of the depth and `not_answered` while the ask made
+/// once it was let go had no answer, the hold and every coin as they were. An
+/// ask answered with none, it judges by the road's own rules as before.
+#[tokio::test]
+async fn release_held_does_not_pass_a_kept_proof_on_another_road() {
+    for (road, words, case) in cases() {
+        let (_dir, family, coins) = called_since(road, words).await;
+        let before = columns(&family).await;
+        let short = family.services(BEATEN_AT, false);
+        let faulty = replaced(&family, false);
+        let below = Refusal::BelowDepth(family.parent.clone());
+        for (services, minutes, refusal) in [(&short, 1, below), (&faulty, 2, Refusal::NotAsked)] {
+            let said = released(&family, services, minutes).await;
+            assert_eq!(said, Verdict::Refused(refusal), "{case}");
+            unmoved(&family, road, &coins, &case).await;
+            assert_eq!(columns(&family).await, before, "{case}");
+        }
+        assert!(!proof_kept(&family).await, "{case}");
+
+        let said = released(&family, &replaced(&family, true), 20).await;
+        // The verifier's port has no listener, so the absence is not told; a
+        // post in flight is refused before it is asked for.
+        match (words.1, &said) {
+            ("sending", Verdict::Refused(Refusal::Sending))
+            | ("unmined", Verdict::Refused(Refusal::Taken(_)))
+            | ("invalid", Verdict::Refused(Refusal::NotAbsent(_))) => {}
+            _ => panic!("{case}: {said:?}"),
+        }
     }
 }
