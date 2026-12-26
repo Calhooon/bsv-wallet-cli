@@ -250,6 +250,26 @@ as an array of `{name, value, source}`, `value` `null` for no value (`-`,
 otherwise (`CHAINTRACKS_URL=off` is a value, the header service set off, the
 offline setting above: the string `off`; unset or blank it is `null`); `daemon` and `serve` log the same list as one line at start. [GIFT.md](GIFT.md) documents gift flows and limits.
 
+A wallet never starts with less than it was given (#800). Settings may stand
+in a `.env` file, one `NAME=value` a line, in the directory the command runs in
+(else the nearest above it); a variable already in the environment keeps its
+value there. The file is read whole before any of it is taken:
+
+- Write a value that holds a space, `"`, `$`, `#` or JSON in single quotes, and
+  one that holds `'` in double quotes (`"John's"`, with `\$` for a `$`):
+  `NOTE='the shop wallet'`, `TRUST_SETTINGS='{"trustLevel":2, ...}'`. A note is a
+  line that starts with `#`.
+- A file that exists and cannot be read whole (a line that cannot be parsed, a
+  quote left open, a file that cannot be opened) stops every command, naming the
+  file and the line's number, never the line's text, and no setting is taken
+  from it. `bsv-wallet config` shows it as its first row, refused, and exits 1;
+  `init` alone runs. No file at all is no fault.
+- `bsv-wallet-relay` reads its `.env` by the same rule, and `serve-fleet` each
+  seat's: one seat's file that cannot be read whole stops the fleet before any
+  seat starts.
+- A variable the wallet, the relay or `bsv-wallet-mcp` reads whose value is not
+  valid UTF-8 is refused by name.
+
 `TRUST_SETTINGS` (#331) is discovery's trust section: the reference's trust
 settings JSON, `{"trustLevel": 2, "trustedCertifiers": [{"name", "description",
 "identityKey", "trust", "iconUrl"}]}`, single-quoted in a `.env` (`init` writes

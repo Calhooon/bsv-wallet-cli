@@ -6,7 +6,7 @@
 
 ### `main.rs` (entrypoint)
 
-Tokio async main. Loads `.env` via `dotenvy`, parses CLI args with `clap`, initializes `tracing_subscriber`, then dispatches to the appropriate command module.
+Tokio async main. Parses CLI args with `clap`, loads the configuration (`Config::load`, which reads the `.env` whole first), initializes `tracing_subscriber`, then dispatches to the appropriate command module.
 
 Four commands bypass `WalletContext` and receive raw CLI args instead:
 - `init` — takes `&cli.db` and optional key hex (must work before `ROOT_KEY` exists)
@@ -81,7 +81,7 @@ Clap `Parser` + `Subcommand` definitions. All global flags are `#[arg(global = t
 
 ### `config.rs` (the configuration, #80)
 
-`Config::load(&Flags)` runs once in `main`, before any command: the environment is read once as a snapshot (the crate's one read of the environment; the arch rule A7 refuses any other), parsed into its group (`services`, `host`, `reconcile`, `verify`, `server`, `daemon`, `wallet`), and a malformed number, address or URL is a `ConfigError` naming the variable and its shape; every refusal is returned together (`Refused`, with the configuration at the refused settings' defaults), so `config` prints the table with the refused rows marked and exits 1, `init` runs, and every other command refuses at start naming them all. Keys and tokens are `Secret`s (`<set>` in `Debug` and `Display`). `bsv-wallet config` prints `Config::knobs()` (value and source: env, flag, default); `daemon` and `serve` log `Config::log_line()` at start. The server builds `GateOptions` from it once (`make_router`); nothing on the request path reads the environment. `RelaySettings::load()` is `bsv-wallet-relay`'s.
+`Config::load(&Flags)` runs once in `main`, before any command: the `.env` file is read whole and its variables put in the environment, all of them or none (`config/env_file.rs`, `EnvFile`, dotenvy the parser; a file that cannot be read whole is refused by its path and the line number, never its text; `bsv-wallet-relay` calls the same `load_env_file`, and `serve-fleet` reads each seat's with `EnvFile::read`), a variable the program reads that is not valid UTF-8 is refused by name (`Raw`), the environment is read once as a snapshot (the crate's one read of the environment; the arch rule A7 refuses any other), parsed into its group (`services`, `host`, `reconcile`, `verify`, `server`, `daemon`, `wallet`), and a malformed number, address or URL is a `ConfigError` naming the variable and its shape; every refusal is returned together (`Refused`, with the configuration at the refused settings' defaults), so `config` prints the table with the refused rows marked and exits 1, `init` runs, and every other command refuses at start naming them all. Keys and tokens are `Secret`s (`<set>` in `Debug` and `Display`). `bsv-wallet config` prints `Config::knobs()` (value and source: env, flag, default); `daemon` and `serve` log `Config::log_line()` at start. The server builds `GateOptions` from it once (`make_router`); nothing on the request path reads the environment. `RelaySettings::load()` is `bsv-wallet-relay`'s.
 
 **Environment variables consumed (read by `config.rs`):**
 - `ROOT_KEY` (required) — hex-encoded private key
@@ -102,7 +102,7 @@ Single line: `pub mod server;`. Exists solely so integration tests can import th
 - **`WalletContext` as the shared state object**: Every command except `init`, `daemon`, `services`, and `ui` loads a `WalletContext`, which owns the `Wallet<StorageSqlx, Services>` instance. This avoids re-initializing storage/services in each command module.
 - **`init` receives `&cli.db` not a full context**: `init` must work before `ROOT_KEY` exists (it creates it), so it can't go through `WalletContext::load`. It takes only the database path and an optional key to import.
 - **`lib.rs` only re-exports `server`**: The binary's main logic lives in `main.rs`. `lib.rs` exists solely so integration tests can import the server module (Rust test binaries can't import from a `main.rs`).
-- **Tracing defaults**: Without `RUST_LOG`, tracing filters to `bsv_wallet=info,tower_http=info`. The `--verbose` flag overrides to `debug` for all crates. `dotenvy` loads `.env` before anything else.
+- **Tracing defaults**: Without `RUST_LOG`, tracing filters to `bsv_wallet=info,tower_http=info`. The `--verbose` flag overrides to `debug` for all crates. The `.env` is read before any other setting.
 - **Chain selection via `--testnet` flag**: Defaults to mainnet. The flag propagates through `WalletContext.chain` to the store's `chain` setting (which `init` writes once), the `Wallet`'s chain and `Services` construction: one chain word per wallet (#639). On a `--testnet` wallet `getNetwork` answers `testnet` and the door judges a received payment under testnet's heights (Genesis 1,344,302); a store whose `chain` setting names the other chain is refused at open (`serve`, `daemon`, `serve-fleet`, `tick` and every command with a context). `ServicesOptions::mainnet()` vs `ServicesOptions::testnet()` selects the appropriate blockchain endpoints.
 - **Chaintracks integration at context level**: `CHAINTRACKS_URL` is applied via `ServicesOptions.with_chaintracks_url()` during context construction and is the only header source the chain tracker asks (no explorer unless `BREAK_GLASS_EXPLORER_HEADERS` is on).
 
