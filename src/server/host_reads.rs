@@ -182,7 +182,8 @@ pub(super) async fn answer_tx_word(reads: &impl TxReads, txid: &str) -> Response
 /// (`refusal_hold::past_share`). Zeros with no hold open: the basket is
 /// then not read.
 async fn read_health(storage: &StorageSqlx) -> Result<Value> {
-    let (open, held) = crate::store::refusal_hold::open_sum(storage.pool()).await?;
+    let sums = crate::store::refusal_hold::beaten::sums(storage.pool()).await?;
+    let (open, held) = sums.all();
     let basket = if open == 0 {
         0
     } else {
@@ -194,6 +195,9 @@ async fn read_health(storage: &StorageSqlx) -> Result<Value> {
         "basketSatoshis": basket,
         "pastShare": crate::refusal_hold::past_share(held, basket),
     });
+    if sums.change > 0 {
+        holds["changeSatoshis"] = json!(sums.change);
+    }
     if open > 0 {
         let now = chrono::Utc::now().timestamp();
         let rows = crate::store::refusal_hold::beside::listed_holds(storage.pool(), now).await?;
@@ -225,7 +229,9 @@ pub(super) async fn answer_health(storage: &StorageSqlx) -> Response {
 /// (`crate::refusal_hold`): `{healthy, service, refusalHolds: {open,
 /// satoshis, basketSatoshis, pastShare}}`, `refusalHolds` always present. With
 /// a hold open, `refusalHolds.holds` lists each one, `{txid, road, since,
-/// heldSatoshis}`: a refused payment's, or a beaten one's (road `beaten`).
+/// heldSatoshis}`: a refused payment's, or a beaten one's (road `beaten`); and
+/// `refusalHolds.changeSatoshis`, when there is any, is the change the beaten
+/// ones' families made, in neither sum (#790).
 /// Read on the reader without a write: a write lock held elsewhere leaves
 /// it answering; a store busy for reads is 503 `STORE_BUSY`.
 pub(super) async fn health(

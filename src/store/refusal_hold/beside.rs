@@ -34,6 +34,9 @@ pub struct Beside {
     /// Each coin: whether a beaten payment's hold keeps it, and its satoshis
     /// (the fewest any hold lists).
     coins: HashMap<(String, i64), (bool, i64)>,
+    /// What the beaten payments' families made ([`beaten::Produced`]) that a
+    /// sum would count: each coin, and its satoshis in the default basket.
+    change: HashMap<(String, i64), i64>,
     /// The holds no writer has opened yet: `(payment, coins, satoshis)`.
     due: Vec<(String, i64, i64)>,
 }
@@ -70,6 +73,17 @@ impl Beside {
                 None => kept.due.push((payment, 1, satoshis)),
             }
         }
+        let roots = kept.payments.iter().filter(|(_, beaten)| **beaten);
+        let roots: Vec<String> = roots.map(|(txid, _)| txid.clone()).collect();
+        let conn = &mut *reader.acquire().await?;
+        for made in beaten::produced_on(conn, &roots).await? {
+            let coin = (made.txid, made.vout);
+            // One a hold counts already is counted there alone.
+            let counted = kept.coins.get(&coin).is_some_and(|(_, sats)| *sats > 0);
+            if made.live && !counted {
+                kept.change.insert(coin, made.satoshis);
+            }
+        }
         Ok(kept)
     }
 
@@ -81,11 +95,12 @@ impl Beside {
         *coin = (coin.0 || beaten, coin.1.min(satoshis));
     }
 
-    /// Whether a hold keeps the coin at `txid`.`vout`.
+    /// Whether a hold keeps the coin at `txid`.`vout`, as one it lists or as
+    /// one a beaten payment's family made.
     #[must_use]
     pub fn keeps(&self, txid: &str, vout: u32) -> bool {
-        self.coins
-            .contains_key(&(txid.to_ascii_lowercase(), i64::from(vout)))
+        let coin = (txid.to_ascii_lowercase(), i64::from(vout));
+        self.coins.contains_key(&coin) || self.change.contains_key(&coin)
     }
 
     /// Every coin kept, as the JSON text [`NOT_KEPT`] binds.
@@ -94,9 +109,8 @@ impl Beside {
     ///
     /// None in practice: the outpoints are text and numbers.
     pub fn outpoints(&self) -> Result<String> {
-        Ok(serde_json::to_string(
-            &self.coins.keys().collect::<Vec<_>>(),
-        )?)
+        let kept: Vec<_> = self.coins.keys().chain(self.change.keys()).collect();
+        Ok(serde_json::to_string(&kept)?)
     }
 
     /// The payments held and the satoshis kept, by kind, each coin once.
@@ -117,6 +131,7 @@ impl Beside {
         Sums {
             refused: of(false),
             beaten: of(true),
+            change: u64::try_from(self.change.values().sum::<i64>()).unwrap_or(0),
         }
     }
 

@@ -7,7 +7,7 @@ use anyhow::Result;
 use bsv_wallet_toolbox::StorageSqlx;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::{open_in, verdicts_kept, Member, BEATEN, BEATEN_BEFORE_KEY, BEATEN_REASON, FAMILIES};
+use super::{members_of, open_in, verdicts_kept, BEATEN, BEATEN_BEFORE_KEY, BEATEN_REASON};
 use crate::store::competitors::inputs_of;
 use crate::store::refusal_hold::{tables_present, tables_present_on, TABLES};
 
@@ -447,10 +447,7 @@ pub(in crate::store::refusal_hold) async fn lock_the_failed(
     if road.is_none() {
         return Ok(0);
     }
-    let members: Vec<Member> = sqlx::query_as(FAMILIES)
-        .bind(serde_json::to_string(&[payment])?)
-        .fetch_all(&mut *conn)
-        .await?;
+    let members = members_of(conn, &[payment.to_string()]).await?;
     let spends: Vec<(i64, String, i64)> = members
         .iter()
         .filter_map(|(_, id, raw, _)| Some((*id, inputs_of(raw.as_deref()?)?)))

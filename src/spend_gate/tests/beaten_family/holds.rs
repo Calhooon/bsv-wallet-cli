@@ -17,6 +17,7 @@ mod beaten_before;
 mod built_on;
 mod edges;
 mod our_block_replaced;
+mod produced;
 mod running_wait;
 mod second_name;
 mod two_writers;

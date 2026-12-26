@@ -15,6 +15,8 @@
 // wrapped (#751).
 #![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
 use sqlx::{SqliteConnection, SqlitePool};
@@ -545,24 +547,32 @@ pub async fn tx_status(reader: &SqlitePool, txid: &str) -> Result<Option<String>
     )
 }
 
-/// The coins the open holds keep: each outpoint, `(source txid lowercased,
-/// vout)`, with every hold that lists it, the oldest first: the txid of the
-/// payment that holds it and its hold's road.
-pub type Kept = std::collections::HashMap<(String, i64), Vec<(String, String)>>;
+/// The coins the open holds keep, by outpoint: `(source txid lowercased, vout)`.
+#[derive(Debug, Default)]
+pub struct Kept {
+    /// Each coin a hold lists, with every hold that lists it, the oldest
+    /// first: the txid of the payment that holds it and its hold's road.
+    pub listed: HashMap<(String, i64), Vec<(String, String)>>,
+    /// Each output the family of a beaten payment of our own making made, with
+    /// that payment ([`beaten::Produced`]).
+    pub produced: HashMap<(String, i64), String>,
+}
 
 /// Every coin an open hold keeps (the gate's place 4), after the hold of each
 /// payment found beaten is opened ([`beaten`]): so there is no moment between
 /// the wallet library's word that a payment is beaten and its coins being
-/// withheld. Four reads, however many payments are beaten; a write only when
-/// a hold is opened. A store without the tables answers none.
+/// withheld. Four reads, however many payments are beaten, and one more while
+/// a hold of road `beaten` is open; a write only when a hold is opened. A
+/// store without the tables answers none.
 ///
 /// # Errors
 ///
 /// A failed read or write.
 pub async fn kept_now(storage: &StorageSqlx, now: i64) -> Result<(Kept, Vec<beaten::Beaten>)> {
     let reader = storage.pool();
+    let mut kept = Kept::default();
     if !readable(reader).await? {
-        return Ok((Kept::new(), Vec::new()));
+        return Ok((kept, Vec::new()));
     }
     let opened = beaten::open_needed(storage, now).await?;
     let rows: Vec<(String, i64, String, String)> = sqlx::query_as(
@@ -572,11 +582,17 @@ pub async fn kept_now(storage: &StorageSqlx, now: i64) -> Result<(Kept, Vec<beat
     )
     .fetch_all(reader)
     .await?;
-    let mut kept = Kept::new();
+    let mut roots = Vec::new();
     for (source, vout, holder, road) in rows {
-        kept.entry((source.to_ascii_lowercase(), vout))
-            .or_default()
-            .push((holder, road));
+        if road == beaten::BEATEN && !roots.contains(&holder) {
+            roots.push(holder.clone());
+        }
+        let coin = (source.to_ascii_lowercase(), vout);
+        kept.listed.entry(coin).or_default().push((holder, road));
+    }
+    for made in beaten::produced_on(&mut *reader.acquire().await?, &roots).await? {
+        let coin = (made.txid, made.vout);
+        kept.produced.entry(coin).or_insert(made.root);
     }
     Ok((kept, opened))
 }

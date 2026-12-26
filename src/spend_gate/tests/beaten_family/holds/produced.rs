@@ -1,0 +1,207 @@
+//! What a beaten payment of our own making and the payments built on it made
+//! (#790): while the hold of road `beaten` is open none of it is offered,
+//! whatever the payment's tracker row reads, so also while the competitor is
+//! only named and the header service is out. A payment received is never held
+//! by this. It ends with the hold. On a store in a file, by the real writers.
+
+use std::sync::Arc;
+
+use bsv_wallet_toolbox::services::mock::MockWalletServices;
+
+use super::edges::{hold_of, set_words};
+use super::two_writers::{proof_kept, tracked_live};
+use super::unread::Left;
+use super::{balance, empty_handed, first_open, release, Family, Shape, BEATEN_AT};
+use crate::refusal_hold::release::Verdict;
+use crate::spend_gate::tests::{assess, opts, UserCoins};
+use crate::spend_gate::{assess_named, refusal, GateError, HeldCoin};
+use crate::store::refusal_hold::beaten::sums;
+use crate::test_support::first_headers::FirstHeaders;
+use crate::test_support::{p2pkh, raw_tx, txid_of};
+use crate::tracker_host::tests::{header_with_hash, path_of, proof_answer};
+
+/// What C's output 0, its change, is worth to the wallet.
+const CHANGE: u64 = 900;
+
+/// P live and its competitor named with the header service out: no proof is
+/// kept, P's word is its hints', and the hold is open. And C's change.
+async fn named_alone() -> (tempfile::TempDir, Arc<Family>, i64) {
+    let (dir, family) = tracked_live().await;
+    let change = family.change_of_the_child().await;
+    let short = family.services(BEATEN_AT, false);
+    assert_eq!(family.offered_at(&short, 2).await, vec![change], "before");
+    assert_eq!(balance(&family.storage).await, CHANGE);
+    family.name_with_no_header().await;
+    (dir, family, change)
+}
+
+impl Family {
+    /// The competitor named, the header at its height not read.
+    async fn name_with_no_header(&self) {
+        self.hold_as_seen().await;
+        let services = FirstHeaders::new(self.services(BEATEN_AT, false), BEATEN_AT, [None]);
+        self.named_beaten(&services, &self.competitor).await;
+        assert!(!proof_kept(self).await);
+        assert_eq!(self.left().await, Left::Open);
+    }
+
+    /// The coins the gate holds back, with why.
+    async fn held(&self, services: &MockWalletServices) -> Vec<HeldCoin> {
+        let coins = UserCoins::new(&self.storage, self.user);
+        let read = assess(coins, services, &opts(2, true), None).await;
+        read.unwrap().held
+    }
+
+    /// P's own proof, its block above the competitor's replaced one.
+    fn our_proof(&self) -> MockWalletServices {
+        let at = BEATEN_AT + 1;
+        let own = proof_answer(Some(path_of(&self.parent, at)));
+        let services = self.services_with(BEATEN_AT + 3, true, own);
+        services.set_header_for_height(header_with_hash(at, &self.parent, 0));
+        services
+    }
+}
+
+/// The change is held for a reason of its own that names both payments, at the
+/// allocation's door and at the named one, and `balance` and the sums say so.
+#[tokio::test]
+async fn the_change_built_on_a_named_payment_is_held_and_every_sum_says_so() {
+    let (_dir, family, change) = named_alone().await;
+    assert_eq!(family.word().await, "announced", "the hints' word");
+    let short = family.services(BEATEN_AT, false);
+    assert_eq!(family.offered_at(&short, 2).await, Vec::<i64>::new());
+    let held = family.held(&short).await;
+    let coin = held.iter().find(|c| c.output_id == change).unwrap();
+    let opening = format!(
+        "held: produced by {} while payment {}, which it is or is built on, is held",
+        family.child, family.parent
+    );
+    assert_eq!(coin.word, "held");
+    assert!(coin.reason.starts_with(&opening), "{}", coin.reason);
+
+    let coins = UserCoins::new(&family.storage, family.user);
+    let named = [(family.child.clone(), 0).into()];
+    let named = assess_named(coins, &short, &opts(2, true), &named, &[], false).await;
+    let named: Result<Vec<HeldCoin>, GateError> = named;
+    assert_eq!(named.unwrap()[0].reason, coin.reason);
+
+    let sums = sums(family.storage.pool()).await.unwrap();
+    assert_eq!((sums.beaten, sums.change), ((1, 13_000), CHANGE));
+    assert_eq!(balance(&family.storage).await, 0);
+    let read = assess(coins, &short, &opts(2, true), None).await.unwrap();
+    let short_of = bsv_sdk::Error::WalletError("short".into());
+    let said = refusal(coins, &read, &short_of, 500).await.to_string();
+    let clause = "; 13000 sats are held by 1 payment(s) refused or beaten, 1 of them beaten";
+    let of_change = "; 900 sats of change made by the beaten or by what is built on them are not \
+                     offered unless the beaten payment is proven)";
+    assert!(said.contains(clause) && said.contains(of_change), "{said}");
+    assert!(said.contains(&coin.reason), "{said}");
+}
+
+/// The hold ends by the payment's own proof: the change is offered again, and
+/// not a step before the hold ends.
+#[tokio::test]
+async fn the_change_is_offered_again_once_the_payment_is_proven() {
+    let (_dir, family, change) = named_alone().await;
+    let proven = family.our_proof();
+    family.track(&proven, 60 * 24).await;
+    assert_eq!(family.word().await, "mined");
+    assert_eq!(family.offered_at(&proven, 2).await, Vec::<i64>::new());
+
+    family.close_in(&proven, 60 * 24).await;
+    let hold = hold_of(&family.storage, &family.parent).await;
+    assert_eq!(hold, ("beaten".into(), Some("proof".into())));
+    assert_eq!(family.offered_at(&proven, 2).await, vec![change]);
+    assert_eq!(balance(&family.storage).await, CHANGE);
+    assert_eq!(sums(family.storage.pool()).await.unwrap().change, 0);
+}
+
+/// The hold ends by the competitor at the depth: the family is dead and its
+/// change with it, while the store still reads it live.
+#[tokio::test]
+async fn the_change_is_gone_once_the_competitor_is_at_the_depth() {
+    let (_dir, family, change) = named_alone().await;
+    let deep = family.services(BEATEN_AT + 1, false);
+    family.close_in(&deep, 11).await;
+    let hold = hold_of(&family.storage, &family.parent).await;
+    assert_eq!(hold, ("beaten".into(), Some("competitor".into())));
+    assert!(!family.offered_at(&deep, 2).await.contains(&change));
+    let held = family.held(&deep).await;
+    let coin = held.iter().find(|c| c.output_id == change).unwrap();
+    let dead = format!("dead lineage: ancestor {} conflicted", family.parent);
+    assert_eq!(coin.reason, dead);
+}
+
+/// The operator releases the hold of a payment retired with no proof of its
+/// competitor found: the change goes with the payment, `failed` now.
+#[tokio::test]
+async fn the_change_is_gone_once_the_operator_released_the_hold() {
+    let (_dir, family, change) = named_alone().await;
+    set_words(&family, &family.parent, "failed", "invalid").await;
+    let gone = empty_handed(&family, BEATEN_AT + 60);
+    let now = chrono::Utc::now().timestamp() + 700;
+    let verdict = release(&family, &gone, now).await;
+    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+    let held = family.held(&gone).await;
+    let coin = held.iter().find(|c| c.output_id == change).unwrap();
+    let dead = format!("dead lineage: ancestor {} failed", family.parent);
+    assert_eq!(coin.reason, dead);
+}
+
+/// A payment received that is built on C is in the family and its coin is
+/// offered all the same, under the caller's word for a received coin; made by
+/// this wallet, the same payment's coin is held.
+#[tokio::test]
+async fn a_received_payment_built_on_the_family_is_offered() {
+    let (_dir, family, change) = named_alone().await;
+    let raw = raw_tx(&[(&family.child, 1)], &[(500, p2pkh([6; 20]))]);
+    let basket = "SELECT basket_id FROM outputs WHERE output_id = ?";
+    let basket = sqlx::query_scalar(basket).bind(change);
+    let at = (
+        family.user,
+        basket.fetch_one(family.storage.pool()).await.unwrap(),
+    );
+    let coin = super::super::payment(&family.storage, at, &raw, false, &[]).await;
+    let built = txid_of(&raw);
+    let spends = "INSERT INTO tx_inputs (source_txid, source_vout, txid) VALUES (?, 1, ?)";
+    super::write(&family.storage, spends, &[&family.child, &built]).await;
+
+    let short = family.services(BEATEN_AT, false);
+    let offered = || async {
+        let coins = UserCoins::new(&family.storage, family.user);
+        let gate = opts(2, true).with_allow_received(true);
+        let read = assess(coins, &short, &gate, None).await.unwrap();
+        read.offered.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+    };
+    assert_eq!(offered().await, vec![coin]);
+    assert_eq!(balance(&family.storage).await, CHANGE, "its own 900");
+    let ours = "UPDATE transactions SET is_outgoing = 1 WHERE txid = ?";
+    super::write(&family.storage, ours, &[&built]).await;
+    assert_eq!(offered().await, Vec::<i64>::new(), "it is in the family");
+}
+
+/// The ruling is for a payment of our own making: where the payment named
+/// beaten is one we received, the change of ours built on it is offered as
+/// before, and so is that of a payment held on another road.
+#[tokio::test]
+async fn a_received_payment_beaten_and_another_road_hold_no_change() {
+    for road in ["beaten", "daemon"] {
+        let shape = match road {
+            "beaten" => Shape::Received,
+            _ => Shape::Ours,
+        };
+        let family = Family::of(shape).await;
+        first_open(&family.storage).await;
+        let change = family.change_of_the_child().await;
+        if road == "beaten" {
+            family.name_with_no_header().await;
+        } else {
+            crate::test_support::holds::hold_open(&family.storage, &family.parent).await;
+        }
+        let hold = hold_of(&family.storage, &family.parent).await;
+        assert_eq!(hold, (road.to_string(), None));
+        let short = family.services(BEATEN_AT, false);
+        assert_eq!(family.offered_at(&short, 2).await, vec![change], "{road}");
+        assert_eq!(sums(family.storage.pool()).await.unwrap().change, 0);
+    }
+}
