@@ -9,9 +9,11 @@
 //! harness pins is UNCHANGED (process consolidation only, zero harness edits).
 //!
 //! Key handling: per-wallet secrets cannot ride process env when one process
-//! holds many wallets, so each seat's `.env` is read by path (dotenvy iterator
-//! — never loaded into the process environment; keys stay scoped to their
-//! context, exactly the isolation the per-process shape had). Global env
+//! holds many wallets, so each seat's `.env` is read by path (`EnvFile` — never
+//! loaded into the process environment; keys stay scoped to their context,
+//! exactly the isolation the per-process shape had). A seat's file that
+//! cannot be read whole is refused by its path and the line, and the fleet
+//! does not start: no seat serves with less than it was given. Global env
 //! (ARC_URL, CHAINTRACKS_URL, AUTH_TOKEN, BIND_ADDR, TLS_*) still applies to
 //! every tenant, matching the fleet's identical-services reality.
 //!
@@ -33,6 +35,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 use crate::context::WalletContext;
+use crate::env_file::EnvFile;
 use crate::server::{self, ServerConfig, TlsConfig};
 
 /// One `--wallet` spec, parsed.
@@ -98,10 +101,7 @@ pub fn parse_fleet(specs: &[String]) -> Result<Vec<FleetEntry>> {
 
 /// Read ROOT_KEY from a seat's `.env` WITHOUT touching process env.
 pub fn root_key_from_env_file(env_path: &Path) -> Result<String> {
-    let iter = dotenvy::from_path_iter(env_path)
-        .with_context(|| format!("reading {}", env_path.display()))?;
-    for item in iter {
-        let (k, v) = item.with_context(|| format!("parsing {}", env_path.display()))?;
+    for (k, v) in EnvFile::read(env_path)?.variables() {
         if k == "ROOT_KEY" && !v.is_empty() {
             return Ok(v);
         }
@@ -132,10 +132,7 @@ pub const SHARED_ENV_KEYS: &[&str] = &[
 /// Refuse a seat whose .env sets a SHARED key to a value differing from the
 /// process env (values never printed — these are secrets).
 pub fn assert_env_uniform(env_path: &Path) -> Result<()> {
-    let iter = dotenvy::from_path_iter(env_path)
-        .with_context(|| format!("reading {}", env_path.display()))?;
-    for item in iter {
-        let (k, v) = item.with_context(|| format!("parsing {}", env_path.display()))?;
+    for (k, v) in EnvFile::read(env_path)?.variables() {
         if SHARED_ENV_KEYS.contains(&k.as_str()) {
             match std::env::var(&k) {
                 Ok(procv) if procv == v => {}

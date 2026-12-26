@@ -1,0 +1,224 @@
+//! The `.env` file as a person meets it: a file that is read
+//! whole gives every setting, and one that is not is refused by its path and
+//! the line, never by the line's text, before a command acts. Each run is in a fresh
+//! temporary directory with no wallet: no store is opened, nothing is built
+//! or posted, and any request a run would make goes to a closed local port.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use tempfile::TempDir;
+
+/// Where any request a run would make goes: a closed local port.
+const CLOSED: &str = "http://127.0.0.1:9";
+
+/// A value no output may hold a part of.
+const VALUE: &str = "Zq7Xv";
+
+/// The kinds of line the loader (dotenvy 0.15.7) does not read, by name.
+fn unreadable() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "a space in an unquoted value",
+            format!("NOTE={VALUE} {VALUE}"),
+        ),
+        ("an unterminated single quote", format!("NOTE='{VALUE}")),
+        ("an unterminated double quote", format!("NOTE=\"{VALUE}")),
+        (
+            "an apostrophe in an unquoted value",
+            format!("NOTE={VALUE}'s"),
+        ),
+        ("a hyphen in the name", format!("MY-NOTE={VALUE}")),
+        ("a digit first in the name", format!("1NOTE={VALUE}")),
+        ("JSON unquoted", format!("NOTE={{\"a\": \"{VALUE}\"}}")),
+        ("a line with only =", "=".to_string()),
+        ("a name with no =", VALUE.to_string()),
+        ("an escape it does not know", format!("NOTE=\"{VALUE}\\d\"")),
+        ("an unfinished ${", format!("NOTE=${{{VALUE}")),
+        (
+            "words after a closing quote",
+            format!("NOTE=\"{VALUE}\" {VALUE}"),
+        ),
+    ]
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// `bsv-wallet` in `dir`, with only this test's settings in its
+/// environment.
+fn wallet(dir: &TempDir) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bsv-wallet"));
+    cmd.current_dir(dir.path())
+        .env_clear()
+        .env("CHAINTRACKS_URL", "off")
+        .env("HTTPS_PROXY", CLOSED)
+        .env("HTTP_PROXY", CLOSED);
+    cmd
+}
+
+/// `bsv-wallet serve` in `dir`, which no root key lets go further than its
+/// start: the bind guard reads `BIND_ADDR` and `AUTH_TOKEN` first.
+fn serve(dir: &TempDir) -> Output {
+    wallet(dir)
+        .args(["serve", "--port", "9"])
+        .output()
+        .expect("run the command")
+}
+
+/// No part of a line's text is in what the command wrote, and the refusal
+/// names the file and the line.
+fn refused_at(out: &Output, dir: &Path, line: usize, what: &str) {
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "{what}: {stdout}{stderr}");
+    let path = dir.canonicalize().expect("dir").join(".env");
+    let refusal = format!(
+        "{} cannot be read whole: line {line} cannot be parsed",
+        path.display()
+    );
+    assert!(stderr.contains(&refusal), "{what}: {stderr}");
+    for held in [VALUE, "NOTE"] {
+        assert!(!stdout.contains(held), "{what}: {stdout}");
+        assert!(!stderr.contains(held), "{what}: {stderr}");
+    }
+}
+
+/// A file with a line of any of these kinds is refused by its path and the
+/// line; no setting of it is taken, not those above the line either.
+#[test]
+fn a_file_with_a_line_the_loader_does_not_read_is_refused_whole() {
+    let dir = TempDir::new().expect("temp dir");
+    for (kind, line) in unreadable() {
+        let text = format!("BIND_ADDR=0.0.0.0\n{line}\nAUTH_TOKEN={VALUE}\n");
+        std::fs::write(dir.path().join(".env"), text).expect("write");
+        refused_at(&serve(&dir), dir.path(), 2, kind);
+    }
+}
+
+/// Every command but `init` is refused before it acts, the
+/// command line's words (`--version`) are not, and `init` writes a new file.
+#[test]
+fn every_command_that_reads_a_setting_refuses_the_file() {
+    let dir = TempDir::new().expect("temp dir");
+    let file = dir.path().join(".env");
+    let text = format!("NOTE={VALUE} {VALUE}\nAUTH_TOKEN={VALUE}\n");
+    std::fs::write(&file, &text).expect("write");
+    let commands: [&[&str]; 8] = [
+        &["serve", "--port", "9"],
+        &["daemon", "--port", "9"],
+        &["serve-fleet", "--wallet", "seat:9"],
+        &["balance"],
+        &["services"],
+        &["backup"],
+        &["ui"],
+        &["send", "x", "1"],
+    ];
+    for args in commands {
+        let out = wallet(&dir).args(args).output().expect("run");
+        refused_at(&out, dir.path(), 1, &format!("{args:?}"));
+        assert!(!dir.path().join("wallet.db").exists(), "{args:?}");
+    }
+    let version = wallet(&dir).arg("--version").output().expect("run");
+    assert!(version.status.success());
+    // In a directory below, where the file is the nearest one too.
+    let below = dir.path().join("below");
+    std::fs::create_dir(&below).expect("dir");
+    let out = wallet(&dir)
+        .current_dir(&below)
+        .arg("balance")
+        .output()
+        .expect("run");
+    refused_at(&out, dir.path(), 1, "below");
+    let out = wallet(&dir)
+        .args(["init", "--force"])
+        .output()
+        .expect("run");
+    assert!(out.status.success(), "{}", self::text(&out.stderr));
+    let out = wallet(&dir).arg("identity").output().expect("run");
+    assert!(out.status.success(), "{}", self::text(&out.stderr));
+}
+
+/// The relay reads the same file by the same rule, before it binds or opens
+/// its queue.
+#[test]
+fn the_relay_refuses_the_file_by_its_path_and_the_line() {
+    let dir = TempDir::new().expect("temp dir");
+    let text = format!("RELAY_PORT=9\nNOTE={VALUE} {VALUE}\nRELAY_ADMIN_TOKEN={VALUE}\n");
+    std::fs::write(dir.path().join(".env"), text).expect("write");
+    let out = Command::new(env!("CARGO_BIN_EXE_bsv-wallet-relay"))
+        .current_dir(dir.path())
+        .env_clear()
+        // Were the file taken in part, this refusal would be the word, and no
+        // relay is left listening.
+        .env("RELAY_MAX_TOKENS", "0")
+        .output()
+        .expect("run the relay");
+    refused_at(&out, dir.path(), 2, "the relay");
+    assert!(!dir.path().join("relay.db").exists());
+}
+
+/// A fleet with one seat whose file cannot be read whole does not start.
+#[test]
+fn a_fleet_refuses_a_seats_file_by_its_path_and_the_line() {
+    let dir = TempDir::new().expect("temp dir");
+    let key = "11".repeat(32);
+    for (seat, note) in [
+        ("one", "NOTE=x"),
+        ("two", &*format!("NOTE={VALUE} {VALUE}")),
+    ] {
+        std::fs::create_dir(dir.path().join(seat)).expect("dir");
+        let text = format!("ROOT_KEY={key}\n{note}\nMIN_UTXOS={VALUE}\n");
+        std::fs::write(dir.path().join(seat).join(".env"), text).expect("write");
+    }
+    let two = dir.path().canonicalize().expect("dir").join("two");
+    let out = wallet(&dir)
+        .args(["serve-fleet", "--wallet", "one:9", "--wallet"])
+        .arg(format!("{}:10", two.display()))
+        .output()
+        .expect("run");
+    refused_at(&out, &two, 2, "the fleet");
+    assert!(!text(&out.stderr).contains(&key));
+    assert!(!dir.path().join("one").join("wallet.db").exists());
+}
+
+/// The lines that look odd and are read: a bind beyond loopback passes the
+/// guard by the file's token, and the start ends at the root key it lacks.
+#[test]
+fn a_file_the_loader_reads_whole_gives_every_setting() {
+    let dir = TempDir::new().expect("temp dir");
+    for (kind, text) in [
+        ("plain", format!("BIND_ADDR=0.0.0.0\nAUTH_TOKEN={VALUE}\n")),
+        (
+            "a byte-order mark",
+            format!("\u{feff}BIND_ADDR=0.0.0.0\nAUTH_TOKEN={VALUE}\n"),
+        ),
+        (
+            "CRLF endings",
+            format!("BIND_ADDR=0.0.0.0\r\nAUTH_TOKEN={VALUE}\r\n"),
+        ),
+        (
+            "a trailing comment",
+            format!("BIND_ADDR=0.0.0.0 # it's \"any\nAUTH_TOKEN={VALUE}\n"),
+        ),
+        (
+            "blank lines, comments, export",
+            format!("\n  \n# it's\nexport BIND_ADDR = 0.0.0.0\nAUTH_TOKEN={VALUE}"),
+        ),
+        (
+            "quoted spaces",
+            format!("A='b c'\nB=\"d e\"\nC=f\\ g\nBIND_ADDR=0.0.0.0\nAUTH_TOKEN={VALUE}\n"),
+        ),
+        (
+            "a value over two lines",
+            format!("A='b\nc'\nBIND_ADDR=0.0.0.0\nAUTH_TOKEN={VALUE}\n"),
+        ),
+    ] {
+        std::fs::write(dir.path().join(".env"), text).expect("write");
+        let said = self::text(&serve(&dir).stderr);
+        assert!(said.contains("ROOT_KEY not set"), "{kind}: {said}");
+    }
+    std::fs::write(dir.path().join(".env"), "BIND_ADDR=0.0.0.0\n").expect("write");
+    let said = self::text(&serve(&dir).stderr);
+    assert!(said.contains("refusing to bind 0.0.0.0"), "{said}");
+}

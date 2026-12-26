@@ -15,6 +15,8 @@ mod test_support;
 mod tracker_words_witnesses;
 
 use anyhow::Result;
+// The `.env` file and the environment, held to be whole at start.
+use bsv_wallet_cli::{env_file, environment};
 // The chain-event feed is the library's: the daemon holds it, the server
 // reads its status.
 use bsv_wallet_cli::chain_feed;
@@ -42,9 +44,14 @@ use tracing_subscriber::{EnvFilter, Layer};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    dotenvy::dotenv().ok();
+    let env_file = environment::load_env_file();
 
     let cli = Cli::parse();
+    // Refused before anything reads a setting, by every command but `init`,
+    // which writes the file and asks no setting.
+    if !matches!(cli.command, Commands::Init { .. }) {
+        env_file?;
+    }
 
     // Init tracing
     let filter = if cli.verbose {

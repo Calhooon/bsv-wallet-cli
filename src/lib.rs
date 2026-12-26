@@ -3,6 +3,8 @@ pub mod backstop_log;
 pub mod broadcast_reconcile;
 pub mod broadcast_verify;
 pub mod chain_feed;
+pub mod env_file;
+pub mod environment;
 pub mod explorers;
 pub mod genesis;
 pub mod gift;
