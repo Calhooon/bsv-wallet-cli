@@ -895,3 +895,67 @@ fn the_bases_are_trimmed_of_trailing_slashes() {
         assert!(!d.woc.ends_with('/') && !d.bitails.ends_with('/'), "{d:?}");
     }
 }
+
+/// A value that is no text: Latin-1's `Zq7Xvé`.
+#[cfg(unix)]
+fn no_text() -> std::ffi::OsString {
+    std::os::unix::ffi::OsStringExt::from_vec(b"Zq7Xv\xe9".to_vec())
+}
+
+#[cfg(unix)]
+#[test]
+fn every_variable_that_is_no_text_is_refused_by_name_once() {
+    for &name in VARIABLES {
+        let raw = Raw::read([(name.into(), no_text())]);
+        let e = Config::read(&Flags::default(), raw).checked().unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "{name} is \"<set>\", which is not valid UTF-8 text: set it so, or unset it \
+                 for the default"
+            )
+        );
+        assert_eq!(e.errors.0.len(), 1, "{name}");
+        let knobs = e.config.knobs();
+        let row = knobs.iter().find(|k| k.name == name).unwrap();
+        assert_eq!(
+            (row.value.to_string().as_str(), row.source),
+            ("<set>", Source::Env)
+        );
+        assert_eq!(row.refused.as_deref(), Some("valid UTF-8 text"));
+        assert!(!format!("{e:?}{knobs:?}").contains("Zq7Xv"), "{name}");
+    }
+    // Another program's variable is none of ours, nor is a name that is no
+    // text.
+    let raw = Raw::read([("LS_COLORS".into(), no_text()), (no_text(), "x".into())]);
+    assert!(Config::read(&Flags::default(), raw).checked().is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_older_mode_switch_is_refused_whichever_decides() {
+    let raw = Raw::read([
+        ("ARC_MODE".into(), "arcade".into()),
+        ("ARCADE".into(), no_text()),
+    ]);
+    let e = Config::read(&Flags::default(), raw).checked().unwrap_err();
+    assert_eq!(e.errors.0[0].variable, "ARCADE");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relay_setting_that_is_no_text_is_refused_by_name() {
+    for name in [
+        "RELAY_DB",
+        "RELAY_PORT",
+        "BIND_ADDR",
+        "RELAY_ADMIN_TOKEN",
+        "RELAY_REQUIRE_REGISTER",
+        "RUST_LOG",
+        "RELAY_MAX_TOKENS",
+    ] {
+        let e = RelaySettings::read(&Raw::read([(name.into(), no_text())])).unwrap_err();
+        assert_eq!(e.0.len(), 1, "{name}");
+        assert_eq!((e.0[0].variable, &*e.0[0].value), (name, "<set>"));
+    }
+}

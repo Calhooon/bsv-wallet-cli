@@ -40,27 +40,34 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The value as set, when it is set.
-    pub(crate) fn get(&self, name: &str) -> Option<&'a str> {
+    /// The value as set, when it is set. One that is no text is refused by
+    /// name, once, whichever reading below asked for it.
+    pub(crate) fn get(&self, name: &'static str) -> Option<&'a str> {
+        if let Some(refusal) = self.raw.refusal(name) {
+            let mut refused = self.refused.borrow_mut();
+            if !refused.contains(&refusal) {
+                refused.push(refusal);
+            }
+        }
         self.raw.get(name)
     }
 
     /// The value when it is set and not blank, trimmed.
-    pub(crate) fn given(&self, name: &str) -> Option<&'a str> {
+    pub(crate) fn given(&self, name: &'static str) -> Option<&'a str> {
         self.get(name).map(str::trim).filter(|v| !v.is_empty())
     }
 
     /// The value as set, when it is set and not empty (blank is kept).
-    pub(crate) fn non_empty(&self, name: &str) -> Option<&'a str> {
+    pub(crate) fn non_empty(&self, name: &'static str) -> Option<&'a str> {
         self.get(name).filter(|v| !v.is_empty())
     }
 
-    pub(crate) fn secret(&self, name: &str) -> Option<Secret> {
+    pub(crate) fn secret(&self, name: &'static str) -> Option<Secret> {
         self.non_empty(name).map(Secret::new)
     }
 
     /// A key: the value trimmed, when it is set and not blank.
-    pub(crate) fn key(&self, name: &str) -> Option<Secret> {
+    pub(crate) fn key(&self, name: &'static str) -> Option<Secret> {
         self.given(name).map(Secret::new)
     }
 
@@ -77,7 +84,7 @@ impl<'a> Reader<'a> {
     }
 
     /// A switch: `on(value)` when set, `unset` when not.
-    pub(crate) fn switch(&self, name: &str, unset: bool, on: fn(&str) -> bool) -> bool {
+    pub(crate) fn switch(&self, name: &'static str, unset: bool, on: fn(&str) -> bool) -> bool {
         self.get(name).map_or(unset, on)
     }
 

@@ -15,6 +15,7 @@
 //! or `empty` when the variable is set to nothing; a URL's userinfo and
 //! query print `<set>`.
 
+use std::ffi::OsString;
 use std::fmt;
 
 use reqwest::header::HeaderValue;
@@ -50,17 +51,12 @@ pub const NAMES: &[&str] = &[
 ];
 
 /// The one read of the process environment, at start: each of [`NAMES`]
-/// that is set. A value that is not Unicode reads as unset, as
-/// `std::env::var` always made it.
-fn environment() -> Vec<(String, String)> {
+/// that is set. A value that is not valid UTF-8 is refused by name
+/// ([`Raw::refusal`]).
+fn environment() -> Vec<(OsString, OsString)> {
     NAMES
         .iter()
-        .filter_map(|&name| {
-            Some((
-                name.to_string(),
-                std::env::var_os(name)?.into_string().ok()?,
-            ))
-        })
+        .filter_map(|&name| Some((name.into(), std::env::var_os(name)?)))
         .collect()
 }
 
@@ -132,12 +128,11 @@ impl Config {
     }
 
     /// [`Config::load`] from `vars` (the variables, by name and value).
-    pub fn from_vars(vars: impl IntoIterator<Item = (String, String)>) -> Result<Self, Refused> {
-        let raw = Raw::read(
-            vars.into_iter()
-                .filter(|(k, _)| NAMES.contains(&k.as_str())),
-        );
-        let mut refused = Vec::new();
+    pub fn from_vars<S: Into<OsString>>(
+        vars: impl IntoIterator<Item = (S, S)>,
+    ) -> Result<Self, Refused> {
+        let raw = Raw::read(vars);
+        let mut refused: Vec<_> = NAMES.iter().filter_map(|&n| raw.refusal(n)).collect();
         let get = |name: &str| raw.get(name);
         let mut kept = |r: Result<Option<String>, ConfigError>| {
             r.unwrap_or_else(|e| {
@@ -193,7 +188,7 @@ impl Config {
     /// Where the setting `name` came from.
     #[must_use]
     pub fn source(&self, name: &str) -> Source {
-        if self.raw.get(name).is_some() {
+        if self.raw.is_set(name) {
             Source::Env
         } else {
             Source::Default
