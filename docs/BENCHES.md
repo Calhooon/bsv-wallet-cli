@@ -1,6 +1,6 @@
 # The benches: the hot path's p50 and p99 (#71)
 
-Four criterion benches of the wallet's hot path, on a file-backed SQLite wallet of 1,000 and 10,000 coins (seven in ten mined, two own change unmined, one received unmined) and the toolbox's mock services; nothing reaches the network.
+Four criterion benches of the wallet's hot path (and two that are read, not gated, at the end), on a file-backed SQLite wallet of 1,000 and 10,000 coins (seven in ten mined, two own change unmined, one received unmined) and the toolbox's mock services; nothing reaches the network.
 
 | bench | what one call is |
 |---|---|
@@ -61,3 +61,23 @@ The append takes the one run of the night's file whose run id the tree does not 
 **The captain commits a candidate** from a run's artifact, in a PR that says so, one run per PR: the CPU's opening entry, then each run of its history. A night's artifact goes in by `--append`; a bench.yml run's `baseline.json`, or a re-record's, is committed whole as `benches/baseline.json`. The PR's own job checks the committed run against its own measure; a run whose numbers moved more than the margin between the two fails, and the captain commits the newer run's artifact instead. A lowering after the hot path got faster is not a PR's to make: the reference falls only with a re-record.
 
 **A PR that changes a bench** (its fixtures, its call, its sizes, its ids) records the reason in its commit message: the numbers before it are of another bench. Its new ids are not gated until the entry is re-recorded; a removed or renamed id fails the job by design and lands only on the captain's word with the re-recorded entry.
+
+## Read, not gated: by the size of a wallet's past (#757)
+
+`gate_read` and `counted_write` are not criterion's and not in `tools/bench-compare`: they name no baseline and fail nothing. They run on a store of 1,000, 10,000 and 100,000 transactions (`benches/common/history.rs` says what is in it), a file in `TMPDIR`. Take them with no other build running, and say the machine and its load.
+
+```bash
+cargo bench --locked --bench gate_read                  # one createAction's gate read, and its header calls alone
+cargo bench --locked --bench gate_read -- statements    # each statement's own time in one read
+cargo bench --locked --bench counted_write              # one write by its parts, and a tracker pass over 100 open payments
+```
+
+What this wallet calls instant: the gate's read under 50 ms on 100,000 transactions, and one write under 1 ms, on a release build. On 2026-12-26, Apple M1 Max, 10 cores, rustc 1.95.0, load 3 to 5, the median of 60 reads and of 10,000 writes (p5 to p95):
+
+| on a store of | 1,000 | 10,000 | 100,000 |
+|---|---|---|---|
+| the gate's read | 2.0 ms (1.8 to 2.3) | 6.4 ms (5.7 to 8.0) | 27.8 ms (27.1 to 30.3) |
+| the same at `98fbe872` | 5.2 ms (4.6 to 5.8) | 40.3 ms (39.2 to 43.7) | 445 ms (418 to 471) |
+| one write | 0.056 ms (0.048 to 0.074) | 0.052 ms (0.039 to 0.060) | 0.053 ms (0.039 to 0.066) |
+
+The header service here is a mock in the process: 8 to 33 calls, 7 to 31 microseconds together. A read asks a real one for the tip and then for one header a coin's block, up to 32 of them, one after another, so its round trip counts up to 33 times on top of these numbers.
