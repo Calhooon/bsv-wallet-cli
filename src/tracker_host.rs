@@ -160,7 +160,10 @@ use std::task::Poll;
 
 use crate::proof_length::{self, SubjectRefusal};
 use crate::receive_door::{take_in, TakenIn, HELD};
-use crate::store::refusal_hold::{self, beaten::Replaced};
+use crate::store::refusal_hold::{
+    self,
+    beaten::{HeldUnproven, Replaced},
+};
 use anyhow::Result;
 use bsv_sdk::transaction::{Beef, MerklePath};
 use bsv_sdk::wallet::{InternalizeActionArgs, WalletInterface};
@@ -1129,8 +1132,9 @@ async fn store_word(
     now: Timestamp,
 ) -> Result<()> {
     let mut tx = storage.write_tx().await?;
-    store_word_in(&mut tx, kept_word, row, state, now, None).await?;
+    let held = store_word_in(&mut tx, kept_word, row, state, now, None).await?;
     tx.commit().await?;
+    crate::competitor_depth::log_held_unproven(held);
     Ok(())
 }
 
@@ -1183,7 +1187,7 @@ async fn store_word_in(
     state: &State,
     now: Timestamp,
     settled_hash: Option<String>,
-) -> Result<()> {
+) -> Result<Option<HeldUnproven>> {
     let stored = refusal_hold::beaten::verdict_on(conn, &row.txid).await?;
     let verdict = match stored.filter(|stored| beaten::is_beaten(stored)) {
         Some(stored) => Some(stored),
@@ -1208,7 +1212,8 @@ async fn store_word_in(
 /// row read before it ([`refusal_hold::beaten::open_unproven_on`], which says
 /// when an ended one stays ended): the close step then lets the proof go once
 /// its block is gone, or ends the hold by it at the depth. A write that leaves
-/// no such proof, or `mined`, reads nothing of the hold.
+/// no such proof, or `mined`, reads nothing of the hold. Answers the hold it
+/// opened, which the caller logs once its transaction has committed.
 async fn store_verdict_in(
     conn: &mut sqlx::SqliteConnection,
     (kept_word, verdict): (Option<&str>, Option<&str>),
@@ -1216,7 +1221,7 @@ async fn store_verdict_in(
     state: &State,
     now: Timestamp,
     settled_hash: Option<String>,
-) -> Result<()> {
+) -> Result<Option<HeldUnproven>> {
     let said = kept_word.unwrap_or_else(|| word_label(state.word()));
     let unproven = said != "mined" && verdict.is_some_and(beaten::keeps_a_proof);
     let word = if unproven { "conflicted" } else { said };
@@ -1272,12 +1277,10 @@ async fn store_verdict_in(
     .bind(now as i64)
     .execute(&mut *conn)
     .await?;
-    if unproven {
-        let at = look_again(now)?;
-        let held = refusal_hold::beaten::open_unproven_on(conn, &row.txid, left_mined, at).await?;
-        crate::competitor_depth::log_held_unproven(held);
+    if !unproven {
+        return Ok(None);
     }
-    Ok(())
+    refusal_hold::beaten::open_unproven_on(conn, &row.txid, left_mined, look_again(now)?).await
 }
 
 /// What the storage holds for `txid`: the word, the mined height and the
@@ -3958,7 +3961,7 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
     }
 
     let now = clock.now();
-    let mut moved = Vec::new();
+    let (mut moved, mut unproven) = (Vec::new(), Vec::new());
     if matches!(event, ChainEvent::Frozen { .. }) {
         ensure_frozen(storage).await?;
     }
@@ -4017,7 +4020,7 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
                 row.asks = 0;
                 row.next_ask_at = None;
             }
-            store_word_in(&mut tx, None, row, state, now, header_hash).await?;
+            unproven.extend(store_word_in(&mut tx, None, row, state, now, header_hash).await?);
             let fault = update.result.err().map(|e| e.to_string());
             if let Some(fault) = &fault {
                 tracing::warn!(txid = %update.txid, kind, cursor, %fault, "a chain event's recheck could not look");
@@ -4058,7 +4061,7 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
                 row.asks = 0;
                 row.next_ask_at = None;
             }
-            store_word_in(&mut tx, None, row, state, now, header_hash).await?;
+            unproven.extend(store_word_in(&mut tx, None, row, state, now, header_hash).await?);
             moved.push(ChainMove {
                 txid: row.txid.clone(),
                 word: word_label(state.word()).to_string(),
@@ -4108,6 +4111,7 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
     .await?;
     tx.commit().await?;
     crate::competitor_depth::log_held_again(&held);
+    crate::competitor_depth::log_held_unproven(unproven);
     Ok(ChainDelivery {
         cursor,
         kind,
