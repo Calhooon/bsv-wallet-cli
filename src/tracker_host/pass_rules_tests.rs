@@ -252,7 +252,6 @@ async fn a_ring_tip_above_the_active_tip_is_unread_unless_one_below_it_is_replac
     let looked = moved_since(&services, &mut snapshot, ring).await;
     let replaced = Replacement {
         lowest: 200,
-        last: 201,
         stands: Some(199),
         unread: None,
     };

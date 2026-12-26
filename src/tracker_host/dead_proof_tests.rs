@@ -11,7 +11,7 @@ mod latch;
 mod reorged;
 mod reports;
 
-async fn dead_row(storage: &StorageSqlx, txid: &str, word: &str) -> TrackedRow {
+pub(super) async fn dead_row(storage: &StorageSqlx, txid: &str, word: &str) -> TrackedRow {
     ensure_tables(storage).await.unwrap();
     let mut row = TrackedRow::new(txid);
     row.built = true;
@@ -95,7 +95,10 @@ async fn assert_word(storage: &StorageSqlx, txid: &str, want: (&str, Option<u32>
 }
 
 /// A row's path and mark: `bump`, `asks`, `next_ask_at`.
-async fn mark_of(storage: &StorageSqlx, txid: &str) -> (Option<String>, u32, Option<Timestamp>) {
+pub(super) async fn mark_of(
+    storage: &StorageSqlx,
+    txid: &str,
+) -> (Option<String>, u32, Option<Timestamp>) {
     let row = load_row(storage, txid).await.unwrap().unwrap();
     (row.bump, row.asks, row.next_ask_at)
 }
@@ -388,8 +391,11 @@ async fn a_moved_header_clears_the_revived_rows_reask_after_one_fetch() {
     assert_idle(&quiet);
     assert_eq!(quiet.moved_from, None);
     assert_eq!(stored_bytes(&storage, &txid).await, settled);
-    assert_eq!(services.call_count("get_header_for_height"), 0);
+    // The row proven again last pass, looked at once by its own header.
+    assert_eq!(services.call_count("get_header_for_height"), 1);
     assert_eq!(services.call_count("get_merkle_path"), 0);
+    pass(&storage, &services, 103).await;
+    assert_eq!(services.call_count("get_header_for_height"), 1);
     println!("unmoved tick: {quiet:?}; stored word unchanged");
 }
 
