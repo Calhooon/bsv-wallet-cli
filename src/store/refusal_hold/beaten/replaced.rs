@@ -192,15 +192,18 @@ pub async fn open_replaced_on(
     Ok(true)
 }
 
-/// Our payment `payment` was `mined` beside a competitor's proof its row still
-/// keeps, and is not any more: whatever its hold ended by is overtaken, so it
-/// is open again in the caller's write, looked at no sooner than `look_at`.
+/// The row of our payment `payment` keeps a competitor's proof and does not
+/// read `mined`, so the payment's hold is open: in the caller's write one that
+/// is absent, or that our own proof ended, is opened. One a competitor or the
+/// operator ended stays ended, unless the write is the one by which the row
+/// `left_mined`: whatever ended it is overtaken then. Where our payment had
+/// been proven, the competitor is looked at no sooner than `look_at`.
+///
 /// It is held as beaten whatever road opened it first, since the close step
 /// looks at a competitor's proof on that road alone; and open though it lists
 /// no coin, or though the payment was beaten before the first open and had
 /// none, so that no kept proof is left with nothing to look at it. Answers
-/// whether it was opened: not when it is open. None on a store without the
-/// tables.
+/// whether it was opened. None on a store without the tables.
 ///
 /// # Errors
 ///
@@ -208,15 +211,29 @@ pub async fn open_replaced_on(
 pub async fn open_unproven_on(
     conn: &mut SqliteConnection,
     payment: &str,
-    now: i64,
-    look_at: i64,
+    left_mined: bool,
+    (now, look_at): (i64, i64),
 ) -> Result<bool> {
-    let there = tables_present_on(conn, &TABLES[..2]).await? == 2;
-    if !there || is_open(conn, payment).await? {
+    if tables_present_on(conn, &TABLES[..2]).await? < 2 {
+        return Ok(false);
+    }
+    let hold: Option<Option<String>> =
+        sqlx::query_scalar("SELECT ended_by FROM refusal_holds WHERE txid = ?")
+            .bind(payment)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let stands = match hold.as_ref().map(Option::as_deref) {
+        None | Some(Some("proof")) => false,
+        Some(None) => true,
+        Some(Some(_)) => !left_mined,
+    };
+    if stands {
         return Ok(false);
     }
     let asked = [payment.to_string()];
-    hold_again(conn, &asked, &asked, now, look_at).await?;
+    let proven = left_mined || hold.is_some();
+    let waits = if proven { &asked[..] } else { &[] };
+    hold_again(conn, waits, &asked, now, look_at).await?;
     // The opening ends at once a hold that lists no coin.
     sqlx::query(
         "UPDATE refusal_holds SET ended_at = NULL, ended_by = NULL, reason = ? WHERE txid = ?",
@@ -226,15 +243,6 @@ pub async fn open_unproven_on(
     .execute(&mut *conn)
     .await?;
     Ok(true)
-}
-
-/// Whether the hold of `payment` is open, read on `conn`.
-async fn is_open(conn: &mut SqliteConnection, payment: &str) -> Result<bool> {
-    let open = "SELECT EXISTS (SELECT 1 FROM refusal_holds WHERE txid = ? AND ended_at IS NULL)";
-    Ok(sqlx::query_scalar(open)
-        .bind(payment)
-        .fetch_one(conn)
-        .await?)
 }
 
 /// Our payment `payment` is proven, and its hold of the road ends in the

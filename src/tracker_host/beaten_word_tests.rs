@@ -241,28 +241,44 @@ async fn headers_of(block: Block, tip: Tip, competitor: &str, payment: &str) -> 
     .await
 }
 
+/// The hold of the payment on record before the write: none, or one so ended.
+const HOLDS: [Option<&str>; 4] = [None, Some("proof"), Some("competitor"), Some("operator")];
+
 /// Every write of the verdict: our header at the proof's height read with its
 /// root, read without it or unread; the tip at or above it, below it or
 /// unread; the proof kept already, kept first now, never there or let go now;
-/// our own payment proven or not. Our payment reads `mined` where its proof
-/// checks; elsewhere a proof on the row stands beside `conflicted`, and a row
-/// without one reads its hints' word.
+/// our own payment proven or not; its hold absent or ended by each end. Our
+/// payment reads `mined` where its proof checks; elsewhere a proof on the row
+/// stands beside `conflicted`, and a row without one reads its hints' word.
+/// And the hold as stored: open wherever a proof is left beside `conflicted`,
+/// but for one a competitor or the operator ended, which the write that leaves
+/// `mined` alone opens; not touched anywhere else.
 #[tokio::test]
-async fn a_proof_kept_always_stands_beside_conflicted_and_none_beside_the_hints_word() {
+async fn a_proof_kept_always_stands_beside_conflicted_and_an_open_hold() {
     let mut wrong = Vec::new();
     for block in [Block::Standing, Block::Replaced, Block::Unread] {
         for tip in [Tip::AtOrAbove, Tip::Below, Tip::Unread] {
             for proof in [Kept::Still, Kept::First, Kept::Never, Kept::Dropped] {
-                for ours in [Ours::Unproven, Ours::Proven] {
-                    let word = word_after(block, tip, proof, ours).await;
-                    let right = match (ours, tip, proof) {
+                for (ours, ended) in [Ours::Unproven, Ours::Proven]
+                    .into_iter()
+                    .flat_map(|ours| HOLDS.map(|ended| (ours, ended)))
+                {
+                    let after = after_the_write(block, tip, (proof, ours), ended).await;
+                    let word = match (ours, tip, proof) {
                         (Ours::Proven, Tip::AtOrAbove, _) => "mined",
                         (_, _, Kept::Still | Kept::First) => "conflicted",
                         (_, _, Kept::Never | Kept::Dropped) => "built",
                     };
-                    if word != right {
+                    let left_mined = matches!((proof, ours), (Kept::Still, Ours::Proven));
+                    let opened = left_mined || matches!(ended, None | Some("proof"));
+                    let hold = match (word, opened) {
+                        ("conflicted", true) => Some("open"),
+                        _ => ended,
+                    };
+                    let right = (word.to_string(), hold.map(str::to_string));
+                    if after != right {
                         wrong.push(format!(
-                            "{block:?}, tip {tip:?}, {proof:?}, {ours:?}: {word}"
+                            "{block:?}, tip {tip:?}, {proof:?}, {ours:?}, hold {ended:?}: {after:?}"
                         ));
                     }
                 }
@@ -272,16 +288,47 @@ async fn a_proof_kept_always_stands_beside_conflicted_and_none_beside_the_hints_
     assert_eq!(wrong, Vec::<String>::new());
 }
 
-/// The word the row stores after the write of one cell of that table.
-async fn word_after(block: Block, tip: Tip, proof: Kept, ours: Ours) -> String {
+/// The hold of `payment` as stored: `open`, what ended it, or none.
+async fn stored_hold(storage: &StorageSqlx, payment: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT COALESCE(ended_by, 'open') FROM refusal_holds WHERE txid = ?")
+        .bind(payment)
+        .fetch_optional(storage.pool())
+        .await
+        .unwrap()
+}
+
+/// The word and the hold the store keeps after the write of one cell of that
+/// table, the hold before it as `ended` says.
+async fn after_the_write(
+    block: Block,
+    tip: Tip,
+    (proof, ours): (Kept, Ours),
+    ended: Option<&str>,
+) -> (String, Option<String>) {
     let (storage, payment, competitor, services, with) = beaten_payment().await;
+    crate::store::first_open(&storage).await.unwrap();
     let mut was = beaten::Beaten::default();
     if matches!(proof, Kept::Still | Kept::Dropped) {
         keep(&storage, &services, &payment, &with).await;
-        was = with.clone();
+        was = beaten::read(&storage, &payment).await.unwrap();
     }
     if ours == Ours::Proven {
         prove_ours(&storage, &payment).await;
+    }
+    sqlx::query("DELETE FROM refusal_holds")
+        .write_on(&storage)
+        .await
+        .unwrap();
+    if let Some(ended) = ended {
+        sqlx::query(
+            "INSERT INTO refusal_holds (txid, opened_at, road, reason, held_inputs, \
+               held_satoshis, ended_at, ended_by) VALUES (?, 1, 'beaten', 'test', 0, 0, 2, ?)",
+        )
+        .bind(&payment)
+        .bind(ended)
+        .write_on(&storage)
+        .await
+        .unwrap();
     }
     let stays = matches!(proof, Kept::Still | Kept::First);
     // Another name beside it, as the sweep's judge adds one.
@@ -303,8 +350,51 @@ async fn word_after(block: Block, tip: Tip, proof: Kept, ours: Ours) -> String {
         NOW,
     );
     assert!(written.await.unwrap());
-    assert_eq!(beaten::read(&storage, &payment).await.unwrap(), now);
-    stored_word(&storage, &payment).await.unwrap().unwrap().0
+    let stored = beaten::read(&storage, &payment).await.unwrap();
+    // A hold opened by the write is looked at later.
+    let next_at = stored.next_at;
+    assert_eq!(stored, beaten::Beaten { next_at, ..now });
+    let word = stored_word(&storage, &payment).await.unwrap().unwrap().0;
+    (word, stored_hold(&storage, &payment).await)
+}
+
+/// A write that leaves no competitor's proof beside another word than `mined`
+/// reads nothing of the hold's record: with a record no read of it can answer,
+/// a plain row and a `mined` one beside a proof are written all the same, and
+/// the write that does leave one is the error.
+#[tokio::test]
+async fn a_row_without_a_kept_proof_is_written_without_a_read_of_the_holds() {
+    let (storage, payment, _, services, kept) = beaten_payment().await;
+    crate::store::first_open(&storage).await.unwrap();
+    for sql in [
+        "DROP TABLE refusal_holds",
+        "CREATE TABLE refusal_holds (unreadable INTEGER)",
+    ] {
+        sqlx::query(sql).write_on(&storage).await.unwrap();
+    }
+    beaten::read(&storage, &payment).await.unwrap();
+    let write = |row: TrackedRow| {
+        let (storage, services) = (&storage, &services);
+        async move {
+            let headers = HeaderSnapshot::take(services, row.heights()).await;
+            let (state, _) = row.replay(&opts().params(), &headers);
+            store_row(storage, &row, &state, NOW).await
+        }
+    };
+    write(TrackedRow::new(&payment)).await.unwrap();
+
+    let keeps = StoredVerdict::Beaten(kept);
+    services.set_header_for_height(header(OURS_AT, &payment, 0));
+    prove_ours(&storage, &payment).await;
+    let mut row = load_row(&storage, &payment).await.unwrap().unwrap();
+    row.verdict = Some(keeps);
+    write(row.clone()).await.unwrap();
+    let word = stored_word(&storage, &payment).await.unwrap().unwrap().0;
+    assert_eq!(word, "mined");
+
+    row.bump = None;
+    let read = write(row).await.unwrap_err();
+    assert!(format!("{read:#}").contains("no such column"), "{read:#}");
 }
 
 /// Our payment leaves `mined` beside a kept proof with no hold on record, and
@@ -313,8 +403,9 @@ async fn word_after(block: Block, tip: Tip, proof: Kept, ours: Ours) -> String {
 #[tokio::test]
 async fn a_payment_with_no_hold_and_no_coin_of_ours_is_held_when_it_leaves_mined() {
     let (storage, payment, _, services, kept) = beaten_payment().await;
-    crate::store::first_open(&storage).await.unwrap();
+    // The proof was kept before the store had the record of the holds.
     keep(&storage, &services, &payment, &kept).await;
+    crate::store::first_open(&storage).await.unwrap();
     prove_ours(&storage, &payment).await;
     let pool = storage.pool();
     assert!(!crate::refusal_hold::is_held(pool, &payment).await.unwrap());

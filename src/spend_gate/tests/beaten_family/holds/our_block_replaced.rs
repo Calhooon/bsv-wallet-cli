@@ -206,3 +206,37 @@ async fn our_block_found_replaced_by_a_pass_leaves_conflicted_and_the_hold_open(
 async fn our_block_found_replaced_by_the_spend_guard_leaves_conflicted_and_the_hold_open() {
     whatever_is_read_of_theirs(By::Guard).await;
 }
+
+/// One step asks for the competitor's proof under a tip below our block;
+/// meanwhile a pass proves our payment and a close step ends the hold by it.
+/// The first step then keeps the competitor's proof, the first the row holds,
+/// and its headers do not replay `mined`: the write that leaves `conflicted`
+/// opens the hold our proof ended, and the gate offers neither the change of
+/// the payment built on ours nor any coin of the family.
+#[tokio::test]
+async fn a_first_proof_kept_after_our_own_ended_the_hold_opens_it() {
+    let (_dir, family) = tracked_live().await;
+    family.hold_as_seen().await;
+    let other = family.clone();
+    let proves_it = async move {
+        let proven = ours_in(&other, OURS_AT, 0);
+        other.track(&proven, DAY).await;
+        assert_eq!(other.word().await, "mined");
+        set_words(&other, &other.parent, "completed", "completed").await;
+        other.close_in(&proven, DAY).await;
+        let (_, ended_by) = hold_of(&other.storage, &other.parent).await;
+        assert_eq!(ended_by.as_deref(), Some("proof"));
+        assert!(!proof_kept(&other).await);
+    };
+    let behind = family.services(BEATEN_AT, false);
+    let services = FirstHeaders::meanwhile(behind, During::Path, proves_it);
+    family.close_in(&services, 0).await;
+    assert!(services.other_ran());
+
+    assert!(proof_kept(&family).await, "the first step kept it");
+    assert_eq!(family.left().await, Left::Open);
+    family.open_the_columns().await;
+    let behind = family.services(BEATEN_AT, false);
+    let now = family.word_and_offered(&behind).await;
+    assert_eq!(now, ("conflicted".into(), vec![]));
+}
