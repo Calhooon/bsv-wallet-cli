@@ -48,7 +48,9 @@ pub async fn run(
     force: bool,
     config: &crate::config::Config,
 ) -> Result<()> {
-    if std::path::Path::new(".env").exists() && !force {
+    // Anything at that path is refused, a link to nothing too: a write goes
+    // through it.
+    if std::fs::symlink_metadata(".env").is_ok() && !force {
         return Err(anyhow!(
             ".env already exists in this directory. Refusing to overwrite — \
              running init here would destroy the existing wallet's ROOT_KEY. \
