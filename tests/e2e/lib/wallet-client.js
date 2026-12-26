@@ -76,6 +76,9 @@ class WalletClient {
       text = await resp.text();
     } catch (e) { done(resp ? resp.status : null, null, e); throw e; }
     done(resp.status, text);
+    // The router's answer to a route it does not hold: refused here by name, so a scenario's
+    // failure says which door is missing (tools/differential reads it, #802), never read as `{}`.
+    if (resp.status === 404 && !text) throw this.responseError(endpoint, resp, {}, text);
     try { return text ? JSON.parse(text) : {}; } catch { return { _raw: text }; }
   }
 
