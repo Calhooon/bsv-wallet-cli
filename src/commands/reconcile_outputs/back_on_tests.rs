@@ -13,7 +13,7 @@ use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::services::{BoundSpender, UtxoVerdict};
 use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
 
-use super::{back_on_lines, chain_check_line, reconcile, OutputsReport};
+use super::{back_on_lines, chain_check_lines, reconcile, OutputsReport};
 use crate::commands::balance::BasketTally;
 use crate::commands::cleanup_abandoned::InputSpend;
 use crate::commands::cleanup_abandoned::{probe_input_spend, stored_locking_script};
@@ -77,7 +77,7 @@ async fn relinquished() -> (StorageSqlx, i64, i64, i64, String) {
     (storage, user, basket, id, txid)
 }
 
-async fn turn_off(storage: &StorageSqlx, id: i64) {
+pub(super) async fn turn_off(storage: &StorageSqlx, id: i64) {
     sqlx::query("UPDATE outputs SET spendable = 0, spent_by = NULL WHERE output_id = ?")
         .bind(id)
         .write_on(storage)
@@ -133,7 +133,7 @@ async fn run_sql(storage: &StorageSqlx, sql: &'static str) {
 }
 
 /// Every row of `outputs` and every table of the store, as text.
-async fn snapshot(storage: &StorageSqlx) -> (Vec<String>, Vec<String>) {
+pub(super) async fn snapshot(storage: &StorageSqlx) -> (Vec<String>, Vec<String>) {
     let rows = sqlx::query_scalar(
         "SELECT output_id || ':' || spendable || ':' || COALESCE(spent_by, 'none') || ':' || \
          COALESCE(basket_id, 'none') || ':' || updated_at FROM outputs ORDER BY output_id",
@@ -675,7 +675,7 @@ async fn without_execute_nothing_is_written() {
     assert_eq!((dry.balance_before, dry.balance_after), (0, None));
     let lines = back_on_lines(&dry, false);
     assert_eq!(
-        lines[1..],
+        lines[3..],
         [
             "  unspent by two providers' clean answers — would offer again: 1 (5000 sats)",
             "  a dry run runs no round of the holds' close step (it writes nothing): a run \
@@ -771,17 +771,24 @@ async fn the_report_measures_what_came_back_and_bounds_each_phase_by_itself() {
         back_on_lines(&report, true),
         vec![
             "Phase (c) back on: 2 output(s) that read off with no spender probed (1 more not asked about: \
-             --max-chain-checks bounds each phase by itself, the most recently changed first; \
-             raise it to reach them)"
+             --max-chain-checks bounds each phase by itself; run again with --execute to go on)"
+                .to_string(),
+            "  changed in the last day, taken first: 2".to_string(),
+            "  by output row: none; 1 left before it starts again from the first; \
+             the next pass starts from the first"
                 .to_string(),
             "  unspent by two providers' clean answers — offered again: 2 (740 sats)".to_string(),
             "  left off: 0".to_string(),
         ]
     );
     assert_eq!(
-        chain_check_line(&report),
-        "Phase (b) chain check: 2 spendable output(s) probed (1 more not asked about: \
-         --max-chain-checks bounds each phase by itself; raise it to reach them)"
+        chain_check_lines(&report, true),
+        [
+            "Phase (b) chain check: 2 spendable output(s) probed (1 more not asked about: \
+             --max-chain-checks bounds each phase by itself; run again with --execute to go on)",
+            "  by output row: 4 to 5; 1 left before it starts again from the first; \
+             the next pass goes on after 5"
+        ]
     );
     assert_eq!(
         crate::commands::balance::tally_lines("Turned on", &report.turned_on),

@@ -21,7 +21,8 @@
 //!     RELINQUISHED (re-linked instead when that spender is a live tx of
 //!     ours the DB simply lacked bytes for); unspent ⇒ kept spendable;
 //!     unknown / unconfirmed competitor ⇒ untouched and REPORTED (an unknown
-//!     never moves money either way). Bounded per pass (`--max-chain-checks`).
+//!     never moves money either way). Bounded per pass (`--max-chain-checks`),
+//!     by output row from where the last pass stopped ([`Standing`]).
 //! (c) **Back on (#755), between the two:** phase (b) acts at the spender's
 //!     first block, on purpose, and that block can be replaced. Every coin
 //!     of a basket that reads off with no spender (`spendable = 0`,
@@ -38,9 +39,10 @@
 //!     off and NAMED with why. Never a coin without a basket (one the wallet
 //!     let go, or made for somebody else). `--max-chain-checks` bounds each
 //!     phase by itself: phase (c) asks about that many coins at most, the
-//!     most recently changed first, and takes nothing from phase (b), which
-//!     asks about that many spendable ones; each says how many it left
-//!     unasked. With `--execute` the command first runs one round of the
+//!     ones changed in the last day first ([`first_share`]), then by output
+//!     row from where the last pass stopped, and takes nothing from phase
+//!     (b), which asks about that many spendable ones; each says how many it
+//!     left unasked. With `--execute` the command first runs one round of the
 //!     holds' close step, the one a spending command runs before its gate
 //!     ([`crate::refusal_hold::beaten::close_before_spend`]): a hold a
 //!     competitor's proof ended, whose block has since been replaced, is
@@ -49,6 +51,13 @@
 //!     it: a coin such a hold lists stays off, by the record, until the
 //!     watch of that block has ended. A dry run runs no round (it writes
 //!     nothing) and says so ([`DRY_RUN`]).
+//!
+//! **Run again, and it goes on (#771).** Each chain phase goes through the
+//! output rows from where its last pass stopped and, past the last, on from
+//! the first, so repeated passes reach every output whatever the bound. The
+//! place is kept in the store ([`back_on::keep_place`]) by a pass with
+//! `--execute`; a dry run reads it and leaves it. The report says where each
+//! phase went and stands.
 //!
 //! The report MEASURES (#53): the default basket's spendable sum (what
 //! `balance` reads) before the pass and after it, and the rows the pass
@@ -66,10 +75,92 @@ use crate::commands::balance::{
 };
 use crate::commands::cleanup_abandoned::{probe_input_spend, stored_locking_script, InputSpend};
 use crate::context::WalletContext;
-use crate::store::back_on::{self, TurnedOn};
+use crate::store::back_on::{self, Phase, TurnedOn};
 use bsv_wallet_cli::respend::own_transaction;
 use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
 use std::collections::HashSet;
+
+/// Where a chain phase stands after a pass (#771). It goes through the
+/// output rows from the one after its place and, past the last, on from the
+/// first.
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    /// The first and the last row the pass went through, in that order (the
+    /// last is the lower one when the pass went past the end and on from the
+    /// first); `None` when it went through none.
+    pub rows: Option<(i64, i64)>,
+    /// Rows left before the phase starts again from the first.
+    pub left: usize,
+    /// The row the next pass goes on after; 0, from the first.
+    pub next: i64,
+}
+
+impl Standing {
+    /// A pass that began at `place` with `ahead` of the `all` rows after it
+    /// and went through `rows`.
+    fn after(place: i64, rows: &[i64], ahead: usize, all: usize) -> Self {
+        let went = rows.len();
+        // What stands after the last row gone through: nothing after a pass
+        // over every row, and every row but the ones taken from the first
+        // after one that went past the end.
+        let left = if went >= all {
+            0
+        } else if went > ahead {
+            all - (went - ahead)
+        } else {
+            ahead - went
+        };
+        let ends = rows.first().copied().zip(rows.last().copied());
+        let next = match ends {
+            _ if left == 0 => 0,
+            Some((_, last)) => last,
+            None => place,
+        };
+        Self {
+            rows: ends,
+            left,
+            next,
+        }
+    }
+
+    /// Keep the place, when it moved from `place` and the pass writes.
+    async fn keep(&self, store: &StorageSqlx, execute: bool, on: Phase, place: i64) -> Result<()> {
+        if execute && self.next != place {
+            back_on::keep_place(store, on, self.next).await?;
+        }
+        Ok(())
+    }
+
+    /// The report's words.
+    fn line(&self, execute: bool) -> String {
+        let went = match self.rows {
+            None => "none".to_string(),
+            Some((from, to)) if to < from => {
+                format!("{from} to the last, then from the first to {to}")
+            }
+            Some((from, to)) => format!("{from} to {to}"),
+        };
+        let next = match self.next {
+            _ if !execute => {
+                "a dry run keeps no place, so the next pass starts where this one did".to_string()
+            }
+            0 => "the next pass starts from the first".to_string(),
+            row => format!("the next pass goes on after {row}"),
+        };
+        format!(
+            "  by output row: {went}; {} left before it starts again from the first; {next}",
+            self.left
+        )
+    }
+}
+
+/// Of phase (c)'s bound, how many the coins changed in the last day may take
+/// ahead of the place: all but a quarter. The rest is the place's, so a store
+/// that turned off more coins in a day than the bound still goes on through
+/// every other one, those of the day that did not fit among them.
+const fn first_share(bound: usize) -> usize {
+    bound - bound / 4
+}
 
 #[derive(Default, Debug, Clone)]
 pub struct OutputsReport {
@@ -99,6 +190,8 @@ pub struct OutputsReport {
     pub unknown: Vec<String>,
     /// Phase (b): spendable outputs the bound left unasked this pass.
     pub more_to_check: usize,
+    /// Phase (b): where it stands.
+    pub on_standing: Standing,
     pub applied: bool,
     /// The default basket's spendable sum (what `balance` reads) before the pass.
     pub balance_before: u64,
@@ -116,9 +209,13 @@ pub struct OutputsReport {
     /// Phase (c): every coin left off, `(txid.vout, why)`: a record keeps it
     /// (not probed), or the chain did not say unspent.
     pub left_off: Vec<(String, String)>,
-    /// Phase (c): coins the bound left unasked this pass; a larger bound
-    /// reaches them.
+    /// Phase (c): coins the bound left unasked this pass.
     pub more_off: usize,
+    /// Phase (c): coins changed in the last day it took first, ahead of its
+    /// place.
+    pub recent_first: usize,
+    /// Phase (c): where it stands, those apart.
+    pub off_standing: Standing,
 }
 
 impl OutputsReport {
@@ -265,8 +362,10 @@ where
 }
 
 /// Phase (c): offer again each coin that reads off with nothing on record
-/// keeping it off, when the chain says it is unspent. The rows it turned on
-/// (on a dry run, would).
+/// keeping it off, when the chain says it is unspent. The coins changed in
+/// the last day come first, the newest of them first ([`first_share`]), then
+/// every other one by output row from the phase's place. The rows it turned
+/// on (on a dry run, would).
 async fn phase_c<I, IF>(
     storage: &StorageSqlx,
     execute: bool,
@@ -288,7 +387,8 @@ where
     }
     // A beaten payment's hold no writer has opened yet keeps its coins too.
     let holds = crate::store::refusal_hold::beside::Beside::read(storage.pool()).await?;
-    for coin in back_on::off_coins(storage.pool()).await? {
+    let (mut first, mut rest) = (Vec::new(), Vec::new());
+    for (coin, recent) in back_on::off_coins(storage.pool()).await? {
         if linked.contains(&coin.output_id) {
             continue;
         }
@@ -299,11 +399,24 @@ where
         };
         if let Some(record) = record {
             report.left_off.push((coin.outpoint(), record));
-            continue;
+        } else if recent && first.len() < first_share(bound) {
+            first.push(coin);
+        } else {
+            rest.push(coin);
         }
+    }
+    report.recent_first = first.len();
+    let place = back_on::place(storage.pool(), Phase::Off).await?;
+    rest.sort_by_key(|coin| (coin.output_id <= place, coin.output_id));
+    let ahead = rest.iter().filter(|coin| coin.output_id > place).count();
+    let (all, mut went) = (rest.len(), Vec::new());
+    for (nth, coin) in first.into_iter().chain(rest).enumerate() {
         if report.back_on_checked == bound {
             report.more_off += 1;
             continue;
+        }
+        if nth >= report.recent_first {
+            went.push(coin.output_id);
         }
         if let Some(spender) = back_on::spent_by_ours(storage.pool(), &coin).await? {
             report.left_off.push((coin.outpoint(), spender));
@@ -332,6 +445,9 @@ where
         on.insert(coin.output_id);
         tally(&mut report.turned_on, &coin.basket, coin.satoshis);
     }
+    let standing = Standing::after(place, &went, ahead, all);
+    standing.keep(storage, execute, Phase::Off, place).await?;
+    report.off_standing = standing;
     Ok(on)
 }
 
@@ -428,7 +544,8 @@ async fn phase_a(
 }
 
 /// Phase (b), over every spendable output but `skip` (the rows phase (c)
-/// offered again in this pass: the chain was just asked about them).
+/// offered again in this pass: the chain was just asked about them), by
+/// output row from the phase's place.
 async fn phase_b<I, IF>(
     store: &StorageSqlx,
     execute: bool,
@@ -444,7 +561,9 @@ where
     // ── (b) chain check of what still reads spendable ──
     // A count and the rows the bound allows: the report says how many the
     // bound leaves unasked without the pass holding every row.
-    let (candidates, all) = back_on::on_coins(store.pool(), skip, max_chain_checks).await?;
+    let place = back_on::place(store.pool(), Phase::On).await?;
+    let (candidates, ahead, all) =
+        back_on::on_coins(store.pool(), skip, place, max_chain_checks).await?;
     report.more_to_check = all.saturating_sub(candidates.len());
     for c in &candidates {
         report.chain_checked += 1;
@@ -477,6 +596,10 @@ where
             }
         }
     }
+    let went: Vec<i64> = candidates.iter().map(|c| c.output_id).collect();
+    let standing = Standing::after(place, &went, ahead, all);
+    standing.keep(store, execute, Phase::On, place).await?;
+    report.on_standing = standing;
     Ok(())
 }
 
@@ -520,7 +643,9 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_chain_checks: usize) ->
     for line in back_on_lines(&report, execute) {
         println!("{line}");
     }
-    println!("{}", chain_check_line(&report));
+    for line in chain_check_lines(&report, execute) {
+        println!("{line}");
+    }
     println!("  verified unspent (kept): {}", report.unspent_count);
     println!(
         "  spent on chain by a confirmed tx not ours{}: {} ({} sats)",
@@ -584,30 +709,33 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_chain_checks: usize) ->
 const DRY_RUN: &str = "  a dry run runs no round of the holds' close step (it writes nothing): \
      a run with --execute first brings the holds up to date, and may keep off a coin named here";
 
-/// What a chain phase says of the `more` coins its bound left unasked, its
-/// order `first`; nothing when it reached them all.
-fn unasked(more: usize, first: &str) -> String {
+/// What a chain phase says of the `more` coins its bound left unasked;
+/// nothing when it reached them all.
+fn unasked(more: usize) -> String {
     if more == 0 {
         return String::new();
     }
     format!(
-        " ({more} more not asked about: --max-chain-checks bounds each phase by itself{first}; \
-         raise it to reach them)"
+        " ({more} more not asked about: --max-chain-checks bounds each phase by itself; \
+         run again with --execute to go on)"
     )
 }
 
-/// Phase (b)'s first line: how many spendable outputs it asked about and
-/// how many the bound left unasked.
-fn chain_check_line(report: &OutputsReport) -> String {
-    format!(
-        "Phase (b) chain check: {} spendable output(s) probed{}",
-        report.chain_checked,
-        unasked(report.more_to_check, "")
-    )
+/// Phase (b)'s first lines: how many spendable outputs it asked about, how
+/// many the bound left unasked, and where the phase stands.
+fn chain_check_lines(report: &OutputsReport, execute: bool) -> [String; 2] {
+    [
+        format!(
+            "Phase (b) chain check: {} spendable output(s) probed{}",
+            report.chain_checked,
+            unasked(report.more_to_check)
+        ),
+        report.on_standing.line(execute),
+    ]
 }
 
-/// Phase (c)'s lines: what it asked the chain about, what it offers again,
-/// and every coin it left off with why.
+/// Phase (c)'s lines: what it asked the chain about, where it stands, what
+/// it offers again, and every coin it left off with why.
 fn back_on_lines(report: &OutputsReport, execute: bool) -> Vec<String> {
     let rows: u64 = report.turned_on.iter().map(|t| t.rows).sum();
     let sats: u64 = report.turned_on.iter().map(|t| t.sats).sum();
@@ -615,8 +743,13 @@ fn back_on_lines(report: &OutputsReport, execute: bool) -> Vec<String> {
         format!(
             "Phase (c) back on: {} output(s) that read off with no spender probed{}",
             report.back_on_checked,
-            unasked(report.more_off, ", the most recently changed first")
+            unasked(report.more_off)
         ),
+        format!(
+            "  changed in the last day, taken first: {}",
+            report.recent_first
+        ),
+        report.off_standing.line(execute),
         format!(
             "  unspent by two providers' clean answers{}: {rows} ({sats} sats)",
             if execute {
@@ -638,6 +771,8 @@ fn back_on_lines(report: &OutputsReport, execute: bool) -> Vec<String> {
 
 #[cfg(test)]
 mod back_on_tests;
+#[cfg(test)]
+mod place_tests;
 
 /// Phases (a) and (b) alone on a store, as [`reconcile`] runs them: the
 /// store's own consistency, then the chain check of what reads spendable.

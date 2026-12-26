@@ -24,6 +24,11 @@
 //! its read is here too ([`on_coins`]): a count and the rows its bound
 //! allows, never every row.
 //!
+//! Each of the two phases keeps its place between passes (#771): the
+//! output row the next pass goes on after ([`place`], [`keep_place`]), a
+//! named value of `tracker_meta`, this wallet's own table of them. Only a
+//! pass that writes keeps it; a store with no such table has none yet.
+//!
 //! The reads create no table: a record whose table the store does not hold
 //! keeps nothing. The write is one counted transaction (`write_tx`), and it
 //! reads every condition again inside it, so a coin a writer took, held or
@@ -91,22 +96,29 @@ const READS_OFF: &str = "o.spendable = 0 AND o.spent_by IS NULL AND o.basket_id 
      AND p.status IN ('completed', 'unproven')";
 
 /// Every coin that reads off with no spender, the most recently changed
-/// first: a block is replaced soon after it is found or not at all, so the
-/// coins turned off last are the ones worth asking about first.
+/// first, and whether it changed in the last day: a block is replaced soon
+/// after it is found or not at all, so the coins turned off last are the
+/// ones worth asking about first.
 ///
 /// # Errors
 ///
 /// A failed read.
-pub async fn off_coins(reader: &SqlitePool) -> Result<Vec<Coin>> {
-    let rows: Vec<CoinRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT o.output_id, o.satoshis, {BASKET_NAME_SQL}, lower(COALESCE(p.txid, '')), o.vout \
+pub async fn off_coins(reader: &SqlitePool) -> Result<Vec<(Coin, bool)>> {
+    type Row = (i64, i64, String, String, i64, bool);
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT o.output_id, o.satoshis, {BASKET_NAME_SQL}, lower(COALESCE(p.txid, '')), o.vout, \
+         COALESCE(julianday(datetime(o.updated_at)) >= julianday('now', '-1 day'), 0) \
          FROM outputs o JOIN transactions p ON p.transaction_id = o.transaction_id \
          WHERE {READS_OFF} \
          ORDER BY julianday(datetime(o.updated_at)) DESC, o.output_id DESC"
     )))
     .fetch_all(reader)
     .await?;
-    Ok(coins(rows))
+    let (rows, recent): (Vec<CoinRow>, Vec<bool>) = rows
+        .into_iter()
+        .map(|(id, sats, basket, txid, vout, recent)| ((id, sats, basket, txid, vout), recent))
+        .unzip();
+    Ok(coins(rows).into_iter().zip(recent).collect())
 }
 
 /// What the command's other chain phase asks about, over `outputs o` and its
@@ -116,10 +128,12 @@ const READS_ON: &str = "FROM outputs o JOIN transactions p ON p.transaction_id =
      WHERE o.spendable = 1 AND o.spent_by IS NULL AND p.status IN ('completed', 'unproven') \
        AND o.output_id NOT IN (SELECT value FROM json_each(?1))";
 
-/// The coins that read on with no spender, less the rows `skip`: the first
-/// `bound` of them by row, and how many there are in all. A count and a
-/// bounded read, so a store of many coins costs the pass no more memory than
-/// its bound (every row read at once is 37 MB of heap at 100,000 coins).
+/// The coins that read on with no spender, less the rows `skip`, by row from
+/// the first after `place` and, past the last, on from the first: `bound` of
+/// them at most, how many of all stand after `place`, and how many there are
+/// in all. A count and a bounded read, so a store of many coins costs the
+/// pass no more memory than its bound (every row read at once is 37 MB of
+/// heap at 100,000 coins).
 ///
 /// # Errors
 ///
@@ -127,22 +141,86 @@ const READS_ON: &str = "FROM outputs o JOIN transactions p ON p.transaction_id =
 pub async fn on_coins(
     reader: &SqlitePool,
     skip: &HashSet<i64>,
+    place: i64,
     bound: usize,
-) -> Result<(Vec<Coin>, usize)> {
+) -> Result<(Vec<Coin>, usize, usize)> {
     let skip = serde_json::to_string(skip)?;
-    let all: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) {READS_ON}")))
-        .bind(&skip)
-        .fetch_one(reader)
-        .await?;
-    let rows: Vec<CoinRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT o.output_id, o.satoshis, {BASKET_NAME_SQL}, COALESCE(p.txid, ''), o.vout \
-         {READS_ON} ORDER BY o.output_id ASC LIMIT ?2"
+    let (all, ahead): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*), COALESCE(SUM(o.output_id > ?2), 0) {READS_ON}"
     )))
     .bind(&skip)
+    .bind(place)
+    .fetch_one(reader)
+    .await?;
+    let rows: Vec<CoinRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT o.output_id, o.satoshis, {BASKET_NAME_SQL}, COALESCE(p.txid, ''), o.vout \
+         {READS_ON} ORDER BY o.output_id <= ?2, o.output_id LIMIT ?3"
+    )))
+    .bind(&skip)
+    .bind(place)
     .bind(i64::try_from(bound).unwrap_or(i64::MAX))
     .fetch_all(reader)
     .await?;
-    Ok((coins(rows), usize::try_from(all).unwrap_or(0)))
+    let count = |n| usize::try_from(n).unwrap_or(0);
+    Ok((coins(rows), count(ahead), count(all)))
+}
+
+/// A chain phase of `reconcile-outputs`, by the name its place is kept
+/// under in `tracker_meta`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// The coins that read on ([`on_coins`]).
+    On,
+    /// The coins that read off ([`off_coins`]).
+    Off,
+}
+
+impl Phase {
+    /// The place's key.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::On => "reconcile_outputs_on",
+            Self::Off => "reconcile_outputs_off",
+        }
+    }
+}
+
+/// The output row `phase` goes on after; 0, before the first, when no pass
+/// has kept a place or what is kept does not read as a row. Creates nothing.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn place(reader: &SqlitePool, phase: Phase) -> Result<i64> {
+    if !super::has_column(reader, "tracker_meta", "value").await? {
+        return Ok(0);
+    }
+    let kept: Option<String> = sqlx::query_scalar("SELECT value FROM tracker_meta WHERE key = ?")
+        .bind(phase.key())
+        .fetch_optional(reader)
+        .await?;
+    Ok(kept.and_then(|row| row.parse().ok()).unwrap_or(0))
+}
+
+/// Keep `row` as the output row `phase` goes on after.
+///
+/// # Errors
+///
+/// A failed write, the store busy among them; the place is as it was.
+pub async fn keep_place(storage: &StorageSqlx, phase: Phase, row: i64) -> Result<()> {
+    crate::tracker_host::ensure_tables(storage).await?;
+    let mut tx = storage.write_tx().await?;
+    sqlx::query(
+        "INSERT INTO tracker_meta (key, value) VALUES (?, ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(phase.key())
+    .bind(row.to_string())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// The sentence for a coin a hold of a refused or beaten payment lists: an

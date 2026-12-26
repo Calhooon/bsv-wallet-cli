@@ -453,14 +453,17 @@ pub enum Commands {
     /// tx spent them, keep untouched when unknown (an unknown never moves money). A coin
     /// an earlier pass turned off whose spend has since left the chain (its block was
     /// replaced) is offered again when two providers each answer that it is unspent and
-    /// nothing on record keeps it off; every coin left off is named with why
+    /// nothing on record keeps it off; every coin left off is named with why. Each chain
+    /// phase goes on from the output where its last pass with --execute stopped and, past
+    /// the last one, starts again from the first: run it again to reach every output
     ReconcileOutputs {
         /// Apply changes (default is dry-run)
         #[arg(long)]
         execute: bool,
         /// Outputs each chain phase asks about per pass: up to this many coins that read
-        /// off (the most recently changed first), and up to this many spendable ones;
-        /// each phase says how many it left unasked
+        /// off (the ones changed in the last day first), and up to this many spendable
+        /// ones; each phase says where it stopped and how many it left unasked, and the
+        /// next pass goes on from there (a dry run keeps no place)
         #[arg(long, default_value_t = 200)]
         max_chain_checks: usize,
     },
