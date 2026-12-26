@@ -1042,8 +1042,11 @@ marks them spendable. At the depth the hold ends by itself.
   One already held as refused keeps that hold as it was, with the coins it
   lists and no others; it ends at the depth, opens again when the competitor's
   block is replaced, and is looked at before a spend like any other hold of a
-  beaten payment once the competitor's proof is on record. The first command or
-  server that writes puts the upgrade on record; `balance`, the other commands
+  beaten payment once the competitor's proof is on record. If your own payment
+  is mined after all and its block is then replaced while the competitor's proof
+  is kept, the ended hold opens again on its own road with those same coins,
+  and what was built on the payment since is not added to it. The first command
+  or server that writes puts the upgrade on record; `balance`, the other commands
   that read and the dry runs write nothing.
 
 What the wallet asks for, and how often. An ask starts only from an open

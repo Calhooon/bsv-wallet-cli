@@ -679,22 +679,27 @@ pub(crate) fn log_held_again(held: impl IntoIterator<Item = holds::HeldAgain>) {
     }
 }
 
-/// Log each payment held as beaten because it is not proven and its row keeps
-/// the proof of the transaction that beat it, with the hold it had: the line
-/// is where a former road and reason stay readable.
+/// Log each payment held because it is not proven and its row keeps the proof
+/// of the transaction that beat it, with the road its hold is on and the hold
+/// it had: the line is where a former road and reason stay readable.
 pub(crate) fn log_held_unproven(held: impl IntoIterator<Item = holds::HeldUnproven>) {
-    for holds::HeldUnproven { payment, was } in held {
+    for holds::HeldUnproven {
+        payment,
+        as_it_was,
+        was,
+    } in held
+    {
         let (road, reason, ended_by) = was.unwrap_or_default();
         tracing::warn!(
             marker = "refusal_held",
             txid = %payment,
-            road = holds::BEATEN,
-            was_road = road,
+            road = if as_it_was { road.as_str() } else { holds::BEATEN },
+            was_road = %road,
             was_reason = reason,
             was_ended_by = ended_by.unwrap_or_default(),
-            "payment held as beaten: it is not mined, and the proof of the transaction that beat \
-             it is kept; its coins, and those of what was built on it, wait until that \
-             transaction is SPEND_DEPTH blocks deep, or this payment is mined again"
+            "payment held: another transaction beat it, whose proof is kept, and it is not mined; \
+             the coins its hold lists wait until that transaction is SPEND_DEPTH blocks deep, or \
+             this payment is mined again"
         );
     }
 }

@@ -74,8 +74,7 @@ pub async fn open_again_on(
     open_ended(conn, &ended, now).await
 }
 
-/// Open again the holds of `ended`, each ended by a competitor, on the road it
-/// is on. One of the road `beaten` lists its family's coins afresh. One of
+/// Open again the holds of `ended`, whatever ended each, on the road it is on. One of the road `beaten` lists its family's coins afresh. One of
 /// another road (a payment beaten before the first open keeps the one it had)
 /// is the row it was before the end, its reason and its time among it, and
 /// lists the coins it listed and no others.
@@ -344,13 +343,14 @@ async fn open_under(
 /// been proven, the competitor is looked at no sooner than `look_at`.
 ///
 /// It is held as beaten whatever road opened it first: one open on another road
-/// is moved to this one, every coin it lists still held. Only the open hold of
-/// a payment written down as beaten before the first open stays what it was,
-/// its road and its coins, whatever the wallet library says of the payment
-/// since: the close step judges a kept proof on that road too
-/// (`refusal_hold::settle`). And it is open though it lists no
-/// coin, or though the payment was beaten before the first open and had none,
-/// so that no kept proof is left with nothing to look at it.
+/// is moved to this one, every coin it lists still held. Only the hold of a
+/// payment written down as beaten before the first open ([`beaten_before`])
+/// stays what it was, its road and its coins, whatever the wallet library says
+/// of the payment since: an open one is left alone and an ended one is opened
+/// again as it was ([`open_ended`], #819), and the close step judges a kept
+/// proof on that road too (`refusal_hold::settle`). And it is open though it
+/// lists no coin, or though the payment was beaten before the first open and
+/// had none, so that no kept proof is left with nothing to look at it.
 ///
 /// Answers what was opened or moved, for the caller to log; `None` when
 /// nothing was, as on a store without the tables.
@@ -372,14 +372,13 @@ pub async fn open_unproven_on(
             .bind(payment)
             .fetch_optional(&mut *conn)
             .await?;
-    let ended_by_proof = match &was {
+    let as_it_was = match &was {
+        Some((road, ..)) => road != BEATEN && beaten_before(conn, payment).await?,
         None => false,
-        Some((road, _, None)) => {
-            if road == BEATEN || beaten_before(conn, payment).await? {
-                return Ok(None);
-            }
-            false
-        }
+    };
+    let ended_by_proof = match &was {
+        Some((road, _, None)) if road == BEATEN || as_it_was => return Ok(None),
+        None | Some((_, _, None)) => false,
         Some((_, _, Some(by))) if by == "proof" => true,
         Some(_) if left_mined => false,
         Some(_) => return Ok(None),
@@ -388,17 +387,22 @@ pub async fn open_unproven_on(
     let proven = left_mined || ended_by_proof;
     let waits = if proven { &asked[..] } else { &[] };
     look_no_sooner(conn, waits, &asked, look_at).await?;
-    open_in(conn, &asked, now).await?;
-    // The opening ends at once a hold that lists no coin.
-    sqlx::query(
-        "UPDATE refusal_holds SET ended_at = NULL, ended_by = NULL, reason = ? WHERE txid = ?",
-    )
-    .bind(BEATEN_REASON)
-    .bind(payment)
-    .execute(&mut *conn)
-    .await?;
+    if as_it_was {
+        open_ended(conn, &asked, now).await?;
+    } else {
+        open_in(conn, &asked, now).await?;
+        // The opening ends at once a hold that lists no coin.
+        sqlx::query(
+            "UPDATE refusal_holds SET ended_at = NULL, ended_by = NULL, reason = ? WHERE txid = ?",
+        )
+        .bind(BEATEN_REASON)
+        .bind(payment)
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(Some(HeldUnproven {
         payment: payment.to_string(),
+        as_it_was,
         was,
     }))
 }
@@ -406,17 +410,22 @@ pub async fn open_unproven_on(
 /// A hold's road, its reason and what ended it.
 type WasHeld = (String, String, Option<String>);
 
-/// A hold [`open_unproven_on`] opened, or moved to the road.
+/// A hold [`open_unproven_on`] opened, on the road or as it was, or moved to
+/// the road.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldUnproven {
     /// The payment.
     pub payment: String,
-    /// The hold it had, whose road and reason the record keeps no more.
+    /// Its hold is open again on the road it had, with the coins it listed.
+    pub as_it_was: bool,
+    /// The hold it had: on the road now, the record keeps its road and reason
+    /// no more.
     pub was: Option<WasHeld>,
 }
 
-/// Whether the open hold of `payment` stays on the road it has: the payment
-/// was written down as beaten before the first open ([`mark_first_open`]).
+/// Whether the hold of `payment`, open or ended, stays on the road it has: the
+/// payment was written down as beaten before the first open, which is done
+/// only for one whose hold of another road was open then ([`mark_first_open`]).
 ///
 /// [`mark_first_open`]: super::mark_first_open
 async fn beaten_before(conn: &mut SqliteConnection, payment: &str) -> Result<bool> {
