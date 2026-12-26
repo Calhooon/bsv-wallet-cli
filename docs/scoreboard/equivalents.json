@@ -5,7 +5,7 @@
     {
       "name": "src/tracker_host.rs:609:9: replace <impl Headers for NoHeaders>::tip_height -> std::result::Result<Height, HeaderError> with Ok(Default::default())",
       "file": "src/tracker_host.rs",
-      "line": 606,
+      "line": 609,
       "pr": 475,
       "reason": "`Height` is `u32` (bsv-tracker at 78d5d010, `lib.rs:29`), so `Ok(Default::default())` is `Ok(0)`, which is the function's own body, and no behaviour can differ.",
       "review": "VERDICT merge, confidence 0.92: \"14 of 15 caught by my own run; the one miss is identical code (`Height` is `u32`, so the mutant is `Ok(0)`).\""
@@ -13,7 +13,7 @@
     {
       "name": "src/tracker_host.rs:1854:26: replace > with >= in moved_since",
       "file": "src/tracker_host.rs",
-      "line": 1851,
+      "line": 1854,
       "pr": 434,
       "reason": "The arm before it is `height == tip_height`, so equality never reaches `height > tip_height`; `>=` and `>` take the same branch for every height that arrives.",
       "review": "VERDICT merge, confidence 0.9: \"22 caught, matching the PR's table test for test; 2 missed, and both equivalences are true when you read the code.\""
@@ -21,7 +21,7 @@
     {
       "name": "src/tracker_host.rs:1873:19: replace > with >= in moved_since",
       "file": "src/tracker_host.rs",
-      "line": 1870,
+      "line": 1873,
       "pr": 434,
       "reason": "At `ring.len() == TIP_RING` the branch computes `extra = 0` and `drain(..0)` removes nothing; the ring is the same.",
       "review": "VERDICT merge, confidence 0.9: \"22 caught, matching the PR's table test for test; 2 missed, and both equivalences are true when you read the code.\""
@@ -29,7 +29,7 @@
     {
       "name": "src/tracker_host.rs:3388:31: replace match guard offered with false in read_creators",
       "file": "src/tracker_host.rs",
-      "line": 3365,
+      "line": 3388,
       "pr": 467,
       "reason": "The `Err(e) if offered` arm is unreachable: `deep_enough` errs only on the snapshot's `tip_height`, the row reaches it only with a `mined` word that comes only from the proof step through `OldBranch` on the same snapshot's tip, so the tip was readable and neither guard value is ever evaluated with an `Err`.",
       "review": "VERDICT merge, confidence 0.86: \"The three misses are exactly the declared equivalents, and reading the code shows the guarded branch and the new branch's tip are never reached.\""
@@ -37,7 +37,7 @@
     {
       "name": "src/tracker_host.rs:3388:31: replace match guard offered with true in read_creators",
       "file": "src/tracker_host.rs",
-      "line": 3365,
+      "line": 3388,
       "pr": 467,
       "reason": "The `Err(e) if offered` arm is unreachable: `deep_enough` errs only on the snapshot's `tip_height`, the row reaches it only with a `mined` word that comes only from the proof step through `OldBranch` on the same snapshot's tip, so the tip was readable and neither guard value is ever evaluated with an `Err`.",
       "review": "VERDICT merge, confidence 0.86: \"The three misses are exactly the declared equivalents, and reading the code shows the guarded branch and the new branch's tip are never reached.\""
