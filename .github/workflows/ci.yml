@@ -64,10 +64,10 @@ jobs:
   # path is docs: the issue's `docs/**`, `**/*.md`, `HANDOFF.md`, `CHANGELOG.md`
   # and `changelog.d/**`, read as prose, which is every path ending `.md` but
   # DOCS_READ_BY_CODE and every path under tests/ or fuzz/ (a code-scanned
-  # folder is never docs) but PROSE_IN_CODE_FOLDERS. docs/'s records
-  # (brc100/) are the tests' inputs, and a
-  # scenario, a fixture, a workflow, a tool or any code is not docs. The diff, renames split into their two paths: on a PR the
-  # merge commit against HEAD^1 (the PR's base as merged); on a
+  # folder is never docs) but PROSE_IN_CODE_FOLDERS. docs/brc100/ is a
+  # test's input, and a scenario, a fixture, a workflow, a tool or any code is
+  # not docs. The diff, renames split into their two paths: on a PR the merge
+  # commit against HEAD^1 (the PR's base as merged); on a
   # merge-queue group its base_sha to its head_sha (as #451's base ref); on a
   # push to a branch the commit before it to the commit. Anything else (a tag's
   # run through workflow_call, an unreadable base, no changed path) is false:
