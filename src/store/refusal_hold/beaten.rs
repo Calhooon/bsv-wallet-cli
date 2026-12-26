@@ -543,21 +543,34 @@ pub async fn word_beside_a_proof(
 ///
 /// A failed read.
 pub async fn judged_first(reader: &SqlitePool, txid: &str) -> Result<bool> {
+    let first = which_judged_first(reader, &[txid]).await?;
+    Ok(!first.is_empty())
+}
+
+/// Those of `txids` that are [`judged_first`], in lower case, by two reads
+/// however many are asked about.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn which_judged_first(reader: &SqlitePool, txids: &[&str]) -> Result<HashSet<String>> {
     let conn = &mut *reader.acquire().await?;
     if !verdicts_kept(conn).await? {
-        return Ok(false);
+        return Ok(HashSet::new());
     }
-    let found: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM tracker_states WHERE txid = ? AND word <> 'mined' \
+    let asked: Vec<String> = txids.iter().map(|txid| txid.to_ascii_lowercase()).collect();
+    let found: Vec<String> = sqlx::query_scalar(
+        "SELECT s.txid FROM json_each(?) j CROSS JOIN tracker_states s ON s.txid = j.value \
+         WHERE word <> 'mined' \
            AND CASE WHEN json_valid(verdict) THEN verdict ->> '$.kind' = 'beaten' \
                  AND (verdict -> '$.proof' <> 'null' \
                       OR (verdict ->> '$.asks' = 0 AND verdict ->> '$.nextAt' IS NOT NULL)) \
                ELSE 0 END",
     )
-    .bind(txid.to_ascii_lowercase())
-    .fetch_optional(conn)
+    .bind(serde_json::to_string(&asked)?)
+    .fetch_all(conn)
     .await?;
-    Ok(found.is_some())
+    Ok(found.into_iter().collect())
 }
 
 /// The outpoints the tracker's rows of `txids` say their competitors take: by

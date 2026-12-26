@@ -332,7 +332,10 @@ async fn a_first_proof_kept_after_our_own_ended_the_hold_opens_it() {
 }
 
 /// The round of a spending command (`send`, `split`, `drain`, `gift-send`).
-async fn before_a_spend(family: &Family, services: &dyn bsv_wallet_toolbox::WalletServices) {
+pub(super) async fn before_a_spend(
+    family: &Family,
+    services: &dyn bsv_wallet_toolbox::WalletServices,
+) {
     crate::spend_gate::heal_before_spend(&family.storage, services, &opts(2, true).tick()).await;
 }
 
