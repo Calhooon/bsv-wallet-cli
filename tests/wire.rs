@@ -211,7 +211,9 @@ fn a_recording_is_not_a_replay() {
     let message = on_runtime(move || async move { record(&dir).await });
     assert!(message.contains("A recording is not a replay"), "{message}");
     let listed = judge_manifest(tmp.path()).unwrap();
-    assert!(listed.len() > 79, "{} fixtures recorded", listed.len());
+    // The corpus' floor: today's 319 fixtures less one. A fixture that goes
+    // takes this number down with it, in the same change, for a reader to see.
+    assert!(listed.len() > 318, "{} fixtures recorded", listed.len());
     assert_eq!(listed, {
         let mut sorted = listed.clone();
         sorted.sort();
