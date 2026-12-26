@@ -69,6 +69,7 @@ The append takes the one run of the night's file whose run id the tree does not 
 ```bash
 cargo bench --locked --bench gate_read                  # one createAction's gate read, and its header calls alone
 cargo bench --locked --bench gate_read -- statements    # each statement's own time in one read
+cargo bench --locked --bench gate_read -- round-trips   # the gate's read with a header service 50 ms away
 cargo bench --locked --bench counted_write              # one write by its parts, and a tracker pass over 100 open payments
 ```
 
@@ -80,4 +81,12 @@ What this wallet calls instant: the gate's read under 50 ms on 100,000 transacti
 | the same at `98fbe872` | 5.2 ms (4.6 to 5.8) | 40.3 ms (39.2 to 43.7) | 445 ms (418 to 471) |
 | one write | 0.056 ms (0.048 to 0.074) | 0.052 ms (0.039 to 0.060) | 0.053 ms (0.039 to 0.066) |
 
-The header service here is a mock in the process: 8 to 33 calls, 7 to 31 microseconds together. A read asks a real one for the tip and then for one header a coin's block, up to 32 of them, one after another, so its round trip counts up to 33 times on top of these numbers.
+The header service there is a mock in the process: 8 to 33 calls, 7 to 31 microseconds together. A real one is a round trip away. `-- round-trips` reads the store of 100,000 through the wallet library's own client from a server that takes 50 ms an answer and counts its requests (#788); the same day and machine, the median of 9 processes:
+
+| the gate's read in one process | before (`225ab87c`) | requests | now | requests |
+|---|---|---|---|---|
+| the first | 1,804 ms | 33 | 137 ms | 33 |
+| the second in the same block | 1,804 ms | 33 | 88 ms | 1 |
+| the first of the next block | 1,804 ms | 33 | 137 ms | 2 |
+
+The bar is the read under 50 ms plus two round trips, and under 50 ms plus one in the same block: the tip, then every header it still needs, 32 at most at once.
