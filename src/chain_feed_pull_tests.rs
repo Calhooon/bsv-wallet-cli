@@ -17,8 +17,8 @@ use super::tests::{
 };
 use super::*;
 use crate::broadcast_reconcile::{run_served_pass, ServedPassReport, DEFAULT_ABSENCE_MINUTES};
+use crate::tracker_host::feed_cursor;
 use crate::tracker_host::tests::{header, opts, FixedClock};
-use crate::tracker_host::{feed_cursor, TickOptions};
 
 pub(super) fn tip_age(seconds: u64) -> Value {
     json!({"v": 1, "kind": "tipAge", "seconds": seconds,
@@ -33,14 +33,6 @@ pub(super) fn fork_at_900(txid: &str) -> Value {
             eh(900, &"d2".repeat(32), &"d0".repeat(32), &"ee".repeat(32)),
         ],
     })
-}
-
-/// The pass's options as the daemon runs them: the feed pulled.
-pub(super) fn pulled() -> TickOptions {
-    TickOptions {
-        feed_held: true,
-        ..opts()
-    }
 }
 
 /// One served pass, as the daemon's loop runs it, with the puller.
@@ -63,7 +55,7 @@ pub(super) async fn pass_at(
         storage,
         services,
         &FixedClock(at),
-        &pulled(),
+        &opts(),
         None,
         Some(feed),
         DEFAULT_ABSENCE_MINUTES,

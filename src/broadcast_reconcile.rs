@@ -859,11 +859,10 @@ impl ServedPassReport {
 /// and the next pass reads again from the stored cursor. Without one
 /// (`serve`) no feed is read.
 ///
-/// The ring (the stack's keeper, H5 as amended): the tick keeps its ring
-/// of tips and rereads its mined rows unless the feed is live at this
-/// pass, caught up by this pass's own pull ([`crate::chain_feed::PullReport::live`]).
-/// A feed stopped, paused, failed at this pass or still catching up past
-/// the page cap leaves the reorg to the ring, as before there was a feed.
+/// The ring (the stack's keeper, H5 as amended by #809): the tick keeps its
+/// ring of tips at every pass, and rereads by it the mined rows whose block
+/// was replaced. The events were delivered before it, so it finds none that a
+/// live feed told; what it finds is a replacement whose event has not come.
 ///
 /// No chain index is asked here. The pass used to ask WhatsOnChain and
 /// Bitails about every unproven transaction each minute; the answer it
@@ -892,18 +891,9 @@ pub async fn run_served_pass<C: bsv_tracker::Clock>(
         Some(sse) => drain_sse(storage, sse).await.0,
         None => 0,
     };
-    // The tick reads no ring only when this pass's own pull was live.
-    let ticked;
-    let (feed, tracker) = match feed {
-        Some(feed) => {
-            let pulled = feed.pull(storage, services, clock, tracker).await;
-            ticked = TickOptions {
-                feed_held: pulled.live,
-                ..tracker.clone()
-            };
-            (Some(pulled), &ticked)
-        }
-        None => (None, tracker),
+    let feed = match feed {
+        Some(feed) => Some(feed.pull(storage, services, clock, tracker).await),
+        None => None,
     };
     let tick = crate::tracker_host::tick(storage, services, clock, tracker).await?;
     let holds = close_holds(storage, services, clock, tracker).await;
@@ -962,9 +952,7 @@ pub fn spawn_serve_loop(
 /// The served loop with the SSE stream named by the caller: `daemon` passes
 /// none, its monitor holds Arcade's stream. `feed`: the caller reads the
 /// header service's chain-event feed, and each pass pulls it before its
-/// tick ([`run_served_pass`]); a pass whose pull caught up leaves the
-/// recheck of mined words to the crate's step on each event
-/// ([`TickOptions::feed_held`]). With the pass off the caller pulls the
+/// tick ([`run_served_pass`]). With the pass off the caller pulls the
 /// feed at use instead ([`crate::chain_feed::FeedAtUse`]). `monitor_runs`: the caller runs the
 /// toolbox's monitor, whose reorg and review tasks follow a `stale` episode
 /// up at the broadcasters, so the pass does not ([`TickOptions::monitor_runs`]).

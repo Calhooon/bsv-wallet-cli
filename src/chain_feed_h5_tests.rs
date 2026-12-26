@@ -102,14 +102,15 @@ fn replace_905(services: &MockWalletServices) -> String {
     tip.hash
 }
 
-/// H5 AMENDED, the ring: the served pass keeps its ring of tips and
-/// rereads its mined rows unless the feed is live at this pass. With the
-/// feed stopped (a 404), and with it catching up across the page cap, the
+/// H5 AMENDED, the ring: the served pass keeps its ring of tips and rereads by
+/// it the mined rows whose block was replaced, whatever the feed did. With the
+/// feed stopped (a 404), with it catching up across the page cap, and with it
+/// caught up (`following`) and no event told of the replacement (#809), the
 /// pass reads its ring, finds the block at 905, its one tip, replaced and
 /// looks down for a mined row it vouches for: the one at 900 was proven by the
 /// opening pass, after the ring was read, so none says how far down the
 /// replacement reaches (`moved_from` 0), its own header says that it stands,
-/// and the pass stores the new tip in the ring; with the feed caught up (`following`) it reads no ring.
+/// and the pass stores the new tip in the ring.
 #[tokio::test]
 async fn with_the_feed_stopped_or_behind_the_cap_the_pass_keeps_its_ring() {
     for case in ["stopped", "capped", "following"] {
@@ -124,24 +125,18 @@ async fn with_the_feed_stopped_or_behind_the_cap_the_pass_keeps_its_ring() {
         let new_tip = replace_905(&r.services);
         let report = r.pass().await;
         assert!(!r.reads().is_empty(), "{case}");
-        if case == "following" {
-            assert_eq!(r.state(), "following");
-            assert_eq!(report.tracker.moved_from, None, "live: no ring is read");
-            assert_eq!(stored_ring(&r.storage).await, ring, "live: not written");
-        } else {
-            assert_ne!(r.state(), "following", "{case}");
-            assert_eq!(
-                report.tracker.moved_from,
-                Some(0),
-                "{case}: the ring found 905 replaced, {}",
-                report.summary()
-            );
-            assert_eq!(
-                stored_ring(&r.storage).await.last(),
-                Some(&(906, new_tip.clone())),
-                "{case}: the ring holds the new tip"
-            );
-        }
+        assert_eq!(r.state() == "following", case == "following");
+        assert_eq!(
+            report.tracker.moved_from,
+            Some(0),
+            "{case}: the ring found 905 replaced, {}",
+            report.summary()
+        );
+        assert_eq!(
+            stored_ring(&r.storage).await.last(),
+            Some(&(906, new_tip.clone())),
+            "{case}: the ring holds the new tip"
+        );
     }
 }
 

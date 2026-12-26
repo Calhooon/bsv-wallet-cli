@@ -567,15 +567,6 @@ pub(super) fn reorg_of_a1(a1_hash: &str, txid: &str) -> Value {
     })
 }
 
-/// The pass's options with the feed held. The daemon also runs the
-/// monitor (`monitor_runs`); these keep the pass's own follow-up.
-fn held() -> TickOptions {
-    TickOptions {
-        feed_held: true,
-        ..opts()
-    }
-}
-
 /// T `stale` with `reorg@900` after the draft's step 3: mined at 900 on
 /// A1, then the reorg on the feed with the header service on B1.
 async fn stale_at_900() -> (StorageSqlx, String) {
@@ -642,7 +633,7 @@ async fn step_3_a_reorg_before_the_service_moves_leaves_the_word_suspect_until_t
 /// Ruling (5): a reorg whose new block at 900 still carries T's root (B1
 /// holds the same transactions under another header) moves nothing: T is
 /// `mined` at 900 with no re-ask, and the daemon's pass, holding the feed,
-/// asks no proof and reads no ring.
+/// asks no proof and reads no mined row again.
 #[tokio::test]
 async fn a_reorg_whose_new_block_carries_the_root_moves_nothing_and_fetches_nothing() {
     let (storage, services, txid) = mined_at_900().await;
@@ -656,7 +647,7 @@ async fn a_reorg_whose_new_block_carries_the_root_moves_nothing_and_fetches_noth
     );
 
     services.reset_history();
-    let report = tick(&storage, &services, &clock(), &held()).await.unwrap();
+    let report = tick(&storage, &services, &clock(), &opts()).await.unwrap();
     assert_eq!(report.asked, 0);
     assert_eq!(report.tracked, 0, "{}", report.summary());
     assert_eq!(report.moved_from, None);
@@ -681,7 +672,7 @@ async fn step_4_i_a_broadcaster_that_knows_the_stale_transaction_is_not_told_aga
     services.set_header_for_height(header(900, &"ee".repeat(32), 7));
     services.set_tip_header(header_with_hash(905, &"0a".repeat(32), 0));
 
-    let report = tick(&storage, &services, &clock(), &held()).await.unwrap();
+    let report = tick(&storage, &services, &clock(), &opts()).await.unwrap();
     println!("{}", report.summary());
     assert_eq!(report.stale_known, vec![txid.clone()]);
     assert!(report.stale_announced.is_empty());
@@ -704,7 +695,7 @@ async fn step_4_i_a_broadcaster_that_knows_the_stale_transaction_is_not_told_aga
     );
 
     let later = FixedClock(clock().0 + 10_000);
-    tick(&storage, &services, &later, &held()).await.unwrap();
+    tick(&storage, &services, &later, &opts()).await.unwrap();
     assert_eq!(services.call_count("get_broadcaster_statuses"), 1);
     assert_eq!(services.call_count("post_beef"), 0);
 }
@@ -730,7 +721,7 @@ async fn step_4_ii_a_stale_transaction_no_broadcaster_knows_is_announced_once() 
     services.set_header_for_height(header(900, &"ee".repeat(32), 7));
     services.set_tip_header(header_with_hash(905, &"0a".repeat(32), 0));
 
-    let report = tick(&storage, &services, &clock(), &held()).await.unwrap();
+    let report = tick(&storage, &services, &clock(), &opts()).await.unwrap();
     println!("{}", report.summary());
     assert_eq!(report.stale_announced, vec![txid.clone()]);
     assert_eq!(services.call_count("post_beef"), 1);
@@ -751,7 +742,7 @@ async fn step_4_ii_a_stale_transaction_no_broadcaster_knows_is_announced_once() 
     assert_eq!(word(&storage, &txid).await.0, "stale");
 
     let later = FixedClock(clock().0 + 10_000);
-    tick(&storage, &services, &later, &held()).await.unwrap();
+    tick(&storage, &services, &later, &opts()).await.unwrap();
     assert_eq!(services.call_count("get_broadcaster_statuses"), 1);
     assert_eq!(
         services.call_count("post_beef"),
@@ -766,7 +757,7 @@ async fn step_4_ii_a_stale_transaction_no_broadcaster_knows_is_announced_once() 
     services.set_header_for_height(header(902, &txid, 0));
     services.set_tip_header(header_with_hash(905, &"0a".repeat(32), 0));
     let later = FixedClock(clock().0 + 100_000);
-    let report = tick(&storage, &services, &later, &held()).await.unwrap();
+    let report = tick(&storage, &services, &later, &opts()).await.unwrap();
     assert_eq!(report.mined, vec![txid.clone()]);
     assert_eq!(
         word(&storage, &txid).await,
@@ -830,7 +821,7 @@ async fn in_the_daemon_a_stale_episode_is_followed_up_once_by_the_monitor_not_tw
     // The served pass, as the daemon runs it: the episode is the monitor's.
     let daemon = TickOptions {
         monitor_runs: true,
-        ..held()
+        ..opts()
     };
     let report = tick(&storage, &services, &clock(), &daemon).await.unwrap();
     assert_eq!(report.stale_to_monitor, vec![txid.clone()]);
@@ -888,7 +879,7 @@ async fn stale_announced_once(
         .build();
     services.set_header_for_height(header(900, &"ee".repeat(32), 7));
     services.set_tip_header(header_with_hash(905, &"0a".repeat(32), 0));
-    let report = tick(&storage, &services, &clock(), &held()).await.unwrap();
+    let report = tick(&storage, &services, &clock(), &opts()).await.unwrap();
     println!("{}", report.summary());
     assert_eq!(services.call_count("post_beef"), 1);
     (storage, txid, services, report)
@@ -901,7 +892,7 @@ async fn word_on_the_next_load(
     txid: &str,
 ) -> String {
     let later = FixedClock(clock().0 + 10_000);
-    tick(storage, services, &later, &held()).await.unwrap();
+    tick(storage, services, &later, &opts()).await.unwrap();
     assert_eq!(services.call_count("post_beef"), 1, "announced once");
     word(storage, txid).await.0
 }

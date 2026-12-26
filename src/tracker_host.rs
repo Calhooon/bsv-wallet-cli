@@ -38,16 +38,16 @@
 //! proof request for one transaction, with a doubling pause between two
 //! requests for the same transaction. A word whose root moved
 //! (`Reask::Reorg`) is asked ahead of the rest, at most [`REORG_ASKS_PER_PASS`] a pass.
-//! Under the daemon, which holds the header service's feed, a mined row is
-//! read again only when a chain event names it or a spend names it
-//! ([`spend_guard`]): the recheck of a mined word against the headers is
-//! the crate's own step, once (bsv-tracker 0.7.0, ruling (5) of 2026-10-20
-//! 19:4xZ, bsv-stack-lean `docs/RULINGS-2026-10-12.md`). The spend guard
+//! A mined row is read again when a chain event of the header service's feed
+//! names it, when a spend names it ([`spend_guard`]), or when a pass finds its
+//! own block replaced: every pass keeps the last twelve tips and compares them
+//! with our headers ([`reread`], #809). On an event the recheck of a mined
+//! word against the headers is the crate's own step, once (bsv-tracker 0.7.0,
+//! ruling (5) of 2026-10-20 19:4xZ, bsv-stack-lean
+//! `docs/RULINGS-2026-10-12.md`). The spend guard
 //! rechecks only a word not marked suspect; a suspect word (a fork or a
 //! split at or below its height, a reorg's open recheck) is refused as it
-//! stands, and only the tracker's own steps clear the mark (#164). Under `serve`,
-//! which holds no feed, the pass keeps the last twelve tips and reads again
-//! the mined rows whose own block was replaced ([`reread`]).
+//! stands, and only the tracker's own steps clear the mark (#164).
 //!
 //! Beside adopting creators the toolbox already proved, each pass hands
 //! that stored proof to an existing `rejected`, `conflicted` or `abandoned`
@@ -212,7 +212,7 @@ const HEADER_UNREAD: &str = "a block was replaced and how far down could not be 
 const UNVOUCHED_UNREAD: &str = "whether the block of a payment proven since the last pass that \
      could look still stands could not be read: its row stays as stored and is looked at again at \
      the next pass; no header at";
-/// Recent tips kept to see a moved header (without the feed).
+/// Recent tips kept to see a moved header.
 pub(crate) const TIP_RING: usize = 12;
 /// Headers one read asks the header service for at once, at most: one batch of
 /// the spend gate's creators, so that what a first read needs is one round
@@ -1712,17 +1712,6 @@ pub struct TickOptions {
     /// reads as 1. Read by [`spend_guard`], where the host decides whether
     /// a coin may be spent.
     pub spend_depth: Height,
-    /// The header service's chain-event feed ([`crate::chain_feed`]) is
-    /// live at this pass: the served pass's own pull, before this tick,
-    /// read it to the journal's end without a fault (#618). A chain event
-    /// then reaches the tracked rows through [`deliver_chain_event`] and
-    /// the crate's own recheck before the tick reads them, so the pass
-    /// keeps no ring of tips and reads no mined row again (ruling (5) of
-    /// 2026-10-20 19:4xZ: the recheck lives in the crate's step, once, not
-    /// in a host). `false` under `serve`, which reads no feed, and at a
-    /// pass whose pull stopped, paused, failed or stopped short of the end
-    /// (the stack's keeper, H5 as amended): the ring then reads the reorg.
-    pub feed_held: bool,
     /// The toolbox's monitor runs its reorg or review task in this process
     /// (the daemon): a `stale` episode's status read and its one announce
     /// are the toolbox's (`reask_lost_proof`, after its demotion), and the
@@ -1748,7 +1737,6 @@ impl Default for TickOptions {
             age_threshold: DEFAULT_AGE_SECS,
             max_asks: DEFAULT_MAX_ASKS,
             spend_depth: DEFAULT_SPEND_DEPTH,
-            feed_held: false,
             monitor_runs: false,
             refused_coins: crate::config::RefusedPaymentCoins::Hold,
             headers: HeaderMemory::default(),
@@ -2023,8 +2011,7 @@ pub(crate) async fn ring_learns<V: WalletServices + ?Sized>(
     Ok(())
 }
 
-/// Under `serve`, which reads no feed: the ring of tips says a block from
-/// `height` up was replaced, so each hold of a beaten payment that ended on a
+/// The ring of tips says a block from `height` up was replaced, so each hold of a beaten payment that ended on a
 /// competitor mined there is opened again and judged anew
 /// ([`crate::store::refusal_hold::beaten::open_again_on`]).
 async fn held_again(storage: &StorageSqlx, height: Height, now: Timestamp) -> Result<()> {
@@ -2092,16 +2079,12 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     .await?;
     report.adopted = adopted.rows_affected() as usize;
 
-    // Without the feed: did a header we stood on move? Then the mined rows
-    // whose own header is another now are read again, and no other mined
-    // row is. With the feed the crate's own step rechecks them on the event
-    // (ruling (5)), so the pass reads no ring and no mined row.
+    // Did a header we stood on move? Then the mined rows whose own header is
+    // another now are read again, and no other mined row is. The feed's events
+    // were delivered before this, where one is read: what they moved is not
+    // found again here.
     let mut snapshot = HeaderSnapshot::take(services, []).await;
-    let (replaced, mut ring) = if opts.feed_held {
-        (None, None)
-    } else {
-        moved_since(services, &mut snapshot, read_ring(storage).await).await
-    };
+    let (replaced, mut ring) = moved_since(services, &mut snapshot, read_ring(storage).await).await;
     // The rows proven since the ring was last written, each by its own header:
     // the ring says nothing of them until it is written after this look.
     let mut seen = match ring {
@@ -2685,7 +2668,7 @@ pub const MAX_ADOPT_PER_PASS: usize = 100;
 /// that pause has passed, which reads any path the toolbox wrote since
 /// (it rewrites one on a re-anchor, a repair or a sync), or on a pass whose
 /// header moved at or below the toolbox's `proven_txs.height`
-/// (`moved_from`, without the feed), or after a tip of the daemon's feed,
+/// (`moved_from`), or after a tip of the daemon's feed,
 /// which ends every such pause ([`crate::store::end_dead_row_pauses`],
 /// #328 (1)). That height is the toolbox's column,
 /// not the path's, so a row whose path does not parse (no re-ask, the
@@ -4210,6 +4193,9 @@ mod beaten_word_tests;
 
 #[cfg(test)]
 mod dead_proof_tests;
+
+#[cfg(test)]
+mod every_pass_tests;
 
 #[cfg(test)]
 mod late_event_tests;

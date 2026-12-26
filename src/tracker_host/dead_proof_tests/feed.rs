@@ -9,21 +9,12 @@ use bsv_wallet_toolbox::services::mock::MockWalletServices;
 /// times the age threshold of 600 s, about 10.7 hours.
 const PAUSE_CAP: Timestamp = (1 << MAX_BACKOFF_DOUBLINGS) * 600;
 
-/// The daemon's options: the feed is held, so the pass keeps no ring and
-/// reads no `moved_from`.
-fn feed() -> TickOptions {
-    TickOptions {
-        feed_held: true,
-        ..opts()
-    }
-}
-
 async fn feed_pass(
     storage: &StorageSqlx,
     services: &MockWalletServices,
     now: Timestamp,
 ) -> TickReport {
-    tick(storage, services, &FixedClock(now), &feed())
+    tick(storage, services, &FixedClock(now), &opts())
         .await
         .unwrap()
 }
@@ -46,7 +37,7 @@ async fn tip(
         },
     });
     let event = decode_envelope(envelope.to_string().as_bytes()).unwrap();
-    deliver_chain_event(storage, services, &FixedClock(now), &feed(), cursor, event)
+    deliver_chain_event(storage, services, &FixedClock(now), &opts(), cursor, event)
         .await
         .unwrap();
 }

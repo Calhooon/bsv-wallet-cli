@@ -74,12 +74,10 @@
 //! answers `hasMore`: at the default interval 1,440 a day. The header
 //! service is read beyond the feed only when an envelope names a tracked
 //! transaction: its tip and the heights of the named transactions' proofs.
-//! A pass whose own pull read to the journal's end keeps no ring of tips
-//! and rereads no mined row: a proof is fetched only for a word whose root
-//! the event's recheck found gone. A pass whose pull stopped, paused,
-//! failed or stopped short of the end keeps its ring and rereads its mined
-//! rows, as before there was a feed. With the pass off: at most one page
-//! an interval while the host spends.
+//! The pass then keeps its ring of tips, as one without a feed does (#809):
+//! one header a new tip, and one a payment proven in a block that is not the
+//! tip. With the pass off: at most one page an interval while the host
+//! spends.
 
 use std::time::Duration;
 
@@ -164,10 +162,6 @@ pub struct PullReport {
     pub pages: usize,
     /// Envelopes delivered.
     pub delivered: u64,
-    /// The pull read to the journal's end without a fault: the feed is
-    /// live at this pass, so the pass reads no ring of tips and no mined
-    /// row again ([`TickOptions::feed_held`]).
-    pub live: bool,
 }
 
 /// The daemon's reader of the header service's feed: its base, its client
@@ -376,7 +370,6 @@ impl FeedPuller {
         match ended {
             Ok(Ended::Done) => {
                 self.status.state = "following".into();
-                report.live = true;
                 self.looked();
             }
             Ok(Ended::More(why)) => {

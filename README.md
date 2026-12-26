@@ -475,9 +475,8 @@ that could not look (`reconnects` counts the pulls that read again after one),
 when it ends), `stopped` after a stop, and `passOff` when
 `BROADCAST_RECONCILE=0` turns the pass off and no served `createAction` has
 pulled a page since the start. `pace` says what pulls the feed: `pass`, or `use` with the
-pass off. A pass whose own pull read to the journal's end keeps no ring of
-tips; a pass whose pull stopped, paused, failed or stopped short of the end
-keeps its ring and rereads its mined rows, as before there was a feed.
+pass off. Every pass, whatever its pull did, keeps a ring of the last tips it
+saw and reads again by it the mined rows whose block was replaced.
 
 An item the header service could not read (kind `unreadable`), a page or
 envelope the decoder refuses, a cursor below the service's floor (410
