@@ -69,6 +69,48 @@ fn a_quote_that_runs_over_a_setting_is_refused_where_it_opens() {
 }
 
 #[test]
+fn a_carriage_return_that_ends_no_line_is_refused_by_its_line() {
+    let at = |n: usize| {
+        format!(
+            "line {n} cannot be parsed: it holds a line ending this wallet does not read, a \
+             carriage return (CR) with no line feed (LF) after it"
+        )
+    };
+    assert_eq!(line("NOTE=a\rB=2\n"), at(1), "in a value");
+    assert_eq!(line("A=1\n# note\rB=2\n"), at(2), "in a comment");
+    assert_eq!(line("# n\rA='x y'\rB=2\r"), at(1), "every line's end");
+    assert_eq!(line("A=1\r\nB='x\ry'\r\n"), at(2), "in quotes");
+    assert_eq!(line("A=1\r\r\nB=2\r\r\n"), at(1), "before a line's end");
+    let pair = |n: &str, v: &str| (n.to_string(), v.to_string());
+    assert_eq!(
+        read(b"# n\r\nA=1\r\n\r\nB='x y'\r\n").unwrap(),
+        [pair("A", "1"), pair("B", "x y")],
+        "CRLF"
+    );
+}
+
+#[test]
+fn a_refusal_says_how_the_file_is_mended() {
+    let said = |text: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NAME);
+        std::fs::write(&path, text).unwrap();
+        EnvFile::read(&path).err().unwrap().to_string()
+    };
+    let lines = "Save the file with LF or CRLF line endings";
+    let quote = "in single quotes (NAME='a value')";
+    let span = "A value meant to span lines is written on one line, `\\n` for each line's end, \
+                inside double quotes";
+    let held = |text: &str| [lines, quote, span].map(|words| said(text).contains(words));
+    assert_eq!(held("A=1\rB=2\n"), [true, false, false]);
+    assert_eq!(held("A=1 2\n"), [false, true, false]);
+    assert_eq!(held("A='1\nB=2'\n"), [false, true, true]);
+    // The way out it names is read as that value.
+    let b = ("A".to_string(), "1\nB=2".to_string());
+    assert_eq!(read(b"A=\"1\\nB=2\"\n").unwrap(), [b]);
+}
+
+#[test]
 fn a_last_line_is_read_with_or_without_its_newline() {
     let one = [("A".to_string(), "1".to_string())];
     for text in [
