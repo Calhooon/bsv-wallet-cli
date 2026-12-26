@@ -447,7 +447,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ratchet"
           python3 tools/ratchet --check "${base[@]}" --out "$RUNNER_TEMP/ratchet/ratchets.json"
 
-      # The lint job's Python gates (#525), four groups side by side, each
+      # The lint job's Python gates (#525), five groups side by side, each
       # to its own log under $RUNNER_TEMP: the step waits for all, prints
       # every log in order with its group's exit code and seconds, and fails
       # if any group failed. Each group was its own step under `if:
@@ -538,6 +538,12 @@ jobs:
           ratchet_cases() {
             t python3 -B tools/test_ratchet.py
           }
+          # The differential's own cases and its workflow's steps (#465, #797),
+          # on planted recordings: no wallet is built and none is recorded.
+          differential() {
+            t python3 -B tools/test_differential.py
+            t bash tools/test_differential_step.sh
+          }
           links() {
             t python3 -B tools/test_check_links.py
             t python3 -B tools/check-links
@@ -573,7 +579,7 @@ jobs:
             fi
             t python3 -B tools/changelog "${check[@]}"
           }
-          groups=(scoreboard ratchet_cases links changelog)
+          groups=(scoreboard ratchet_cases differential links changelog)
           logs="$RUNNER_TEMP/lint-groups"
           mkdir -p "$logs"
           pids=()
