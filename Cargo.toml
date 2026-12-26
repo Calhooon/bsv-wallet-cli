@@ -93,6 +93,16 @@ harness = false
 name = "list_outputs"
 harness = false
 
+# Read, not gated (#757): the spend gate's read and one counted write, by the
+# size of the wallet's past.
+[[bench]]
+name = "gate_read"
+harness = false
+
+[[bench]]
+name = "counted_write"
+harness = false
+
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
