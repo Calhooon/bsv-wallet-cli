@@ -342,9 +342,10 @@ pub async fn list_again(storage: &StorageSqlx, txids: &[String]) -> Result<()> {
 /// bytes and the competitors named on its request.
 type Member = (String, i64, Option<Vec<u8>>, Option<String>);
 
-/// The families of the payments `?1`: each payment and every transaction of
-/// this store built on it, by the outputs that name it their spender and by
-/// the inputs the wallet library recorded.
+/// The families of the payments `?1`, as `fam(root, id)`: each payment and
+/// every transaction of this store built on it, by the outputs that name it
+/// their spender and by the inputs the wallet library recorded. What a family
+/// spends ([`coins_of`]) and what it makes ([`produced_on`]) read this one walk.
 const FAMILIES: &str = "WITH RECURSIVE fam(root, id) AS ( \
        SELECT j.value, t.transaction_id FROM json_each(?1) j \
          CROSS JOIN transactions t ON t.txid = j.value \
@@ -355,11 +356,69 @@ const FAMILIES: &str = "WITH RECURSIVE fam(root, id) AS ( \
        SELECT f.root, c.transaction_id FROM fam f \
          CROSS JOIN transactions p ON p.transaction_id = f.id \
          CROSS JOIN tx_inputs i ON i.source_txid = p.txid \
-         CROSS JOIN transactions c ON c.txid = i.txid) \
-     SELECT f.root, f.id, COALESCE(r.raw_tx, t.raw_tx), \
-       CASE WHEN t.txid = f.root THEN r.history END \
-     FROM fam f JOIN transactions t ON t.transaction_id = f.id \
-     LEFT JOIN proven_tx_reqs r ON r.txid = t.txid";
+         CROSS JOIN transactions c ON c.txid = i.txid)";
+
+/// The members of the families of `txids` ([`FAMILIES`]).
+async fn members_of(conn: &mut SqliteConnection, txids: &[String]) -> Result<Vec<Member>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{FAMILIES} SELECT f.root, f.id, COALESCE(r.raw_tx, t.raw_tx), \
+           CASE WHEN t.txid = f.root THEN r.history END \
+         FROM fam f JOIN transactions t ON t.transaction_id = f.id \
+         LEFT JOIN proven_tx_reqs r ON r.txid = t.txid"
+    )))
+    .bind(serde_json::to_string(txids)?)
+    .fetch_all(conn)
+    .await?)
+}
+
+/// An output that the family of a beaten payment of our own making made.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct Produced {
+    /// The beaten payment.
+    pub root: String,
+    /// The transaction that made the output, in lower case.
+    pub txid: String,
+    /// Its place in that transaction.
+    pub vout: i64,
+    /// Its column reads spendable and its transaction is live, so a sum of
+    /// spendable coins would count it.
+    pub live: bool,
+    /// What the default basket's sum would count of it: 0 in another basket.
+    pub satoshis: i64,
+}
+
+/// What the families of `roots`, the payments with an open hold of the road,
+/// made (#790): the outputs of every payment of our own making (`is_outgoing`,
+/// the gate's own word for `made`) in the family of a beaten payment of our
+/// own making. Nothing a received payment made, and nothing of the family of a
+/// received payment. No statement runs with no root.
+///
+/// # Errors
+///
+/// A failed read.
+pub(super) async fn produced_on(
+    conn: &mut SqliteConnection,
+    roots: &[String],
+) -> Result<Vec<Produced>> {
+    if roots.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{FAMILIES} \
+         SELECT f.root, lower(t.txid) AS txid, o.vout, \
+           o.spendable = 1 AND t.status IN ('completed', 'unproven', 'nosend', 'sending') AS live, \
+           CASE WHEN b.name = 'default' AND b.is_deleted = 0 THEN o.satoshis ELSE 0 END AS satoshis \
+         FROM fam f \
+           CROSS JOIN transactions h ON h.txid = f.root AND h.is_outgoing = 1 \
+           CROSS JOIN transactions t ON t.transaction_id = f.id AND t.is_outgoing = 1 \
+           CROSS JOIN outputs o ON o.transaction_id = t.transaction_id \
+           LEFT JOIN output_baskets b ON b.basket_id = o.basket_id \
+         WHERE t.txid IS NOT NULL ORDER BY f.root, t.txid, o.vout"
+    )))
+    .bind(serde_json::to_string(roots)?)
+    .fetch_all(conn)
+    .await?)
+}
 
 /// A coin a hold lists: the beaten payment, the coin's transaction and
 /// output, and the satoshis it would bring back.
@@ -387,10 +446,7 @@ async fn list_coins(conn: &mut SqliteConnection, txids: &[String]) -> Result<()>
 /// in a sum: the one the competitor took, one a member of the family made, and
 /// one a standing payment outside the family spends.
 async fn coins_of(conn: &mut SqliteConnection, txids: &[String]) -> Result<Vec<Coin>> {
-    let members: Vec<Member> = sqlx::query_as(FAMILIES)
-        .bind(serde_json::to_string(txids)?)
-        .fetch_all(&mut *conn)
-        .await?;
+    let members = members_of(conn, txids).await?;
     let mut taken = taken_by_the_proven(conn, &members).await?;
     taken.extend(taken_on_the_rows(conn, txids).await?);
     let gone = serde_json::to_string(&spent_proven(conn).await?)?;
@@ -665,10 +721,15 @@ pub struct Sums {
     pub refused: (usize, u64),
     /// Beaten payments held, and their satoshis.
     pub beaten: (usize, u64),
+    /// The default basket's satoshis that the beaten payments and what is
+    /// built on them made, not offered while the hold is open. In no other
+    /// sum: they come back only if the beaten payment is proven, and the
+    /// coins `beaten` counts only if it is not.
+    pub change: u64,
 }
 
 impl Sums {
-    /// Every open hold: how many, and the satoshis.
+    /// Every open hold: how many, and the satoshis of the coins it lists.
     #[must_use]
     pub const fn all(self) -> (usize, u64) {
         (

@@ -853,6 +853,14 @@ impl Refusal {
                      tracker-tick looks again)"
                 )?;
             }
+            if sums.change > 0 {
+                write!(
+                    f,
+                    "; {} sats of change made by the beaten or by what is built on them are not \
+                     offered unless the beaten payment is proven",
+                    sums.change
+                )?;
+            }
         }
         write!(f, ")")
     }
@@ -1471,7 +1479,19 @@ fn refusal_held_reason((holder, road): &(String, String)) -> String {
     }
 }
 
-/// The word of a coin an open refusal hold lists.
+/// The hold of what `holder`, a beaten payment of our own making, or one built
+/// on it made (`maker`), while the hold of road `beaten` is open (#790): read
+/// from the hold and never from the payment's word, so it stands while the
+/// other transaction is only named, with no proof of it found yet.
+fn produced_held_reason(maker: &str, holder: &str) -> String {
+    format!(
+        "held: produced by {maker} while payment {holder}, which it is or is built on, is held: \
+         another transaction is named as spending an input of {holder}; offered again if {holder} \
+         is proven, never if the other one is"
+    )
+}
+
+/// The word of a coin an open refusal hold keeps.
 const REFUSAL_HELD: &str = "held";
 
 /// The coins the open refusal holds keep back whatever their columns read
@@ -1494,16 +1514,18 @@ impl Withheld {
     /// [`Self::reason`], but for the hold of `payment` itself: a refused
     /// payment keeps its coins for itself, so sending it again moves nothing
     /// the hold keeps from it. A beaten payment is never sent again, and a
-    /// coin another open hold lists too is kept back by that one.
+    /// coin another open hold lists too is kept back by that one. What a
+    /// beaten payment's family made is kept back from every payment.
     fn reason_but_of(&self, txid: &str, vout: i64, payment: Option<&str>) -> Option<String> {
-        self.0
-            .get(&(txid.to_ascii_lowercase(), vout))?
-            .iter()
-            .find(|(holder, road)| {
-                Some(holder.as_str()) != payment
-                    || *road == crate::refusal_hold::Road::Beaten.as_str()
-            })
-            .map(refusal_held_reason)
+        let coin = (txid.to_ascii_lowercase(), vout);
+        let mut holds = self.0.listed.get(&coin).into_iter().flatten();
+        let listed = holds.find(|(holder, road)| {
+            Some(holder.as_str()) != payment || *road == crate::refusal_hold::Road::Beaten.as_str()
+        });
+        listed.map(refusal_held_reason).or_else(|| {
+            let holder = self.0.produced.get(&coin)?;
+            Some(produced_held_reason(&coin.0, holder))
+        })
     }
 }
 
