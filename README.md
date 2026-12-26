@@ -81,6 +81,24 @@ The server implements the wallet interface and serializes spending operations.
 `serve`, `daemon` and `serve-fleet` refuse a non-loopback bind without
 `AUTH_TOKEN`, unless the operator explicitly supplies `--allow-no-token`.
 
+A wallet never starts with less than it was given (#800). Settings may stand
+in a `.env` file, one `NAME=value` a line, in the directory the command runs in
+(else the nearest above it); a variable already in the environment keeps its
+value there. The file is read whole before any of it is taken:
+
+- Write a value that holds a space, `"`, `$`, `#` or JSON in single quotes, and
+  one that holds `'` in double quotes (`"John's"`, with `\$` for a `$`):
+  `NOTE='the shop wallet'`. A note is a line that starts with `#`.
+- A file that exists and cannot be read whole (a line that cannot be parsed, a
+  quote left open, a file that cannot be opened) stops every command, naming the
+  file and the line's number, never the line's text, and no setting is taken
+  from it. `init` alone runs. No file at all is no fault.
+- `bsv-wallet-relay` reads its `.env` by the same rule, and `serve-fleet` each
+  seat's: one seat's file that cannot be read whole stops the fleet before any
+  seat starts.
+- A variable the wallet or the relay reads whose value is not valid UTF-8 is
+  refused by name.
+
 The server's access ([src/server/browser_gate.rs](src/server/browser_gate.rs),
 0.18.13, advisory GHSA-v9v8-f47p-46f8):
 
