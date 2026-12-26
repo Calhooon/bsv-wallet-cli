@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The changed paths, read once (#476), moved from the `changes` job's step
-# "The changed paths" in .github/workflows/ci.yml (#509) so the rule is one
-# file the workflow and tools/test_docs_only.py both run.
+# The changed paths, read once (#476): the `changes` job of
+# .github/workflows/ci.yml runs this file twice, on five known paths and on the
+# event's diff (#751).
 #
 #   docs_only.sh            the event's diff (the step: EVENT, REF, SHA,
 #                           BEFORE, GROUP_BASE, GROUP_HEAD from the event)

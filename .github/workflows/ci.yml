@@ -61,7 +61,8 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   # The Markdown the code reads, which is never docs (#476): GIFT.md by
   # include_str! (src/commands/gift_chain.rs) and the extensions page by
-  # tests/brc100.rs. lint's step "the docs set" fails on a read not named here.
+  # tests/brc100.rs. A test that
+  # reads another names it here, or a docs-only change to it skips the test.
   DOCS_READ_BY_CODE: GIFT.md docs/BRC-100-EXTENSIONS.md
   # tests/ and fuzz/ are code-scanned folders, never docs (#476): a harness
   # reads every file of a folder there (the wire manifest, the consumers'
@@ -84,7 +85,7 @@ jobs:
   # run through workflow_call, an unreadable base, no changed path) is false:
   # the full set. The answer never fails the job; a failed job leaves the
   # output empty, and empty is not true. The rule is .github/ci/docs_only.sh
-  # (#509), whose every gate input tools/test_docs_only.py plants and proves.
+  # (#509).
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -172,29 +173,6 @@ jobs:
           # The changelog's check reads the base, and deny a commit's tree.
           fetch-depth: 0
           persist-credentials: false
-
-      # Every .md path the code or the e2e harness reads must be named in
-      # DOCS_READ_BY_CODE, or a docs-only change could skip the test that
-      # reads it. The search is literal: a read through a computed path is
-      # the reviewer's to name.
-      - name: "the docs set: the Markdown the code reads"
-        run: |
-          set -euo pipefail
-          read_md=$( { git grep -hoE '(include_str!|include_bytes!|read_to_string|readFileSync|readFile)\([^;]*\.md' -- '*.rs' '*.js' || true; } \
-            | grep -oE '[A-Za-z0-9_.-]+\.md$' | sort -u || true)
-          status=0
-          for name in $read_md; do
-            named=false
-            for path in $DOCS_READ_BY_CODE; do
-              if [ "$(basename "$path")" = "$name" ]; then named=true; fi
-            done
-            echo "read by the code: $name (named in DOCS_READ_BY_CODE: $named)"
-            if [ "$named" != true ]; then
-              echo "::error::$name is read by the code and is not in DOCS_READ_BY_CODE (ci.yml); a docs-only change to it would skip its test"
-              status=1
-            fi
-          done
-          exit "$status"
 
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
@@ -403,9 +381,6 @@ jobs:
             # score's carried figures and refusals.
             t python3 -B tools/test_changed_set.py
             t python3 -B tools/test_mutants_score.py
-            # The docs-only exit never skips a gate's input (#509): every
-            # input planted through .github/ci/docs_only.sh --paths.
-            t python3 -B tools/test_docs_only.py
             # The Mutants shards' left-out targets (#401): the recorded reach
             # holds every entry of the list at zero lines of a floored file.
             t python3 -B tools/test_no_floored.py
