@@ -13,9 +13,15 @@
 //! loaded into the process environment; keys stay scoped to their context,
 //! exactly the isolation the per-process shape had). A seat's file that
 //! cannot be read whole is refused by its path and the line, and the fleet
-//! does not start: no seat serves with less than it was given. Global env
-//! (ARC_URL, CHAINTRACKS_URL, AUTH_TOKEN, BIND_ADDR, TLS_*) still applies to
-//! every tenant, matching the fleet's identical-services reality.
+//! does not start.
+//!
+//! What a seat's file gives its seat is the ROOT_KEY alone. Every other
+//! setting is the process's, one for every tenant (ARC_URL, CHAINTRACKS_URL,
+//! AUTH_TOKEN, BIND_ADDR, TLS_*, SPEND_DEPTH and the rest), matching the
+//! fleet's identical-services reality. A seat's line for one of
+//! [`SHARED_ENV_KEYS`] that differs from the process's value refuses the
+//! fleet; its line for any other setting is not taken, and the start names
+//! it at warn (`fleet_seat_setting_not_taken`), never its value.
 //!
 //! Failure semantics: the process is ONE supervision unit — if any tenant's
 //! server exits (bind failure, fatal error), the whole process exits nonzero
@@ -112,16 +118,6 @@ pub fn parse_fleet(specs: &[String]) -> Result<Vec<FleetEntry>> {
     Ok(entries)
 }
 
-/// Read ROOT_KEY from a seat's `.env` WITHOUT touching process env.
-pub fn root_key_from_env_file(env_path: &Path) -> Result<String> {
-    for (k, v) in EnvFile::read(env_path)?.variables() {
-        if k == "ROOT_KEY" && !v.is_empty() {
-            return Ok(v);
-        }
-    }
-    bail!("no ROOT_KEY in {}", env_path.display())
-}
-
 /// Service-relevant env keys the process's configuration reads (`Config`).
 /// A per-seat `.env` line for one of these would have applied under the
 /// per-process shape but is INVISIBLE to a shared process — so a divergent
@@ -142,25 +138,87 @@ pub const SHARED_ENV_KEYS: &[&str] = &[
     "RELAY_URL",
 ];
 
-/// Refuse a seat whose .env sets a SHARED key to a value differing from the
-/// process env as the configuration read it at start (values never printed
-/// — these are secrets).
-pub fn assert_env_uniform(env_path: &Path, config: &Config) -> Result<()> {
-    for (k, v) in EnvFile::read(env_path)?.variables() {
-        if SHARED_ENV_KEYS.contains(&k.as_str()) {
-            match config.raw(&k) {
-                Some(procv) if procv == v => {}
-                _ => bail!(
-                    "fleet env divergence: {} sets {} to a value the shared process env does not carry — \
-                     under per-process daemons that line applied; in one process it would be silently ignored. \
-                     Export it globally (identical fleet-wide) or drop the per-seat line.",
-                    env_path.display(),
-                    k
-                ),
+/// A seat's `.env`, read once WITHOUT touching process env, so that what is
+/// judged is what is used.
+pub struct SeatEnv {
+    path: PathBuf,
+    variables: Vec<(String, String)>,
+}
+
+impl SeatEnv {
+    /// # Errors
+    ///
+    /// The file cannot be read whole.
+    pub fn read(env_path: &Path) -> Result<Self> {
+        Ok(Self {
+            path: env_path.to_path_buf(),
+            variables: EnvFile::read(env_path)?.variables().collect(),
+        })
+    }
+
+    /// The seat's ROOT_KEY.
+    ///
+    /// # Errors
+    ///
+    /// The file gives none.
+    pub fn root_key(&self) -> Result<String> {
+        self.variables
+            .iter()
+            .find(|(k, v)| k == "ROOT_KEY" && !v.is_empty())
+            .map(|(_, v)| v.clone())
+            .with_context(|| format!("no ROOT_KEY in {}", self.path.display()))
+    }
+
+    /// Refuse a seat whose .env sets a SHARED key to a value differing from
+    /// the process env as the configuration read it at start (values never
+    /// printed — these are secrets).
+    ///
+    /// # Errors
+    ///
+    /// The divergence, by the file and the key.
+    pub fn assert_uniform(&self, config: &Config) -> Result<()> {
+        for (k, v) in &self.variables {
+            if SHARED_ENV_KEYS.contains(&k.as_str()) {
+                match config.raw(k) {
+                    Some(procv) if procv == v => {}
+                    _ => bail!(
+                        "fleet env divergence: {} sets {} to a value the shared process env does not carry — \
+                         under per-process daemons that line applied; in one process it would be silently ignored. \
+                         Export it globally (identical fleet-wide) or drop the per-seat line.",
+                        self.path.display(),
+                        k
+                    ),
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
+
+    /// Say at warn, one line a seat, which lines of the file name a setting
+    /// the fleet takes from the process alone: the keys, never a value.
+    fn warn_of_settings_not_taken(&self, config: &Config) {
+        let ours = config.knobs();
+        let mut keys: Vec<&str> = Vec::new();
+        for (k, _) in &self.variables {
+            let k = k.as_str();
+            if k != "ROOT_KEY"
+                && !SHARED_ENV_KEYS.contains(&k)
+                && ours.iter().any(|knob| knob.name == k)
+                && !keys.contains(&k)
+            {
+                keys.push(k);
+            }
+        }
+        if !keys.is_empty() {
+            tracing::warn!(
+                marker = "fleet_seat_setting_not_taken",
+                "{}: {} not taken: a fleet takes these settings from its process's \
+                 environment alone, one value for every seat",
+                self.path.display(),
+                keys.join(", ")
+            );
+        }
+    }
 }
 
 /// Build one tenant's ServerConfig — the same shape `serve` builds, with
@@ -240,8 +298,10 @@ pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>
     let mut keys = Vec::with_capacity(n);
     for e in &entries {
         let env_path = e.dir.join(".env");
-        assert_env_uniform(&env_path, config)?;
-        keys.push(root_key_from_env_file(&env_path)?);
+        let seat = SeatEnv::read(&env_path)?;
+        seat.assert_uniform(config)?;
+        keys.push(seat.root_key()?);
+        seat.warn_of_settings_not_taken(config);
     }
 
     // Then EVERY tenant's store is asked whose wallet it holds, each opened,
@@ -386,9 +446,8 @@ mod tests {
         .unwrap();
         // process env does not carry TAAL_API_KEY (or carries another value):
         let none = Config::default();
-        let err = assert_env_uniform(&env_path, &none)
-            .unwrap_err()
-            .to_string();
+        let uniform = |config| SeatEnv::read(&env_path).unwrap().assert_uniform(config);
+        let err = uniform(&none).unwrap_err().to_string();
         assert!(err.contains("fleet env divergence"), "{err}");
         assert!(err.contains("TAAL_API_KEY"), "{err}");
         assert!(
@@ -397,9 +456,9 @@ mod tests {
         );
         // matching value passes; ROOT_KEY alone always passes
         let same = Config::from_pairs(&[("TAAL_API_KEY", "seat-specific-secret")]).unwrap();
-        assert!(assert_env_uniform(&env_path, &same).is_ok());
+        assert!(uniform(&same).is_ok());
         std::fs::write(&env_path, "ROOT_KEY=aa\n").unwrap();
-        assert!(assert_env_uniform(&env_path, &none).is_ok());
+        assert!(uniform(&none).is_ok());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -413,11 +472,12 @@ mod tests {
         writeln!(f, "SOMETHING_ELSE=x").unwrap();
         writeln!(f, "ROOT_KEY=deadbeef01").unwrap();
         drop(f);
-        assert_eq!(root_key_from_env_file(&env_path).unwrap(), "deadbeef01");
+        let seat = SeatEnv::read(&env_path).unwrap();
+        assert_eq!(seat.root_key().unwrap(), "deadbeef01");
         // the read must NOT leak into process env (per-tenant isolation)
         assert!(std::env::var("SOMETHING_ELSE").is_err());
         let missing = dir.join("missing.env");
-        assert!(root_key_from_env_file(&missing).is_err());
+        assert!(SeatEnv::read(&missing).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 
