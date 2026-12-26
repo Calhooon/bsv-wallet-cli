@@ -12,12 +12,15 @@
 //! ```bash
 //! cargo bench --locked --bench gate_read                  # the times
 //! cargo bench --locked --bench gate_read -- statements    # each statement's own
+//! cargo bench --locked --bench gate_read -- round-trips   # with a header service 50 ms away
 //! ```
 //!
 //! Not one of `tools/bench-compare`'s: its numbers are read, not gated
 //! (docs/BENCHES.md).
 
 mod common;
+#[path = "common/far_headers.rs"]
+mod far_headers;
 #[path = "../tests/support/statements.rs"]
 mod statements;
 
@@ -45,9 +48,18 @@ fn keep(ran: &Ran) {
 }
 
 async fn read(store: &History, need: Option<u64>) -> Duration {
-    let opts = GateOptions::default();
+    read_with(store, &store.services, &GateOptions::default(), need).await
+}
+
+/// One read of `store` by a process whose options are `opts`.
+async fn read_with<V: WalletServices + ?Sized>(
+    store: &History,
+    services: &V,
+    opts: &GateOptions,
+    need: Option<u64>,
+) -> Duration {
     let start = Instant::now();
-    let seen = assess(store.coins(), &store.services, &opts, need).await;
+    let seen = assess(store.coins(), services, opts, need).await;
     let took = start.elapsed();
     let seen = seen.unwrap();
     let held = seen.held.len();
@@ -129,8 +141,47 @@ async fn by_time(store: &History) {
     }
 }
 
+/// A read against a header service [`far_headers::AWAY`] away (#788), and the
+/// requests it received: a process's first read, its second in the same block,
+/// and its first in the next block. The median process of `runs(9)`.
+async fn round_trips(store: &History) {
+    let far = far_headers::FarHeaders::start(store).await;
+    let services = far.services();
+    // The connections are made and the store is warm: neither is timed.
+    read_with(store, &services, &GateOptions::default(), Some(NEED)).await;
+    let mut took = [Vec::new(), Vec::new(), Vec::new()];
+    let mut asked = [0; 3];
+    for _ in 0..runs(9) {
+        let opts = GateOptions::default();
+        for (i, moved) in [false, false, true].into_iter().enumerate() {
+            if moved {
+                far.next_block();
+            }
+            far.requests();
+            took[i].push(read_with(store, &services, &opts, Some(NEED)).await);
+            asked[i] = far.requests();
+        }
+    }
+    for ((name, took), asked) in ["first", "second, same block", "first of the next block"]
+        .into_iter()
+        .zip(took)
+        .zip(asked)
+    {
+        let id = format!(
+            "gate_read/far/{}, {name}: {asked} requests",
+            store.transactions
+        );
+        line(&id, took);
+    }
+}
+
 fn main() {
     let rt = runtime();
+    if std::env::args().any(|a| a == "round-trips") {
+        let size = *sizes().last().unwrap();
+        let store = rt.block_on(history_of(size, size / 100, 0));
+        return rt.block_on(round_trips(&store));
+    }
     let by_statement = std::env::args().any(|a| a == "statements");
     if by_statement {
         statements::listen(keep);
