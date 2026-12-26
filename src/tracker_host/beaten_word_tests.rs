@@ -274,9 +274,16 @@ async fn a_proof_kept_always_stands_beside_conflicted_and_an_open_hold() {
                 for ours in [Ours::Unproven, Ours::Proven] {
                     for ended in HOLDS {
                         for prior in priors {
-                            let read = cell(block, tip, (proof, ours), (ended, *prior)).await;
                             looked += 1;
-                            wrong.extend(read);
+                            let cell = Cell {
+                                block,
+                                tip,
+                                proof,
+                                ours,
+                                ended,
+                                prior: *prior,
+                            };
+                            wrong.extend(cell.wrong().await);
                         }
                     }
                 }
@@ -287,31 +294,38 @@ async fn a_proof_kept_always_stands_beside_conflicted_and_an_open_hold() {
     assert_eq!(looked, 288 + 3 * 72);
 }
 
-/// One cell of that table: what was wrong in it.
-async fn cell(
+/// One cell of that table.
+#[derive(Debug, Clone, Copy)]
+struct Cell {
     block: Block,
     tip: Tip,
-    (proof, ours): (Kept, Ours),
-    (ended, prior): (Option<&str>, Option<&str>),
-) -> Option<String> {
-    let after = after_the_write(block, tip, (proof, ours), (ended, prior)).await;
-    let word = match (ours, tip, proof) {
-        (Ours::Proven, Tip::AtOrAbove, _) => "mined",
-        (_, _, Kept::Still | Kept::First) => "conflicted",
-        (_, _, Kept::Never | Kept::Dropped) => "built",
-    };
-    let left_mined = matches!((proof, ours, prior), (Kept::Still, Ours::Proven, None));
-    let opened = left_mined || matches!(ended, None | Some("proof"));
-    let hold = match (word, opened) {
-        ("conflicted", true) => Some("open"),
-        _ => ended,
-    };
-    let right = (word.to_string(), hold.map(str::to_string));
-    (after != right).then(|| {
-        format!(
-            "{block:?}, tip {tip:?}, {proof:?}, {ours:?}, hold {ended:?}, read {prior:?}: {after:?}"
-        )
-    })
+    proof: Kept,
+    ours: Ours,
+    /// What ended the hold on record before the write, of [`HOLDS`].
+    ended: Option<&'static str>,
+    /// Of [`PRIOR`].
+    prior: Option<&'static str>,
+}
+
+impl Cell {
+    /// What the store reads after the write, where it is not what it must be.
+    async fn wrong(self) -> Option<String> {
+        let after = after_the_write(self).await;
+        let word = match (self.ours, self.tip, self.proof) {
+            (Ours::Proven, Tip::AtOrAbove, _) => "mined",
+            (_, _, Kept::Still | Kept::First) => "conflicted",
+            (_, _, Kept::Never | Kept::Dropped) => "built",
+        };
+        let before = (self.proof, self.ours, self.prior);
+        let left_mined = matches!(before, (Kept::Still, Ours::Proven, None));
+        let opened = left_mined || matches!(self.ended, None | Some("proof"));
+        let hold = match (word, opened) {
+            ("conflicted", true) => Some("open"),
+            _ => self.ended,
+        };
+        let right = (word.to_string(), hold.map(str::to_string));
+        (after != right).then(|| format!("{self:?}: {after:?}"))
+    }
 }
 
 /// `word` on the stored row of `payment`, where it has one.
@@ -336,12 +350,8 @@ async fn stored_hold(storage: &StorageSqlx, payment: &str) -> Option<String> {
 
 /// The word and the hold the store keeps after the write of one cell of that
 /// table, the hold before it as `ended` says and the row's word as `prior` does.
-async fn after_the_write(
-    block: Block,
-    tip: Tip,
-    (proof, ours): (Kept, Ours),
-    (ended, prior): (Option<&str>, Option<&str>),
-) -> (String, Option<String>) {
+async fn after_the_write(cell: Cell) -> (String, Option<String>) {
+    let Cell { proof, ours, .. } = cell;
     let (storage, payment, competitor, services, with) = beaten_payment().await;
     crate::store::first_open(&storage).await.unwrap();
     let mut was = beaten::Beaten::default();
@@ -352,14 +362,14 @@ async fn after_the_write(
     if ours == Ours::Proven {
         prove_ours(&storage, &payment).await;
     }
-    if let Some(prior) = prior {
+    if let Some(prior) = cell.prior {
         read_as(&storage, &payment, prior).await;
     }
     sqlx::query("DELETE FROM refusal_holds")
         .write_on(&storage)
         .await
         .unwrap();
-    if let Some(ended) = ended {
+    if let Some(ended) = cell.ended {
         sqlx::query(
             "INSERT INTO refusal_holds (txid, opened_at, road, reason, held_inputs, \
                held_satoshis, ended_at, ended_by) VALUES (?, 1, 'beaten', 'test', 0, 0, 2, ?)",
@@ -377,7 +387,7 @@ async fn after_the_write(
         proof: with.proof.filter(|_| stays),
         ..Default::default()
     };
-    let mut headers = headers_of(block, tip, &competitor, &payment).await;
+    let mut headers = headers_of(cell.block, cell.tip, &competitor, &payment).await;
     beaten::read(&storage, &payment).await.unwrap();
     let (opts, rows) = (opts(), (&was, &now));
     let written = beaten::keep(

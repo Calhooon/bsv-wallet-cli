@@ -35,9 +35,9 @@ async fn called_since(
     for sql in ["DELETE FROM refusal_hold_meta", "DELETE FROM refusal_holds"] {
         super::write(storage, sql, &[]).await;
     }
-    let now = chrono::Utc::now().timestamp();
-    let opened = crate::refusal_hold::open(storage, payment, road, "its reason", now).await;
-    assert!(opened.unwrap().is_some());
+    let (reason, at) = (road.reason(), chrono::Utc::now().timestamp());
+    let held = crate::refusal_hold::open(storage, payment, road, reason, at);
+    held.await.unwrap().expect("its two coins held");
     family.beaten_by_the_library().await;
     family.open_the_columns().await;
     first_open(storage).await;
