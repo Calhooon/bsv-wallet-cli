@@ -54,7 +54,7 @@ mod trust_tests;
 mod words;
 
 pub use arc_mode::ArcMode;
-pub use env_file::{EnvFile, EnvFileRefused};
+pub use env_file::{EnvFile, EnvFileRefused, Found, NotLookedAbove};
 pub(crate) use knobs::url_or;
 pub use knobs::{Knob, Value};
 pub(crate) use read::Reader;
@@ -80,21 +80,28 @@ fn environment() -> Raw {
 /// The `.env` file's variables into the process environment, before it is
 /// read: the working directory's file, else the nearest above it; none is
 /// no fault. The file is read whole before any variable of it is set, and a
-/// variable the environment already holds keeps its value.
+/// variable the environment already holds keeps its value. Answers the
+/// directory above the working directory that could not be searched, when
+/// the search ended there with nothing found: the caller says it at warn
+/// once its log is up ([`NotLookedAbove::warn`]).
 ///
 /// # Errors
 ///
 /// The file exists and cannot be read whole, or the working directory cannot
-/// be read, so that whether one exists is not known: nothing is set.
-pub fn load_env_file() -> Result<(), EnvFileRefused> {
-    if let Some(file) = EnvFile::given(std::env::current_dir())? {
-        for (name, value) in file.variables() {
-            if std::env::var_os(&name).is_none() {
-                std::env::set_var(name, value);
+/// be searched, so that whether one exists is not known: nothing is set.
+pub fn load_env_file() -> Result<Option<NotLookedAbove>, EnvFileRefused> {
+    match EnvFile::given(std::env::current_dir())? {
+        Found::File(file) => {
+            for (name, value) in file.variables() {
+                if std::env::var_os(&name).is_none() {
+                    std::env::set_var(name, value);
+                }
             }
+            Ok(None)
         }
+        Found::None => Ok(None),
+        Found::NotLookedAbove(not_looked) => Ok(Some(not_looked)),
     }
-    Ok(())
 }
 
 /// Where a setting's effective value came from.
@@ -152,7 +159,7 @@ pub struct Refused {
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(file) = &self.config.env_file {
+        if let Some(file) = self.config.env_file_refused() {
             write!(f, "{file}")?;
             if !self.errors.0.is_empty() {
                 f.write_str("\n")?;
@@ -640,7 +647,7 @@ pub struct Config {
     given: Vec<&'static str>,
     raw: Raw,
     refused: Vec<ConfigError>,
-    env_file: Option<EnvFileRefused>,
+    env_file: Result<Option<NotLookedAbove>, EnvFileRefused>,
 }
 
 impl Config {
@@ -652,9 +659,8 @@ impl Config {
     /// the configuration), and every variable whose value does not have its
     /// shape, together ([`Refused`]).
     pub fn load(flags: &Flags) -> Result<Self, Refused> {
-        let env_file = load_env_file().err();
         Self {
-            env_file,
+            env_file: load_env_file(),
             ..Self::read(flags, environment())
         }
         .checked()
@@ -697,7 +703,7 @@ impl Config {
             given: flags.given.clone(),
             raw,
             refused,
-            env_file: None,
+            env_file: Ok(None),
         }
     }
 
@@ -707,7 +713,7 @@ impl Config {
     ///
     /// The `.env` file or a setting was refused: all of it ([`Refused`]).
     pub fn checked(self) -> Result<Self, Refused> {
-        if self.refused.is_empty() && self.env_file.is_none() {
+        if self.refused.is_empty() && self.env_file.is_ok() {
             Ok(self)
         } else {
             Err(Refused {
@@ -742,7 +748,16 @@ impl Config {
     /// nothing of it is in the configuration.
     #[must_use]
     pub fn env_file_refused(&self) -> Option<&EnvFileRefused> {
-        self.env_file.as_ref()
+        self.env_file.as_ref().err()
+    }
+
+    /// Say at warn, once, at start, that no `.env` was looked for above the
+    /// working directory, when a directory there could not be searched:
+    /// this start's settings are the environment's alone.
+    pub fn warn_of_env_file(&self) {
+        if let Ok(Some(not_looked)) = &self.env_file {
+            not_looked.warn();
+        }
     }
 
     /// The settings refused at start (empty for a configuration

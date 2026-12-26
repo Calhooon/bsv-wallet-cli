@@ -91,6 +91,10 @@ async fn main() -> Result<()> {
         )
         .with(BackstopLayer::logging().with_filter(BackstopFilter))
         .init();
+    // `init` writes the working directory's `.env` and takes no setting.
+    if !matches!(cli.command, Commands::Init { .. }) {
+        config.warn_of_env_file();
+    }
     config.warn_of_callback_token();
 
     // The wallet the configuration names, for the commands that open one: to

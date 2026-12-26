@@ -114,7 +114,7 @@ impl Config {
         values.extend(self.services_values());
         values.extend(self.host_values());
         values.extend(self.server_values());
-        let env_file = self.env_file.as_ref().map(|file| Knob {
+        let env_file = self.env_file_refused().map(|file| Knob {
             name: ".env",
             value: Value::Text(file.path.display().to_string()),
             source: Source::Env,
