@@ -136,7 +136,8 @@ pub(crate) struct Built {
 }
 
 /// A migrated in-memory store with the tracker's tables, and its user and
-/// default basket.
+/// default basket. In memory: each row's store is one task's, nothing reads
+/// it beside a write, and a file a row costs this binary a third more (#776).
 pub(crate) async fn store() -> (StorageSqlx, i64, i64) {
     let identity = format!("02{}", "ab".repeat(32));
     let storage = StorageSqlx::in_memory().await.unwrap();

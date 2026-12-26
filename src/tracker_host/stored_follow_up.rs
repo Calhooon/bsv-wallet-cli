@@ -46,7 +46,7 @@ mod tests {
         beef.merge_raw_tx(raw, Some(bump)).unwrap();
         let bytes = beef.to_binary_atomic(txid.parse().unwrap()).unwrap();
         let root = PrivateKey::from_hex(&"01".repeat(32)).unwrap();
-        let storage = StorageSqlx::in_memory().await.unwrap();
+        let storage = crate::test_support::file_store().await;
         storage
             .migrate("stored-follow-up", &root.public_key().to_hex())
             .await

@@ -680,7 +680,7 @@ mod tests {
     async fn seeded_storage_with(tx_status: &str, req_status: &str) -> (StorageSqlx, i64, i64) {
         use bsv_wallet_toolbox::WalletStorageWriter;
 
-        let storage = StorageSqlx::in_memory().await.expect("in-memory storage");
+        let storage = crate::test_support::file_store().await;
         let storage_key = "02".to_string() + &"ab".repeat(32);
         storage
             .migrate("follow-up-tests", &storage_key)

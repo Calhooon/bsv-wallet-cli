@@ -600,9 +600,9 @@ impl World {
         }
     }
 
-    /// The world's store, migrated: a file under a temp directory `keep`
-    /// holds for `busy` and `busy-read` (another connection must open it),
-    /// `busy-read`'s on the dotfile locking, else in memory.
+    /// The world's store, migrated: a file; `busy`'s and `busy-read`'s
+    /// under a temp directory `keep` holds (another connection must open
+    /// it), `busy-read`'s on the dotfile locking.
     async fn store(name: &str, keep: &mut Vec<Box<dyn std::any::Any + Send>>) -> StorageSqlx {
         let storage = if name == "busy" || name == "busy-read" {
             let tmp = tempfile::TempDir::new().unwrap();
@@ -617,7 +617,7 @@ impl World {
             keep.push(Box::new(tmp));
             storage
         } else {
-            StorageSqlx::in_memory().await.unwrap()
+            crate::file_store::file_store().await
         };
         let identity = PrivateKey::from_hex(ROOT_KEY)
             .unwrap()

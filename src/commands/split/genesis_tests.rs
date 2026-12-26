@@ -10,7 +10,6 @@ use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::transaction::MerklePath;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::services::BlockHeader;
-use bsv_wallet_toolbox::storage::sqlx::StorageSqlxOptions;
 use bsv_wallet_toolbox::{Chain, StorageSqlx, Wallet, WalletStorageWriter};
 
 /// The header service's tip, and the storage's tracker's height, at least
@@ -79,13 +78,7 @@ pub(crate) async fn wallet_with_proven(
 /// A store of `root` migrated on `chain`, its proof gate and its tracker
 /// at `tip`.
 async fn store(root: &PrivateKey, chain: Chain, tip: u32) -> StorageSqlx {
-    let options = StorageSqlxOptions {
-        chain,
-        ..Default::default()
-    };
-    let storage = StorageSqlx::open_with_options(":memory:", options)
-        .await
-        .unwrap();
+    let storage = crate::test_support::file_store_on(chain).await;
     let identity = root.public_key().to_hex();
     storage.migrate("split-genesis", &identity).await.unwrap();
     storage.make_available().await.unwrap();

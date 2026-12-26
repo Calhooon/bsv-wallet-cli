@@ -69,7 +69,7 @@ pub(crate) fn status_answer(
 pub(crate) async fn fixture() -> Fixture {
     let root = PrivateKey::random();
     let identity = root.public_key().to_hex();
-    let storage = StorageSqlx::in_memory().await.unwrap();
+    let storage = crate::file_store::file_store().await;
     storage.migrate("respend-witness", &identity).await.unwrap();
     storage.make_available().await.unwrap();
     let (user, _) = storage.find_or_insert_user(&identity).await.unwrap();

@@ -25,6 +25,8 @@
 //! that takes every post), and every other request goes through a proxy on
 //! a closed local port.
 
+#[path = "../src/test_support/file_store.rs"]
+mod file_store;
 mod wire_harness;
 mod wire_support;
 

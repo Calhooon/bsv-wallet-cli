@@ -94,15 +94,7 @@ async fn a_claim_of_a_deposit_mined_before_genesis_is_not_posted() {
 /// from `--testnet`).
 async fn store_on(chain: Chain) -> StorageSqlx {
     use bsv_wallet_toolbox::WalletStorageWriter;
-    let storage = StorageSqlx::open_with_options(
-        ":memory:",
-        bsv_wallet_toolbox::storage::sqlx::StorageSqlxOptions {
-            chain,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+    let storage = crate::test_support::file_store_on(chain).await;
     let identity = "02".to_string() + &"ab".repeat(32);
     storage.migrate("gift-genesis", &identity).await.unwrap();
     storage.make_available().await.unwrap();

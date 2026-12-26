@@ -20,7 +20,7 @@ use crate::spend_gate::AllowPending;
 use crate::test_support::{raw_tx, txid_of, NoTracker};
 
 async fn storage(root: &PrivateKey) -> StorageSqlx {
-    let storage = StorageSqlx::in_memory().await.unwrap();
+    let storage = crate::test_support::file_store().await;
     storage
         .migrate("chaintracks-off", &root.public_key().to_hex())
         .await

@@ -454,7 +454,7 @@ mod tests {
 
     pub(super) async fn storage() -> StorageSqlx {
         use bsv_wallet_toolbox::WalletStorageWriter;
-        let storage = StorageSqlx::in_memory().await.unwrap();
+        let storage = crate::test_support::file_store().await;
         storage
             .migrate("gift-tests", &("02".to_string() + &"ab".repeat(32)))
             .await

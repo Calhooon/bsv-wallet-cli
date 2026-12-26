@@ -1,7 +1,7 @@
 //! The feed's pull against a scripted feed: an in-process HTTP stub on
 //! loopback serving the page endpoint alone (chaintracks-cloudflare v0.4.1
 //! `docs/CHAIN-EVENTS.md`, "Delivery and cursors"), the tracker's rows in
-//! an in-memory wallet, and the toolbox's mock services as the daemon's
+//! a wallet's store, and the toolbox's mock services as the daemon's
 //! headers and proofs. The pass-by-pass tests of the pull are
 //! `chain_feed_pull_tests.rs`.
 

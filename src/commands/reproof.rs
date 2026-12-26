@@ -469,7 +469,7 @@ mod tests {
     const IDENTITY: &str = "02abababababababababababababababababababababababababababababababab";
 
     async fn storage() -> StorageSqlx {
-        let s = StorageSqlx::in_memory().await.unwrap();
+        let s = crate::test_support::file_store().await;
         s.migrate("reproof-test", IDENTITY).await.unwrap();
         s.make_available().await.unwrap();
         s

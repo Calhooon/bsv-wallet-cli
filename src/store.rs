@@ -669,7 +669,7 @@ mod tests {
     #[tokio::test]
     async fn only_the_writers_acquire_timeout_is_busy() {
         use bsv_wallet_toolbox::WriteOne;
-        let storage = bsv_wallet_toolbox::StorageSqlx::in_memory().await.unwrap();
+        let storage = crate::test_support::file_store().await;
         let held = storage.write_tx().await.unwrap();
         let (one, several) = tokio::join!(
             sqlx::query("CREATE TABLE t (x INTEGER)").write_on(&storage),
@@ -698,6 +698,7 @@ mod tests {
         let reader = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .acquire_timeout(std::time::Duration::from_millis(50))
+            // In memory: a pool of its own, one task, no wallet's store.
             .connect("sqlite::memory:")
             .await
             .unwrap();
@@ -710,7 +711,7 @@ mod tests {
     }
 
     /// The production half of a source file: everything before its first
-    /// `#[cfg(test)]` (a test module opens its own in-memory stores).
+    /// `#[cfg(test)]` (a test module opens its own stores).
     fn production(src: &str) -> &str {
         src.split("#[cfg(test)]").next().unwrap_or(src)
     }

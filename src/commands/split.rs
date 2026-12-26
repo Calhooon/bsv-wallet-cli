@@ -413,7 +413,7 @@ mod tests {
     use crate::test_support::Markers;
     use bsv_sdk::primitives::PrivateKey;
     use bsv_wallet_toolbox::services::mock::MockWalletServices;
-    use bsv_wallet_toolbox::{StorageSqlx, Wallet, WalletStorageWriter};
+    use bsv_wallet_toolbox::{Wallet, WalletStorageWriter};
 
     /// F2 of the #44 review: after the split is posted, a self-internalize
     /// that fails is logged with its marker and the txid, and the answer
@@ -422,7 +422,7 @@ mod tests {
     async fn a_failed_self_internalize_after_the_post_still_answers_the_txid() {
         let (markers, _guard) = Markers::capture();
         let root = PrivateKey::random();
-        let storage = StorageSqlx::in_memory().await.unwrap();
+        let storage = crate::test_support::file_store().await;
         storage
             .migrate("split", &root.public_key().to_hex())
             .await

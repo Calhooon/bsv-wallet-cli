@@ -20,7 +20,7 @@ fn page_requests() -> [(&'static str, serde_json::Value); 5] {
 }
 
 async fn page_router() -> axum::Router {
-    let storage = StorageSqlx::in_memory().await.unwrap();
+    let storage = crate::test_support::file_store().await;
     let key = bsv_sdk::primitives::PrivateKey::random();
     let wallet = crate::test_support::test_wallet(storage, "page-bounds", key).await;
     crate::server::make_router(

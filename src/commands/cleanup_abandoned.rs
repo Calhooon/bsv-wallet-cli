@@ -1350,8 +1350,8 @@ mod tests {
 
     /// A store over hand-made tables (no migration): the reader and the one
     /// writer of `StorageSqlx`, as the daemon's pass runs on them.
-    async fn mem_pool_with(rows: &[(&str, &str, &str)]) -> StorageSqlx {
-        let store = StorageSqlx::in_memory().await.unwrap();
+    async fn store_with(rows: &[(&str, &str, &str)]) -> StorageSqlx {
+        let store = crate::test_support::file_store().await;
         sqlx::query(
             "CREATE TABLE transactions (
                 transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1488,7 +1488,7 @@ mod tests {
     /// and the age comes out of both.
     #[tokio::test]
     async fn selects_iso8601_and_space_format_rows() {
-        let store = mem_pool_with(&[
+        let store = store_with(&[
             (
                 "aa".repeat(32).leak(),
                 "unproven",
@@ -1524,7 +1524,7 @@ mod tests {
     #[tokio::test]
     async fn min_age_guard_respected_across_formats() {
         // "now" in both formats via SQLite itself
-        let store = mem_pool_with(&[]).await;
+        let store = store_with(&[]).await;
         let pool = store.pool().clone();
         sqlx::query(
             "INSERT INTO transactions (txid, status, created_at) VALUES
@@ -1562,7 +1562,7 @@ mod tests {
     }
 
     async fn rule_fixture_aged(created_at: &str) -> StorageSqlx {
-        let store = mem_pool_with(&[("ab".repeat(32).leak(), "unproven", created_at)]).await;
+        let store = store_with(&[("ab".repeat(32).leak(), "unproven", created_at)]).await;
         sqlx::query(
             "INSERT INTO transactions (transaction_id, txid, status, created_at) VALUES (99, ?, 'completed', '2019-12-31T00:00:00+00:00')",
         )
@@ -2185,7 +2185,7 @@ mod tests {
     /// nothing written, surfaced with its age.
     #[tokio::test]
     async fn a_seen_but_absent_tx_younger_than_the_threshold_is_on_the_clock() {
-        let store = mem_pool_with(&[]).await;
+        let store = store_with(&[]).await;
         let pool = store.pool().clone();
         sqlx::query(
             "INSERT INTO transactions (transaction_id, txid, status, created_at) VALUES
@@ -2237,7 +2237,7 @@ mod tests {
     /// JSON-404, WhatsOnChain 404).
     #[tokio::test]
     async fn the_june_shape_a_failed_tx_whose_req_the_proof_pass_still_polls() {
-        let store = mem_pool_with(&[]).await;
+        let store = store_with(&[]).await;
         let pool = store.pool().clone();
         let june: [(&str, i64, i64); 3] = [
             ("e9512972dc4f57b6", 2, 14),
@@ -2353,7 +2353,7 @@ mod tests {
     /// stale `known` so the proof gets fetched.
     #[tokio::test]
     async fn the_september_shape_a_mined_tx_arcade_still_calls_in_flight_is_kept() {
-        let store = mem_pool_with(&[]).await;
+        let store = store_with(&[]).await;
         let pool = store.pool().clone();
         let ours = format!("f5258b036f7b2694{}", "0".repeat(48));
         sqlx::query(
@@ -2420,7 +2420,7 @@ mod tests {
     /// it for the next pass.
     #[tokio::test]
     async fn a_stale_req_the_chain_index_knows_or_cannot_judge_is_kept() {
-        let store = mem_pool_with(&[
+        let store = store_with(&[
             (
                 "11".repeat(32).leak(),
                 "failed",
@@ -2473,7 +2473,7 @@ mod tests {
     /// the min-age guard) is never a stale-req candidate.
     #[tokio::test]
     async fn stale_req_candidates_are_polled_reqs_of_old_failed_txs_only() {
-        let store = mem_pool_with(&[
+        let store = store_with(&[
             (
                 "11".repeat(32).leak(),
                 "failed",
@@ -2792,6 +2792,7 @@ mod tests {
     #[tokio::test]
     async fn the_locking_script_of_an_outpoint_comes_from_our_own_rows() {
         use crate::test_support::{p2pkh, raw_tx, txid_of};
+        // In memory: hand-made tables on one pool, one task, no wallet's store.
         let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
         sqlx::query(
             "CREATE TABLE transactions (transaction_id INTEGER PRIMARY KEY, txid TEXT, raw_tx BLOB)",

@@ -20,6 +20,8 @@
 //! stub, the broadcaster a closed local port, every other request goes
 //! through a proxy on a closed local port.
 
+#[path = "../src/test_support/file_store.rs"]
+mod file_store;
 mod wire_consumers_harness;
 mod wire_support;
 

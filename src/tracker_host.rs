@@ -4152,9 +4152,9 @@ pub(crate) mod tests {
         bsv_sdk::primitives::PrivateKey::from_hex(&"07".repeat(32)).unwrap()
     }
 
-    /// A migrated in-memory wallet with one user, [`wallet_key`]'s.
+    /// A migrated wallet's store with one user, [`wallet_key`]'s.
     pub(crate) async fn wallet_storage() -> (StorageSqlx, i64) {
-        let storage = StorageSqlx::in_memory().await.unwrap();
+        let storage = crate::test_support::file_store().await;
         storage
             .migrate("tracker-tests", &("02".to_string() + &"ab".repeat(32)))
             .await

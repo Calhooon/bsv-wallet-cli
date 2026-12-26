@@ -5,6 +5,8 @@
 //! mock chain and status sources: no live wallet, external HTTP or real
 //! coin.
 
+#[path = "../../src/test_support/file_store.rs"]
+mod file_store;
 mod lost_bound;
 mod old_rows;
 mod refused;

@@ -13,7 +13,6 @@ use bsv_sdk::wallet::{BasketInsertion, InternalizeActionArgs, InternalizeOutput,
 use bsv_wallet_toolbox::services::mock::{
     success_post_beef_result, MockResponse, MockWalletServices,
 };
-use bsv_wallet_toolbox::storage::sqlx::StorageSqlxOptions;
 use bsv_wallet_toolbox::{Chain, MonitorStorage, Wallet, WalletStorageWriter};
 
 const MAIN: u32 = 620_538;
@@ -127,15 +126,7 @@ fn an_unproven_ancestor_spending_a_coin_proven_below_genesis_is_named() {
 /// number or chain and the door's turns this red.
 /// A store migrated on `chain` for `root`, its proof gate at `tip`.
 async fn store_on(root: &PrivateKey, chain: Chain, tip: u32) -> StorageSqlx {
-    let storage = StorageSqlx::open_with_options(
-        ":memory:",
-        StorageSqlxOptions {
-            chain,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+    let storage = crate::test_support::file_store_on(chain).await;
     storage
         .migrate("genesis", &root.public_key().to_hex())
         .await

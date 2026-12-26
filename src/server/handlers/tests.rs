@@ -314,7 +314,7 @@ async fn served_by(
     request: axum::http::Request<axum::body::Body>,
 ) -> axum::response::Response {
     use tower::ServiceExt;
-    let storage = StorageSqlx::in_memory().await.unwrap();
+    let storage = crate::test_support::file_store().await;
     let key = bsv_sdk::primitives::PrivateKey::random();
     let wallet = crate::test_support::test_wallet(storage, "served-by", key).await;
     let config =
