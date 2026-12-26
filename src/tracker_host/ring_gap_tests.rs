@@ -70,7 +70,7 @@ async fn passes_at(tips: &[Height]) -> StorageSqlx {
 
 /// Our payment at each of `heights`, its row `mined` by the header `services`
 /// answers there.
-async fn mine(
+pub(super) async fn mine(
     storage: &StorageSqlx,
     user: i64,
     heights: impl IntoIterator<Item = Height>,

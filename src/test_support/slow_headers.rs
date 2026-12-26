@@ -14,6 +14,7 @@ pub(crate) struct Slow {
     mock: MockWalletServices,
     silent: Vec<u32>,
     together: Option<Barrier>,
+    answers: usize,
     now: AtomicUsize,
     most: AtomicUsize,
     asked: AtomicUsize,
@@ -29,6 +30,7 @@ impl SlowHeaders {
             mock,
             silent: silent.to_vec(),
             together: None,
+            answers: usize::MAX,
             now: AtomicUsize::new(0),
             most: AtomicUsize::new(0),
             asked: AtomicUsize::new(0),
@@ -39,6 +41,14 @@ impl SlowHeaders {
     pub(crate) fn in_groups_of(mock: MockWalletServices, n: usize) -> Self {
         let mut services = Self::silent_at(mock, &[]);
         services.0.together = Some(Barrier::new(n));
+        services
+    }
+
+    /// `mock`, which answers the first `n` headers asked for and no more: a
+    /// header service whose rate limit is `n` a window.
+    pub(crate) fn answering(mock: MockWalletServices, n: usize) -> Self {
+        let mut services = Self::silent_at(mock, &[]);
+        services.0.answers = n;
         services
     }
 
@@ -66,12 +76,12 @@ impl Slow {
     async fn get_header_for_height(&self, height: u32) -> Result<Vec<u8>> {
         let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
         self.most.fetch_max(now, Ordering::SeqCst);
-        self.asked.fetch_add(1, Ordering::SeqCst);
+        let before = self.asked.fetch_add(1, Ordering::SeqCst);
         if let Some(together) = &self.together {
             together.wait().await;
         }
         self.now.fetch_sub(1, Ordering::SeqCst);
-        if self.silent.contains(&height) {
+        if before >= self.answers || self.silent.contains(&height) {
             return Err(Error::ServiceError(format!(
                 "test: no answer for the header at {height}"
             )));

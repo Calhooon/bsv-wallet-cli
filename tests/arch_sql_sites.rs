@@ -17,7 +17,9 @@
 //! the store records of a payment's competitors), and its module
 //! `src/store/send_with.rs` (the payments a `sendWith` names, #147), and its
 //! module `src/store/back_on.rs` (the coins that read off with nothing
-//! keeping them off, #755), and the toolbox itself; every other file that holds an `sqlx` query call (by
+//! keeping them off, #755), and its module `src/store/unvouched.rs` (the
+//! heights the tracker's ring of tips does not vouch for, #799), and the
+//! toolbox itself; every other file that holds an `sqlx` query call (by
 //! path, `sqlx::query(`, or bare after a `use sqlx::query`, and that `use`
 //! itself) or an SQL statement in a string literal is listed with its
 //! count, and #89 moves them behind the boundary.
@@ -46,6 +48,7 @@ const BOUNDARY: &[&str] = &[
     "src/store/respend.rs",
     "src/store/competitors.rs",
     "src/store/send_with.rs",
+    "src/store/unvouched.rs",
 ];
 
 /// The words that open an SQL statement, as they appear in a literal.
