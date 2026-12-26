@@ -827,13 +827,16 @@ jobs:
       # (#472): libtest ran the binaries one after another, and the wire
       # binary's tests one at a time behind its in-process lock (the audit
       # log is the process's), about 300 of the job's 450 seconds.
+      # `--run-ignored all` (#751): an `#[ignore]` on a money test has no
+      # effect here, so a test is never switched off by a word (none carries
+      # it today).
       - name: Run the workspace's tests
         if: ${{ needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.test_run != 'false' }}
         env:
           TEST_ARGS: ${{ needs.changes.outputs.test_args || '--workspace' }}
         run: |
           read -ra args <<< "$TEST_ARGS"
-          cargo nextest run "${args[@]}" --locked --no-fail-fast
+          cargo nextest run "${args[@]}" --locked --no-fail-fast --run-ignored all
 
   # The vector-backed tests as one named check: the Arcade status vector
   # (tests/vectors/arcade_status_verdicts.json, the toolbox's file) through the
