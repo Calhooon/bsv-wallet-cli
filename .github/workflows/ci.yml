@@ -830,9 +830,16 @@ jobs:
       # `--run-ignored all` (#751): an `#[ignore]` on a money test has no
       # effect here, so a test is never switched off by a word (none carries
       # it today).
+      # The seal (#751): every request that is not to loopback goes to a
+      # closed local port, as `test_support::seal_network` sends it for the
+      # tests that remember to call it. A test wallet built on the real
+      # services is refused at once and posts nothing.
       - name: Run the workspace's tests
         if: ${{ needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.test_run != 'false' }}
         env:
+          HTTPS_PROXY: http://127.0.0.1:9
+          HTTP_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
           TEST_ARGS: ${{ needs.changes.outputs.test_args || '--workspace' }}
         run: |
           read -ra args <<< "$TEST_ARGS"
