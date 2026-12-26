@@ -5,10 +5,10 @@
 //! nothing of the proof kept, so the word is `conflicted` beside it. On a store
 //! in a file.
 
+use super::running_wait::replaced_at;
 use super::two_writers::{finds_it_beaten, proof_kept, tracked_live};
 use super::unread::Left;
 use super::{Family, BEATEN_AT};
-use crate::store::refusal_hold::beaten::{open_again_on, Replaced};
 use crate::test_support::first_headers::FirstHeaders;
 use crate::test_support::{p2pkh, raw_tx, txid_of};
 use crate::tracker_host::tests::{header_with_hash, path_of, proof_answer};
@@ -152,11 +152,8 @@ async fn a_second_name_in_the_wait_after_a_replaced_block_leaves_the_word_of_the
     let (_dir, family) = tracked_live().await;
     finds_it_beaten(&family).await;
     let now = chrono::Utc::now().timestamp();
-    let mut tx = family.storage.write_tx().await.unwrap();
-    let gone = Replaced::From(BEATEN_AT);
-    let opened = open_again_on(&mut tx, &gone, now, now + 600).await;
-    assert_eq!(opened.unwrap(), Vec::<String>::new(), "it was open");
-    tx.commit().await.unwrap();
+    let opened = replaced_at(&family, now).await;
+    assert_eq!(opened, Vec::<String>::new(), "it was open");
 
     let replaced = family.services(BEATEN_AT + 60, true);
     family.named_beaten(&replaced, &second_of(&family).0).await;
