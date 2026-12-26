@@ -71,24 +71,6 @@ impl IntoResponse for TooDeep {
     }
 }
 
-/// How many times a caller's body was handed to a parser on this thread: a
-/// test's router runs on the test's own (`#[tokio::test]`'s one thread).
-#[cfg(test)]
-pub(crate) mod parses {
-    use std::cell::Cell;
-
-    thread_local!(static PARSES: Cell<usize> = const { Cell::new(0) });
-
-    pub(super) fn count() {
-        PARSES.with(|n| n.set(n.get() + 1));
-    }
-
-    /// The count since the last call, which starts it again.
-    pub(crate) fn taken() -> usize {
-        PARSES.with(|n| n.replace(0))
-    }
-}
-
 /// A request body read as `T`, or a response body written from it.
 pub struct Json<T>(pub T);
 
@@ -128,5 +110,23 @@ fn refused(rejection: JsonRejection) -> Response {
             AppError::new(Kind::Validation, rejection.body_text()).into_response()
         }
         other => other.into_response(),
+    }
+}
+
+/// How many times a caller's body was handed to a parser on this thread: a
+/// test's router runs on the test's own (`#[tokio::test]`'s one thread).
+#[cfg(test)]
+pub(crate) mod parses {
+    use std::cell::Cell;
+
+    thread_local!(static PARSES: Cell<usize> = const { Cell::new(0) });
+
+    pub(super) fn count() {
+        PARSES.with(|n| n.set(n.get() + 1));
+    }
+
+    /// The count since the last call, which starts it again.
+    pub(crate) fn taken() -> usize {
+        PARSES.with(|n| n.replace(0))
     }
 }
