@@ -71,12 +71,10 @@ pub const FLAG_NAMES: &[&str] = &["--db", "--testnet", "--port"];
 pub const DEFAULT_LOG_FILTER: &str = "bsv_wallet=info,tower_http=info";
 
 /// The one read of the process environment, at start: every variable, as
-/// a snapshot the settings are parsed from. A name or a value that is not
-/// Unicode reads as unset, as `std::env::var` always made it.
-fn environment() -> Vec<(String, String)> {
-    std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .collect()
+/// a snapshot the settings are parsed from. A value that is not valid
+/// UTF-8 is refused by name when a setting reads it ([`Raw`]).
+fn environment() -> Raw {
+    Raw::read(std::env::vars_os())
 }
 
 /// The `.env` file's variables into the process environment, before it is
@@ -660,7 +658,7 @@ impl Config {
         let env_file = load_env_file().err();
         Self {
             env_file,
-            ..Self::read(flags, Raw::read(environment()))
+            ..Self::read(flags, environment())
         }
         .checked()
     }
@@ -786,8 +784,10 @@ impl Config {
     /// Where the setting `name` (a variable, or `--db`, `--testnet`,
     /// `--port`) came from.
     #[must_use]
-    pub fn source(&self, name: &str) -> Source {
-        if name == "RUST_LOG" {
+    pub fn source(&self, name: &'static str) -> Source {
+        if self.raw.refusal(name).is_some() {
+            Source::Env
+        } else if name == "RUST_LOG" {
             self.wallet.log_filter().1
         } else if name == "ARC_MODE" {
             arc_mode::source(&self.raw)
@@ -843,7 +843,7 @@ impl RelaySettings {
     /// Every variable whose value does not have its shape, together
     /// ([`ConfigErrors`]).
     pub fn load() -> Result<Self, ConfigErrors> {
-        Self::from_vars(environment())
+        Self::read(&environment())
     }
 
     /// [`RelaySettings::load`] from `vars` (by name and value).
@@ -854,8 +854,11 @@ impl RelaySettings {
     pub fn from_vars(
         vars: impl IntoIterator<Item = (String, String)>,
     ) -> Result<Self, ConfigErrors> {
-        let raw = Raw::read(vars);
-        let raw = Reader::new(&raw);
+        Self::read(&Raw::read(vars))
+    }
+
+    fn read(raw: &Raw) -> Result<Self, ConfigErrors> {
+        let raw = Reader::new(raw);
         let settings = Self {
             db: raw
                 .get("RELAY_DB")

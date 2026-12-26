@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
 
 /// A key or a token: its `Debug` and `Display` print `<set>`, so a log
@@ -66,6 +67,17 @@ impl fmt::Display for ConfigError {
     }
 }
 
+impl ConfigError {
+    /// The refusal of a variable that is set to bytes that are no text.
+    fn not_text(variable: &'static str) -> Self {
+        Self {
+            variable,
+            value: "<set>".to_string(),
+            expected: "valid UTF-8 text".into(),
+        }
+    }
+}
+
 impl std::error::Error for ConfigError {}
 
 /// A URL as it may be shown: its userinfo and its query (or fragment) are
@@ -102,10 +114,12 @@ pub fn shown_url(value: &str) -> String {
 }
 
 /// The environment as it was read at start, by name: what each setting is
-/// parsed from, what `Source` and the fleet's uniformity check read. Its
+/// parsed from, what `Source` and the fleet's uniformity check read. A
+/// variable set to bytes that are no text is kept as set, without them:
+/// whoever reads it refuses it ([`Raw::refusal`]), never as unset. Its
 /// `Debug` prints how many variables it holds, never a name or a value.
 #[derive(Clone, Default)]
-pub(crate) struct Raw(BTreeMap<String, String>);
+pub(crate) struct Raw(BTreeMap<String, Option<String>>);
 
 impl fmt::Debug for Raw {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -114,12 +128,30 @@ impl fmt::Debug for Raw {
 }
 
 impl Raw {
-    pub(crate) fn read(vars: impl IntoIterator<Item = (String, String)>) -> Self {
-        Self(vars.into_iter().collect())
+    /// The variables, by name and value. A name that is no text is none this
+    /// program reads.
+    pub(crate) fn read<S: Into<OsString>>(vars: impl IntoIterator<Item = (S, S)>) -> Self {
+        let named = |(k, v): (S, S)| Some((k.into().into_string().ok()?, v.into()));
+        Self(
+            vars.into_iter()
+                .filter_map(named)
+                .map(|(k, v)| (k, v.into_string().ok()))
+                .collect(),
+        )
     }
 
-    /// The value as set, when it is set.
+    /// The value as set, when it is set to text.
     pub(crate) fn get(&self, name: &str) -> Option<&str> {
-        self.0.get(name).map(String::as_str)
+        self.0.get(name)?.as_deref()
+    }
+
+    /// Whether the variable is set, to text or not.
+    pub(crate) fn is_set(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    /// The refusal of a variable that is set and is no text.
+    pub(crate) fn refusal(&self, name: &'static str) -> Option<ConfigError> {
+        (self.is_set(name) && self.get(name).is_none()).then(|| ConfigError::not_text(name))
     }
 }

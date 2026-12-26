@@ -234,3 +234,35 @@ fn a_file_the_loader_reads_whole_gives_every_setting() {
         assert_eq!(value(&out, "AUTH_TOKEN"), "<set>", "{kind}");
     }
 }
+
+/// A value that is no text is refused by its variable's name, never read as
+/// unset and never replaced by the file's line; one of a variable that is
+/// none of ours is ignored.
+#[cfg(unix)]
+#[test]
+fn a_value_that_is_no_text_is_refused_by_name() {
+    use std::os::unix::ffi::OsStringExt;
+    let no_text = || std::ffi::OsString::from_vec([VALUE.as_bytes(), b"\xe9"].concat());
+    let dir = TempDir::new().expect("temp dir");
+    std::fs::write(dir.path().join(".env"), "AUTH_TOKEN=x\nSPEND_DEPTH=6\n").expect("write");
+    for name in ["AUTH_TOKEN", "SPEND_DEPTH"] {
+        for args in [&["config"][..], &["serve", "--port", "9"]] {
+            let out = wallet(&dir)
+                .env(name, no_text())
+                .args(args)
+                .output()
+                .expect("run");
+            let written = text(&out.stdout) + &text(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{name} {args:?}: {written}");
+            let refusal = format!("{name} is \"<set>\", which is not valid UTF-8 text");
+            assert!(written.contains(&refusal), "{name} {args:?}: {written}");
+            assert!(!written.contains(VALUE), "{name} {args:?}: {written}");
+        }
+    }
+    let foreign = wallet(&dir)
+        .env("LS_COLORS", no_text())
+        .arg("config")
+        .output()
+        .expect("run");
+    assert!(foreign.status.success());
+}

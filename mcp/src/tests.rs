@@ -696,3 +696,26 @@ async fn wallet_balance_leaves_out_what_the_wallet_holds() {
         assert_eq!(answer.get("warning").is_some(), warned, "{answer}");
     }
 }
+
+/// A value that is no text (Latin-1) is refused by its variable's name,
+/// never read as unset, and never shown.
+#[cfg(unix)]
+#[test]
+fn a_variable_that_is_no_text_is_refused_by_name() {
+    use std::os::unix::ffi::OsStringExt;
+    for &name in config::NAMES {
+        let value = std::ffi::OsString::from_vec(b"Zq7Xv\xe9".to_vec());
+        let refused = Config::from_vars([(name.into(), value)]).unwrap_err();
+        assert_eq!(refused.errors.len(), 1, "{name}");
+        let refusal = refused.errors[0].to_string();
+        assert!(
+            refusal.starts_with(&format!(
+                "{name} is \"<set>\", which is not valid UTF-8 text"
+            )),
+            "{refusal}"
+        );
+        let table = refused.config.table();
+        assert!(table.contains("<set>") && table.contains("env  REFUSED: not valid UTF-8 text"));
+        assert!(!format!("{table}{refused:?}").contains("Zq7Xv"), "{name}");
+    }
+}

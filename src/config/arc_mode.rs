@@ -26,6 +26,8 @@ impl ArcMode {
     /// (any case) is Arcade, `0`, `false` or `no` classic, any other value
     /// refused by name. Both unset, or a refused value, is Arcade.
     pub(super) fn read(raw: &Reader) -> Self {
+        // Read whichever decides, so that each is refused when it is no text.
+        let arcade = raw.given("ARCADE");
         let mode = match raw.given("ARC_MODE") {
             Some(mode) => match mode.to_ascii_lowercase().as_str() {
                 "arcade" => Ok(Some(Self::Arcade)),
@@ -38,7 +40,7 @@ impl ArcMode {
                         .into(),
                 }),
             },
-            None => match raw.given("ARCADE").map(str::to_ascii_lowercase).as_deref() {
+            None => match arcade.map(str::to_ascii_lowercase).as_deref() {
                 None => Ok(None),
                 Some("1" | "true" | "yes") => Ok(Some(Self::Arcade)),
                 Some("0" | "false" | "no") => Ok(Some(Self::Classic)),
@@ -57,7 +59,7 @@ impl ArcMode {
 
 /// Where the mode in effect came from: `ARC_MODE`'s, or, unset, `ARCADE`'s.
 pub(super) fn source(raw: &Raw) -> Source {
-    if raw.get("ARC_MODE").is_some() || raw.get("ARCADE").is_some() {
+    if raw.is_set("ARC_MODE") || raw.is_set("ARCADE") {
         Source::Env
     } else {
         Source::Default
