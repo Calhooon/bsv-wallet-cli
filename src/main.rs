@@ -44,9 +44,10 @@ use tracing_subscriber::{EnvFilter, Layer};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let env_file = environment::load_env_file();
-
+    // The command line's own words (`--help`, `--version`) are answered by
+    // the parse, before a `.env` is looked for: no argument is read from one.
     let cli = Cli::parse();
+    let env_file = environment::load_env_file();
     // Refused before anything reads a setting, by every command but `init`,
     // which writes the file and asks no setting.
     let not_looked = if matches!(cli.command, Commands::Init { .. }) {
