@@ -64,7 +64,7 @@ impl Family {
 
     /// Its child held as refused, and then the payment beaten; both coins'
     /// columns open.
-    async fn beaten_with_its_child_held(&self) {
+    pub(super) async fn beaten_with_its_child_held(&self) {
         crate::test_support::holds::hold_open(&self.storage, &self.child).await;
         self.beaten_by_the_library().await;
         self.open_the_columns().await;

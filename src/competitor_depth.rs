@@ -82,9 +82,10 @@ pub struct Judge<'a, V: ?Sized> {
     asks_left: usize,
 }
 
-/// Look again at the competitor's block of every hold a competitor ended,
-/// while a reorganisation can reach it (the module's list), and open again
-/// each hold whose block is gone: our tip is below it, or our header at its
+/// Look again at the competitor's block of every hold a competitor ended, the
+/// beaten payment's own or one of what is built on it, while a reorganisation
+/// can reach it (the module's list), and open again each hold whose block is
+/// gone: our tip is below it, or our header at its
 /// height carries another root. A header that was not read says nothing. No
 /// service is asked when no hold is watched.
 ///
@@ -363,13 +364,13 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
                     return Ok(Stands::AtDepth(row));
                 }
                 Look::Replaced => {
-                    // A hold this proof ended is opened again now, ahead of any
+                    // Each hold this proof ended is opened again now, ahead of any
                     // ask, and the proof kept for the next look: the watch may
                     // have read nothing this step. One that ends from here on
                     // is opened by the write that lets the proof go.
                     let (now, look_at) = look_again(self.now)?;
                     let opened = holds::open_replaced(self.storage, txid, now, look_at).await?;
-                    if opened.is_some() {
+                    if !opened.is_empty() {
                         log_held_again(opened);
                         return Ok(Stands::Short);
                     }
@@ -671,9 +672,9 @@ pub(crate) fn log_held_again(held: impl IntoIterator<Item = holds::HeldAgain>) {
             txid = %payment,
             road,
             reopened = true,
-            "payment held again: the block of the transaction that beat it was replaced; the \
-             coins its hold lists wait until that transaction is mined again and SPEND_DEPTH \
-             blocks deep, or this payment is"
+            "payment held again: the block of the transaction that beat it, or beat one it is \
+             built on, was replaced; the coins its hold lists wait until that transaction is \
+             mined again and SPEND_DEPTH blocks deep, or this payment is"
         );
     }
 }
