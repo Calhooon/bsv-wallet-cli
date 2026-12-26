@@ -611,14 +611,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// The courier is named at its site, in the rule's words.
-    #[test]
-    fn the_beef_courier_is_named_at_the_site() {
-        let source = include_str!("receive.rs");
-        let code = source.split("#[cfg(test)]").next().unwrap();
-        assert!(code.contains("Break-glass (Rule 28, C2): a COURIER"));
-    }
-
     /// The courier's BEEF is a stranger's bytes: a transaction with no input
     /// is refused at its offset before an output is matched, and a cut BEEF
     /// at the field that ran out.

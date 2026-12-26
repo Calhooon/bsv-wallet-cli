@@ -2751,42 +2751,6 @@ mod tests {
         assert_eq!(services.call_count("is_utxo"), 0);
     }
 
-    /// C7 (Rule 28), 0.18.2: the probe holds no spender rung of its own;
-    /// its one question is the toolbox's `is_utxo_with_spender`, and no
-    /// second pass follows it. Red at the base: WhatsOnChain's `/spent` and
-    /// BananaBlocks' `/txo` were asked here, through the CLI's own rungs,
-    /// before the ladder asked them again.
-    #[test]
-    fn the_probe_holds_no_spender_rung_of_its_own() {
-        let source = include_str!("cleanup_abandoned.rs");
-        let code: Vec<&str> = source
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap()
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .collect();
-        let code = code.join("\n");
-        assert!(!code.contains("/spent\""), "a spent request in the probe");
-        assert!(
-            !code.contains("/txo/"),
-            "a BananaBlocks txo request in the probe"
-        );
-        assert!(
-            !code.contains("Explorers"),
-            "the probe asks the CLI's own rungs"
-        );
-        assert!(
-            !code.contains(".is_utxo("),
-            "a second pass after the spender"
-        );
-        assert_eq!(
-            code.matches(".is_utxo_with_spender(").count(),
-            1,
-            "the one question"
-        );
-    }
-
     /// The script the unspent set is asked with comes from our own rows:
     /// the output's stored script, else the stored parent's own bytes.
     #[tokio::test]

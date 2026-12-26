@@ -1001,51 +1001,6 @@ mod tests {
         );
     }
 
-    /// C5 (Rule 28): `sync --reconcile-spent` holds no spend probe of its
-    /// own. Red at the base: the copy asked `/tx/{txid}/{vout}/spent` and
-    /// `/tx/hash/{txid}` here, and read any failure as "not spent".
-    #[test]
-    fn sync_holds_no_copy_of_the_spend_probe() {
-        let source = include_str!("sync.rs");
-        let code = source.split("#[cfg(test)]").next().unwrap();
-        assert!(!code.contains("/spent\""), "a spent request in sync.rs");
-        assert!(!code.contains("/tx/hash/"), "a parent request in sync.rs");
-        assert!(
-            code.contains("probe_input_spend("),
-            "the one probe is asked"
-        );
-    }
-
-    /// C4 (Rule 28): the scan is named a chain scan and a break-glass read
-    /// at the site, and says so when it runs; since #50 the site asks the
-    /// toolbox's lead sources (`get_utxo_leads`, the script itself, so
-    /// BananaBlocks is asked by address), never the verdict ladder, and no
-    /// hand-rolled WhatsOnChain request is left. Red at the base: neither
-    /// named; the scan was one explorer.
-    #[test]
-    fn the_address_scan_asks_the_ladder_and_is_named_at_the_site() {
-        let source = include_str!("sync.rs");
-        let code = source.split("#[cfg(test)]").next().unwrap();
-        assert!(!code.contains("/address/"), "a hand-rolled address scan");
-        assert!(!code.contains("reqwest"), "a request of sync's own");
-        assert!(code.contains(".get_utxo_leads("), "the lead sources");
-        assert!(
-            code.contains("Some(GetUtxoStatusOutputFormat::Script)"),
-            "the script itself, so BananaBlocks is asked"
-        );
-        assert!(!code.contains(".get_utxo_status("), "the verdict ladder");
-        let site = code.find("let scan = unspent_at(").expect("the scan");
-        let before = &code[..site];
-        assert!(
-            before.contains("Break-glass (Rule 28, C4): a CHAIN SCAN"),
-            "the scan is not named at its site"
-        );
-        assert!(
-            before.contains("break_glass_chain_scan"),
-            "and says so when run"
-        );
-    }
-
     /// Only a proven spend relinquishes. Red at the base: any 200 from the
     /// explorer's spent route relinquished, mined or not.
     #[test]

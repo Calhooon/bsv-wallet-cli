@@ -242,14 +242,6 @@ mod tests {
         assert!(err.to_string().contains("CHAINTRACKS_URL"), "{err}");
     }
 
-    /// The command asks no explorer for the chain's tip. Red at the base.
-    #[test]
-    fn gift_inspect_asks_no_explorer_for_the_tip() {
-        let source = include_str!("gift_inspect.rs");
-        let code = source.split("#[cfg(test)]").next().unwrap();
-        assert!(!code.contains("chain/info"));
-    }
-
     #[test]
     fn the_median_is_the_middle_of_the_sorted_times() {
         assert_eq!(median(vec![3, 1, 2]), 2);

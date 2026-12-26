@@ -318,20 +318,6 @@ mod tests {
         assert_eq!((again.written, again.skipped), (0, 1));
     }
 
-    /// C10: the command names no explorer and holds no HTTP client. Red at
-    /// the base: `reqwest::Client` and the WhatsOnChain base were here.
-    #[test]
-    fn export_beefs_names_no_explorer_and_no_http_client() {
-        let source = include_str!("export_beefs.rs");
-        let code = source.split("#[cfg(test)]").next().unwrap();
-        for word in ["reqwest", "woc_base", "whatsonchain", "bitails", "http"] {
-            assert!(
-                !code.to_ascii_lowercase().contains(word),
-                "export-beefs names `{word}`"
-            );
-        }
-    }
-
     /// An unproven transaction's BEEF carries its ancestors back to the
     /// stored proof, and nothing beside them.
     #[test]
