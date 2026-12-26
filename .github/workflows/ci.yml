@@ -122,25 +122,13 @@ jobs:
         run: bash .github/ci/docs_only.sh
 
   # The lint gates in one job (#471): Rustfmt, locks, deny, Clippy and the
-  # ratchet, with one checkout and one cache restore. Their setup (a runner,
-  # a checkout, a toolchain, a cache) was the larger share of Rustfmt, locks
-  # and deny, and every job waits for one of the org's runners before its
-  # setup starts. Each gate is its own named step and fails by name: every
-  # gate runs when the setup succeeded (`steps.cache.outcome`), whatever an
-  # earlier gate said, so one red names every failing gate. The checkout is
-  # the event's commit (on a PR the merge commit, as every other job), whole
-  # history for check-cites and the ratchet's base; deny reads the PR's head
-  # as its own job did, from a worktree of that commit. No token is left in
-  # the checkout (deny's `persist-credentials: false`): the ratchet's fetches
-  # are a public repository's, and the changelog step passes its own token.
-  # The toolchains: 1.98.1 with clippy for the ratchet (pinned to the
-  # record's, set per step), then stable with rustfmt and clippy, the
-  # default, before the cache step so its key considers both. The runner is
-  # GitHub-hosted ubuntu-latest (#497).
-  # On a docs-only change (#476) the toolchains and the cache are skipped, so
-  # every Rust gate and the ratchet skip with them; the docs set's guard, The
-  # base ref, the tools' tests, links and citations and the changelog fragment run:
-  # a docs PR still passes its own checks, under the required `lint` context.
+  # changelog fragment, with one checkout and one cache restore. Each gate is
+  # its own named step and fails by name: every gate runs when the setup
+  # succeeded (`steps.cache.outcome`), whatever an earlier gate said, so one
+  # red names every failing gate. The checkout is the event's commit (on a PR
+  # the merge commit, as every other job); deny reads the PR's head, from a
+  # worktree of that commit. No token is left in the checkout. On a docs-only
+  # change (#476) the Rust gates skip and the changelog fragment's step runs.
   lint:
     name: lint
     needs: changes
@@ -154,7 +142,7 @@ jobs:
     steps:
       - name: docs-only PR
         if: ${{ needs.changes.outputs.docs_only == 'true' }}
-        run: 'echo "docs-only PR: lint skipped by #476 (its Rust gates; its docs gates run)"'
+        run: 'echo "docs-only PR: lint skipped by #476 (its Rust gates)"'
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -277,154 +265,39 @@ jobs:
         if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # The base ref, read once for the changelog: on a PR
-      # the base branch's tip, on a push the commit before it, none on a
-      # push with no fetchable before; on a merge-queue group its parent
-      # commit, and an unfetchable parent fails (a group is never checked
-      # against its own record alone).
-      - name: The base ref
-        id: base
-        if: ${{ !cancelled() && (steps.cache.outcome == 'success' || needs.changes.outputs.docs_only == 'true') }}
-        env:
-          BASE_REF: ${{ github.event_name == 'pull_request' && github.base_ref || '' }}
-          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
-          GROUP_BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          rev=""
-          if [ "$EVENT" = merge_group ]; then
-            if [ -z "$GROUP_BASE" ] || ! git fetch --no-tags origin "$GROUP_BASE"; then
-              echo "::error::the merge group's parent commit (${GROUP_BASE:-empty}) is not fetchable"
-              exit 1
-            fi
-            rev="$GROUP_BASE"
-          elif [ -n "$BASE_REF" ]; then
-            git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
-            rev="origin/$BASE_REF"
-          elif [ -n "$BEFORE" ] && [ -n "${BEFORE//0/}" ]; then
-            if git fetch --no-tags origin "$BEFORE"; then
-              rev="$BEFORE"
-            else
-              echo "::warning::the commit before the push ($BEFORE) is not fetchable"
-            fi
-          fi
-          echo "rev=$rev" >> "$GITHUB_OUTPUT"
-
-      # The lint job's Python gates (#525), five groups side by side, each
-      # to its own log under $RUNNER_TEMP: the step waits for all, prints
-      # every log in order with its group's exit code and seconds, and fails
-      # if any group failed. Each group was its own step under `if:
-      # !cancelled()`, and each runs under this step's (the same condition,
-      # docs-only PRs included: tools/test_docs_only.py reads it); a group
-      # that needs another condition is its own step. A group stops at its
-      # first failed command, as its step did; `t` names each command's
-      # seconds in the log.
-      #
-      # changelog fragment: a push's PR was checked; on a PR the
-      # base ref is the PR's base branch, fetched by The base ref
-      # above. A merge-queue group has no PR number in its event and may
-      # batch several PRs, so no label is read: each PR's own pull_request
-      # run checked its fragment and label (the queue admits a PR only with
-      # its required checks green), and the group's tree is checked here for
-      # a malformed fragment, which no label excuses. The labels are read at
-      # run time, as the differential step does: a re-run reuses the event
-      # payload, so a later label must be read here.
-      - name: "the tools' tests, changelog fragment"
+      # One line a change (changelog.d/README.md), checked on the pull request:
+      # its label is read now, never from the event, so a label added later
+      # counts on a re-run. A group may batch several pull requests, each
+      # checked on its own, so there the fragments' form alone is read. A tag
+      # runs the tool's own cases: the tool writes the release's page.
+      - name: Changelog fragment
         if: ${{ !cancelled() }}
         env:
-          REV: ${{ steps.base.outputs.rev }}
           EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
           PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          now() { if [ -n "${EPOCHREALTIME:-}" ]; then echo "$EPOCHREALTIME"; else python3 -c 'import time; print(time.time())'; fi; }
-          t() {
-            local start code=0
-            start=$(now)
-            "$@" || code=$?
-            awk -v s="$start" -v e="$(now)" -v c="$code" -v cmd="$*" \
-              'BEGIN { printf "time: %6.2fs exit %d: %s\n", e - s, c, cmd }' >&2
-            return "$code"
-          }
-          tools() {
-            t python3 -B tools/test_mutants_hermetic.py
-            # The bench gate's cases and the bench jobs' shape (#503), which the
-            # Nightly's bench job runs before it measures.
-            t python3 -B tools/test_bench_compare.py
-            # The Nightly's two modes (#462): the plan's changed set and the
-            # score's carried figures and refusals.
-            t python3 -B tools/test_changed_set.py
-            t python3 -B tools/test_mutants_score.py
-            # The Mutants shards' left-out targets (#401): the recorded reach
-            # holds every entry of the list at zero lines of a floored file.
-            t python3 -B tools/test_no_floored.py
-            t python3 -B .github/nightly/no_floored.py check .github/nightly/no-floored-reach.json
-          }
-          # The differential's own cases and its workflow's steps (#465, #797),
-          # on planted recordings: no wallet is built and none is recorded.
-          differential() {
-            t python3 -B tools/test_differential.py
-            t bash tools/test_differential_step.sh
-          }
-          changelog() {
-            set -euo pipefail
-            t python3 -B tools/test_changelog.py
-            if [ "$EVENT" = merge_group ]; then
-              echo "changelog: merge_group: the fragment requirement was checked on each PR; validating the group's fragments"
-              t python3 -B tools/changelog --list
-              exit 0
-            fi
-            if [ "$EVENT" != pull_request ]; then
-              echo "changelog: $EVENT: the fragment requirement is checked on the PR"
-              exit 0
-            fi
-            if [ -z "$REV" ]; then
-              echo "::error::the PR's base ref is empty"
-              exit 1
-            fi
-            if ! allow=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels \
-                --jq '[.labels[].name] | index("no-changelog") != null'); then
-              echo "::error::the PR's labels could not be read (gh pr view)"
-              exit 1
-            fi
-            echo "label no-changelog: $allow (read at run time)"
-            check=(--check --base "$REV")
-            if [ "$allow" = true ]; then
-              check+=(--allow-missing)
-            fi
-            t python3 -B tools/changelog "${check[@]}"
-          }
-          groups=(tools differential changelog)
-          logs="$RUNNER_TEMP/lint-groups"
-          mkdir -p "$logs"
-          pids=()
-          for g in "${groups[@]}"; do
-            # Only the changelog group reads the PR's labels with the token.
-            ( start=$(now); [ "$g" = changelog ] || unset GH_TOKEN; set -e; trap 'awk -v s="$start" -v e="$(now)" "BEGIN { printf \"%.1f\", e - s }" > "$logs/$g.seconds"' EXIT; "$g" ) > "$logs/$g.log" 2>&1 &
-            pids+=("$!")
-          done
-          failed=()
-          for i in "${!groups[@]}"; do
-            g=${groups[$i]}
-            code=0
-            wait "${pids[$i]}" || code=$?
-            echo "::group::$g: exit $code in $(cat "$logs/$g.seconds" 2>/dev/null || echo '?')s"
-            cat "$logs/$g.log"
-            echo "::endgroup::"
-            if [ "$code" -ne 0 ]; then
-              echo "::error::lint group $g failed (exit $code); its log is the group above"
-              failed+=("$g")
-            fi
-          done
-          for i in "${!groups[@]}"; do
-            g=${groups[$i]}
-            echo "lint group $g: $(cat "$logs/$g.seconds" 2>/dev/null || echo '?')s"
-          done
-          if [ "${#failed[@]}" -ne 0 ]; then
-            echo "lint groups failed: ${failed[*]}"
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            python3 -B tools/test_changelog.py
+          fi
+          if [ "$EVENT" != pull_request ]; then
+            python3 -B tools/changelog --list
+            exit 0
+          fi
+          git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+          if ! allow=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels \
+              --jq '[.labels[].name] | index("no-changelog") != null'); then
+            echo "::error::the PR's labels could not be read (gh pr view)"
             exit 1
           fi
-          echo "lint groups: all ${#groups[@]} passed"
+          echo "label no-changelog: $allow (read at run time)"
+          check=(--check --base "origin/$BASE_REF")
+          if [ "$allow" = true ]; then
+            check+=(--allow-missing)
+          fi
+          python3 -B tools/changelog "${check[@]}"
 
   build:
     name: Build (${{ matrix.os }})

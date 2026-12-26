@@ -145,8 +145,8 @@ jobs:
       # One binary against itself, first (#797): it must read zero over the
       # whole suite, or the comparison after it names the harness's noise
       # beside the wallet's changes. Any exit but 0 fails the job here. A
-      # pair takes minutes, so it is this job's and not `lint`'s, whose
-      # tools/test_differential.py holds the same rule on planted pairs.
+      # pair takes minutes; tools/test_differential.py, above, holds the same
+      # rule on planted pairs.
       - name: The floor (the head recorded twice, zero differences)
         run: |
           set -euo pipefail
