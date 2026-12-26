@@ -106,29 +106,35 @@ pub(crate) fn url_or(value: Option<&str>, none: Value) -> Value {
 
 impl Config {
     /// Every setting: the three flags, then every variable `bsv-wallet`
-    /// reads.
+    /// reads. A `.env` that could not be read whole is a refused row ahead
+    /// of them, its path the value.
     #[must_use]
     pub fn knobs(&self) -> Vec<Knob> {
         let mut values = self.wallet_values();
         values.extend(self.services_values());
         values.extend(self.host_values());
         values.extend(self.server_values());
-        values
-            .into_iter()
-            .map(|(name, value)| {
-                let refused = self.refused.iter().find(|e| e.variable == name);
-                let note = (name == super::refused_coins::VARIABLE && refused.is_none())
-                    .then(|| self.host.refused_payment_coins.note())
-                    .flatten();
-                Knob {
-                    name,
-                    value: refused.map_or(value, |e| Value::Text(e.value.clone())),
-                    source: self.source(name),
-                    refused: refused.map(|e| e.expected.clone()),
-                    note,
-                }
-            })
-            .collect()
+        let env_file = self.env_file.as_ref().map(|file| Knob {
+            name: ".env",
+            value: Value::Text(file.path.display().to_string()),
+            source: Source::Env,
+            refused: Some(format!("a file that can be read whole: {}", file.why()).into()),
+            note: None,
+        });
+        let settings = values.into_iter().map(|(name, value)| {
+            let refused = self.refused.iter().find(|e| e.variable == name);
+            let note = (name == super::refused_coins::VARIABLE && refused.is_none())
+                .then(|| self.host.refused_payment_coins.note())
+                .flatten();
+            Knob {
+                name,
+                value: refused.map_or(value, |e| Value::Text(e.value.clone())),
+                source: self.source(name),
+                refused: refused.map(|e| e.expected.clone()),
+                note,
+            }
+        });
+        env_file.into_iter().chain(settings).collect()
     }
 
     /// Every setting as `NAME=value` on one line, secrets `<set>`: what

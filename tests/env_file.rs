@@ -1,8 +1,10 @@
-//! The `.env` file as a person meets it: which lines the loader
-//! reads, and what the settings are. Each run is in a fresh
+//! The `.env` file as a person meets it: a file that is read
+//! whole gives every setting, and one that is not is refused by its path and
+//! the line, never by the line's text, before a command acts. Each run is in a fresh
 //! temporary directory with no wallet: no store is opened, nothing is built
 //! or posted, and any request a run would make goes to a closed local port.
 
+use std::path::Path;
 use std::process::{Command, Output};
 
 use tempfile::TempDir;
@@ -40,15 +42,25 @@ fn unreadable() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// `bsv-wallet --json config` in `dir`, with only this test's settings in
-/// its environment.
-fn config(dir: &TempDir) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_bsv-wallet"))
-        .current_dir(dir.path())
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// `bsv-wallet` in `dir`, with only this test's settings in its
+/// environment.
+fn wallet(dir: &TempDir) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bsv-wallet"));
+    cmd.current_dir(dir.path())
         .env_clear()
         .env("CHAINTRACKS_URL", "off")
         .env("HTTPS_PROXY", CLOSED)
-        .env("HTTP_PROXY", CLOSED)
+        .env("HTTP_PROXY", CLOSED);
+    cmd
+}
+
+/// `bsv-wallet --json config` in `dir`.
+fn config(dir: &TempDir) -> Output {
+    wallet(dir)
         .args(["--json", "config"])
         .output()
         .expect("run the command")
@@ -61,17 +73,127 @@ fn value(out: &Output, name: &str) -> serde_json::Value {
     row.expect("the row")["value"].clone()
 }
 
-/// What the settings of a file holding each kind of line are.
+/// No part of a line's text is in what the command wrote, and the refusal
+/// names the file and the line.
+fn refused_at(out: &Output, dir: &Path, line: usize, what: &str) {
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "{what}: {stdout}{stderr}");
+    let path = dir.canonicalize().expect("dir").join(".env");
+    let refusal = format!(
+        "{} cannot be read whole: line {line} cannot be parsed",
+        path.display()
+    );
+    assert!(stderr.contains(&refusal), "{what}: {stderr}");
+    for held in [VALUE, "NOTE"] {
+        assert!(!stdout.contains(held), "{what}: {stdout}");
+        assert!(!stderr.contains(held), "{what}: {stderr}");
+    }
+}
+
+/// A file with a line of any of these kinds is refused by its path and the
+/// line; no setting of it is taken, not those above the line either, and
+/// `config` shows the refusal as its first row.
 #[test]
-fn a_file_with_a_line_the_loader_does_not_read() {
+fn a_file_with_a_line_the_loader_does_not_read_is_refused_whole() {
     let dir = TempDir::new().expect("temp dir");
     for (kind, line) in unreadable() {
-        let text = format!("MIN_UTXOS=7\n{line}\nMIN_UTXOS=8\n");
+        let text = format!("MIN_UTXOS=7\n{line}\nAUTH_TOKEN={VALUE}\n");
         std::fs::write(dir.path().join(".env"), text).expect("write");
         let out = config(&dir);
-        assert_eq!(out.status.code(), Some(0), "{kind}");
-        assert_eq!(value(&out, "MIN_UTXOS"), "7", "{kind}");
+        refused_at(&out, dir.path(), 2, kind);
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).expect("JSON");
+        assert_eq!(rows[0]["name"], ".env", "{kind}");
+        assert_eq!(
+            rows[0]["refused"], "a file that can be read whole: line 2 cannot be parsed",
+            "{kind}"
+        );
+        assert_eq!(value(&out, "MIN_UTXOS"), "3", "{kind}");
+        assert_eq!(value(&out, "AUTH_TOKEN"), serde_json::Value::Null, "{kind}");
     }
+}
+
+/// Every command but `config` and `init` is refused before it acts, the
+/// command line's words (`--version`) are not, and `init` writes a new file.
+#[test]
+fn every_command_that_reads_a_setting_refuses_the_file() {
+    let dir = TempDir::new().expect("temp dir");
+    let file = dir.path().join(".env");
+    let text = format!("NOTE={VALUE} {VALUE}\nAUTH_TOKEN={VALUE}\n");
+    std::fs::write(&file, &text).expect("write");
+    let commands: [&[&str]; 8] = [
+        &["serve", "--port", "9"],
+        &["daemon", "--port", "9"],
+        &["serve-fleet", "--wallet", "seat:9"],
+        &["balance"],
+        &["services"],
+        &["backup"],
+        &["ui"],
+        &["send", "x", "1"],
+    ];
+    for args in commands {
+        let out = wallet(&dir).args(args).output().expect("run");
+        refused_at(&out, dir.path(), 1, &format!("{args:?}"));
+        assert!(!dir.path().join("wallet.db").exists(), "{args:?}");
+    }
+    let version = wallet(&dir).arg("--version").output().expect("run");
+    assert!(version.status.success());
+    // In a directory below, where the file is the nearest one too.
+    let below = dir.path().join("below");
+    std::fs::create_dir(&below).expect("dir");
+    let out = wallet(&dir)
+        .current_dir(&below)
+        .arg("balance")
+        .output()
+        .expect("run");
+    refused_at(&out, dir.path(), 1, "below");
+    let out = wallet(&dir)
+        .args(["init", "--force"])
+        .output()
+        .expect("run");
+    assert!(out.status.success(), "{}", self::text(&out.stderr));
+    assert!(config(&dir).status.success(), "the new file is read whole");
+}
+
+/// The relay reads the same file by the same rule, before it binds or opens
+/// its queue.
+#[test]
+fn the_relay_refuses_the_file_by_its_path_and_the_line() {
+    let dir = TempDir::new().expect("temp dir");
+    let text = format!("RELAY_PORT=9\nNOTE={VALUE} {VALUE}\nRELAY_ADMIN_TOKEN={VALUE}\n");
+    std::fs::write(dir.path().join(".env"), text).expect("write");
+    let out = Command::new(env!("CARGO_BIN_EXE_bsv-wallet-relay"))
+        .current_dir(dir.path())
+        .env_clear()
+        // Were the file taken in part, this port's refusal would be the word.
+        .env("BIND_ADDR", "not an address")
+        .output()
+        .expect("run the relay");
+    refused_at(&out, dir.path(), 2, "the relay");
+    assert!(!dir.path().join("relay.db").exists());
+}
+
+/// A fleet with one seat whose file cannot be read whole does not start.
+#[test]
+fn a_fleet_refuses_a_seats_file_by_its_path_and_the_line() {
+    let dir = TempDir::new().expect("temp dir");
+    let key = "11".repeat(32);
+    for (seat, note) in [
+        ("one", "NOTE=x"),
+        ("two", &*format!("NOTE={VALUE} {VALUE}")),
+    ] {
+        std::fs::create_dir(dir.path().join(seat)).expect("dir");
+        let text = format!("ROOT_KEY={key}\n{note}\nMIN_UTXOS={VALUE}\n");
+        std::fs::write(dir.path().join(seat).join(".env"), text).expect("write");
+    }
+    let two = dir.path().canonicalize().expect("dir").join("two");
+    let out = wallet(&dir)
+        .args(["serve-fleet", "--wallet", "one:9", "--wallet"])
+        .arg(format!("{}:10", two.display()))
+        .output()
+        .expect("run");
+    refused_at(&out, &two, 2, "the fleet");
+    assert!(!text(&out.stderr).contains(&key));
+    assert!(!dir.path().join("one").join("wallet.db").exists());
 }
 
 /// The lines that look odd and are read.

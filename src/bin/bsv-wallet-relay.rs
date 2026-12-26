@@ -2,7 +2,7 @@
 //! wallet daemons. Stores callback payloads per token; wallets drain their
 //! queue OUTBOUND via `GET /pull` (connect/disconnect at will).
 //!
-//! Configuration (env, read once at start by
+//! Configuration (env, and a `.env` file read whole, read once at start by
 //! `bsv_wallet_cli::config::RelaySettings`):
 //! - `RELAY_DB` — sqlite queue path (default `relay.db`)
 //! - `RELAY_PORT` — listen port (default `3390`)
@@ -20,7 +20,7 @@
 //! See `bsv_wallet_cli::relay` for the endpoint contract.
 
 use anyhow::Result;
-use bsv_wallet_cli::config::RelaySettings;
+use bsv_wallet_cli::config::{load_env_file, RelaySettings};
 use bsv_wallet_cli::relay::{drop_aged_rows, make_relay_router, open_relay_db, serve, RelayState};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -28,7 +28,9 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    dotenvy::dotenv().ok();
+    // The `.env` file, all of it or none: one that cannot be read whole is
+    // refused here, by its path and the line.
+    load_env_file()?;
     // Read once, before anything binds (`bsv_wallet_cli::config`): a
     // malformed value is refused here, naming the variable.
     let settings = RelaySettings::load()?;
