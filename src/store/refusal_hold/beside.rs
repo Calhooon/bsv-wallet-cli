@@ -72,11 +72,11 @@ impl Beside {
             }
         }
         for made in beaten::produced_on(conn, &roots).await? {
-            let coin = (made.txid, made.vout);
+            let output = (made.txid, made.vout);
             // One a hold counts already is counted there alone.
-            let counted = kept.coins.get(&coin).is_some_and(|(_, sats)| *sats > 0);
+            let counted = kept.coins.get(&output).is_some_and(|(_, sats)| *sats > 0);
             if made.live && !counted {
-                kept.change.insert(coin, made.satoshis);
+                kept.change.insert(output, made.satoshis);
             }
         }
         Ok(kept)
