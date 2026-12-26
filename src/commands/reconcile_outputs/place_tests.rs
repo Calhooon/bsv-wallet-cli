@@ -30,8 +30,11 @@ impl Store {
     /// changed; reading off with no spender when `off`.
     async fn of(ages: &[i64], off: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("wallet.db");
-        let (storage, user, basket) = storage_at(&file, &"02".repeat(33)).await;
+        let store = Self {
+            file: dir.path().join("wallet.db"),
+            _dir: dir,
+        };
+        let (storage, user, basket) = storage_at(&store.file, &"02".repeat(33)).await;
         for (n, age) in (1..).zip(ages) {
             let txid = format!("{n:02x}").repeat(32);
             let id = coin(
@@ -49,7 +52,7 @@ impl Store {
                 turn_off(&storage, id).await;
             }
         }
-        Self { _dir: dir, file }
+        store
     }
 
     async fn open(&self) -> StorageSqlx {
@@ -82,47 +85,47 @@ impl Store {
     }
 }
 
-fn standing(rows: (i64, i64), left: usize, next: i64) -> Standing {
-    let rows = Some(rows);
-    Standing { rows, left, next }
+/// Five outputs and a bound of two: two passes ask about different ones, the
+/// third asks about the last and goes on from the first, and the report says
+/// where each stopped. `phase` reads its standing, how many it asked and how
+/// many the bound left from the report.
+async fn goes_on_and_starts_again(
+    store: Store,
+    phase: impl Fn(OutputsReport) -> (Standing, usize, usize),
+) {
+    let want = [
+        ([1, 2], (1, 2), 3),
+        ([3, 4], (3, 4), 1),
+        ([5, 1], (5, 1), 4),
+        ([2, 3], (2, 3), 2),
+    ];
+    for (asked, rows, left) in want {
+        let (went, report) = store.pass(true, 2).await;
+        assert_eq!(went, asked);
+        let (rows, next) = (Some(rows), rows.1);
+        assert_eq!(phase(report), (Standing { rows, left, next }, 2, 3));
+    }
 }
 
-/// Five spendable outputs and a bound of two: two passes ask about different
-/// ones, the third asks about the last and goes on from the first, and the
-/// report says where each stopped.
 #[tokio::test]
 async fn repeated_passes_ask_about_every_spendable_output_and_start_again() {
-    let store = Store::of(&[9; 5], false).await;
-    let want = [
-        (vec![1, 2], standing((1, 2), 3, 2)),
-        (vec![3, 4], standing((3, 4), 1, 4)),
-        (vec![5, 1], standing((5, 1), 4, 1)),
-        (vec![2, 3], standing((2, 3), 2, 3)),
-    ];
-    for (rows, stands) in want {
-        let (asked, report) = store.pass(true, 2).await;
-        assert_eq!(asked, rows);
-        assert_eq!(report.on_standing, stands);
-        assert_eq!((report.chain_checked, report.more_to_check), (2, 3));
-    }
+    goes_on_and_starts_again(Store::of(&[9; 5], false).await, |report| {
+        (
+            report.on_standing,
+            report.chain_checked,
+            report.more_to_check,
+        )
+    })
+    .await;
 }
 
 /// The same for the coins that read off, none changed in the last day.
 #[tokio::test]
 async fn repeated_passes_ask_about_every_coin_that_reads_off_and_start_again() {
-    let store = Store::of(&[3 * DAY; 5], true).await;
-    let want = [
-        (vec![1, 2], standing((1, 2), 3, 2)),
-        (vec![3, 4], standing((3, 4), 1, 4)),
-        (vec![5, 1], standing((5, 1), 4, 1)),
-        (vec![2, 3], standing((2, 3), 2, 3)),
-    ];
-    for (rows, stands) in want {
-        let (asked, report) = store.pass(true, 2).await;
-        assert_eq!(asked, rows);
-        assert_eq!(report.off_standing, stands);
-        assert_eq!((report.back_on_checked, report.more_off), (2, 3));
-    }
+    goes_on_and_starts_again(Store::of(&[3 * DAY; 5], true).await, |report| {
+        (report.off_standing, report.back_on_checked, report.more_off)
+    })
+    .await;
 }
 
 /// A pass that stops at the last row leaves the next one the first.
