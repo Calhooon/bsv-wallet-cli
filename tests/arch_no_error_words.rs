@@ -1,10 +1,11 @@
-//! Rule A8 (#81): in the served layer (`src/server/`) no error is
-//! classified by its words. A refusal's status and code come from its
-//! `Kind` (`src/server/error.rs`), reached from a typed error by its
+//! Rule A8 (#81; every shipped file since #751): no error is classified by
+//! its words. A command's or a pass's `contains("already known")` would read
+//! a refusal as success as surely as the served layer's. There, a refusal's
+//! status and code come from its `Kind` (`src/server/error.rs`), reached from a typed error by its
 //! variant and the toolbox's preserved reference class (#330). Counted: a string test (`starts_with(`, `strip_prefix(`,
 //! `ends_with(`, `strip_suffix(`, `contains(`, `find(`, `rfind(`,
 //! `matches(`, `split_once(`) whose receiver is an error's text: a call of
-//! `to_string()` or `message()`, or a binding the served layer gives an
+//! `to_string()` or `message()`, or a binding the code gives an
 //! error or its words (`e`, `err`, `error`, `msg`, `message`, `clean`,
 //! `text`, `detail`). The allowlist is empty and stays so.
 
@@ -32,9 +33,6 @@ const TEXT_CALLS: &[&str] = &["to_string", "message"];
 const TEXT_NAMES: &[&str] = &[
     "e", "err", "error", "msg", "message", "clean", "text", "detail",
 ];
-
-/// The rule's scope.
-const SCOPE: &str = "src/server/";
 
 /// `(file, today's count, why)`. Empty at landing (#81); it stays so.
 /// Written open, as `tools/scoreboard` reads an allowlist.
@@ -83,20 +81,14 @@ fn error_text_tests(bare: &str) -> usize {
 }
 
 const RULE: Rule = Rule {
-    name: "A8: an error classified by its words in the served layer",
+    name: "A8: an error classified by its words",
     homes: &[],
     allowed: ALLOWED,
-    sites: |l| {
-        if l.source.file.starts_with(SCOPE) {
-            error_text_tests(l.bare)
-        } else {
-            0
-        }
-    },
+    sites: |l| error_text_tests(l.bare),
 };
 
 #[test]
-fn no_error_is_classified_by_its_words_in_the_served_layer() {
+fn no_error_is_classified_by_its_words() {
     RULE.check();
 }
 
