@@ -81,6 +81,17 @@ mod tests {
         );
     }
 
+    /// The three words every deposit and every split output of a wallet
+    /// already made is derived by, as this file and `split` each wrote them
+    /// until `split` took these. Another word here derives a key the wallet's
+    /// coins are not at.
+    #[test]
+    fn the_deposit_derivation_is_the_one_split_wrote() {
+        assert_eq!(PROTOCOL, "3241645161d8");
+        assert_eq!(DEFAULT_DERIVATION_PREFIX, "SfKxPIJNgdI=");
+        assert_eq!(DEFAULT_DERIVATION_SUFFIX, "NaGLC6fMH50=");
+    }
+
     /// The deposit script is the script of the deposit address: the output
     /// `receive` matches in a BEEF is the one a payer to the address made.
     #[test]
