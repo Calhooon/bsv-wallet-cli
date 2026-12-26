@@ -287,11 +287,9 @@ pub(crate) mod tests {
 
     pub(crate) async fn stub_context() -> WalletContext {
         use bsv_sdk::primitives::PrivateKey;
-        use bsv_wallet_toolbox::{
-            Services, ServicesOptions, StorageSqlx, Wallet, WalletStorageWriter,
-        };
+        use bsv_wallet_toolbox::{Services, ServicesOptions, Wallet, WalletStorageWriter};
         let root_key = PrivateKey::from_hex(&format!("{:064x}", 42)).unwrap();
-        let storage = StorageSqlx::open(":memory:").await.unwrap();
+        let storage = crate::test_support::file_store().await;
         storage
             .migrate("stub-refusal-test", &root_key.public_key().to_hex())
             .await

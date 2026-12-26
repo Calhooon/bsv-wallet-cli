@@ -531,7 +531,7 @@ async fn arc_callback_deadline_write_landed_retries_converge() {
 
 #[tokio::test]
 async fn arc_callback_writer_not_acquired_is_503_store_busy() {
-    let wallet = wallet(StorageSqlx::in_memory().await.unwrap()).await;
+    let wallet = wallet(crate::test_support::file_store().await).await;
     seed_request(wallet.storage()).await;
     // An open write of the store holds its one writer.
     let held = wallet.storage().write_tx().await.unwrap();
@@ -555,7 +555,7 @@ async fn arc_callback_writer_not_acquired_is_503_store_busy() {
 
 #[tokio::test]
 async fn arc_callback_malformed_status_and_untyped_busy_words_stay_bad_payload() {
-    let wallet = wallet(StorageSqlx::in_memory().await.unwrap()).await;
+    let wallet = wallet(crate::test_support::file_store().await).await;
     let app = router(wallet.clone());
     for (payload, message) in [
         (
@@ -585,7 +585,7 @@ async fn arc_callback_malformed_status_and_untyped_busy_words_stay_bad_payload()
 
 #[tokio::test]
 async fn arc_callback_unknown_txid_stays_status_ignored() {
-    let response = router(wallet(StorageSqlx::in_memory().await.unwrap()).await)
+    let response = router(wallet(crate::test_support::file_store().await).await)
         .oneshot(request(
             &json!({"txid": TXID, "txStatus": "SEEN_ON_NETWORK"}),
         ))
@@ -605,7 +605,7 @@ async fn arc_callback_unknown_txid_stays_status_ignored() {
 /// context must preserve the old complete message as well as its type.
 #[tokio::test]
 async fn arc_callback_non_busy_write_keeps_its_message() {
-    let wallet = wallet(StorageSqlx::in_memory().await.unwrap()).await;
+    let wallet = wallet(crate::test_support::file_store().await).await;
     seed_request(wallet.storage()).await;
     sqlx::query(
         "CREATE TRIGGER refuse_history BEFORE UPDATE OF history ON proven_tx_reqs \

@@ -12,7 +12,7 @@
 //! (with `retire_guard` and `spend_guard` absent there, stood in by no-ops):
 //! there the taken transactions are failed and the held coin is selected.
 //!
-//! Real SQLite storage (migrated in memory or in a temporary directory),
+//! Real SQLite storage (migrated, in a temporary directory),
 //! the toolbox's mock services, local HTTP fixtures; random throwaway keys;
 //! nothing reaches the network and nothing is broadcast.
 
@@ -56,7 +56,7 @@ mod unanswered_post;
 
 const OLD: &str = "2026-01-01T00:00:00+00:00";
 
-/// A migrated in-memory wallet storage for `identity`: (storage, user id,
+/// A migrated wallet storage for `identity`: (storage, user id,
 /// default basket id).
 async fn storage_for(identity: &str) -> (StorageSqlx, i64, i64) {
     crate::test_support::coins::storage_for_named(identity, "witness-073").await

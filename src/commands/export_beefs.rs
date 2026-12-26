@@ -206,13 +206,13 @@ mod tests {
     use bsv_wallet_toolbox::WriteOne;
     use bsv_wallet_toolbox::{StorageSqlx, Wallet, WalletStorageWriter};
 
-    /// A wallet over an in-memory store holding one unspent output whose
+    /// A wallet over a store holding one unspent output whose
     /// transaction the store has proven (a stored merkle path). Returns the
     /// wallet and that transaction's txid.
     async fn wallet_with_a_proven_output() -> (Wallet<StorageSqlx, MockWalletServices>, String) {
         let key = PrivateKey::random();
         let identity = key.public_key().to_hex();
-        let storage = StorageSqlx::in_memory().await.unwrap();
+        let storage = crate::test_support::file_store().await;
         storage
             .migrate("export-beefs-tests", &identity)
             .await

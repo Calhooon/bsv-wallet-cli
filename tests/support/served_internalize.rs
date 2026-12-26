@@ -8,6 +8,9 @@
 //! declares `mod chain_tracker` and `mod no_tracker` at its root
 //! (`src/test_support/`), which these helpers read.
 
+#[path = "../../src/test_support/file_store.rs"]
+mod file_store;
+
 use crate::chain_tracker::TestChainTracker;
 use crate::no_tracker::NoTracker;
 use bsv_wallet_toolbox::WriteOne;
@@ -154,10 +157,10 @@ pub(crate) async fn served_on(
     (state, router)
 }
 
-/// A fresh in-memory store of `root`, its proof gate open, its tracker
+/// A fresh store of `root`, its proof gate open, its tracker
 /// (when `roots` is given) carrying each named root at its height.
 pub(crate) async fn rooted_store(root: &PrivateKey, roots: Option<&[(u32, &str)]>) -> StorageSqlx {
-    let storage = StorageSqlx::in_memory().await.expect("in-memory storage");
+    let storage = file_store::file_store().await;
     rooted(storage, root, roots).await
 }
 

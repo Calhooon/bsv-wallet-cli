@@ -22,7 +22,7 @@ async fn custom_instructions_wallet() -> (WalletState, axum::Router, Vec<u8>) {
     beef.merge_raw_tx(raw, Some(bump)).unwrap();
     let bytes = beef.to_binary_atomic(txid.parse().unwrap()).unwrap();
 
-    let storage = StorageSqlx::in_memory().await.unwrap();
+    let storage = crate::test_support::file_store().await;
     let key = bsv_sdk::primitives::PrivateKey::random();
     storage
         .migrate("custom-instructions", &key.public_key().to_hex())

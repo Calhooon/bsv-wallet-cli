@@ -485,7 +485,7 @@ async fn with_the_pass_off_a_released_hold_whose_payment_was_posted_is_open_agai
 /// table is created.
 #[tokio::test]
 async fn with_the_pass_off_and_no_hold_only_the_existence_check_is_read() {
-    let storage = StorageSqlx::in_memory().await.unwrap();
+    let storage = crate::test_support::file_store().await;
     let lines = Lines::default();
     let _guard = lines.capture();
     the_pass_off_for(&storage, NOW, 2_500).await;

@@ -1665,9 +1665,9 @@ mod tests {
         assert_eq!(parse_db_timestamp("nonsense").timestamp(), 0);
     }
 
-    /// A migrated in-memory wallet with one user and its default basket.
+    /// A migrated wallet's store with one user and its default basket.
     async fn wallet_storage() -> (StorageSqlx, i64, i64) {
-        let storage = StorageSqlx::in_memory().await.unwrap();
+        let storage = crate::test_support::file_store().await;
         storage
             .migrate("reconcile-tests", &("02".to_string() + &"ab".repeat(32)))
             .await

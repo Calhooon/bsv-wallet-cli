@@ -264,6 +264,7 @@ async fn table_exists(pool: &SqlitePool, name: &str) -> Result<bool> {
 mod tests {
     use super::*;
 
+    /// In memory: hand-made tables on one pool, one task, no wallet's store.
     async fn pool() -> SqlitePool {
         let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
         sqlx::query("CREATE TABLE proven_tx_reqs (txid TEXT, status TEXT, proven_tx_id INTEGER, history TEXT NOT NULL DEFAULT '{}')")

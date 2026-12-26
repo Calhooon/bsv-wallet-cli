@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use crate::server::powers_tests::{page_call, serve_at, Read, HANG};
 use crate::server::*;
 use crate::store::origin_grants::{self as grants, Answer, Flow, Granting, PendingRow, Power};
-use crate::test_support::coins::{mined_coin_with_lock, storage_at};
+use crate::test_support::coins::{mined_coin_with_lock, storage_for};
 use crate::test_support::{header_answer, mock_services, serve_router};
 
 const PAGE: &str = "http://shop.example";
@@ -29,16 +29,14 @@ const PUZZLE: &str = "5187";
 
 /// A served wallet holding `coins` mined coins of 50,000 satoshis, each a
 /// caller input a call names (`coin(n)`), the seed unset: every page is
-/// asked per power. Its store is a file, as a served wallet's is: these
-/// tests read it while a call writes, and an in-memory store refuses that
-/// read (`a_read_beside_a_table_being_made_answers`).
+/// asked per power. These tests read its store while a call writes, which
+/// a file answers (`a_read_beside_a_table_being_made_answers`).
 struct World {
     wallet: WalletState,
     addr: SocketAddr,
     held: powers::Held,
     coins: Vec<String>,
     _headers: tokio::task::JoinHandle<()>,
-    _dir: tempfile::TempDir,
 }
 
 impl World {
@@ -49,9 +47,7 @@ impl World {
     /// The same, `ALLOWED_ORIGINS` listing `seed`.
     async fn seeded(coins: u8, seed: &[&str]) -> Self {
         let key = PrivateKey::from_hex(&"03".repeat(32)).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("wallet.db");
-        let (storage, user, basket) = storage_at(&file, &key.public_key().to_hex()).await;
+        let (storage, user, basket) = storage_for(&key.public_key().to_hex()).await;
         let mut roots = HashMap::new();
         let mut txids = Vec::new();
         for n in 0..coins {
@@ -85,7 +81,6 @@ impl World {
             held,
             coins: txids,
             _headers: headers,
-            _dir: dir,
         }
     }
 
@@ -240,7 +235,7 @@ fn denied(read: &Read) -> bool {
 /// last commit. An in-memory store's connections share one cache, where a
 /// statement not yet prepared is refused at once while another connection
 /// holds the schema (262, `SQLITE_LOCKED_SHAREDCACHE`), and one already
-/// prepared waits for that commit: so [`World`] is a file.
+/// prepared waits for that commit: so a test's store is a file (`file_store`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_beside_a_table_being_made_answers() {
     let w = World::new(0).await;

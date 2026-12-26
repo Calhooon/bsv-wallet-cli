@@ -94,7 +94,7 @@ impl World {
     pub(crate) async fn build(name: &str) -> World {
         let key = PrivateKey::from_hex(ROOT_KEY).unwrap();
         let identity = key.public_key().to_hex();
-        let storage = StorageSqlx::in_memory().await.unwrap();
+        let storage = crate::file_store::file_store().await;
         storage.migrate("wire", &identity).await.unwrap();
         storage.make_available().await.unwrap();
         // The tracker's table, made by a read of it.

@@ -1,4 +1,4 @@
-//! The shared in-memory store and mined-coin planters for served and gate tests.
+//! The shared store and mined-coin planters for served and gate tests.
 
 use bsv_sdk::transaction::MerklePath;
 use bsv_wallet_toolbox::{StorageSqlx, WalletStorageWriter, WriteOne};
@@ -24,17 +24,17 @@ impl Hand for StorageSqlx {
     }
 }
 
-/// A migrated in-memory storage for `identity`: (storage, user, basket).
+/// A migrated storage for `identity`: (storage, user, basket).
 pub(crate) async fn storage_for(identity: &str) -> (StorageSqlx, i64, i64) {
     storage_for_named(identity, "spend-gate").await
 }
 
 /// The same planter with the calling suite's storage name preserved.
 pub(crate) async fn storage_for_named(identity: &str, name: &str) -> (StorageSqlx, i64, i64) {
-    owned_by(StorageSqlx::in_memory().await.unwrap(), identity, name).await
+    owned_by(crate::test_support::file_store().await, identity, name).await
 }
 
-/// The same on the file `file`, which another program can open too.
+/// The same on the named file `file`, which another program can open too.
 pub(crate) async fn storage_at(file: &std::path::Path, identity: &str) -> (StorageSqlx, i64, i64) {
     let storage = StorageSqlx::open(file.to_str().unwrap()).await.unwrap();
     owned_by(storage, identity, "spend-gate").await

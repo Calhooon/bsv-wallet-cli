@@ -12,7 +12,7 @@
 //! read by [`MemoryHints`], or a courier's sighting, both through
 //! [`hear_takes`], the half of [`door`] that hears.
 //!
-//! A real store in memory and no services at all, so nothing can be sent.
+//! A real store and no services at all, so nothing can be sent.
 
 use bsv_wallet_toolbox::{BROADCAST_STATUS_ACCEPTED, BROADCAST_STATUS_SEEN};
 

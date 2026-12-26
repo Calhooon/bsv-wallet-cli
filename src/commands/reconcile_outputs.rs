@@ -809,7 +809,7 @@ mod tests {
     /// A store over hand-made tables (no migration), as the pass reads and
     /// writes one: its reader and its own writes.
     async fn fixture() -> (StorageSqlx, String, Vec<u8>) {
-        let store = StorageSqlx::in_memory().await.unwrap();
+        let store = crate::test_support::file_store().await;
         sqlx::query(
             "CREATE TABLE transactions (
                 transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
