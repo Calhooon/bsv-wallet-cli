@@ -464,15 +464,7 @@ mod tests {
     }
 
     pub(super) fn opts() -> TickOptions {
-        TickOptions {
-            age_threshold: 600,
-            max_asks: 20,
-            refused_coins: crate::config::RefusedPaymentCoins::Hold,
-            spend_depth: crate::tracker_host::DEFAULT_SPEND_DEPTH,
-            feed_held: false,
-            monitor_runs: false,
-            headers: Default::default(),
-        }
+        TickOptions::default()
     }
 
     /// E2 (the rulings of 2026-10-09): a forced claim a broadcaster calls

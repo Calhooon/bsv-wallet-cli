@@ -112,15 +112,13 @@ impl HeaderMemory {
             .chain(last.map(|(height, _)| *height));
         snapshot.extend(services, ask).await;
         let stands = match (&began_under, &tip) {
-            (_, None) => None,
-            (None, Some(_)) => Some(true),
-            (Some(_), Some(_)) if !moved => Some(true),
-            (Some((height, _)), Some((now, _))) if height == now => Some(false),
+            (Some((height, _)), Some((now, _))) if moved && height == now => Some(false),
             (Some((height, hash)), Some(_)) if last.is_some() => snapshot
                 .header_at(*height)
                 .ok()
                 .flatten()
                 .map(|header| header.hash == *hash),
+            (_, Some(_)) if !moved => Some(true),
             _ => None,
         };
         let mut recalled = BTreeSet::new();

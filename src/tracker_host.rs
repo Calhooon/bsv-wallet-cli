@@ -4143,15 +4143,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn opts() -> TickOptions {
-        TickOptions {
-            age_threshold: 600,
-            max_asks: 20,
-            refused_coins: crate::config::RefusedPaymentCoins::Hold,
-            spend_depth: DEFAULT_SPEND_DEPTH,
-            feed_held: false,
-            monitor_runs: false,
-            headers: HeaderMemory::default(),
-        }
+        TickOptions::default()
     }
 
     /// The key of the one user of [`wallet_storage`]'s store: a wallet a
