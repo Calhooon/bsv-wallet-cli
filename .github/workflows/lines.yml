@@ -3,8 +3,9 @@ name: lines
 # The direction rule's two checks (RELEASING.md, "The direction rule"; the owner's ruling of
 # 2026-11-18): every change is born on beta, and nothing sits on main that beta lacks.
 # `main-in-beta` is a required check of beta, `beta-born` of main. The logic is
-# .github/ci/lines.sh; .github/ci/test_lines.py is its proof and runs here on every event.
-# This file and those two are the same bytes on both lines: born on beta, picked to main with -x.
+# .github/ci/lines.sh; .github/ci/test_lines.py is its proof, run by lines-selftest.yml when one
+# of them changes (#751).
+# This file and those three are the same bytes on both lines: born on beta, picked to main with -x.
 # A pull request runs the file of its own merge commit, so main's copy is read by a pull
 # request into main and beta's by everything else.
 on:
@@ -68,15 +69,3 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: bash .github/ci/lines.sh beta-born
-
-  selftest:
-    name: lines-selftest
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      - name: The two checks judge their planted cases
-        run: python3 -B .github/ci/test_lines.py

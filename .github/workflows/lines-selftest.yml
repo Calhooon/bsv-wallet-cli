@@ -1,0 +1,34 @@
+name: lines-selftest
+
+# The proof of the direction rule's two checks (lines.yml, .github/ci/lines.sh), run when one of
+# their files changes and on no other change (#751): `main-in-beta` stands before the cut, whose
+# `git merge -s ours` would throw away every fix of main that beta lacks. The same bytes on both
+# lines: born on beta, picked to main with -x.
+on:
+  pull_request:
+    branches: [main, beta]
+    paths:
+      - .github/ci/lines.sh
+      - .github/ci/test_lines.py
+      - .github/workflows/lines.yml
+      - .github/workflows/lines-selftest.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lines-selftest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selftest:
+    name: lines-selftest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: The two checks judge their planted cases
+        run: python3 -B .github/ci/test_lines.py
