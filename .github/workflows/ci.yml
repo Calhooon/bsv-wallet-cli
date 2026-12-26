@@ -1,28 +1,16 @@
 name: CI
 
-# The machine gate. Branch protection requires exactly the checks a pull
-# request runs (the keeper's rule of 2026-10-26): on main `Test`, `lint`,
-# `vectors` and `Build (ubuntu-latest)`; on beta those and `wire` (#69) and
-# `e2e-hermetic`. `lint` (#471) is the five lint gates in one job, each its
-# own named step: Rustfmt and Clippy (with Test and vectors the four of the
-# ruling), `locks`, `deny` (the paved road's cargo-deny gate over the stack's
-# template, adopted at 0.13.x) and the ratchet, which main now requires
-# within it. A push to beta or main runs exactly that set, the same as a
-# pull request, nothing more; so does a merge-queue group (#451: beta lands
-# through GitHub's merge queue, and the queue waits on the same required
-# contexts for the group's commit) (the owner's word of 2026-10-27: "sick of seeing
-# all these CI failures... they are all so hardcore and slowing us down").
-# The measurements run on workflow_dispatch and once before a tag, each in its
-# own workflow with its own badge, never on the push run: `bench.yml` (#71),
-# `differential.yml` (#70), `nightly.yml` (the mutation score and the fuzz
-# hours, #303) and `build-macos.yml`; RELEASING.md names the hour. A run a
-# newer push cancels (the concurrency group below) is never a red. Renaming a
-# job removes its context and blocks every PR until the protection is updated.
-# A docs-only change (#476) runs the same six jobs, each reporting its context:
-# the `changes` job at the head reads the changed paths once and every
-# required job's steps skip on its `docs_only` (never the job, whose context
-# would then go missing), all but `lint`'s docs gates. `changes` is not a
-# required context; when it fails, every job runs the full set.
+# The machine gate: what every change passes. Required on beta: `Build
+# (ubuntu-latest)`, `Test`, `e2e-hermetic` and `lint` here, `main-in-beta` in
+# lines.yml. `Test` runs every test of the workspace, the wire fixtures and the
+# vectors among them (#751). `lint` is Rustfmt, the locks, cargo-deny, Clippy
+# and the changelog line, each a named step. A pull request, a merge-queue
+# group (#451), a push to beta or main and a tag (release.yml) run the same
+# jobs. Renaming a job removes its context and blocks every pull request until
+# the protection is updated. On a docs-only change (#476) each job still
+# reports, its steps skipped on `changes`' word; `changes` is not required, and
+# when it fails every job runs whole. The measurements run by hand and before a
+# tag: bench.yml, differential.yml, nightly.yml (the fuzz hour).
 # Every action is pinned by commit sha.
 on:
   pull_request:
@@ -528,16 +516,12 @@ jobs:
         with:
           toolchain: stable
 
-      # The test build's one key (#472), `test`, shared with wire and
-      # vectors, which restore it and never save it. This job builds the
-      # superset (every test target of the workspace) and saves the key on a
+      # The test build's one key (#472), `test`. This job saves it on a
       # push to beta or main alone: a PR reads its base branch's entry, a
       # merge-queue group reads the default branch's (main), where
       # cache-beta.yml saves this key from beta's tree (#486), and an entry
       # saved under a PR's or a group's ref was never read again (5.6 of the
-      # cache's 10.4 GB on 2026-11-03 was the queue's dead refs). The three
-      # build with --workspace: the root package alone unifies other
-      # features (serde_json, syn) and would rebuild what the key holds.
+      # cache's 10.4 GB on 2026-11-03 was the queue's dead refs).
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         with:
@@ -576,139 +560,6 @@ jobs:
           HTTP_PROXY: http://127.0.0.1:9
           NO_PROXY: 127.0.0.1,localhost
         run: cargo nextest run --workspace --locked --no-fail-fast --run-ignored all
-
-  # The vector-backed tests as one named check: the Arcade status vector
-  # (tests/vectors/arcade_status_verdicts.json, the toolbox's file) through the
-  # webhook intake, the gift covenant's sCrypt parity vectors
-  # (src/gift/covenant_vectors.json), and the stack's wallet-gate vectors
-  # (tests/vectors/wallet_gate_vectors.json at the pin beside it, #130).
-  vectors:
-    name: vectors
-    needs: changes
-    # Never skipped: see lint's. Each step skips on a docs-only change (#476).
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: docs-only PR
-        if: ${{ needs.changes.outputs.docs_only == 'true' }}
-        run: 'echo "docs-only PR: vectors skipped by #476"'
-
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        with:
-          toolchain: stable
-
-      # Test's key, restored and never saved (#472); --workspace as Test's.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        with:
-          shared-key: test
-          save-if: false
-
-      - name: The vector files are present
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        run: |
-          test -s tests/vectors/arcade_status_verdicts.json
-          test -s src/gift/covenant_vectors.json
-          test -s tests/vectors/wallet_gate_vectors.json
-          test -s tests/vectors/wallet_gate_vectors.pin
-
-      - name: Run the Arcade status vector through the webhook intake
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        run: cargo test --workspace --locked --test arcade_webhook_vector_tests
-
-      # A filter that matches nothing passes; the grep refuses a renamed module.
-      - name: Run the covenant vectors
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        run: |
-          set -o pipefail
-          cargo test --workspace --locked --lib gift::covenant::tests:: | tee covenant.log
-          grep -q 'test result: ok. 5 passed' covenant.log
-
-      # Every row of the stack's wallet-gate vectors replayed against the gate
-      # (docs/GATE-VECTORS.md): the copy checked against its pin, the
-      # unexpressed rows and the recorded divergences exact.
-      - name: Replay the wallet-gate vectors against the gate
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        run: |
-          set -o pipefail
-          cargo test --workspace --locked --test gate_vectors -- --nocapture | tee gate_vectors.log
-          grep -q '^gate vectors: 490 rows' gate_vectors.log
-          grep -q 'test result: ok. 3 passed' gate_vectors.log
-
-  # The wire oracle (#69): every served call and refusal body under
-  # tests/wire/, replayed against the router in-process. A PR that changes a
-  # response byte fails here unless it changes the fixture too (docs/WIRE.md).
-  wire:
-    name: wire
-    needs: changes
-    # Never skipped: see lint's. Each step skips on a docs-only change (#476).
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: docs-only PR
-        if: ${{ needs.changes.outputs.docs_only == 'true' }}
-        run: 'echo "docs-only PR: wire skipped by #476"'
-
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        with:
-          toolchain: stable
-
-      # Test's key, restored and never saved (#472): the dependencies come
-      # from Test's build on beta, and this job compiles the workspace's own
-      # crates alone. Taking the PR's own Test build instead (an artifact)
-      # would start the replay only after Test's compile and upload ended:
-      # Test's compile was 56 seconds and this job's own warm compile 31 in
-      # run 41570593531, so waiting would cost more than it saves.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        with:
-          shared-key: test
-          save-if: false
-
-      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        with:
-          tool: cargo-nextest@0.9.150
-
-      - name: The fixtures and their manifest are present
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        run: ls tests/wire/*.json > /dev/null && test -f tests/wire/MANIFEST.json
-
-      # Replay only. A recording never passes (the test fails with the word
-      # to replay it), and this job refuses to start one: WIRE_RECORD set to
-      # anything fails here before cargo runs.
-      - name: WIRE_RECORD is not set
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        run: |
-          if [ -n "${WIRE_RECORD+set}" ]; then
-            echo "WIRE_RECORD is set (${WIRE_RECORD}); the wire job replays, never records"
-            exit 1
-          fi
-
-      - name: Build the wire binary
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        run: cargo test --workspace --locked --no-run --test wire
-
-      # Each test in its own process (#472), so the harness's lock, which
-      # serializes the worlds within a process (the permission audit is the
-      # process's), no longer serializes the binary: about 300 seconds under
-      # libtest, one test at a time.
-      - name: Replay the wire fixtures
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        run: cargo nextest run --workspace --locked --no-fail-fast --test wire
-
-      - name: No fixture was written by the run
-        if: ${{ needs.changes.outputs.docs_only != 'true' }}
-        run: git diff --exit-code -- tests/wire && test -z "$(git status --porcelain -- tests/wire)"
-
 
   # The hermetic e2e suite (#74, docs/E2E-HERMETIC.md): the scenarios of
   # tests/e2e against a local stub of the header service, the three explorers
