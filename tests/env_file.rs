@@ -5,7 +5,8 @@
 //! or posted, and any request a run would make goes to a closed local port.
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
@@ -60,6 +61,63 @@ fn wallet_of(mut cmd: Command, dir: &Path) -> Command {
         .env("HTTPS_PROXY", CLOSED)
         .env("HTTP_PROXY", CLOSED);
     cmd
+}
+
+/// How long a run may take: one still going then is ended and fails its
+/// test, so a run that waits on a file never holds the suite.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// A run whose output goes to files, read while it runs and after.
+struct Run {
+    child: Child,
+    kept: TempDir,
+}
+
+impl Run {
+    fn of(cmd: &mut Command) -> Self {
+        let kept = TempDir::new().expect("temp dir");
+        let to = |name| Stdio::from(std::fs::File::create(kept.path().join(name)).expect("file"));
+        let child = cmd.stdin(Stdio::null()).stdout(to("out")).stderr(to("err"));
+        let child = child.spawn().expect("run the command");
+        Self { child, kept }
+    }
+
+    fn stderr(&self) -> String {
+        text(&std::fs::read(self.kept.path().join("err")).expect("read"))
+    }
+
+    /// Wait until `done`, or end the run at the deadline and fail.
+    fn until<T>(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> Option<T>) -> T {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            if let Some(done) = done(self) {
+                return done;
+            }
+            if Instant::now() > deadline {
+                self.child.kill().ok();
+                self.child.wait().ok();
+                panic!("{what}: not by its deadline: {}", self.stderr());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// How it ended and what it wrote.
+    fn ends(mut self, what: &str) -> Output {
+        let status = self.until(what, |run| run.child.try_wait().expect("wait"));
+        Output {
+            status,
+            stdout: std::fs::read(self.kept.path().join("out")).expect("read"),
+            stderr: self.stderr().into_bytes(),
+        }
+    }
+}
+
+/// A named pipe at `path` that nobody writes: an open of it waits.
+#[cfg(unix)]
+fn pipe_nobody_writes(path: &Path) {
+    let made = Command::new("mkfifo").arg(path).status().expect("mkfifo");
+    assert!(made.success());
 }
 
 /// `bsv-wallet --json config` in `dir`.
@@ -156,6 +214,26 @@ fn every_command_that_reads_a_setting_refuses_the_file() {
         .expect("run");
     assert!(out.status.success(), "{}", self::text(&out.stderr));
     assert!(config(&dir).status.success(), "the new file is read whole");
+}
+
+/// The command line's own words are answered before any `.env` is looked
+/// for: none is opened for them, the working directory's or one above. With
+/// a pipe nobody writes there, each is answered at once.
+#[cfg(unix)]
+#[test]
+fn the_command_lines_own_words_open_no_file() {
+    let dir = TempDir::new().expect("temp dir");
+    let below = dir.path().join("below");
+    std::fs::create_dir(&below).expect("dir");
+    pipe_nobody_writes(&dir.path().join(".env"));
+    for from in [dir.path(), &below] {
+        for word in ["--help", "--version"] {
+            let out = Run::of(wallet(&dir).current_dir(from).arg(word)).ends(word);
+            assert!(out.status.success(), "{word}: {}", text(&out.stderr));
+            let version = concat!("bsv-wallet ", env!("CARGO_PKG_VERSION"), "\n");
+            assert_eq!(text(&out.stdout) == version, word == "--version", "{word}");
+        }
+    }
 }
 
 /// The relay reads the same file by the same rule, before it binds or opens
