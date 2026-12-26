@@ -516,7 +516,8 @@ pub(super) fn at_use_parts(
     (storage, services): (&StorageSqlx, &Arc<MockWalletServices>),
     steps: &Steps,
 ) -> (FeedAtUse, AtUseWorker) {
-    let handles = (storage.clone(), services.clone() as Arc<_>);
+    let services: Arc<dyn WalletServices> = services.clone();
+    let handles = (storage.clone(), services);
     FeedAtUse::new(puller, handles, steps.clone())
 }
 

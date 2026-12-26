@@ -35,8 +35,8 @@ use crate::tracker_host::tests::{header, header_with_hash};
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::wallet::CreateActionOptions;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::WalletStorageProvider;
 use bsv_wallet_toolbox::WriteOne;
-use bsv_wallet_toolbox::{WalletServices, WalletStorageProvider};
 use chrono::Utc;
 use std::sync::Arc;
 
@@ -154,7 +154,7 @@ async fn send_pass(storage: &StorageSqlx) -> (usize, usize) {
         .await
         .unwrap();
     let broadcaster = Arc::new(MockWalletServices::builder().post_beef_success().build());
-    WalletStorageProvider::set_services(storage, broadcaster.clone() as Arc<dyn WalletServices>);
+    WalletStorageProvider::set_services(storage, broadcaster.clone());
     let sent = bsv_wallet_toolbox::MonitorStorage::send_waiting_transactions(
         storage,
         std::time::Duration::ZERO,

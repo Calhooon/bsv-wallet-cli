@@ -15,7 +15,7 @@ use bsv_sdk::transaction::{
     ChainTracker, ChainTrackerError, Transaction, TransactionInput, TransactionOutput,
 };
 use bsv_wallet_cli::respend::settle_proven;
-use bsv_wallet_toolbox::{MonitorStorage, WalletServices, WalletStorageProvider};
+use bsv_wallet_toolbox::{MonitorStorage, WalletStorageProvider};
 
 use crate::world::{
     coin_state, fixture, headers_with, plant_replacement, proof, proof_services, words, Fixture,
@@ -62,7 +62,7 @@ async fn settling() -> Settling {
         raw,
     } = plant_replacement(&f, POSTED).await;
     let services = proof_services(&replacement, raw);
-    WalletStorageProvider::set_services(s, services.clone() as Arc<dyn WalletServices>);
+    WalletStorageProvider::set_services(s, services.clone());
     s.set_max_acceptable_proof_height(871_000).await.unwrap();
     s.set_chain_tracker(headers_with(&replacement)).await;
     s.synchronize_transaction_statuses().await.unwrap();

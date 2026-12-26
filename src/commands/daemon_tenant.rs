@@ -148,7 +148,8 @@ pub async fn start(
                 );
                 // The pull at use holds its own handles: it runs to its
                 // end outside the act that began it (#710).
-                let handles = (StorageSqlx::clone(&storage_arc), services_arc.clone() as _);
+                let services: Arc<dyn bsv_wallet_toolbox::WalletServices> = services_arc.clone();
+                let handles = (StorageSqlx::clone(&storage_arc), services);
                 let (at_use, worker) =
                     crate::chain_feed::FeedAtUse::on_system_clock(puller, handles);
                 (None, Some((Arc::new(at_use), worker)))

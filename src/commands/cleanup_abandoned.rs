@@ -260,7 +260,7 @@ pub async fn reconcile<V: WalletServices>(
         storage,
         crate::refusal_hold::HoldingAt(
             crate::refusal_hold::Holding::new(config.host.refused_payment_coins, road),
-            Some((services as &dyn WalletServices, tick)),
+            Some((services, tick)),
         ),
         min_age_secs,
         config.reconcile.absence_minutes,

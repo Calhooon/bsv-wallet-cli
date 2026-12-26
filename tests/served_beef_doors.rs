@@ -396,7 +396,7 @@ async fn internalize_sweep(to_derived: bool) -> (u16, Value, Value, usize, Publi
             .build(),
     );
     // The tracker's tip 100 above the parent's proof (bsv-rs #734).
-    let posts_to = mock.clone() as Arc<dyn WalletServices>;
+    let posts_to: Arc<dyn WalletServices> = mock.clone();
     let (base, _tmp) = serve(root, Some(parent), HEIGHT + 100, None, Some(posts_to)).await;
     let body = serde_json::to_vec(&json!({"tx": tx, "description": "a sweep to check",
         "outputs": [{"outputIndex": 0, "protocol": "wallet payment",
