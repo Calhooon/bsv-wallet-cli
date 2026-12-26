@@ -1010,9 +1010,21 @@ offered to a spend or counted in `balance`, the `ui` page, the MCP's
 `wallet_balance` or what `drain` and `split` size, whatever else in the wallet
 marks them spendable. At the depth the hold ends by itself.
 
-- `balance` names them on their own line, `held by M beaten payment(s): S
+While that hold is open your change is held too: what the beaten payment, if you
+made it, and every payment you made that is built on it produced, whoever made
+the beaten one. That is so also while the competitor is only named and no proof
+of it was found yet, as when the header service is out, and when the payment
+spent no coin of yours: the hold then lists no coin (`actions --held` says 0 sats
+in 0 inputs) and stays open for the change alone. The change is offered again
+once the beaten payment is proven, and gone with it once the competitor is at
+the depth. The coin of a payment you received is never held for this.
+
+- `balance` names the spent coins on their own line, `held by M beaten payment(s): S
   satoshis, until the transaction that beat each is SPEND_DEPTH blocks deep`
   (`--json`: `heldByBeatenPayments`). A coin two holds keep is counted once.
+  The change is on a line of its own, `change of beaten payment(s): S satoshis`
+  (`changeSatoshis` in the same key, and in `GET /health`'s `refusalHolds`), and
+  in no other sum: either it comes back or the coins of the first line do.
 - When the competitor's block is replaced, before or after the hold ended, the
   hold stands (or opens again) and the competitor is asked for again. After a
   replaced block the hold is not judged for ten minutes; a block named again
@@ -1042,7 +1054,10 @@ marks them spendable. At the depth the hold ends by itself.
   One already held as refused keeps that hold as it was, with the coins it
   lists and no others; it ends at the depth, opens again when the competitor's
   block is replaced, and is looked at before a spend like any other hold of a
-  beaten payment once the competitor's proof is on record. The first command or
+  beaten payment once the competitor's proof is on record. That covers the hold
+  while it is open: one that ended and must be opened again because its payment
+  left its block comes back as a `beaten` hold, with every coin the payment and
+  everything built on it spent. The first command or
   server that writes puts the upgrade on record; `balance`, the other commands
   that read and the dry runs write nothing.
 

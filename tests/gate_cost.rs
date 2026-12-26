@@ -1,6 +1,6 @@
 //! What one read of the spend gate costs with 0, 1 and 100 payments beaten by
 //! a competitor short of the spend depth, on a store of 100,000 transactions:
-//! the same count of statements, no service asked about a competitor, and its
+//! the same count of statements but one more while any is held, no service asked about a competitor, and its
 //! time, printed. Then the plan of each statement that read ran (#757): one
 //! pass over the outputs and no other walk of what the wallet ever did.
 //! Real SQLite in a temporary file and the wallet library's
@@ -169,7 +169,9 @@ async fn one_gate_read_costs_the_same_with_no_one_and_a_hundred_beaten_payments(
         costs.push((statements, calls));
     }
     assert!(costs[0].0 > 0, "the statements were counted");
-    assert_eq!(costs[0], costs[1]);
+    // What the families of the open holds made is one read more (#790), for
+    // one payment and for a hundred; with no hold open it does not run.
+    assert_eq!(costs[1], (costs[0].0 + 1, costs[0].1));
     assert_eq!(costs[1], costs[2]);
 
     // What grows with the wallet's past is walked once, the outputs, for the

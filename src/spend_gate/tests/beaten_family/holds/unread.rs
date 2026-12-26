@@ -27,6 +27,11 @@ pub(super) enum Left {
 
 /// A family live on a store in a file (kept by the directory).
 pub(super) async fn file_family() -> (tempfile::TempDir, Family) {
+    file_family_of(Shape::Ours).await
+}
+
+/// [`file_family`] of `shape`.
+pub(super) async fn file_family_of(shape: Shape) -> (tempfile::TempDir, Family) {
     let identity = "02".to_string() + &"ab".repeat(32);
     let (dir, db) = crate::test_support::temp_db();
     // `init`'s step: the schema and the wallet's rows, then the file closed.
@@ -35,7 +40,7 @@ pub(super) async fn file_family() -> (tempfile::TempDir, Family) {
     let (storage, _monitor) = crate::store::open_shared(&db, &identity, Default::default())
         .await
         .unwrap();
-    let family = Family::beside(&storage, (user, basket), Shape::Ours, (0xa1, 0), BEATEN_AT).await;
+    let family = Family::beside(&storage, (user, basket), shape, (0xa1, 0), BEATEN_AT).await;
     (dir, family)
 }
 

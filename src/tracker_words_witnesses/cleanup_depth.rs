@@ -140,9 +140,9 @@ async fn cleanup_holds_what_is_built_on_a_payment_beaten_below_the_depth() {
     let (kept, _) = crate::store::refusal_hold::kept_now(&storage, now)
         .await
         .unwrap();
-    let (holder, road) = &kept[&(source, 0)][0];
+    let (holder, road) = &kept.listed[&(source, 0)][0];
     assert_eq!((holder.as_str(), road.as_str()), (t.as_str(), "beaten"));
-    assert!(kept.contains_key(&("11".repeat(32), 0)), "{kept:?}");
+    assert!(kept.listed.contains_key(&("11".repeat(32), 0)), "{kept:?}");
     let held: i64 = sqlx::query_scalar("SELECT satoshis FROM outputs WHERE output_id = ?")
         .bind(outside)
         .fetch_one(storage.pool())

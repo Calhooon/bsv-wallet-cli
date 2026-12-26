@@ -70,7 +70,8 @@ pub async fn unheld<S: WalletServices + Send + Sync + 'static>(
 /// What `balance` prints for `balance` sats beside `holds` (the open
 /// holds' counts and sums): with none, `N satoshis` or `{"satoshis":N}` as
 /// before; with one or more, the held lines after, or `--json`'s
-/// `heldByRefusedPayments` and `heldByBeatenPayments`.
+/// `heldByRefusedPayments` and `heldByBeatenPayments`, the second with
+/// `changeSatoshis` when what the beaten payments' families made is held (#790).
 #[must_use]
 pub fn answer(balance: u64, holds: Sums, json_output: bool) -> String {
     if json_output {
@@ -83,6 +84,9 @@ pub fn answer(balance: u64, holds: Sums, json_output: bool) -> String {
                 value[key] = serde_json::json!({"count": count, "satoshis": sats});
             }
         }
+        if holds.change > 0 {
+            value["heldByBeatenPayments"]["changeSatoshis"] = holds.change.into();
+        }
         return value.to_string();
     }
     let mut lines = vec![format!("{balance} satoshis")];
@@ -90,7 +94,8 @@ pub fn answer(balance: u64, holds: Sums, json_output: bool) -> String {
     lines.join("\n")
 }
 
-/// The held lines, each only when a hold of its kind is open.
+/// The held lines, each only when a hold of its kind is open, and the change's
+/// only when there is any.
 #[must_use]
 pub fn held_lines(holds: Sums) -> Vec<String> {
     let mut lines = Vec::new();
@@ -105,6 +110,13 @@ pub fn held_lines(holds: Sums) -> Vec<String> {
         lines.push(format!(
             "held by {count} beaten payment(s): {sats} satoshis, until the transaction that beat \
              each is SPEND_DEPTH blocks deep (bsv-wallet actions --held)"
+        ));
+    }
+    if holds.change > 0 {
+        lines.push(format!(
+            "change of beaten payment(s): {} satoshis, offered again only if the beaten payment \
+             is proven",
+            holds.change
         ));
     }
     lines

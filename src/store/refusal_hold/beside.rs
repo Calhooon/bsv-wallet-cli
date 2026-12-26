@@ -15,16 +15,12 @@ use anyhow::Result;
 use sqlx::SqlitePool;
 
 use super::beaten::{self, Sums, BEATEN, BEATEN_REASON};
-use super::{open_holds, readable, OpenHold};
+use super::{beaten_of, open_holds, open_now, readable, OpenHold};
 
 /// The condition that the output `o` of the transaction `t` is kept by no
 /// hold, `?1` bound to [`Beside::outpoints`].
 pub const NOT_KEPT: &str = "(lower(COALESCE(t.txid, '')), o.vout) NOT IN \
      (SELECT value ->> 0, value ->> 1 FROM json_each(?1))";
-
-/// An open hold and one coin it lists, if it lists any: the payment, whether
-/// it was beaten, and the coin's transaction, output and satoshis.
-type Listed = (String, bool, Option<String>, Option<i64>, Option<i64>);
 
 /// What the holds keep: each holding payment, and each coin once.
 #[derive(Debug, Clone, Default)]
@@ -34,6 +30,9 @@ pub struct Beside {
     /// Each coin: whether a beaten payment's hold keeps it, and its satoshis
     /// (the fewest any hold lists).
     coins: HashMap<(String, i64), (bool, i64)>,
+    /// What the beaten payments' families made ([`beaten::Produced`]) that a
+    /// sum would count: each coin, and its satoshis in the default basket.
+    change: HashMap<(String, i64), i64>,
     /// The holds no writer has opened yet: `(payment, coins, satoshis)`.
     due: Vec<(String, i64, i64)>,
 }
@@ -49,25 +48,35 @@ impl Beside {
         if !readable(reader).await? {
             return Ok(kept);
         }
-        let open: Vec<Listed> = sqlx::query_as(
-            "SELECT h.txid, h.road = 'beaten', i.source_txid, i.vout, i.satoshis \
-             FROM refusal_holds h LEFT JOIN refusal_hold_inputs i ON i.txid = h.txid \
-             WHERE h.ended_at IS NULL",
-        )
-        .fetch_all(reader)
-        .await?;
-        for (payment, beaten, source, vout, satoshis) in open {
-            if let (Some(source), Some(vout), Some(satoshis)) = (source, vout, satoshis) {
-                kept.keep((source, vout), beaten, satoshis);
+        let conn = &mut *reader.acquire().await?;
+        let open = open_now(conn).await?;
+        let mut roots = beaten_of(&open);
+        for row in open {
+            if let Some((coin, satoshis)) = row.coin() {
+                kept.keep(coin, row.beaten(), satoshis);
             }
-            kept.payments.insert(payment, beaten);
+            kept.payments.insert(row.payment.clone(), row.beaten());
         }
-        for (payment, source, vout, satoshis) in beaten::due(reader).await? {
-            kept.keep((source, vout), true, satoshis);
+        let due = beaten::due_on(conn).await?;
+        for payment in due.payments {
+            if !roots.contains(&payment) {
+                roots.push(payment.clone());
+            }
             kept.payments.insert(payment.clone(), true);
-            match kept.due.iter_mut().find(|(txid, _, _)| *txid == payment) {
-                Some((_, coins, sum)) => (*coins, *sum) = (*coins + 1, *sum + satoshis),
-                None => kept.due.push((payment, 1, satoshis)),
+            kept.due.push((payment, 0, 0));
+        }
+        for (payment, source, vout, satoshis) in due.coins {
+            kept.keep((source, vout), true, satoshis);
+            if let Some(hold) = kept.due.iter_mut().find(|(txid, ..)| *txid == payment) {
+                (hold.1, hold.2) = (hold.1 + 1, hold.2 + satoshis);
+            }
+        }
+        for made in beaten::produced_on(conn, &roots).await? {
+            let output = (made.txid, made.vout);
+            // One a hold counts already is counted there alone.
+            let counted = kept.coins.get(&output).is_some_and(|(_, sats)| *sats > 0);
+            if made.live && !counted {
+                kept.change.insert(output, made.satoshis);
             }
         }
         Ok(kept)
@@ -81,11 +90,12 @@ impl Beside {
         *coin = (coin.0 || beaten, coin.1.min(satoshis));
     }
 
-    /// Whether a hold keeps the coin at `txid`.`vout`.
+    /// Whether a hold keeps the coin at `txid`.`vout`, as one it lists or as
+    /// one a beaten payment's family made.
     #[must_use]
     pub fn keeps(&self, txid: &str, vout: u32) -> bool {
-        self.coins
-            .contains_key(&(txid.to_ascii_lowercase(), i64::from(vout)))
+        let coin = (txid.to_ascii_lowercase(), i64::from(vout));
+        self.coins.contains_key(&coin) || self.change.contains_key(&coin)
     }
 
     /// Every coin kept, as the JSON text [`NOT_KEPT`] binds.
@@ -94,9 +104,8 @@ impl Beside {
     ///
     /// None in practice: the outpoints are text and numbers.
     pub fn outpoints(&self) -> Result<String> {
-        Ok(serde_json::to_string(
-            &self.coins.keys().collect::<Vec<_>>(),
-        )?)
+        let kept: Vec<_> = self.coins.keys().chain(self.change.keys()).collect();
+        Ok(serde_json::to_string(&kept)?)
     }
 
     /// The payments held and the satoshis kept, by kind, each coin once.
@@ -117,6 +126,7 @@ impl Beside {
         Sums {
             refused: of(false),
             beaten: of(true),
+            change: u64::try_from(self.change.values().sum::<i64>()).unwrap_or(0),
         }
     }
 

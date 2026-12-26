@@ -7,7 +7,7 @@ use anyhow::Result;
 use bsv_wallet_toolbox::StorageSqlx;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::{open_in, verdicts_kept, Member, BEATEN, BEATEN_BEFORE_KEY, BEATEN_REASON, FAMILIES};
+use super::{members_of, open_in, verdicts_kept, BEATEN, BEATEN_BEFORE_KEY, BEATEN_REASON};
 use crate::store::competitors::inputs_of;
 use crate::store::refusal_hold::{tables_present, tables_present_on, TABLES};
 
@@ -52,7 +52,7 @@ pub async fn open_again_on(
         Replaced::Block(hash) => (None, Some(hash.as_str())),
     };
     let replaced: Vec<(String, bool)> = sqlx::query_as(
-        "SELECT h.txid, h.held_inputs > 0 AND h.ended_at IS NULL AND h.road = 'beaten' \
+        "SELECT h.txid, h.ended_at IS NULL AND h.road = 'beaten' \
          FROM refusal_holds h JOIN tracker_states s ON s.txid = h.txid \
          WHERE json_valid(s.verdict) AND s.verdict ->> '$.kind' = 'beaten' \
            AND (s.verdict ->> '$.proof.height' >= ?1 OR s.verdict ->> '$.proof.headerHash' = ?2)",
@@ -101,8 +101,11 @@ async fn open_ended(
         some.map(|(txid, _)| txid.clone()).collect()
     };
     let (beaten, others) = (of(true), of(false));
+    let mut open = others.clone();
     if !beaten.is_empty() {
-        open_in(conn, &beaten, now).await?;
+        // One with nothing left to keep is written ended again.
+        let opened = open_in(conn, &beaten, now).await?;
+        open.extend(opened.into_iter().map(|held| held.txid));
     }
     if !others.is_empty() {
         sqlx::query(
@@ -114,7 +117,8 @@ async fn open_ended(
         .await?;
     }
     let again = |(payment, road)| HeldAgain { payment, road };
-    Ok(held.into_iter().map(again).collect())
+    let held = held.into_iter().filter(|(txid, _)| open.contains(txid));
+    Ok(held.map(again).collect())
 }
 
 /// Look at each of `all` no sooner than `look_at`; the block its competitor
@@ -168,8 +172,9 @@ const STANDS_ON_IT: &str = "(own OR NOT waits)";
 /// The holds that ended because of the competitor of each beaten payment `p`
 /// that `of` selects (`s` its tracker row; every payment whose row was written
 /// beside a kept proof has a row of the record), as the rows `ended(root, hold,
-/// own, waits)`: the payment, a hold a competitor ended that lists a coin,
-/// whether it is the payment's own, and whether the payment's row stores a
+/// own, waits)`: the payment, a hold a competitor ended that kept something (it
+/// lists a coin, or was open for what its family made, and so has the reason of
+/// one that stood: one written ended at once has another), whether it is the payment's own, and whether the payment's row stores a
 /// wait.
 ///
 /// The record does not keep which competitor ended a hold; the payments' own
@@ -203,7 +208,8 @@ fn ended_under(of: &str) -> String {
            SELECT r.txid, h.txid, h.txid = r.txid, r.waits FROM fam f \
              CROSS JOIN root r ON r.txid = f.root \
              CROSS JOIN refusal_holds h ON h.txid = f.txid \
-           WHERE h.held_inputs > 0 AND h.ended_by = 'competitor' \
+           WHERE (h.held_inputs > 0 OR (h.road = 'beaten' AND h.reason = '{BEATEN_REASON}')) \
+             AND h.ended_by = 'competitor' \
              AND (h.txid = r.txid OR NOT EXISTS (SELECT 1 FROM tracker_states k \
                  WHERE k.txid = h.txid AND CASE WHEN json_valid(k.verdict) \
                    THEN k.verdict ->> '$.kind' = 'beaten' AND k.verdict -> '$.proof' <> 'null' \
@@ -282,7 +288,7 @@ pub async fn watched_lists(conn: &mut SqliteConnection, txid: &str, vout: u32) -
 /// The block of the competitor of `payment` is replaced: open again the holds
 /// it ended, the payment's own and those of what is built on it, and look at
 /// the payment no sooner than `look_at`. Answers what was opened: none when
-/// another process already did, when none lists a coin, or when the block was
+/// another process already did, when none has anything to keep, or when the block was
 /// said to be replaced before and nothing has looked at it since.
 ///
 /// # Errors
@@ -348,8 +354,8 @@ async fn open_under(
 /// a payment written down as beaten before the first open stays what it was,
 /// its road and its coins, whatever the wallet library says of the payment
 /// since: the close step judges a kept proof on that road too
-/// (`refusal_hold::settle`). And it is open though it lists no
-/// coin, or though the payment was beaten before the first open and had none,
+/// (`refusal_hold::settle`). And it is open though it has
+/// nothing to keep, or though the payment was beaten before the first open and had none,
 /// so that no kept proof is left with nothing to look at it.
 ///
 /// Answers what was opened or moved, for the caller to log; `None` when
@@ -389,7 +395,7 @@ pub async fn open_unproven_on(
     let waits = if proven { &asked[..] } else { &[] };
     look_no_sooner(conn, waits, &asked, look_at).await?;
     open_in(conn, &asked, now).await?;
-    // The opening ends at once a hold that lists no coin.
+    // The opening ends at once a hold with nothing to keep.
     sqlx::query(
         "UPDATE refusal_holds SET ended_at = NULL, ended_by = NULL, reason = ? WHERE txid = ?",
     )
@@ -447,10 +453,7 @@ pub(in crate::store::refusal_hold) async fn lock_the_failed(
     if road.is_none() {
         return Ok(0);
     }
-    let members: Vec<Member> = sqlx::query_as(FAMILIES)
-        .bind(serde_json::to_string(&[payment])?)
-        .fetch_all(&mut *conn)
-        .await?;
+    let members = members_of(conn, &[payment.to_string()]).await?;
     let spends: Vec<(i64, String, i64)> = members
         .iter()
         .filter_map(|(_, id, raw, _)| Some((*id, inputs_of(raw.as_deref()?)?)))

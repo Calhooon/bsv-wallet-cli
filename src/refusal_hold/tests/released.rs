@@ -101,7 +101,7 @@ async fn the_gate_holds(storage: &StorageSqlx, coin: &(String, i64)) -> bool {
     let (kept, _) = crate::store::refusal_hold::kept_now(storage, NOW)
         .await
         .unwrap();
-    kept.contains_key(coin)
+    kept.listed.contains_key(coin)
 }
 
 /// `(spendable, spent_by)` of `coin`'s output.
