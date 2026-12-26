@@ -263,7 +263,8 @@ value there. The file is read whole before any of it is taken:
   quote left open, a file that cannot be opened) stops every command, naming the
   file and the line's number, never the line's text, and no setting is taken
   from it. `bsv-wallet config` shows it as its first row, refused, and exits 1;
-  `init` alone runs. No file at all is no fault.
+  `init` alone runs: it writes the file and opens none, and neither do
+  `--help` and `--version`. No file at all is no fault.
 - The file's lines end in LF or CRLF. A carriage return with no line feed after
   it is refused by its line: save the file with one of those endings. A value
   meant to span lines is written on one line, `\n` for each line's end, inside
@@ -273,7 +274,9 @@ value there. The file is read whole before any of it is taken:
   above cannot be searched, the wallet starts on its environment and says in a
   warning (`env_file_not_looked_for_above`) that it could not look above. A
   working directory the wallet itself cannot search stops the start.
-- A `.env` served as a named pipe is read, once, as the file it stands for. A
+- A `.env` served as a named pipe is read, once, as the file it stands for:
+  the start waits until the pipe is written and says so on stderr first
+  (`<path> is a named pipe: the start waits until it is written`). A
   directory or a device of that name (a link to `/dev/null`) is no file, and
   the nearest `.env` above it is the one read.
 - `bsv-wallet-relay` reads its `.env` by the same rule, and `serve-fleet` each
