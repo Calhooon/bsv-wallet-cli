@@ -47,13 +47,13 @@ async fn main() -> Result<()> {
     // The command line's own words (`--help`, `--version`) are answered by
     // the parse, before a `.env` is looked for: no argument is read from one.
     let cli = Cli::parse();
-    let env_file = environment::load_env_file();
-    // Refused before anything reads a setting, by every command but `init`,
-    // which writes the file and asks no setting.
+    // The `.env`, refused before anything reads a setting. `init` writes the
+    // working directory's file and takes no setting: it opens none, its own
+    // or one above.
     let not_looked = if matches!(cli.command, Commands::Init { .. }) {
         None
     } else {
-        let not_looked = env_file?;
+        let not_looked = environment::load_env_file()?;
         environment::require_text(environment::WALLET_VARIABLES)?;
         not_looked
     };
