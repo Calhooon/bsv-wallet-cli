@@ -1,8 +1,8 @@
-//! What a beaten payment of our own making and the payments built on it made
-//! (#790): while the hold of road `beaten` is open none of it is offered,
-//! whatever the payment's tracker row reads, so also while the competitor is
-//! only named and the header service is out. A payment received is never held
-//! by this. It ends with the hold. On a store in a file, by the real writers.
+//! What the payments of our own making in a beaten payment's family made
+//! (#790), whoever made the beaten one: while the hold of road `beaten` is open
+//! none of it is offered, whatever the payment's tracker row reads, so also
+//! while the competitor is only named and the header service is out. What a
+//! received payment made is never held by this. It ends with the hold. On a store in a file, by the real writers.
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use super::edges::{hold_of, set_words};
 use super::two_writers::{proof_kept, tracked_live};
 use super::unread::Left;
-use super::{balance, empty_handed, first_open, release, Family, Shape, BEATEN_AT};
+use super::{balance, empty_handed, release, Family, Shape, BEATEN_AT};
 use crate::refusal_hold::release::Verdict;
 use crate::spend_gate::tests::{assess, opts, UserCoins};
 use crate::spend_gate::{assess_named, refusal, GateError, HeldCoin};
@@ -152,60 +152,81 @@ async fn the_change_is_gone_once_the_operator_released_the_hold() {
     assert_eq!(coin.reason, dead);
 }
 
+impl Family {
+    /// A payment received that is built on C, and its coin.
+    async fn received_on_the_child(&self, change: i64) -> (String, i64) {
+        let raw = raw_tx(&[(&self.child, 1)], &[(500, p2pkh([6; 20]))]);
+        let basket = "SELECT basket_id FROM outputs WHERE output_id = ?";
+        let basket = sqlx::query_scalar(basket).bind(change);
+        let basket = basket.fetch_one(self.storage.pool()).await.unwrap();
+        let at = (self.user, basket);
+        let coin = super::super::payment(&self.storage, at, &raw, false, &[]).await;
+        let built = txid_of(&raw);
+        let spends = "INSERT INTO tx_inputs (source_txid, source_vout, txid) VALUES (?, 1, ?)";
+        super::write(&self.storage, spends, &[&self.child, &built]).await;
+        (built, coin)
+    }
+
+    /// What the gate offers under the caller's word for received coins.
+    async fn offered_with_received(&self) -> Vec<i64> {
+        let short = self.services(BEATEN_AT, false);
+        let coins = UserCoins::new(&self.storage, self.user);
+        let gate = opts(2, true).with_allow_received(true);
+        let read = assess(coins, &short, &gate, None).await.unwrap();
+        let mut offered: Vec<i64> = read.offered.iter().map(|(id, _)| *id).collect();
+        offered.sort_unstable();
+        offered
+    }
+}
+
 /// A payment received that is built on C is in the family and its coin is
 /// offered all the same, under the caller's word for a received coin; made by
 /// this wallet, the same payment's coin is held.
 #[tokio::test]
 async fn a_received_payment_built_on_the_family_is_offered() {
     let (_dir, family, change) = named_alone().await;
-    let raw = raw_tx(&[(&family.child, 1)], &[(500, p2pkh([6; 20]))]);
-    let basket = "SELECT basket_id FROM outputs WHERE output_id = ?";
-    let basket = sqlx::query_scalar(basket).bind(change);
-    let at = (
-        family.user,
-        basket.fetch_one(family.storage.pool()).await.unwrap(),
-    );
-    let coin = super::super::payment(&family.storage, at, &raw, false, &[]).await;
-    let built = txid_of(&raw);
-    let spends = "INSERT INTO tx_inputs (source_txid, source_vout, txid) VALUES (?, 1, ?)";
-    super::write(&family.storage, spends, &[&family.child, &built]).await;
-
-    let short = family.services(BEATEN_AT, false);
-    let offered = || async {
-        let coins = UserCoins::new(&family.storage, family.user);
-        let gate = opts(2, true).with_allow_received(true);
-        let read = assess(coins, &short, &gate, None).await.unwrap();
-        read.offered.iter().map(|(id, _)| *id).collect::<Vec<_>>()
-    };
-    assert_eq!(offered().await, vec![coin]);
+    let (built, coin) = family.received_on_the_child(change).await;
+    assert_eq!(family.offered_with_received().await, vec![coin]);
     assert_eq!(balance(&family.storage).await, CHANGE, "its own 900");
     let ours = "UPDATE transactions SET is_outgoing = 1 WHERE txid = ?";
     super::write(&family.storage, ours, &[&built]).await;
-    assert_eq!(offered().await, Vec::<i64>::new(), "it is in the family");
+    let offered = family.offered_with_received().await;
+    assert_eq!(offered, Vec::<i64>::new(), "it is in the family");
 }
 
-/// The ruling is for a payment of our own making: where the payment named
-/// beaten is one we received, the change of ours built on it is offered as
-/// before, and so is that of a payment held on another road.
+/// The hold of a received payment that is live, opened here by the hold's own
+/// writer. The roads that open one are the wallet library's word that the
+/// payment was beaten (`doubleSpend`), which fails the payment in the same
+/// write, and that payment proven after all and its block replaced in turn.
+/// Whoever made the payment named beaten, the change of ours built on it may
+/// never confirm and is held; the coin of a received payment in the family is
+/// offered as before.
 #[tokio::test]
-async fn a_received_payment_beaten_and_another_road_hold_no_change() {
-    for road in ["beaten", "daemon"] {
-        let shape = match road {
-            "beaten" => Shape::Received,
-            _ => Shape::Ours,
-        };
-        let family = Family::of(shape).await;
-        first_open(&family.storage).await;
-        let change = family.change_of_the_child().await;
-        if road == "beaten" {
-            family.name_with_no_header().await;
-        } else {
-            crate::test_support::holds::hold_open(&family.storage, &family.parent).await;
-        }
-        let hold = hold_of(&family.storage, &family.parent).await;
-        assert_eq!(hold, (road.to_string(), None));
-        let short = family.services(BEATEN_AT, false);
-        assert_eq!(family.offered_at(&short, 2).await, vec![change], "{road}");
-        assert_eq!(sums(family.storage.pool()).await.unwrap().change, 0);
-    }
+async fn the_change_built_on_a_received_payment_named_beaten_is_held() {
+    let family = Family::of(Shape::Received).await;
+    let change = family.change_of_the_child().await;
+    let (_, coin) = family.received_on_the_child(change).await;
+    let before = family.offered_with_received().await;
+    assert_eq!(before, vec![change, coin]);
+
+    family.name_with_no_header().await;
+    let hold = hold_of(&family.storage, &family.parent).await;
+    assert_eq!(hold, ("beaten".to_string(), None));
+    assert_eq!(family.offered_with_received().await, vec![coin]);
+    let sums = sums(family.storage.pool()).await.unwrap();
+    assert_eq!(sums.change, CHANGE);
+    assert_eq!(balance(&family.storage).await, CHANGE, "the received coin");
+}
+
+/// A payment held on another road holds nothing that was built on it.
+#[tokio::test]
+async fn a_hold_of_another_road_holds_no_change() {
+    let family = Family::of(Shape::Ours).await;
+    let change = family.change_of_the_child().await;
+    crate::test_support::holds::hold_open(&family.storage, &family.parent).await;
+    let hold = hold_of(&family.storage, &family.parent).await;
+    assert_eq!(hold, ("daemon".to_string(), None));
+    let short = family.services(BEATEN_AT, false);
+    assert_eq!(family.offered_at(&short, 2).await, vec![change]);
+    assert_eq!(sums(family.storage.pool()).await.unwrap().change, 0);
 }
