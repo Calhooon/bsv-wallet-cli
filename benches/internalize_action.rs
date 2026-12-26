@@ -6,6 +6,12 @@
 //! wallet holds exactly 1,000 (or 10,000) coins when every call starts; the
 //! copy and the payment are made before the clock starts.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a bench fails as a test does"
+)]
+
 mod common;
 
 use std::time::Duration;

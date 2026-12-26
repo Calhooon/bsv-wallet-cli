@@ -18,6 +18,12 @@
 //! Not one of `tools/bench-compare`'s: its numbers are read, not gated
 //! (docs/BENCHES.md).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a bench fails as a test does"
+)]
+
 mod common;
 #[path = "common/far_headers.rs"]
 mod far_headers;

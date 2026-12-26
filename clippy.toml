@@ -1,3 +1,9 @@
+# The panics Cargo.toml's lints deny in the shipped code are a test's own way to
+# fail (#751).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+
 # A transaction is opened only by the toolbox's `StorageSqlx::write_tx`
 # (`BEGIN IMMEDIATE` on the store's one writer). A deferred BEGIN reads under
 # a WAL snapshot and then fails to write with SQLITE_BUSY_SNAPSHOT (517) when

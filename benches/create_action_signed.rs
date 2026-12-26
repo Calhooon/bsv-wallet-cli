@@ -7,6 +7,12 @@
 //! holds exactly 1,000 (or 10,000) coins and no earlier action when every
 //! call starts.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a bench fails as a test does"
+)]
+
 mod common;
 
 use std::sync::Arc;

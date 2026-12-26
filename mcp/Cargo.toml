@@ -7,6 +7,9 @@ authors = ["John Calhoun"]
 description = "MCP server exposing all 28 BRC-100 wallet endpoints and the host routes"
 repository = "https://github.com/Calhooon/bsv-wallet-cli"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "bsv-wallet-mcp"
 path = "src/main.rs"

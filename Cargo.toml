@@ -2,6 +2,36 @@
 members = [".", "mcp"]
 resolver = "2"
 
+# The compiler's own lints, for every target of both crates (#751): each is one
+# the tree passes whole. `clippy.toml` lets a test unwrap, expect and panic.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+trivial_casts = "deny"
+
+[workspace.lints.clippy]
+# A panic in the shipped code is a stopped daemon, or a spend half made.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+# The manifests.
+wildcard_dependencies = "deny"
+negative_feature_names = "deny"
+redundant_feature_names = "deny"
+# Code that does other than it reads.
+debug_assert_with_mut_call = "deny"
+large_futures = "deny"
+large_stack_arrays = "deny"
+large_stack_frames = "deny"
+maybe_infinite_iter = "deny"
+path_buf_push_overwrite = "deny"
+read_zero_byte_vec = "deny"
+significant_drop_in_scrutinee = "deny"
+suspicious_operation_groupings = "deny"
+unchecked_time_subtraction = "deny"
+
 [package]
 name = "bsv-wallet-cli"
 version = "0.19.0-beta.10"
@@ -17,6 +47,9 @@ categories = ["command-line-utilities", "cryptography::cryptocurrencies"]
 # cannot be published, and deny.toml admits the edge in a private package only.
 # This line leaves with the git edges at the cut.
 publish = false
+
+[lints]
+workspace = true
 
 [lib]
 name = "bsv_wallet_cli"

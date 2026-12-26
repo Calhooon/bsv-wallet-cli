@@ -3,6 +3,12 @@
 //! payment's amount (the door's lazy read: the gate stops once the coins
 //! offered cover it); `all` is `None` (every coin read and judged).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a bench fails as a test does"
+)]
+
 mod common;
 
 use std::time::Duration;
