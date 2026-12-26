@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::Result;
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
-use super::{open_holds, word_of, CloseReport, EndedBy, OpenHold, Road, Word};
+use super::{open_holds, settle, CloseReport, EndedBy, OpenHold, Road};
 use crate::competitor_depth::Judge;
 use crate::config::RefusedPaymentCoins;
 use crate::tracker_host::TickOptions;
@@ -113,7 +113,9 @@ pub const BEFORE_SPEND: Duration = Duration::from_secs(5);
 
 /// One round of the close step for the holds of beaten payments alone, ahead
 /// of a spending command's gate (`send`, `split`, `drain`, `gift-send`): a
-/// person who runs no daemon gets back what the chain has settled since. Never
+/// person who runs no daemon gets back what the chain has settled since. Every
+/// open hold of the road is looked at, whatever the wallet library says of its
+/// payment, and by the close step's own path ([`settle`]). Never
 /// the command's error: what could not be looked at stays held, and so does
 /// whatever is not settled within [`BEFORE_SPEND`]; each hold ended before
 /// that stays ended.
@@ -127,16 +129,9 @@ pub async fn close_before_spend<V: WalletServices + ?Sized>(
         crate::competitor_depth::watch(storage, services, opts, now).await?;
         open(storage, now).await?;
         let mut holds = open_holds(storage.pool()).await?;
-        holds.retain(|h| word_of(h) == Word::Beaten);
-        close(
-            storage,
-            services,
-            opts,
-            now,
-            holds,
-            &mut CloseReport::default(),
-        )
-        .await
+        holds.retain(|h| h.road == Road::Beaten.as_str());
+        let mut report = CloseReport::default();
+        settle(storage, services, opts, now, holds, &mut report).await
     };
     match tokio::time::timeout(BEFORE_SPEND, round).await {
         Ok(Ok(())) => {}

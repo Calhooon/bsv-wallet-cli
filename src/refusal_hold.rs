@@ -607,6 +607,24 @@ pub async fn close_into<V: WalletServices + ?Sized>(
     let (mut holds, released) = read.await?;
     holds.extend(reopen_posted_after_release(storage, released, now).await?);
     report.start(&holds, open_satoshis(storage).await?);
+    settle(storage, services, opts, now, holds, report).await?;
+    if report.open > 0 || !report.ended.is_empty() {
+        report.open_satoshis = open_satoshis(storage).await?;
+    }
+    Ok(())
+}
+
+/// End each of the open `holds` its evidence ends, each by its word
+/// ([`word_of`]): the one path of the close step and of a spending command's
+/// round ([`beaten::close_before_spend`]).
+async fn settle<V: WalletServices + ?Sized>(
+    storage: &StorageSqlx,
+    services: &V,
+    opts: &TickOptions,
+    now: i64,
+    holds: Vec<OpenHold>,
+    report: &mut CloseReport,
+) -> Result<()> {
     let (mut live, mut beaten, mut breached) = (Vec::new(), Vec::new(), Vec::new());
     let mut proven = Vec::new();
     for hold in holds {
@@ -658,9 +676,6 @@ pub async fn close_into<V: WalletServices + ?Sized>(
                 report.ended(&hold, EndedBy::Proof);
             }
         }
-    }
-    if report.open > 0 || !report.ended.is_empty() {
-        report.open_satoshis = open_satoshis(storage).await?;
     }
     Ok(())
 }
