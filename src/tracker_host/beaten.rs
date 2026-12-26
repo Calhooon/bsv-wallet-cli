@@ -6,7 +6,7 @@
 
 use anyhow::Result;
 use bsv_sdk::transaction::MerklePath;
-use bsv_tracker::{CheckError, Headers, Height, Proof, Timestamp, TxId, Word};
+use bsv_tracker::{CheckError, Height, Proof, Timestamp, TxId, Word};
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
@@ -53,23 +53,6 @@ impl CompetitorProof {
     /// the same root: the hash alone may differ ([`Self::header_hash`]).
     fn same_place(&self, other: &Self) -> bool {
         (&self.txid, self.height, &self.path) == (&other.txid, other.height, &other.path)
-    }
-
-    /// Whether `headers` read all the crate's check of a proof needs: our
-    /// header at its height, and a tip at that height or above.
-    fn looked_at(&self, headers: &HeaderSnapshot) -> bool {
-        matches!(headers.header_at(self.height), Ok(Some(_)))
-            && headers.tip().is_some_and(|(tip, _)| tip >= self.height)
-    }
-
-    /// Whether our header at its height was read and carries its root,
-    /// whatever was read of the tip.
-    fn carried(&self, headers: &HeaderSnapshot) -> bool {
-        let root = self.proof().and_then(|proof| proof.root());
-        match (headers.header_at(self.height), root) {
-            (Ok(Some(header)), Ok(root)) => header.merkle_root.eq_ignore_ascii_case(&root),
-            _ => false,
-        }
     }
 }
 
@@ -133,15 +116,13 @@ pub(crate) async fn read_on(conn: &mut SqliteConnection, txid: &str) -> Result<B
 }
 
 /// Keep `kept` on the row of `txid`, a new one when it has none, in place of
-/// `was`, what its writer read there; and write the word its replay gives
-/// against `headers`: `conflicted` while the competitor's proof checks, else
-/// the word of its hints, whose own re-ask then looks for the payment's own
-/// proof. A proof kept that `headers` could not look at, its header or a tip at
-/// its height or above not read, fails that check and says nothing by it
-/// (#785): the word is `conflicted` where our header carries its root, and else
-/// left to the row's own write ([`store_row_in`]), which leaves `conflicted`
-/// beside it. Our own payment `mined` is written over either. Where the row
-/// keeps something else than `was` by now, another writer was here since
+/// `was`, what its writer read there; and write its word. A proof kept never
+/// stands beside another word than `conflicted` (#785): whatever `headers`
+/// read or could not read of its block, the word moves only in the write that
+/// lets the proof go. With no proof kept it is the word of the row's hints,
+/// whose own re-ask then looks for the payment's own proof. Our own payment
+/// `mined`, by its replay against `headers`, is written over either. Where the
+/// row keeps something else than `was` by now, another writer was here since
 /// the read: nothing is written, and the answer is `false`.
 ///
 /// The one place a competitor's proof leaves a row. A write without the proof
@@ -177,17 +158,16 @@ pub async fn keep<V: WalletServices + ?Sized>(
     headers.extend(services, row.heights()).await;
     let (state, _) = row.replay(&opts.params(), headers);
     let word = match (state.word(), &kept.proof) {
-        (Word::Mined(_), _) | (_, None) => Some(word_label(state.word())),
-        (_, Some(proof)) if proof.looked_at(headers) => Some(word_label(state.word())),
-        (_, Some(proof)) => proof.carried(headers).then_some("conflicted"),
+        (Word::Mined(_), _) | (_, None) => word_label(state.word()),
+        (_, Some(_)) => "conflicted",
     };
     let mut tx = storage.write_tx().await?;
     if read_on(&mut tx, txid).await? != *was {
         return Ok(false);
     }
     store_row_in(&mut *tx, &row, &state, now, None).await?;
-    // The one write of this verdict, and of its word where it could be judged:
-    // [`store_row_in`] leaves stored ones.
+    // The one write of this verdict and of its word: [`store_row_in`] leaves
+    // stored ones.
     let verdict = serde_json::to_string(&row.verdict)?;
     set_verdict(&mut tx, &row.txid, (&verdict, word)).await?;
     let (at, look_at) = look_again(now)?;

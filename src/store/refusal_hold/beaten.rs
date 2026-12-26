@@ -511,10 +511,9 @@ pub async fn verdict_on(conn: &mut SqliteConnection, txid: &str) -> Result<Optio
 }
 
 /// Write `verdict` and the `word` it gives on the tracker's row of `txid`, in
-/// the caller's write; with no `word` the row's stands.
-/// [`crate::tracker_host::beaten::keep`] alone calls it: every other write of
-/// the row leaves a stored `beaten` verdict as it is, and `conflicted` beside
-/// its proof.
+/// the caller's write. [`crate::tracker_host::beaten::keep`] alone calls it:
+/// every other write of the row leaves a stored `beaten` verdict as it is, and
+/// `conflicted` beside its proof.
 ///
 /// # Errors
 ///
@@ -522,9 +521,9 @@ pub async fn verdict_on(conn: &mut SqliteConnection, txid: &str) -> Result<Optio
 pub async fn set_verdict(
     conn: &mut SqliteConnection,
     txid: &str,
-    (verdict, word): (&str, Option<&str>),
+    (verdict, word): (&str, &str),
 ) -> Result<()> {
-    sqlx::query("UPDATE tracker_states SET verdict = ?, word = COALESCE(?, word) WHERE txid = ?")
+    sqlx::query("UPDATE tracker_states SET verdict = ?, word = ? WHERE txid = ?")
         .bind(verdict)
         .bind(word)
         .bind(txid)

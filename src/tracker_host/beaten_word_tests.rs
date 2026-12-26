@@ -1,15 +1,16 @@
-//! The word this wallet stores for a beaten payment: `conflicted`, while the
-//! competitor's kept proof checks under our headers, at the write that keeps
-//! the competitor on the payment's row ([`beaten::keep`]) and again at every
-//! replay of that stored row. The competitor's block is at a height above
-//! zero, as every real one is: under a headers view whose tip answered 0 the
-//! replay reads the proof as unavailable (the tip below its height) and gives
-//! the hints' word, and the write stores `conflicted` beside the proof all the
-//! same (#785). Real SQLite and the toolbox's
+//! The word this wallet stores for a beaten payment: `conflicted` beside a
+//! competitor's kept proof, whatever is read of its block, at the write that
+//! keeps it on the payment's row ([`beaten::keep`]); and, while that proof
+//! checks under our headers, again at every replay of that stored row. The
+//! competitor's block is at a height above zero, as every real one is: under a
+//! headers view whose tip answered 0 the replay reads the proof as unavailable
+//! (the tip below its height) and gives the hints' word, and the write stores
+//! `conflicted` beside the proof all the same (#785). Real SQLite and the toolbox's
 //! mock services; nothing reaches the network.
 
 use super::tests::{header, header_with_hash, insert_tx, opts, path_of, wallet_storage};
 use super::*;
+use crate::test_support::first_headers::FirstHeaders;
 use crate::test_support::{fixture_txid, p2pkh, raw_tx, txid_of};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 
@@ -150,4 +151,100 @@ async fn under_a_tip_that_reads_zero_the_replay_says_built_and_the_row_stores_co
     let headers = HeaderSnapshot::take(&at_zero, row.heights()).await;
     let (state, _) = row.replay(&opts().params(), &headers);
     assert_eq!(word_label(state.word()), "built");
+}
+
+/// What a write reads of our header at the proof's height.
+#[derive(Debug, Clone, Copy)]
+enum Block {
+    /// The header, carrying the proof's root.
+    Standing,
+    /// Another block's header: the proof's was replaced.
+    Replaced,
+    /// No answer.
+    Unread,
+}
+
+/// What it reads of the tip.
+#[derive(Debug, Clone, Copy)]
+enum Tip {
+    AtOrAbove,
+    Below,
+    Unread,
+}
+
+/// What was kept before it of the competitor's proof, and what it keeps.
+#[derive(Debug, Clone, Copy)]
+enum Kept {
+    Still,
+    First,
+    Never,
+    Dropped,
+}
+
+/// The headers as a write under `block` and `tip` reads them.
+async fn headers_of(block: Block, tip: Tip, competitor: &str) -> HeaderSnapshot {
+    let services = headers_with(
+        competitor,
+        match tip {
+            Tip::Below => HEIGHT - 1,
+            Tip::AtOrAbove | Tip::Unread => HEIGHT + 5,
+        },
+    );
+    if matches!(tip, Tip::Unread) {
+        services.set_tip_unavailable();
+    }
+    if matches!(block, Block::Replaced) {
+        services.set_header_for_height(header(HEIGHT, &"0d".repeat(32), 0));
+    }
+    let unread = matches!(block, Block::Unread).then_some(None);
+    HeaderSnapshot::take(&FirstHeaders::new(services, HEIGHT, unread), [HEIGHT]).await
+}
+
+/// Every write of the verdict: our header at the proof's height read with its
+/// root, read without it or unread; the tip at or above it, below it or
+/// unread; the proof kept already, kept first now, never there or let go now.
+/// A proof on the row stands beside `conflicted`, and a row without one reads
+/// its hints' word.
+#[tokio::test]
+async fn a_proof_kept_always_stands_beside_conflicted_and_none_beside_the_hints_word() {
+    let mut wrong = Vec::new();
+    for block in [Block::Standing, Block::Replaced, Block::Unread] {
+        for tip in [Tip::AtOrAbove, Tip::Below, Tip::Unread] {
+            for proof in [Kept::Still, Kept::First, Kept::Never, Kept::Dropped] {
+                let (storage, payment, competitor, services, with) = beaten_payment().await;
+                let mut was = beaten::Beaten::default();
+                if matches!(proof, Kept::Still | Kept::Dropped) {
+                    keep(&storage, &services, &payment, &with).await;
+                    was = with.clone();
+                }
+                let stays = matches!(proof, Kept::Still | Kept::First);
+                // Another name beside it, as the sweep's judge adds one.
+                let now = beaten::Beaten {
+                    competitors: vec![fixture_txid(0x32)],
+                    proof: with.proof.filter(|_| stays),
+                    ..Default::default()
+                };
+                let mut headers = headers_of(block, tip, &competitor).await;
+                beaten::read(&storage, &payment).await.unwrap();
+                let (opts, rows) = (opts(), (&was, &now));
+                let written = beaten::keep(
+                    &storage,
+                    &services,
+                    &mut headers,
+                    &opts,
+                    &payment,
+                    rows,
+                    NOW,
+                );
+                assert!(written.await.unwrap());
+                assert_eq!(beaten::read(&storage, &payment).await.unwrap(), now);
+                let word = stored_word(&storage, &payment).await.unwrap().unwrap().0;
+                let right = if stays { "conflicted" } else { "built" };
+                if word != right {
+                    wrong.push(format!("{block:?}, tip {tip:?}, {proof:?}: {word}"));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
