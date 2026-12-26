@@ -311,6 +311,246 @@ class OneBinaryTwice(unittest.TestCase):
         self.assertOneDifference(a, b, HOLD_PHASE, "holds[0].since")
 
 
+class OwnerClocks(unittest.TestCase):
+    """#802: the owner's rows and the hold's commands are recorded; their stamps alone are the clock's."""
+
+    NOW = 1798275161
+    SEEN = "2026-12-26T14:{}Z"
+
+    def events(self, now, minute):
+        """The owner's route, its text and JSON commands, the hold's commands and a held payment's answer."""
+        rows = {"grants": [{"originator": "app.example", "key": "[]", "amount": 1500, "grantedAt": now,
+                            "expiry": now + 2, "revokedAt": None}],
+                "pending": [{"pendingId": 1, "firstSeen": now, "answeredAt": None, "abandonedAt": now + 1,
+                             "abandonedUntil": now + 11}],
+                "probes": [{"door": "getVersion", "count": 2, "firstSeen": now, "lastSeen": now + 1}]}
+        held = {"held": [{"txid": "ab" * 32, "since": now, "ageSeconds": now % 7, "heldSatoshis": 6000}]}
+        at = self.SEEN.format(minute)
+        posted = f"release-held refused: WoC received it at 2026-12-26T14:{minute}:0{now % 7}Z and never answered"
+        when = {"broadcast": {"status": "sending", "hint": {"when": f"2026-12-26T14:{minute}:01.5{now}+00:00"}}}
+
+        def cli(argv, out, code=0):
+            return {"kind": "cli", "argv": argv, "exit": code, "signal": None, "stdout": out, "stderr": ""}
+
+        def http(method, path, response):
+            return {"kind": "http", "method": method, "path": path, "request": None, "status": 200, "response": response}
+
+        extra = [
+            http("GET", "/origins", rows), http("POST", "/origins/answer", json.loads(json.dumps(rows))),
+            http("POST", "/internalizeAction", when),
+            cli(["origins", "--json", "--all"], json.dumps(rows) + "\n"),
+            cli(["origin-grant", "app.example"], f"granted  app.example  []  since {at}  expires never\n"),
+            cli(["--json", "actions", "--held"], json.dumps(held)),
+            cli(["release-held", "ab" * 32], f"hold: x since {now % 7}s (road daemon): refused; 6000 sats\n"),
+            cli(["--json", "release-held", "ab" * 32, "--execute"], json.dumps({"holds": [{"message": posted}]}), 1),
+        ]
+        out = recording({"ok": True})
+        i = next(i for i, e in enumerate(out) if e["phase"] == HOLD_PHASE)
+        out[i:i] = [{**e, "phase": HOLD_PHASE, "seat": "C"} for e in extra]
+        return [{**e, "seq": i} for i, e in enumerate(out)]
+
+    def pair(self):
+        return self.events(self.NOW, "16"), self.events(self.NOW + 138, "18")
+
+    def test_two_recordings_of_one_binary_are_equal(self):
+        self.assertEqual(compare(*self.pair()), ([], 0))
+
+    def one_difference(self, find, change, where):
+        a, b = self.pair()
+        change(next(e for e in b if find(e)))
+        lines, count = compare(a, b)
+        self.assertEqual(count, 1, lines)
+        self.assertIn(where, "\n".join(lines))
+
+    def test_planted_changes_of_an_owner_s_row_are_caught(self):
+        def listing(e):
+            return e.get("path") == "/origins"
+
+        for key, field, value in (("grants", "expiry", self.NOW + 138 + 3), ("grants", "expiry", 0),
+                                  ("grants", "revokedAt", self.NOW), ("grants", "grantedAt", None),
+                                  ("grants", "amount", 1501), ("pending", "abandonedUntil", self.NOW + 138 + 12),
+                                  ("pending", "answeredAt", self.NOW), ("probes", "count", 3),
+                                  ("probes", "lastSeen", (self.NOW + 138) * 1000)):
+            with self.subTest(key=key, field=field, value=value):
+                self.one_difference(listing, lambda e, k=key, f=field, v=value: e["response"][k][0].__setitem__(f, v),
+                                    f".response.{key}[0].")
+
+    def test_planted_changes_of_a_command_s_words_are_caught(self):
+        for word, old, new in (("origin-grant", "expires never", "expires 2026-12-26T14:18Z"),
+                               ("origin-grant", "granted ", "expired "), ("release-held", "6000 sats", "5999 sats"),
+                               ("--execute", "never answered", "refused it"), ("--held", "6000", "5999")):
+            with self.subTest(word=word, new=new):
+                def change(e, old=old, new=new):
+                    self.assertIn(old, e["stdout"])
+                    e["stdout"] = e["stdout"].replace(old, new)
+
+                self.one_difference(lambda e, w=word: w in (e.get("argv") or []), change, ".stdout")
+
+
+class WhatTheBaseDoesNotKnow(unittest.TestCase):
+    """#802: a base older than the suite. A scenario that stopped at something the base says it
+    does not have is NEW, named and never red; one the base knows and breaks is FAILED, and red."""
+
+    AT = SCENARIOS[3]
+    GRANT = {"kind": "cli", "argv": ["origin-grant", "e2e-test"], "exit": 2, "signal": None, "stdout": "",
+             "stderr": "error: unrecognized subcommand 'origin-grant'\n\nUsage: bsv-wallet [OPTIONS] <COMMAND>\n"}
+    HEALTH = {"kind": "http", "method": "GET", "path": "/health", "request": None, "status": 404, "response": None}
+    SEND_WITH = {"kind": "http", "method": "POST", "path": "/createAction", "status": 501,
+                 "request": {"options": {"sendWith": ["ab" * 32]}},
+                 "response": {"code": "SEND_WITH_NOT_SUPPORTED", "message":
+                              "createAction: sendWith is not supported: this wallet cannot yet send a prepared payment. Nothing"}}
+    TOOLS = {"kind": "mcp", "listed": ["balance"], "needs": ["balance", "list_origins"]}
+
+    def base(self, *calls, status="FAIL", more=()):
+        """The base's own run of the suite: every scenario passes but AT, whose calls are `calls`."""
+        out = []
+        for name in SCENARIOS:
+            here = [*calls] if name == self.AT else [{"kind": "cli", "argv": ["balance"], "exit": 0, "stdout": "1\n"}, *more]
+            here.append({"kind": "scenario", "status": status if name == self.AT else "PASS", "error": "an assertion\nand more"})
+            out += [{"phase": name, "seat": "A", **e} for e in here]
+        return [{**e, "seq": i} for i, e in enumerate(out)]
+
+    def judged(self, *calls, **kw):
+        new, failed = D.judge(self.base(*calls, **kw), SCENARIOS)
+        return [n for n, _ in new], [n for n, _ in failed], "".join(w for _, w in new + failed)
+
+    def test_each_word_of_the_binary_that_counts_is_new_with_its_evidence(self):
+        flag = {**self.GRANT, "argv": ["actions", "--held"], "stderr": "error: unexpected argument '--held' found\n"}
+        for call, says in ((self.GRANT, "error: unrecognized subcommand 'origin-grant'"),
+                           (flag, "error: unexpected argument '--held'"),
+                           (self.HEALTH, "GET /health answers 404 with an empty body: no such route"),
+                           (self.SEND_WITH, "sendWith is not supported"), (self.TOOLS, "tools/list has no list_origins")):
+            with self.subTest(says=says):
+                new, failed, why = self.judged(call)
+                self.assertEqual((new, failed), ([self.AT], []))
+                self.assertIn(says, why)
+
+    def test_planted_a_scenario_the_base_knows_and_breaks_is_failed(self):
+        balance = {"kind": "cli", "argv": ["balance"], "exit": 0, "stdout": "999\n"}
+        for what, calls in (
+            ("a wrong answer", [balance]),
+            ("no call at all", []),
+            ("an unknown answer it went on from", [self.HEALTH, balance]),
+            ("a 404 that looked and found nothing", [{**self.HEALTH, "response": {"code": "NOT_FOUND"}}]),
+            ("a 404 from a door that answers elsewhere", [{**self.HEALTH, "status": 200, "response": {}}, self.HEALTH]),
+            ("a 500", [{**self.HEALTH, "status": 500}]),
+            ("a command that fails", [{**self.GRANT, "exit": 1, "stderr": "Error: no store"}]),
+            ("a command that crashes", [{**self.GRANT, "exit": 101}]),
+            ("another usage error", [{**self.GRANT, "stderr": "error: the following required arguments were not provided"}]),
+            ("a word the scenario did not write", [{**self.GRANT, "stderr": "error: unrecognized subcommand 'x'"}]),
+            ("a refusal of a member it did not send", [{**self.SEND_WITH, "request": {"options": {}}}]),
+            ("another refusal", [{**self.SEND_WITH, "response": {"message": "createAction: sendWith is malformed"}}]),
+            ("the same words under another status", [{**self.SEND_WITH, "status": 400}]),
+            ("an MCP server that lists nothing", [{**self.TOOLS, "listed": []}]),
+            ("an MCP server that lists them all", [{**self.TOOLS, "listed": self.TOOLS["needs"]}]),
+        ):
+            with self.subTest(what=what):
+                self.assertEqual(self.judged(*calls), ([], [self.AT], "an assertion"))
+
+    def test_a_scenario_that_passes_past_an_unknown_answer_is_compared(self):
+        self.assertEqual(self.judged(self.GRANT, status="PASS"), ([], [], ""))
+
+    def test_a_run_that_ended_early_is_judged_by_nobody(self):
+        whole = self.base()
+        with self.assertRaisesRegex(D.Failure, f"no result for {re.escape(SCENARIOS[-1])}"):
+            D.judge([e for e in whole if e["phase"] != SCENARIOS[-1]], SCENARIOS)
+
+    def pair(self, new, failed, head=None):
+        """The pair recorded without `new` and `failed`, each recording saying so."""
+        gone = {n for n, _ in new + failed}
+        out = []
+        for response in ({"ok": 1}, head or {"ok": 1}):
+            meta = {"kind": "ports", "seq": -1, "phase": "setup", "ports": {}, "leftOut": {"new": new, "failed": failed}}
+            out.append([meta] + [e for e in recording(response) if e["phase"] not in gone])
+        return out
+
+    def test_new_is_printed_first_and_never_red(self):
+        code, out = run_compare(*self.pair([[self.AT, "no such route"]], []))
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith(f"NEW at the head, not compared: 1 of {len(SCENARIOS)} scenarios"), out)
+        self.assertIn(f"\n  {self.AT}: no such route\n", out)
+        self.assertIn(f"COMPARED: {len(SCENARIOS) - 1} of {len(SCENARIOS)} scenarios", out)
+        self.assertRegex(out, r"DIFFERENTIAL: 0 differences over \d+ calls and \d+ commands; .* 1 new, 0 failed")
+        code, out = run_compare(recording({"ok": 1}), recording({"ok": 1}))
+        self.assertTrue(out.startswith("NEW at the head, not compared: 0 of"), out)
+
+    def test_a_difference_beside_a_new_scenario_is_still_one(self):
+        code, out = run_compare(*self.pair([[self.AT, "no such route"]], [], head={"ok": 2}))
+        self.assertEqual(code, 1, out)
+        self.assertIn("DIFFERENTIAL: 1 difference over", out)
+
+    def test_failed_is_red_whatever_the_rest_reads(self):
+        code, out = run_compare(*self.pair([], [[self.AT, "an assertion"]]))
+        self.assertEqual(code, 2, out)
+        self.assertIn(f"FAILED under the base, not compared: 1 of {len(SCENARIOS)} scenarios", out)
+
+    def test_planted_a_scenario_missing_that_no_list_names_is_incomplete(self):
+        a, b = self.pair([[self.AT, "no such route"]], [])
+        gone = [e for e in b if e["phase"] != SCENARIOS[5]]
+        self.assertEqual(run_compare(a, gone)[0], 3)
+        b[0] = {**b[0], "leftOut": {"new": [], "failed": []}}
+        code, out = run_compare(a, b)
+        self.assertEqual(code, 3, out)
+        self.assertIn("were not recorded without the same scenarios", out)
+
+    def test_the_pair_is_recorded_again_without_them_and_only_then(self):
+        ports = D.parse_ports("50000,50001,50002,50003,50004")
+        for base_exit, same, want in ((1, False, ["base", "base-compared", "head"]), (0, False, ["base", "head"]),
+                                      (1, True, ["run1", "run2"])):
+            with self.subTest(base_exit=base_exit, same=same), tempfile.TemporaryDirectory() as tmp:
+                calls = []
+
+                def record(binary, keys, out, name, chosen, leave_out=None):
+                    calls.append(name)
+                    self.assertEqual(leave_out, {"new": [[self.AT, mock.ANY]], "failed": []} if len(want) == 3 and len(calls) > 1 else None)
+                    (out / f"{name}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in self.base(self.HEALTH)))
+                    return out / f"{name}.jsonl", base_exit if len(calls) == 1 else 0, "Passed: ?"
+
+                argv = ["differential", "--head-bin", "h", "--out", tmp, *(["--same"] if same else ["--base-bin", "b"])]
+                with mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "stdout"), \
+                        mock.patch.object(sys, "stderr"), mock.patch.object(D, "choose_ports", return_value=ports), \
+                        mock.patch.object(D, "record", side_effect=record):
+                    D.main()
+                self.assertEqual(calls, want)
+
+    def test_a_host_the_wall_refused_is_the_base_s_difference_and_the_head_s_fault(self):
+        """run.js's exit 3: every scenario passed, a host the harness does not list was refused."""
+        for codes, same, want in (((3, 0), False, 1), ((0, 3), False, 2), ((1, 0), False, 2), ((3, 0), True, 2)):
+            with self.subTest(codes=codes, same=same), tempfile.TemporaryDirectory() as tmp:
+                left = list(codes)
+
+                def record(binary, keys, out, name, chosen, leave_out=None):
+                    code = left.pop(0)
+                    host = {"CONNECT arc.example:443": 44} if code == 3 else {}
+                    events = [*recording({"ok": 1})]
+                    events += [{"phase": n, "kind": "scenario", "status": "PASS"} for n in SCENARIOS]
+                    events.append({"phase": "sweep", "kind": "stub", "calls": {}, "walled": host})
+                    order = {n: i for i, n in enumerate(["setup", *SCENARIOS, "sweep"])}
+                    events.sort(key=lambda e: order[e["phase"]])
+                    rec = out / f"{name}.jsonl"
+                    rec.write_text("".join(json.dumps({**e, "seq": i}) + "\n" for i, e in enumerate(events)))
+                    return rec, code, "Passed: ?"
+
+                argv = ["differential", "--head-bin", "h", "--out", tmp, *(["--same"] if same else ["--base-bin", "b"])]
+                with mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "stdout"), \
+                        mock.patch.object(sys, "stderr"), mock.patch.object(D, "record", side_effect=record):
+                    self.assertEqual(D.main(), want)
+                report = (Path(tmp) / "report.txt").read_text()
+                self.assertEqual("alone asks, refused by the wall" in report, 3 in codes, report[:600])
+
+    def test_the_harness_leaves_out_only_under_a_recording_and_only_its_own(self):
+        script = (f"const r = require({json.dumps(str(ROOT / 'tests/e2e/lib/record.js'))});"
+                  "console.log(JSON.stringify(r.leftOut(['one', 'two'])))")
+        env = {k: v for k, v in os.environ.items() if k not in ("DIFF_RECORD", "DIFF_ROOT_KEYS", "DIFF_LEAVE_OUT")}
+        for extra, want in (({}, "[]"), ({"DIFF_RECORD": os.devnull, "DIFF_LEAVE_OUT": '["two"]'}, '["two"]'),
+                            ({"DIFF_LEAVE_OUT": '["two"]'}, "DIFF_LEAVE_OUT is set without DIFF_RECORD"),
+                            ({"DIFF_RECORD": os.devnull, "DIFF_LEAVE_OUT": '["six"]'}, "names no scenario of the suite: six")):
+            with self.subTest(extra=extra):
+                r = subprocess.run(["node", "-e", script], env={**env, **extra}, capture_output=True, text=True)
+                self.assertIn(want, r.stdout + r.stderr)
+                self.assertEqual(r.returncode == 0, want.startswith("["))
+
+
 class ScriptSigPushes(unittest.TestCase):
     """Finding 2: an input script is its pushes, not one opaque atom."""
 
@@ -770,7 +1010,7 @@ class RunIsolation(unittest.TestCase):
                 calls.append("ports")
                 return ports
 
-            def record(binary, keys, run_out, name, chosen):
+            def record(binary, keys, run_out, name, chosen, leave_out=None):
                 calls.append(name)
                 self.assertEqual(chosen, ports)
                 if name == "base":
@@ -789,7 +1029,7 @@ class RunIsolation(unittest.TestCase):
                     mock.patch.object(D, "build_base", side_effect=base), \
                     mock.patch.object(D, "choose_ports", side_effect=choose), \
                     mock.patch.object(D, "record", side_effect=record), \
-                    mock.patch.object(D, "compare", return_value=("DIFFERENTIAL: 0 differences", 0, [])):
+                    mock.patch.object(D, "compare", return_value=("DIFFERENTIAL: 0 differences", 0, [], [])):
                 self.assertEqual(D.main(), 0)
             self.assertEqual(calls, ["head build", "base build", "ports", "base", "head"])
 

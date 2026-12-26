@@ -38,7 +38,16 @@ EXCLUSIONS, and only those; each names what it rewrites and why two runs of the
 same code legitimately differ there. The report: per scenario, per call, the
 earliest differing field with both values, and the line
 `DIFFERENTIAL: 0 differences over N calls and M commands` (or the count).
-Exit 0 on zero differences, 1 on differences, 2 when a build or a run failed,
+A base older than the suite (#802): the base runs the whole suite alone first,
+and each scenario it fails is judged on that recording. It is NEW when the
+base's own last answer in it says the base does not have what was asked (see
+`unknown_to`), and FAILED otherwise. Neither is compared: the pair is then
+recorded without them, so both runs hold the same calls. The report has three
+parts, NEW first and always printed, then FAILED, then COMPARED. NEW never
+turns a result red; FAILED is exit 2.
+
+Exit 0 on zero differences, 1 on differences, 2 when a build or a run failed
+or the base knows a scenario and fails it,
 3 when a recording is not a whole run (INCOMPLETE: no events, no wallets, a
 missing setup, scenario or sweep phase, no HTTP calls or no commands, a line
 that is not JSON, or a phase whose call count differs between the two): an
@@ -186,11 +195,37 @@ EXCLUSIONS = [
         "instant with fractions and Z stays literal)",
     ),
     (
-        "GET /health's refusalHolds.holds[].since, Unix seconds, written <time>",
+        "GET /health's refusalHolds.holds[].since and `actions --held`'s held[].since, "
+        "Unix seconds, written <time>; its held[].ageSeconds and `release-held`'s "
+        "`since <n>s (road`, written <age>",
         "the wallet stamps a refused payment's hold with the clock when it opens "
-        "(scenario 36), so two runs answer different seconds; that one field of "
-        "that one answer alone: a `since` anywhere else, its absence, and a value "
-        "that is not ten digits of seconds stay compared",
+        "(scenario 36), and prints its age, so two runs answer different seconds; "
+        "those fields of those answers alone: a `since` anywhere else, its absence, "
+        "and a value that is not ten digits of seconds stay compared",
+    ),
+    (
+        "`release-held`'s `at <instant> and never answered`, and POST "
+        "/internalizeAction's broadcast.hint.when, written <time>",
+        "the instant the wallet posted the payment, by its own clock (scenario "
+        "36); the words around it, the field's presence and its RFC 3339 form stay "
+        "compared",
+    ),
+    (
+        "the origin rows of GET /origins, POST /origins/answer and `origins --json`: "
+        "grantedAt, revokedAt, firstSeen, lastSeen, answeredAt, abandonedAt, Unix "
+        "seconds, written <time>; expiry <grantedAt+N> and abandonedUntil "
+        "<abandonedAt+N>, N compared",
+        "the wallet stamps each row with the clock at the act (scenarios 26 to 35). "
+        "An expiry and a window's end are compared as the seconds after their "
+        "start; null, 0, and any value that is not ten digits of seconds stay "
+        "literal",
+    ),
+    (
+        "the minute after `since`, `expires`, `seen`, `at`, `first` or `last` in the "
+        "text of `origins`, `origin-grant`, `origin-deny` and `origin-revoke`, "
+        "written <time>",
+        "the same stamps printed to the minute, which turns between two runs; "
+        "`never` and every other word stay compared",
     ),
 ]
 
@@ -205,7 +240,15 @@ RECORDING_RULES = [
     "a served wallet's own 60 s pass waits past the run's end (record.js, "
     "BROADCAST_RECONCILE_INTERVAL_SECS): the stub counts its calls in the phase the clock "
     "puts them otherwise; the scenarios' own tick and reconcile-broadcasts stay compared",
+    "a scene that asks until the wallet settles records the reading it settles on, not the "
+    "ones before it (record.js command and browser-gate.js owner, `poll`): how many it takes "
+    "is the scheduler's",
+    "scenario 36's `tick` is recorded without its stderr: the log names the stub's tip by a "
+    "hash made of the clock, and lists the library's call history in a map's order",
 ]
+
+# run.js's exit when every scenario passed and the wall refused a host it does not list.
+WALL_ONLY = 3
 
 TX_KEYS = ("tx", "rawTx", "beef", "atomicBEEF", "inputBEEF")
 
@@ -486,18 +529,91 @@ def log_text(s):
     return s
 
 
-def hold_clocks(e):
-    """A GET /health answer with each open hold's opening second rewritten (EXCLUSIONS)."""
-    if (e.get("kind"), e.get("method"), e.get("path")) != ("http", "GET", "/health"):
+# The origin rows' stamps, and the ends compared as seconds after their start.
+ORIGIN_LISTS = ("grants", "pending", "probes")
+ORIGIN_TIMES = ("grantedAt", "revokedAt", "firstSeen", "lastSeen", "answeredAt", "abandonedAt")
+ORIGIN_ENDS = {"expiry": "grantedAt", "abandonedUntil": "abandonedAt"}
+ORIGIN_TEXT = ("origins", "origin-grant", "origin-deny", "origin-revoke")
+MINUTE_RE = re.compile(r"\b(since|expires|seen|at|first|last) \d{4}-\d\d-\d\dT\d\d:\d\dZ")
+HELD_AGE_RE = re.compile(r"\bsince \d+s \(road ")
+POSTED_RE = re.compile(r"\bat \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ and never answered")
+INSTANT_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)")
+
+
+def _seconds(v):
+    return type(v) is int and 10**9 <= v < 10**10
+
+
+def _rows(value, key, row):
+    """`value` with `row` applied to each object of its list `key`."""
+    if not isinstance(value, dict) or not isinstance(value.get(key), list):
+        return value
+    return {**value, key: [row(r) if isinstance(r, dict) else r for r in value[key]]}
+
+
+def _hold_row(r):
+    out = {**r, "since": "<time>"} if _seconds(r.get("since")) else dict(r)
+    if type(r.get("ageSeconds")) is int and 0 <= r["ageSeconds"] < 3600:
+        out["ageSeconds"] = "<age>"
+    return out
+
+
+def _origin_row(r):
+    out = {k: "<time>" if k in ORIGIN_TIMES and _seconds(v) else v for k, v in r.items()}
+    for end, start in ORIGIN_ENDS.items():
+        if _seconds(r.get(end)) and _seconds(r.get(start)):
+            out[end] = f"<{start}+{r[end] - r[start]}>"
+    return out
+
+
+def _origin_rows(value):
+    for key in ORIGIN_LISTS:
+        value = _rows(value, key, _origin_row)
+    return value
+
+
+def _json_out(text, rewrite):
+    """A command's stdout with `rewrite` applied to its JSON; the text itself when it is none."""
+    try:
+        return json.dumps(rewrite(json.loads(text)))
+    except ValueError:
+        return text
+
+
+def http_clocks(e):
+    where, response = (e.get("method"), e.get("path")), e.get("response")
+    if not isinstance(response, dict):
         return e
-    response = e.get("response")
-    refusal = response.get("refusalHolds") if isinstance(response, dict) else None
-    holds = refusal.get("holds") if isinstance(refusal, dict) else None
-    if not isinstance(holds, list):
+    if where == ("GET", "/health"):
+        refusal = _rows(response.get("refusalHolds"), "holds", _hold_row)
+        return {**e, "response": {**response, "refusalHolds": refusal}} if refusal else e
+    if where in (("GET", "/origins"), ("POST", "/origins/answer")):
+        return {**e, "response": _origin_rows(response)}
+    if where == ("POST", "/internalizeAction"):
+        broadcast = response.get("broadcast")
+        hint = broadcast.get("hint") if isinstance(broadcast, dict) else None
+        when = hint.get("when") if isinstance(hint, dict) else None
+        if isinstance(when, str) and INSTANT_RE.fullmatch(when):
+            return {**e, "response": {**response, "broadcast": {**broadcast, "hint": {**hint, "when": "<time>"}}}}
+    return e
+
+
+def cli_clocks(e):
+    argv, out = e.get("argv") or [], e.get("stdout")
+    if not isinstance(out, str):
         return e
-    holds = [{**h, "since": "<time>"} if isinstance(h, dict) and type(h.get("since")) is int
-             and 10**9 <= h["since"] < 10**10 else h for h in holds]
-    return {**e, "response": {**response, "refusalHolds": {**refusal, "holds": holds}}}
+    if any(w in ORIGIN_TEXT for w in argv if isinstance(w, str)):
+        out = MINUTE_RE.sub(r"\1 <time>", _json_out(out, _origin_rows))
+    elif "actions" in argv and "--held" in argv:
+        out = _json_out(out, lambda v: _rows(v, "held", _hold_row))
+    elif "release-held" in argv:
+        out = POSTED_RE.sub("at <time> and never answered", HELD_AGE_RE.sub("since <age> (road ", out))
+    return {**e, "stdout": out}
+
+
+def clocks(e):
+    """An event with the wallet's own clock rewritten where EXCLUSIONS names it, by answer and field."""
+    return {"http": http_clocks, "cli": cli_clocks}.get(e.get("kind"), lambda x: x)(e)
 
 
 def _strings(v):
@@ -668,6 +784,89 @@ def call_gaps(na, nb, names):
         if x != y:
             out.append(f"phase {p}: {names[0]} {x} calls and commands, {names[1]} {y}")
     return out
+
+
+# ------------------------------------------------------ what the base lacks
+
+
+CLAP_RE = re.compile(r"^error: (unrecognized subcommand|unexpected argument) '([^']+)'", re.M)
+UNSUPPORTED_RE = re.compile(r"\w+: (\w+) is not supported\b")
+
+
+def _names(value, key):
+    """Whether `value` holds an object with the member `key`."""
+    if isinstance(value, dict):
+        return key in value or any(_names(v, key) for v in value.values())
+    return isinstance(value, list) and any(_names(v, key) for v in value)
+
+
+def unknown_to(e, events):
+    """What the binary's own answer `e` says it does not have; None when it says no such thing.
+
+    Exactly these count, each the binary's word and none a list kept here:
+      - a command: exit 2 and clap's `error: unrecognized subcommand '<w>'` or
+        `error: unexpected argument '<w>'`, `<w>` a word of the command's argv;
+      - a door: 404 with an empty body, the router's answer to a route it does
+        not hold (a door that looked and found nothing answers a JSON body),
+        and no other answer from that method and path in the recording;
+      - a request's member: 501 (not implemented) with the message `<call>:
+        <member> is not supported`, the member in the request;
+      - an MCP tool the scenario needs, absent from the server's own tools/list.
+    """
+    if e["kind"] == "cli" and e.get("exit") == 2:
+        said = CLAP_RE.search(e.get("stderr") or "")
+        if said and said[2] in e["argv"]:
+            return f"`bsv-wallet {' '.join(map(str, e['argv'][:3]))}` exits 2: {said[0]}"
+    if e["kind"] == "http" and isinstance(e.get("status"), int):
+        door = f"{e['method']} {e['path']}"
+        if e["status"] == 404 and e.get("response") is None:
+            answered = any(x.get("kind") == "http" and (x["method"], x["path"]) == (e["method"], e["path"])
+                           and x.get("status") not in (404, None) for x in events)
+            return None if answered else f"{door} answers 404 with an empty body: no such route"
+        said = e.get("response")
+        said = said.get("message") if isinstance(said, dict) else None
+        m = UNSUPPORTED_RE.match(said) if isinstance(said, str) and e["status"] == 501 else None
+        if m and _names(e.get("request"), m[1]):
+            return f"{door} answers 501: {said.split('.')[0]}"
+    if e["kind"] == "mcp" and e["listed"]:
+        lacks = [t for t in e["needs"] if t not in e["listed"]]
+        if lacks:
+            return f"its MCP server's tools/list has no {', '.join(lacks)}"
+    return None
+
+
+def judge(events, scenarios):
+    """One binary's recording of the suite, alone: (new, failed), each [[scenario, why], ...].
+
+    A scenario that passed is in neither. One that failed is `new` when the
+    last answer it got before it failed is `unknown_to` the binary: the
+    scenario stopped at the first thing the binary lacks. An unknown answer
+    the scenario went on from is not why it failed, so that scenario, like
+    one with no such answer, is `failed`: the binary knows it and breaks."""
+    new, failed = [], []
+    for name in scenarios:
+        here = [e for e in events if e["phase"] == name]
+        result = next((e for e in here if e.get("kind") == "scenario"), None)
+        if result is None:
+            raise Failure(f"the base's own run has no result for {name}: it ended before its scenarios did")
+        if result["status"] == "PASS":
+            continue
+        calls = [e for e in here if e.get("kind") in ("cli", "http", "mcp")]
+        why = unknown_to(calls[-1], events) if calls else None
+        if why:
+            new.append([name, why])
+        else:
+            words = str(result.get("error") or "no words").strip().splitlines()[0]
+            failed.append([name, words[:300]])
+    return new, failed
+
+
+def left_out(events):
+    """The scenarios a recording was made without, as its metadata says: (new, failed)."""
+    for e in events:
+        if e.get("kind") == "ports" and "leftOut" in e:
+            return e["leftOut"]["new"], e["leftOut"]["failed"]
+    return [], []
 
 
 class Renamer:
@@ -865,8 +1064,8 @@ def normalize(a, b):
             out.append(e)
         return out, names
 
-    a, pa = ports([hold_clocks(e) for e in logs(polls(a))])
-    b, pb = ports([hold_clocks(e) for e in logs(polls(b))])
+    a, pa = ports([clocks(e) for e in logs(polls(a))])
+    b, pb = ports([clocks(e) for e in logs(polls(b))])
     ra = Renamer(ha - hb, da - db, sa - sb, dirs(a), pa)
     rb = Renamer(hb - ha, db - da, sb - sa, dirs(b), pb)
     na = [ra.value({k: v for k, v in e.items() if k != "seq"}) for e in a]
@@ -910,6 +1109,10 @@ def label(e):
         return f"bsv-wallet {' '.join(words)[:60]} (seat {e['seat']})"
     if e.get("kind") == "stub":
         return "the stub's calls at the phase's end (by provider, route and status)"
+    if e.get("kind") == "scenario":
+        return "the scenario's result"
+    if e.get("kind") == "mcp":
+        return "the MCP server's tools/list"
     return f"{e.get('kind')} (seat {e.get('seat')})"
 
 
@@ -990,11 +1193,48 @@ def compare_events(a, b, scenarios=None, bad=((), ()), names=("base", "head")):
     return lines, count, calls, commands, ka, kb, gaps
 
 
-def compare(rec_a, rec_b, names=("base", "head")):
-    """The report of two recordings, its difference count and its gaps (an incomplete recording)."""
+def parts(new, failed, total):
+    """The report's first two parts, always printed: what was not compared, and why."""
+    out = [f"NEW at the head, not compared: {len(new)} of {total} scenarios"
+           + (" (the base does not have what they ask; the head's own run of them is the floor's, --same)" if new else "")]
+    out += [f"  {name}: {why}" for name, why in new]
+    out.append(f"FAILED under the base, not compared: {len(failed)} of {total} scenarios"
+               + (" (the base has what they ask and answers otherwise: red)" if failed else ""))
+    out += [f"  {name}: {why}" for name, why in failed]
+    out.append(f"COMPARED: {total - len(new) - len(failed)} of {total} scenarios")
+    return out
+
+
+def walled_alone(a, b):
+    """The hosts recording `a` asked and `b` never did, each refused by the hermetic wall: {target: times}."""
+    def hosts(events):
+        out = {}
+        for e in events:
+            for target, n in (e.get("walled") or {}).items() if e.get("kind") == "stub" else ():
+                out[target] = out.get(target, 0) + n
+        return out
+
+    theirs = hosts(b)
+    return {target: n for target, n in sorted(hosts(a).items()) if target not in theirs}
+
+
+def compare(rec_a, rec_b, names=("base", "head"), header=()):
+    """The report of two recordings, its difference count, its gaps (an incomplete recording)
+    and the scenarios the base failed."""
     (a, bad_a), (b, bad_b) = read(rec_a), read(rec_b)
-    lines, count, calls, commands, ka, kb, gaps = compare_events(a, b, bad=(bad_a, bad_b), names=names)
-    out = [
+    suite = scenario_names()
+    new, failed = left_out(a)
+    gone = [name for name, _ in new + failed]
+    lines, count, calls, commands, ka, kb, gaps = compare_events(
+        a, b, [s for s in suite if s not in gone], bad=(bad_a, bad_b), names=names)
+    if left_out(b) != (new, failed):
+        gaps.append(f"{names[0]} and {names[1]} were not recorded without the same scenarios")
+    out = parts(new, failed, len(suite))
+    for name, hosts in ((names[0], walled_alone(a, b)), (names[1], walled_alone(b, a))):
+        out += [f"  hosts {name} alone asks, refused by the wall and counted in each phase's stub line: "
+                + ", ".join(f"{target} x{n}" for target, n in hosts.items())] if hosts else []
+    out += ["", *header]
+    out += [
         f"differential: {names[0]} {rec_a}",
         f"differential: {names[1]} {rec_b}",
         f"events: {names[0]} {len(a)}, {names[1]} {len(b)}; "
@@ -1008,12 +1248,16 @@ def compare(rec_a, rec_b, names=("base", "head")):
     verdict = f"{count} difference{'s' if count != 1 else ''} over {calls} calls and {commands} commands"
     if gaps:
         verdict = f"INCOMPLETE recording ({len(gaps)} gap{'s' if len(gaps) != 1 else ''}; no verdict): {verdict}"
+    if gone:
+        verdict += f"; {len(suite) - len(gone)} of {len(suite)} scenarios compared, {len(new)} new, {len(failed)} failed"
     out.append(f"DIFFERENTIAL: {verdict}")
-    return "\n".join(out), count, gaps
+    return "\n".join(out), count, gaps, failed
 
 
-def verdict(count, gaps):
-    """The exit code of a comparison: 3 incomplete, 1 differences, 0 none."""
+def verdict(count, gaps, failed=()):
+    """The exit code of a comparison: 2 the base fails a scenario it knows, 3 incomplete, 1 differences, 0 none."""
+    if failed:
+        return 2
     if gaps:
         return 3
     return 0 if count == 0 else 1
@@ -1147,15 +1391,19 @@ def parse_ports(value):
     return dict(zip(PORT_SEATS, map(str, values)))
 
 
-def record(binary, keys, out, name, ports):
-    """One hermetic run of the suite against `binary`, recorded to out/<name>.jsonl."""
+def record(binary, keys, out, name, ports, leave_out=None):
+    """One hermetic run of the suite against `binary`, recorded to out/<name>.jsonl;
+    without the scenarios of `leave_out` ({"new", "failed"}, `judge`'s), which the recording names."""
     binary = Path(binary).resolve()
     mcp = binary.parent / "bsv-wallet-mcp"
     for b in (binary, mcp):
         if not b.is_file():
             raise Failure(f"{b} is not a file (bsv-wallet-mcp is read beside bsv-wallet)")
     rec = out / f"{name}.jsonl"
-    rec.write_text(json.dumps({"kind": "ports", "seq": -1, "phase": "setup", "ports": ports}) + "\n")
+    meta = {"kind": "ports", "seq": -1, "phase": "setup", "ports": ports}
+    if leave_out:
+        meta["leftOut"] = leave_out
+    rec.write_text(json.dumps(meta) + "\n")
     tmp = out / f"{name}-wallets"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
@@ -1169,6 +1417,7 @@ def record(binary, keys, out, name, ports):
         "BSV_WALLET_BIN": str(binary),
         "BSV_WALLET_MCP_BIN": str(mcp),
         "E2E_WALLET_TMP": str(tmp),
+        "DIFF_LEAVE_OUT": json.dumps([name for part in (leave_out or {}).values() for name, _ in part]),
     }
     log = out / f"{name}.log"
     print(f"differential: run {name}: {binary}", file=sys.stderr, flush=True)
@@ -1212,9 +1461,9 @@ def main():
         return 0
 
     if args.compare:
-        text, count, gaps = compare(*args.compare)
+        text, count, gaps, failed = compare(*args.compare)
         print(text)
-        return verdict(count, gaps)
+        return verdict(count, gaps, failed)
 
     out = Path(args.out) if args.out else default_out()
     out.mkdir(parents=True, exist_ok=True)
@@ -1239,24 +1488,37 @@ def main():
     print(port_line, file=sys.stderr, flush=True)
     keys = [secrets.token_hex(32) for _ in KEY_SEATS]
     rec_a, code_a, passed_a = record(base, keys, out, names[0], ports)
-    rec_b, code_b, passed_b = record(head, keys, out, names[1], ports)
-    text, count, gaps = compare(rec_a, rec_b, names)
+    runs = [f"differential: {names[0]} build {base_label}: suite exit {code_a}, {passed_a}"]
+    leave_out = None
+    if code_a != 0 and not args.same:
+        new, failed = judge(load(rec_a), scenario_names())
+        if new or failed:
+            leave_out = {"new": new, "failed": failed}
+            rec_a, code_a, passed_a = record(base, keys, out, f"{names[0]}-compared", ports, leave_out)
+            runs.append(f"differential: {names[0]} again, without the scenarios it does not know or fails: "
+                        f"suite exit {code_a}, {passed_a}")
+    rec_b, code_b, passed_b = record(head, keys, out, names[1], ports, leave_out)
     header = [
         port_line,
-        f"differential: {names[0]} build {base_label}: suite exit {code_a}, {passed_a}",
+        *runs,
         f"differential: {names[1]} build {head_label}: suite exit {code_b}, {passed_b}",
         "differential: exclusions (tools/differential --exclusions):",
     ] + [f"  - {field}" for field, _ in EXCLUSIONS] + [f"  - recording: {r}" for r in RECORDING_RULES]
-    report = "\n".join(header) + "\n" + text + "\n"
+    text, count, gaps, failed = compare(rec_a, rec_b, names, header)
+    report = text + "\n"
     (out / "report.txt").write_text(report)
     print(report, end="")
     print(f"differential: report {out / 'report.txt'}", file=sys.stderr)
-    if code_a != 0 or code_b != 0:
+    # A base may ask a host the head's harness no longer lists (run.js's exit 3, its one
+    # fault): the wall refused it, every scenario passed, and the counts are compared.
+    if code_a not in ((0,) if args.same else (0, WALL_ONLY)) or code_b != 0:
         print("differential: a suite run failed; the differences above are not a verdict", file=sys.stderr)
         return 2
     if gaps:
         print("differential: a recording is incomplete (INCOMPLETE above); no verdict", file=sys.stderr)
-    return verdict(count, gaps)
+    if failed:
+        print("differential: the base fails a scenario it knows (FAILED above)", file=sys.stderr)
+    return verdict(count, gaps, failed)
 
 
 if __name__ == "__main__":

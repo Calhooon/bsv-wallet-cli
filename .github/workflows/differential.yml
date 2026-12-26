@@ -203,6 +203,11 @@ jobs:
           {
             echo "### differential"
             echo
+            # The three parts, what was not compared first (#802).
+            echo '```text'
+            sed '/^$/,$d' "$out/report.txt" 2>/dev/null || true
+            echo '```'
+            echo
             echo "\`$line\`"
             echo
             echo "label refactor: $REFACTOR (read at run time); the refactor failure: $([ "$REFACTOR_FAILS" = true ] && echo on || echo 'held until bsv-wallet-toolbox-rs #105'); the report is the artifact \`differential\`"
@@ -212,7 +217,7 @@ jobs:
             exit 1
           fi
           if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then
-            echo "::error::a build's suite run failed (exit $code); see the report and the run logs"
+            echo "::error::a build's suite run failed (exit $code); see the FAILED part of the summary, the report and the run logs"
             exit 1
           fi
           if [ "$code" -eq 1 ]; then
