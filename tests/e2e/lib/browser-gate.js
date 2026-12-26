@@ -20,7 +20,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { spawn, execFileSync } = require('child_process');
+const { spawn } = require('child_process');
 const { startWallet, teardownWallet, BSV } = require('./setup');
 const { E2E_ORIGIN, E2E_ORIGINATOR } = require('./wallet-client');
 const record = require('./record');
@@ -122,8 +122,13 @@ function begin(wallet, method, endpoint, opts = {}) {
   return { answer, abort: () => controller.abort() };
 }
 
-/** One of the owner's routes: no Origin, the bearer when the wallet holds one. */
-async function owner(wallet, method, route, body, bearer) {
+/**
+ * One of the owner's routes: no Origin, the bearer when the wallet holds one.
+ * Recorded as every call is; under `poll`, only once the caller calls the
+ * answer's `keep()` (record.js `command` says why).
+ */
+async function owner(wallet, method, route, body, bearer, { poll = false } = {}) {
+  const done = record.httpStart(wallet.name, method, `/${route}`, body);
   const headers = {};
   if (bearer) headers.Authorization = `Bearer ${bearer}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -131,21 +136,41 @@ async function owner(wallet, method, route, body, bearer) {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await resp.text();
+  const keep = () => done(resp.status, text);
+  if (!poll) keep();
   let json = {};
   try { json = text ? JSON.parse(text) : {}; } catch { json = { _raw: text }; }
-  return { status: resp.status, body: json };
+  return { status: resp.status, body: json, keep };
 }
 
 /** `GET /origins`: the owner's listing, the open rows and the last answered. */
 async function listing(wallet, bearer) {
-  const r = await owner(wallet, 'GET', 'origins', undefined, bearer);
+  return (await listed(wallet, bearer)).body;
+}
+
+async function listed(wallet, bearer, opts) {
+  const r = await owner(wallet, 'GET', 'origins', undefined, bearer, opts);
   if (r.status !== 200) throw new Error(`GET /origins answered ${r.status}: ${JSON.stringify(r.body)}`);
-  return r.body;
+  return r;
+}
+
+/** Poll the owner's route every `ms` until `test` holds of its listing: what `test` answered, that one reading recorded. */
+async function untilListed(wallet, test, ms, bearer) {
+  for (let i = 0; i < 200; i++) {
+    const r = await listed(wallet, bearer, { poll: true });
+    const found = test(r.body);
+    if (found) {
+      r.keep();
+      return found;
+    }
+    await sleep(ms);
+  }
+  return null;
 }
 
 /** The owner's command line in the wallet's directory: its stdout. */
 function cli(wallet, args) {
-  return execFileSync(BSV, args, { cwd: wallet.dir, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return record.commandOk(BSV, args, { cwd: wallet.dir }).stdout;
 }
 
 /** A command the CLI refuses: its exit status and stderr. */
@@ -160,18 +185,22 @@ function cliRefused(wallet, args) {
 
 /** `bsv-wallet origins --json [--all]`. */
 function origins(wallet, all = false) {
-  const out = cli(wallet, ['origins', '--json', ...(all ? ['--all'] : [])]);
-  return JSON.parse(out.slice(out.indexOf('{')));
+  return originsPolled(wallet, all, { poll: false }).rows;
+}
+
+/** The same reading for a scene that asks until it settles: its rows, recorded once `keep()` is called. */
+function originsPolled(wallet, all = false, { poll = true } = {}) {
+  const r = record.commandOk(BSV, ['origins', '--json', ...(all ? ['--all'] : [])], { cwd: wallet.dir, poll });
+  return { rows: JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))), keep: r.keep };
 }
 
 /** The open rows of `originator` once there are `n`, polled from the owner's route. */
 async function untilPending(wallet, originator, n, bearer) {
-  for (let i = 0; i < 200; i++) {
-    const open = (await listing(wallet, bearer)).pending
-      .filter(p => p.originator === originator && p.answeredAt === null);
-    if (open.length === n) return open;
-    await sleep(50);
-  }
+  const open = await untilListed(wallet, (body) => {
+    const rows = body.pending.filter(p => p.originator === originator && p.answeredAt === null);
+    return rows.length === n && rows;
+  }, 50, bearer);
+  if (open) return open;
   throw new Error(`${originator}: ${n} open rows never appeared on :${wallet.port}`);
 }
 
@@ -267,6 +296,6 @@ async function scene(name, body) {
 module.exports = {
   APP, NEW, DENY, GONE, EVIL, SEEDED, TOKEN, NO_ORIGIN, DENIED, PERMISSION_DENIED, POWER, ARGS,
   D_PORT, D_UI_PORT, W,
-  call, begin, owner, listing, cli, cliRefused, origins, untilPending, log, restartGated, audited,
+  call, begin, owner, listing, untilListed, cli, cliRefused, origins, originsPolled, untilPending, log, restartGated, audited,
   inspector, scene, sleep, until, exact,
 };

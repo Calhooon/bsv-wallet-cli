@@ -53,11 +53,11 @@ async function rowsOf(wallet, originator) {
 /** Poll the owner's route until `test` holds of `originator`'s rows: those rows. */
 async function untilRows(wallet, originator, test, what) {
   let rows = [];
-  for (let i = 0; i < 200; i++) {
-    rows = await rowsOf(wallet, originator);
-    if (test(rows)) return rows;
-    await g.sleep(25);
-  }
+  const found = await g.untilListed(wallet, (body) => {
+    rows = body.pending.filter(p => p.originator === originator);
+    return test(rows) && rows;
+  }, 25);
+  if (found) return found;
   throw new Error(`${originator}: ${what} never held (rows ${JSON.stringify(rows)})`);
 }
 

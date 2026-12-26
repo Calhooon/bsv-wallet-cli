@@ -46,12 +46,13 @@
  * Hermetic alone: no real broadcaster is told to refuse. Cost: 0 sats (C's
  * coin is the stub's).
  */
-const { execFileSync, spawnSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { startWallet, teardownWallet, parseCliJson, BSV } = require('../lib/setup');
 const { ANYONE_KEY, E2E_ORIGIN, buildP2PKH } = require('../lib/wallet-client');
 const hermetic = require('../lib/hermetic');
+const record = require('../lib/record');
 
 const C_PORT = parseInt(process.env.WALLET_C_PORT || '3372');
 const COIN = 6_000;
@@ -59,8 +60,10 @@ const PAY = 1_000;
 
 /** A command in `wallet`'s directory, `env` added to its environment: its exit status, stdout and stderr. */
 function run(wallet, args, env = {}) {
-  const r = spawnSync(BSV, args, { cwd: wallet.dir, encoding: 'utf-8', env: { ...process.env, ...env } });
-  return { status: r.status, stdout: (r.stdout || '').trim(), stderr: (r.stderr || '').trim() };
+  // `tick`'s log is not recorded: it names the stub's tip by a hash made of the clock, and the
+  // library lists its call history in a map's order.
+  const r = record.command(BSV, args, { cwd: wallet.dir, env: { ...process.env, ...env }, log: args[0] !== 'tick' });
+  return { status: r.status, stdout: r.stdout.trim(), stderr: r.stderr.trim() };
 }
 
 /** `sqlite3` over `wallet`'s store: its output lines. */
@@ -266,7 +269,7 @@ module.exports = {
       const handed = await walletA.client.createAction([{
         lockingScript: buildP2PKH(toC.publicKey), satoshis: PAY, outputDescription: 'E2E.36 handed to C',
       }], 'E2E.36 a payment handed to C', { noSend: true });
-      const client = new HTTPWalletJSON(E2E_ORIGIN, walletC.client.base);
+      const client = new HTTPWalletJSON(E2E_ORIGIN, walletC.client.base, record.fetchAs('wallet-C'));
       const take = async () => {
         try {
           return { answered: await client.internalizeAction({
