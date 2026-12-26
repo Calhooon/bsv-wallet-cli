@@ -639,8 +639,8 @@ pub async fn kept_now(storage: &StorageSqlx, now: i64) -> Result<(Kept, Vec<beat
         }
     }
     for made in beaten::produced_on(conn, &roots).await? {
-        let coin = (made.txid, made.vout);
-        kept.produced.entry(coin).or_insert(made.root);
+        let output = (made.txid, made.vout);
+        kept.produced.entry(output).or_insert(made.root);
     }
     Ok((kept, opened))
 }
