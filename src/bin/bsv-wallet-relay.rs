@@ -30,7 +30,7 @@ use tracing_subscriber::EnvFilter;
 async fn main() -> Result<()> {
     // The `.env` file, all of it or none: one that cannot be read whole is
     // refused here, by its path and the line.
-    load_env_file()?;
+    let not_looked = load_env_file()?;
     // Read once, before anything binds (`bsv_wallet_cli::config`): a
     // malformed value is refused here, naming the variable.
     let settings = RelaySettings::load()?;
@@ -44,6 +44,10 @@ async fn main() -> Result<()> {
         )
         .with_writer(std::io::stderr)
         .init();
+    // No `.env` was looked for above the working directory: said once.
+    if let Some(not_looked) = not_looked {
+        not_looked.warn();
+    }
     let db_path = settings.db;
     let port = settings.port;
     let bind_addr = settings.bind_addr;

@@ -200,49 +200,99 @@ fn a_fleet_refuses_a_seats_file_by_its_path_and_the_line() {
     assert!(!dir.path().join("one").join("wallet.db").exists());
 }
 
-/// A program started inside a directory whose parent it cannot read takes
-/// the file that is there, refuses it by the line when it cannot be read
-/// whole, and with none there says that it cannot tell.
+/// A program started where it cannot look above (the directory above its
+/// own is closed to it) takes the `.env` that is there and refuses it by the
+/// line when it cannot be read whole. With none there it starts on its
+/// environment and says once, at warn, that no `.env` was looked for above:
+/// the wallet and the relay alike. A link to nothing in the directory above
+/// is refused by its own path, and so is a working directory that cannot be
+/// searched.
 #[cfg(unix)]
 #[test]
-fn a_file_in_a_directory_with_no_name_is_read_and_its_absence_is_no_answer() {
-    use std::os::unix::fs::PermissionsExt;
+fn where_no_file_can_be_looked_for_above_the_start_goes_on_and_says_so() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
     let dir = TempDir::new().expect("temp dir");
-    let closed = dir.path().join("closed");
-    let inside = closed.join("inside");
+    let top = dir.path().join("top");
+    let above = top.join("above");
+    let inside = above.join("inside");
     std::fs::create_dir_all(&inside).expect("dirs");
     let mode = |mode| std::fs::Permissions::from_mode(mode);
-    // The shell stands in `inside`, closes its parent and becomes the wallet.
-    let run = |args: &str| {
+    // The shell stands in `inside`, closes `shut` and becomes the program,
+    // which then has `set` in its environment.
+    let run = |bin: &str, shut: &Path, set: Option<(&str, &str)>, args: &str| {
         let out = wallet_of(Command::new("/bin/sh"), &inside)
+            .envs(set)
             .arg("-c")
             .arg(format!("/bin/chmod 0 \"$1\" && exec \"$2\" {args}"))
-            .args(["sh".as_ref(), closed.as_os_str()])
-            .arg(env!("CARGO_BIN_EXE_bsv-wallet"))
+            .args(["sh".as_ref(), shut.as_os_str(), bin.as_ref()])
             .output()
             .expect("run");
-        let superuser = std::fs::read_dir(&closed).is_ok();
-        std::fs::set_permissions(&closed, mode(0o700)).expect("open it again");
+        let superuser = std::fs::read_dir(shut).is_ok();
+        std::fs::set_permissions(shut, mode(0o700)).expect("open it again");
         (!superuser).then(|| text(&out.stderr))
     };
-    let Some(none) = run("balance") else {
+    let wallet = env!("CARGO_BIN_EXE_bsv-wallet");
+    let any = Some(("BIND_ADDR", "0.0.0.0"));
+    let Some(none) = run(wallet, &above, any, "serve --port 9") else {
         eprintln!("skipped: no directory is closed to the superuser");
         return;
     };
-    let refusal = "./.env cannot be read whole: the working directory cannot be read (permission \
-                   denied), so the wallet cannot tell whether a `.env` was meant. No setting was \
-                   taken from it. Start it in a directory it can read";
-    assert!(none.contains(refusal), "{none}");
+    let event = "env_file_not_looked_for_above";
+    let said = "./.. cannot be searched (permission denied): no `.env` was looked for in it or \
+                above it, and none is nearer. The settings are the environment's alone.";
+    let warned = |log: &str| {
+        let lines: Vec<&str> = log.lines().filter(|l| l.contains(event)).collect();
+        lines.len() == 1 && lines[0].contains("WARN") && lines[0].contains(said)
+    };
+    // It started: the environment's setting is the one the bind guard read.
+    assert!(none.contains("refusing to bind 0.0.0.0"), "{none}");
+    assert!(
+        warned(&none) && !none.contains("cannot be read whole"),
+        "{none}"
+    );
+    for quiet in ["init", "--version", "--help"] {
+        let out = run(wallet, &above, None, quiet).expect("as before");
+        assert!(!out.contains(event), "{quiet}: {out}");
+    }
+    // Whatever `init` wrote where a host lets it open a store: none here.
+    for written in [".env", "wallet.db"] {
+        std::fs::remove_file(inside.join(written)).ok();
+    }
+    // The relay too, which then ends at a queue it has no directory for.
+    let queue = Some(("RELAY_DB", "none/relay.db"));
+    let relay = env!("CARGO_BIN_EXE_bsv-wallet-relay");
+    let relay = run(relay, &above, queue, "").expect("as before");
+    assert!(warned(&relay), "{relay}");
+
     std::fs::write(inside.join(".env"), "BIND_ADDR=0.0.0.0\n").expect("write");
-    let taken = run("serve --port 9").expect("as before");
+    let taken = run(wallet, &above, None, "serve --port 9").expect("as before");
     assert!(taken.contains("refusing to bind 0.0.0.0"), "{taken}");
+    assert!(!taken.contains(event), "{taken}");
     std::fs::write(inside.join(".env"), format!("A=1\nNOTE={VALUE} x\n")).expect("write");
-    let bad = run("balance").expect("as before");
+    let bad = run(wallet, &above, None, "balance").expect("as before");
     assert!(
         bad.contains("./.env cannot be read whole: line 2 cannot be parsed"),
         "{bad}"
     );
     assert!(!bad.contains(VALUE), "{bad}");
+    std::fs::remove_file(inside.join(".env")).expect("remove");
+
+    // A link to nothing one directory up, below a closed one: by its path.
+    symlink("gone", above.join(".env")).expect("link");
+    let link = run(wallet, &top, any, "serve --port 9").expect("as before");
+    let refusal = "./../.env cannot be read whole: it cannot be opened (entity not found). No \
+                   setting was taken from it.";
+    assert!(link.contains(refusal) && !link.contains(event), "{link}");
+    std::fs::remove_file(above.join(".env")).expect("remove");
+
+    // The working directory itself closed: whether a file is there is not
+    // known, and that is no start.
+    let own = run(wallet, &inside, any, "serve --port 9").expect("as before");
+    let refusal = ".env cannot be read whole: the working directory cannot be read (permission \
+                   denied), so the wallet cannot tell whether a `.env` was meant. No setting was \
+                   taken from it. Start it in a directory it can read";
+    assert!(own.contains(refusal) && !own.contains(event), "{own}");
+    assert!(!own.contains("refusing to bind"), "{own}");
 }
 
 /// The lines that look odd and are read.

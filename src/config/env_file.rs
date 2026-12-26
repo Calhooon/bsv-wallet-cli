@@ -10,6 +10,13 @@
 //! one before it: a quoted value that runs over a line which sets a variable
 //! (a quote left open and closed by a later one's), and a carriage return
 //! with no line feed after it, which ends no line for the loader.
+//!
+//! The file is the working directory's, else the nearest above it
+//! ([`EnvFile::given`]). A working directory that cannot be searched is
+//! refused, since whether a file is there is not known; a directory above it
+//! that cannot be searched ends the search, and the program starts on its
+//! environment and says so ([`NotLookedAbove`]): a patch does not stop what
+//! starts rightly, and never starts it silently on less.
 
 use std::cell::Cell;
 use std::fmt;
@@ -41,8 +48,8 @@ pub struct EnvFileRefused {
 enum Why {
     /// It was not opened, or a read of it failed.
     NotOpened(io::ErrorKind),
-    /// The working directory, or one above it, cannot be read, so whether a
-    /// file is there is not known.
+    /// The working directory cannot be searched, so whether a file is there
+    /// is not known.
     NotSeen(io::ErrorKind),
     /// The first line the loader cannot parse.
     Line(usize),
@@ -108,18 +115,58 @@ impl fmt::Display for EnvFileRefused {
 
 impl std::error::Error for EnvFileRefused {}
 
+/// What a search for the `.env` ended in.
+pub enum Found {
+    /// The nearest one, read whole.
+    File(EnvFile),
+    /// None, to the top.
+    None,
+    /// None as far up as the search could go.
+    NotLookedAbove(NotLookedAbove),
+}
+
+/// A directory above the working directory that could not be searched: no
+/// `.env` was looked for in it or above it, and none is nearer. The start
+/// goes on with the environment alone and says so ([`NotLookedAbove::warn`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotLookedAbove {
+    /// The directory, as the search named it.
+    pub dir: PathBuf,
+    kind: io::ErrorKind,
+}
+
+impl NotLookedAbove {
+    /// Say it at warn. The file is looked for before the log is up, so the
+    /// program says this once the log is.
+    pub fn warn(&self) {
+        tracing::warn!(marker = "env_file_not_looked_for_above", "{self}");
+    }
+}
+
+impl fmt::Display for NotLookedAbove {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} cannot be searched ({}): no `.env` was looked for in it or above it, and none \
+             is nearer. The settings are the environment's alone.",
+            self.dir.display(),
+            self.kind
+        )
+    }
+}
+
 impl EnvFile {
     /// The `.env` of a program that stands in `working_dir`, as
     /// `std::env::current_dir` names it: that directory's own, else the
-    /// nearest above it; `None` when there is none. A directory this process
-    /// cannot name, or cannot reach by its name (one above it is closed to
-    /// it), is looked in from where the process stands.
+    /// nearest above it. A directory this process cannot name, or cannot
+    /// reach by its name (one above it is closed to it), is looked in from
+    /// where the process stands.
     ///
     /// # Errors
     ///
-    /// One is there and cannot be read whole, or whether one is there could
-    /// not be seen.
-    pub fn given(working_dir: io::Result<PathBuf>) -> Result<Option<Self>, EnvFileRefused> {
+    /// One is there and cannot be read whole, or the working directory
+    /// cannot be searched, so that whether one is there is not known.
+    pub fn given(working_dir: io::Result<PathBuf>) -> Result<Found, EnvFileRefused> {
         match working_dir {
             Ok(dir) if dir.metadata().is_ok() => Self::nearest(&dir),
             _ => Self::nearest_unnamed(),
@@ -128,36 +175,57 @@ impl EnvFile {
 
     /// The nearest `.env`: `from`'s own, else the first above it, as
     /// `dotenvy::dotenv` looks for it.
-    fn nearest(from: &Path) -> Result<Option<Self>, EnvFileRefused> {
-        for dir in from.ancestors() {
-            let path = dir.join(NAME);
-            if is_there(&path).map_err(|e| not_opened(&path, &e))? {
-                return Self::read(&path).map(Some);
-            }
-        }
-        Ok(None)
+    fn nearest(from: &Path) -> Result<Found, EnvFileRefused> {
+        Self::search(from.ancestors().map(|dir| Ok(dir.to_path_buf())))
     }
 
     /// The nearest `.env` from where the process stands, each directory
-    /// named by the way up to it (`.`, `./..`).
-    fn nearest_unnamed() -> Result<Option<Self>, EnvFileRefused> {
-        let own = Path::new(".").join(NAME);
-        if is_there(&own).map_err(|e| not_opened(&own, &e))? {
-            return Self::read(&own).map(Some);
-        }
-        let not_seen = |e: io::Error| EnvFileRefused {
-            path: own.clone(),
-            why: Why::NotSeen(e.kind()),
-        };
+    /// named by the way up to it (`.`, `./..`), to the top. A step that
+    /// cannot be told from the top is a directory that cannot be searched.
+    fn nearest_unnamed() -> Result<Found, EnvFileRefused> {
         let mut dir = PathBuf::from(".");
-        while !is_top(&dir).map_err(not_seen)? {
+        let own = std::iter::once(Ok(dir.clone()));
+        let above = std::iter::from_fn(move || {
+            let top = is_top(&dir);
             dir.push("..");
-            let path = dir.join(NAME);
-            if is_there(&path).map_err(not_seen)? {
-                return Self::read(&path).map(Some);
+            match top {
+                Ok(true) => None,
+                Ok(false) => Some(Ok(dir.clone())),
+                Err(e) => Some(Err((dir.clone(), e))),
             }
+        });
+        Self::search(own.chain(above))
+    }
+
+    /// The nearest `.env` on the way up `dirs`, the working directory
+    /// first. At each one, by what stands at its `.env`:
+    ///
+    /// - a file, or a link to one: read whole, or refused by its path;
+    /// - a link that cannot be followed: refused by its path;
+    /// - nothing, or a thing that is no file: the search goes on above;
+    /// - not known, the directory closed to the search: the working
+    ///   directory's own is refused, and one above ends the search there
+    ///   with nothing found, for the caller to say.
+    fn search(
+        dirs: impl Iterator<Item = Result<PathBuf, (PathBuf, io::Error)>>,
+    ) -> Result<Found, EnvFileRefused> {
+        for (level, dir) in dirs.enumerate() {
+            let (dir, e) = match dir.and_then(|dir| at(dir.join(NAME)).map_err(|e| (dir, e))) {
+                Ok(Some(path)) => return Self::read(&path?).map(Found::File),
+                Ok(None) => continue,
+                Err(closed) => closed,
+            };
+            let kind = e.kind();
+            return if level == 0 {
+                Err(EnvFileRefused {
+                    path: dir.join(NAME),
+                    why: Why::NotSeen(kind),
+                })
+            } else {
+                Ok(Found::NotLookedAbove(NotLookedAbove { dir, kind }))
+            };
         }
-        Ok(None)
+        Ok(Found::None)
     }
 
     /// The file at `path`, read whole.
@@ -233,14 +301,26 @@ impl EnvFile {
     }
 }
 
-/// Whether a file is at `path`. A directory is none; a link to nothing is a
-/// file that was given and is not there, a fault.
-fn is_there(path: &Path) -> io::Result<bool> {
-    match std::fs::metadata(path) {
-        Ok(found) => Ok(found.is_file()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => Ok(false),
-        Err(e) => Err(e),
-    }
+/// The file at `path`, when one is there to read: a file, or a link to one.
+/// `None` for nothing there, and for a thing that is no file, a directory of
+/// that name among them. A link that cannot be followed, one to nothing
+/// among them, is a file that was given and is not there: a fault, by its
+/// path.
+///
+/// # Errors
+///
+/// Whether anything is there could not be seen: its directory is closed.
+fn at(path: PathBuf) -> io::Result<Option<Result<PathBuf, EnvFileRefused>>> {
+    let found = match std::fs::symlink_metadata(&path) {
+        Ok(found) if found.is_symlink() => std::fs::metadata(&path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        found => Ok(found?),
+    };
+    Ok(match found {
+        Ok(found) if found.is_file() => Some(Ok(path)),
+        Ok(_) => None,
+        Err(e) => Some(Err(not_opened(&path, &e))),
+    })
 }
 
 /// Whether no directory is above `dir`: the one above the top is the top.
@@ -251,7 +331,7 @@ fn is_top(dir: &Path) -> io::Result<bool> {
     Ok((here.dev(), here.ino()) == (above.dev(), above.ino()))
 }
 
-/// Not known here, so nothing above an unnamed directory is taken as absent.
+/// Not known here, so nothing above an unnamed directory is looked for.
 #[cfg(not(unix))]
 fn is_top(_: &Path) -> io::Result<bool> {
     Err(io::ErrorKind::Unsupported.into())

@@ -127,23 +127,62 @@ fn a_last_line_is_read_with_or_without_its_newline() {
     assert_eq!(read(b"").unwrap(), []);
 }
 
+/// The values the nearest file from `from` gives; `None` with no file.
+fn nearest(from: &Path) -> Option<Vec<String>> {
+    match EnvFile::nearest(from).unwrap() {
+        Found::File(file) => Some(file.variables().map(|(_, v)| v).collect()),
+        Found::None | Found::NotLookedAbove(_) => None,
+    }
+}
+
 #[test]
 fn the_nearest_file_is_the_one_read() {
     let dir = tempfile::tempdir().unwrap();
     let below = dir.path().join("a").join("b");
     std::fs::create_dir_all(&below).unwrap();
-    let of = |from: &Path| {
-        let file = EnvFile::nearest(from).unwrap().unwrap();
-        file.variables().map(|(_, v)| v).collect::<Vec<_>>()
-    };
+    assert_eq!(nearest(&below), None, "none to the top");
     std::fs::write(dir.path().join(NAME), "A=above").unwrap();
-    // A directory of that name is no file.
+    // A directory of that name is no file, and the search goes on above it.
     std::fs::create_dir(dir.path().join("a").join(NAME)).unwrap();
-    assert_eq!(of(&below), ["above"]);
+    assert_eq!(nearest(&below).unwrap(), ["above"]);
     std::fs::write(below.join(NAME), "A=own").unwrap();
-    assert_eq!(of(&below), ["own"]);
+    assert_eq!(nearest(&below).unwrap(), ["own"]);
     std::fs::write(below.join(NAME), "x y").unwrap();
     assert!(EnvFile::nearest(&below).is_err(), "never the one above it");
+}
+
+/// A directory that cannot be searched: the working directory's own is
+/// refused, and one above it ends the search with nothing found.
+#[test]
+fn a_closed_directory_above_ends_the_search_and_the_own_one_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let closed = || io::Error::from(io::ErrorKind::PermissionDenied);
+    let own = || Ok(dir.path().to_path_buf());
+    let above = || Err((dir.path().join(".."), closed()));
+    let Ok(Found::NotLookedAbove(said)) = EnvFile::search([own(), above(), own()].into_iter())
+    else {
+        panic!("the search ends above");
+    };
+    assert_eq!(said.dir, dir.path().join(".."));
+    assert_eq!(
+        said.to_string(),
+        format!(
+            "{} cannot be searched (permission denied): no `.env` was looked for in it or \
+             above it, and none is nearer. The settings are the environment's alone.",
+            said.dir.display()
+        )
+    );
+    let refused = EnvFile::search([above(), own()].into_iter()).err().unwrap();
+    assert_eq!(refused.path, dir.path().join("..").join(NAME));
+    assert_eq!(
+        refused.why(),
+        "the working directory cannot be read (permission denied), so the wallet cannot tell \
+         whether a `.env` was meant"
+    );
+    // The file that is nearer is the one read, the closed one never asked.
+    std::fs::write(dir.path().join(NAME), "A=own").unwrap();
+    let found = EnvFile::search([own(), above()].into_iter());
+    assert!(matches!(found, Ok(Found::File(_))));
 }
 
 #[cfg(unix)]
@@ -167,6 +206,10 @@ fn a_file_that_is_there_and_cannot_be_opened_is_refused_by_name() {
         refused(dir.path()).why(),
         "it cannot be opened (entity not found)"
     );
+    // From a directory below it too: by its own path.
+    let below = dir.path().join("below");
+    std::fs::create_dir(&below).unwrap();
+    assert_eq!(refused(&below), refused(dir.path()));
     std::fs::remove_file(&path).unwrap();
     std::fs::write(&path, "A=1").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
