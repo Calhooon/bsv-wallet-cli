@@ -6,7 +6,7 @@
 
 use bsv_wallet_toolbox::services::mock::{MockErrorKind, MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::WriteOne;
-use bsv_wallet_toolbox::{MonitorStorage, StorageSqlx, WalletStorageProvider};
+use bsv_wallet_toolbox::{MonitorStorage, StorageSqlx, WalletServices, WalletStorageProvider};
 
 use super::{write, Family, Shape, BEATEN_AT};
 use crate::spend_gate::tests::{assess, opts, UserCoins};
@@ -53,7 +53,7 @@ impl Family {
     }
 
     /// One served pass at `depth`, `minutes` from now.
-    async fn pass(&self, services: &MockWalletServices, depth: u32, minutes: i64) {
+    async fn pass(&self, services: &dyn WalletServices, depth: u32, minutes: i64) {
         let tick = opts(depth, true).tick();
         crate::broadcast_reconcile::run_served_pass(
             &self.storage,

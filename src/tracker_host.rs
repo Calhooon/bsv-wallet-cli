@@ -1151,7 +1151,11 @@ async fn store_row_in<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
 /// A stored `beaten` verdict stands whatever `row` carries: every pass reads
 /// its rows, asks its services and writes them back, and a competitor's proof
 /// kept in between, with the hold it ended, would be written over by the
-/// verdict as it was read. That verdict is [`beaten::keep`]'s alone to change.
+/// verdict as it was read. That verdict is [`beaten::keep`]'s alone to change,
+/// and so is the word it gives: `conflicted` stands while the verdict holds the
+/// competitor's proof, since the lineage rule reads the word
+/// ([`crate::store::dead_lineage_rows`]). Our own payment `mined` after all is
+/// written over it.
 async fn store_word_in<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
     executor: E,
     kept_word: Option<&str>,
@@ -1173,7 +1177,13 @@ async fn store_word_in<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
              reannounce_beef, reannounce_at, on_accept, chain, verdict, follow_up, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(txid) DO UPDATE SET built = excluded.built, hints = excluded.hints, \
-            bump = excluded.bump, word = excluded.word, height = excluded.height, \
+            bump = excluded.bump, \
+            word = CASE WHEN tracker_states.word = 'conflicted' AND excluded.word <> 'mined' \
+                  AND CASE WHEN json_valid(tracker_states.verdict) \
+                     THEN tracker_states.verdict ->> '$.kind' = 'beaten' \
+                        AND tracker_states.verdict -> '$.proof' <> 'null' ELSE 0 END \
+               THEN tracker_states.word ELSE excluded.word END, \
+            height = excluded.height, \
             header_hash = excluded.header_hash, reask = excluded.reask, asks = excluded.asks, \
             next_ask_at = excluded.next_ask_at, reannounce_beef = excluded.reannounce_beef, \
             reannounce_at = excluded.reannounce_at, on_accept = excluded.on_accept, \

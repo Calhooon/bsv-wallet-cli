@@ -17,7 +17,7 @@ use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::StorageSqlx;
 
 /// `(road, how it ended)` of the hold of `txid`.
-async fn hold_of(storage: &StorageSqlx, txid: &str) -> (String, Option<String>) {
+pub(super) async fn hold_of(storage: &StorageSqlx, txid: &str) -> (String, Option<String>) {
     sqlx::query_as("SELECT road, ended_by FROM refusal_holds WHERE txid = ?")
         .bind(txid)
         .fetch_one(storage.pool())
