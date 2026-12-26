@@ -670,6 +670,20 @@ pub(crate) fn log_held_again(payments: &[String]) {
     }
 }
 
+/// Log `payment` held again because it is not proven any more and its row still
+/// keeps the proof of the transaction that beat it.
+pub(crate) fn log_unproven_again(payment: &str) {
+    tracing::warn!(
+        marker = "refusal_held",
+        txid = %payment,
+        road = "beaten",
+        reopened = true,
+        "payment held again: it was mined and is not any more, and the proof of the transaction \
+         that beat it is still kept; its coins, and those of what was built on it, wait until \
+         that transaction is SPEND_DEPTH blocks deep, or this payment is mined again"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

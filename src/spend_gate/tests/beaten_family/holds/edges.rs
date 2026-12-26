@@ -31,7 +31,7 @@ async fn held_sats(storage: &StorageSqlx) -> u64 {
 }
 
 /// `word` on the transaction `txid`, `request` on its request.
-async fn set_words(family: &Family, txid: &str, word: &str, request: &str) {
+pub(super) async fn set_words(family: &Family, txid: &str, word: &str, request: &str) {
     for (sql, word) in [
         ("UPDATE transactions SET status = ? WHERE txid = ?", word),
         (

@@ -1,12 +1,13 @@
 //! The chain under a beaten payment's hold moved: a competitor's block was
-//! replaced, so the hold it ended is open again; or our own payment is proven
-//! after all, so what a failed payment built on it spends is locked again.
+//! replaced, so the hold it ended is open again; our own payment's was, while
+//! its row keeps a competitor's proof, so the hold is too; or our own payment
+//! is proven after all, so what a failed payment built on it spends is locked again.
 
 use anyhow::Result;
 use bsv_wallet_toolbox::StorageSqlx;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::{open_in, verdicts_kept, Member, FAMILIES};
+use super::{open_in, verdicts_kept, Member, BEATEN_REASON, FAMILIES};
 use crate::store::competitors::inputs_of;
 use crate::store::refusal_hold::{tables_present, tables_present_on, TABLES};
 
@@ -189,6 +190,51 @@ pub async fn open_replaced_on(
     let payment = [payment.to_string()];
     hold_again(conn, &payment, &payment, now, look_at).await?;
     Ok(true)
+}
+
+/// Our payment `payment` was `mined` beside a competitor's proof its row still
+/// keeps, and is not any more: whatever its hold ended by is overtaken, so it
+/// is open again in the caller's write, looked at no sooner than `look_at`.
+/// It is held as beaten whatever road opened it first, since the close step
+/// looks at a competitor's proof on that road alone; and open though it lists
+/// no coin, or though the payment was beaten before the first open and had
+/// none, so that no kept proof is left with nothing to look at it. Answers
+/// whether it was opened: not when it is open. None on a store without the
+/// tables.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn open_unproven_on(
+    conn: &mut SqliteConnection,
+    payment: &str,
+    now: i64,
+    look_at: i64,
+) -> Result<bool> {
+    let there = tables_present_on(conn, &TABLES[..2]).await? == 2;
+    if !there || is_open(conn, payment).await? {
+        return Ok(false);
+    }
+    let asked = [payment.to_string()];
+    hold_again(conn, &asked, &asked, now, look_at).await?;
+    // The opening ends at once a hold that lists no coin.
+    sqlx::query(
+        "UPDATE refusal_holds SET ended_at = NULL, ended_by = NULL, reason = ? WHERE txid = ?",
+    )
+    .bind(BEATEN_REASON)
+    .bind(payment)
+    .execute(&mut *conn)
+    .await?;
+    Ok(true)
+}
+
+/// Whether the hold of `payment` is open, read on `conn`.
+async fn is_open(conn: &mut SqliteConnection, payment: &str) -> Result<bool> {
+    let open = "SELECT EXISTS (SELECT 1 FROM refusal_holds WHERE txid = ? AND ended_at IS NULL)";
+    Ok(sqlx::query_scalar(open)
+        .bind(payment)
+        .fetch_one(conn)
+        .await?)
 }
 
 /// Our payment `payment` is proven, and its hold of the road ends in the

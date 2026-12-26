@@ -6,16 +6,16 @@
 
 use anyhow::Result;
 use bsv_sdk::transaction::MerklePath;
-use bsv_tracker::{CheckError, Height, Proof, Timestamp, TxId, Word};
+use bsv_tracker::{CheckError, Height, Proof, Timestamp, TxId};
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
 use super::{
-    ensure_tables, load_row, look_again, store_row_in, word_label, HeaderSnapshot, StoredVerdict,
+    ensure_tables, load_row, look_again, store_verdict_in, HeaderSnapshot, StoredVerdict,
     TickOptions, TrackedRow,
 };
-use crate::store::refusal_hold::beaten::{open_replaced_on, set_verdict, verdict_on};
+use crate::store::refusal_hold::beaten::{open_replaced_on, verdict_on};
 
 /// A competitor's proof as the row keeps it. The bytes are kept with the
 /// path: the crate measures a competitor by its own bytes, never by a length
@@ -82,6 +82,23 @@ pub struct Beaten {
     pub next_at: Option<Timestamp>,
 }
 
+/// Whether `verdict`, as stored, is a `beaten` one: what the JSON says of
+/// itself, so one this build cannot read whole is known for what it is.
+pub(super) fn is_beaten(verdict: &str) -> bool {
+    stored_kind(verdict).is_some()
+}
+
+/// Whether `verdict`, as stored, keeps a competitor's proof.
+pub(super) fn keeps_a_proof(verdict: &str) -> bool {
+    stored_kind(verdict).is_some_and(|kept| !kept["proof"].is_null())
+}
+
+/// The JSON of a stored `beaten` verdict; `None` for any other.
+fn stored_kind(verdict: &str) -> Option<serde_json::Value> {
+    let stored: serde_json::Value = serde_json::from_str(verdict).ok()?;
+    (stored["kind"] == "beaten").then_some(stored)
+}
+
 /// What the row of `txid` keeps of its competitors; empty with no row, or
 /// one that keeps nothing of them.
 ///
@@ -116,14 +133,13 @@ pub(crate) async fn read_on(conn: &mut SqliteConnection, txid: &str) -> Result<B
 }
 
 /// Keep `kept` on the row of `txid`, a new one when it has none, in place of
-/// `was`, what its writer read there; and write its word. A proof kept never
-/// stands beside another word than `conflicted` (#785): whatever `headers`
-/// read or could not read of its block, the word moves only in the write that
-/// lets the proof go. With no proof kept it is the word of the row's hints,
-/// whose own re-ask then looks for the payment's own proof. Our own payment
-/// `mined`, by its replay against `headers`, is written over either. Where the
-/// row keeps something else than `was` by now, another writer was here since
-/// the read: nothing is written, and the answer is `false`.
+/// `was`, what its writer read there; and write its word, by the statement
+/// every writer of a row shares ([`store_verdict_in`]): beside a proof kept,
+/// `conflicted` unless our own payment replays `mined` against `headers`; with
+/// none kept, the word of the replay, whose own re-ask then looks for the
+/// payment's own proof. Where the row keeps something else than `was` by now,
+/// another writer was here since the read: nothing is written, and the answer
+/// is `false`.
 ///
 /// The one place a competitor's proof leaves a row. A write without the proof
 /// `was` had opens again, itself, the hold that proof ended, so no order of
@@ -157,19 +173,13 @@ pub async fn keep<V: WalletServices + ?Sized>(
     }
     headers.extend(services, row.heights()).await;
     let (state, _) = row.replay(&opts.params(), headers);
-    let word = match (state.word(), &kept.proof) {
-        (Word::Mined(_), _) | (_, None) => word_label(state.word()),
-        (_, Some(_)) => "conflicted",
-    };
     let mut tx = storage.write_tx().await?;
     if read_on(&mut tx, txid).await? != *was {
         return Ok(false);
     }
-    store_row_in(&mut *tx, &row, &state, now, None).await?;
-    // The one write of this verdict and of its word: [`store_row_in`] leaves
-    // stored ones.
     let verdict = serde_json::to_string(&row.verdict)?;
-    set_verdict(&mut tx, &row.txid, (&verdict, word)).await?;
+    let said = (None, Some(verdict.as_str()));
+    store_verdict_in(&mut tx, said, &row, &state, now, None).await?;
     let (at, look_at) = look_again(now)?;
     let opened = dropped && open_replaced_on(&mut tx, txid, at, look_at).await?;
     tx.commit().await?;
