@@ -247,18 +247,18 @@ impl EnvFile {
                 path.display()
             );
         }
-        let mut text = std::fs::read(path).map_err(|e| not_opened(path, &e))?;
+        let mut bytes = std::fs::read(path).map_err(|e| not_opened(path, &e))?;
         // The byte-order mark some editors write, which `dotenvy::dotenv`
         // drops too.
-        if text.first_chunk() == Some(b"\xEF\xBB\xBF") {
-            text.drain(..3);
+        if bytes.first_chunk() == Some(b"\xEF\xBB\xBF") {
+            bytes.drain(..3);
         }
         // A last line with no newline is read as any other line is.
-        if !text.ends_with(b"\n") {
-            text.push(b'\n');
+        if !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
         }
         let path = path.to_path_buf();
-        let file = Self { path, text };
+        let file = Self { path, text: bytes };
         match file.lone_return().or_else(|| file.first_unread()) {
             None => Ok(file),
             Some(why) => Err(EnvFileRefused {
