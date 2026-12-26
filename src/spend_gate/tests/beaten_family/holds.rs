@@ -71,9 +71,20 @@ impl Family {
         clock: &FixedClock,
         feed: Option<&mut crate::chain_feed::FeedPuller>,
     ) {
-        let (storage, tick) = (&self.storage, opts(depth, true).tick());
+        let tick = opts(depth, true).tick();
+        self.pass_with(services, &tick, clock, feed).await;
+    }
+
+    /// [`Self::pass_on`] under the options `tick`.
+    async fn pass_with(
+        &self,
+        services: &dyn WalletServices,
+        tick: &crate::tracker_host::TickOptions,
+        clock: &FixedClock,
+        feed: Option<&mut crate::chain_feed::FeedPuller>,
+    ) {
         let pass = crate::broadcast_reconcile::run_served_pass;
-        let ran = pass(storage, services, clock, &tick, None, feed, 30).await;
+        let ran = pass(&self.storage, services, clock, tick, None, feed, 30).await;
         ran.unwrap();
     }
 
