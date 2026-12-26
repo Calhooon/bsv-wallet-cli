@@ -129,7 +129,8 @@ mod read;
 mod serve;
 
 pub(crate) use read::token_shape;
-use read::{nested_deeper_than, CallbackWords, NESTING_MAX, TOO_DEEP};
+use read::CallbackWords;
+pub(crate) use read::{nested_deeper_than, NESTING_MAX, TOO_DEEP};
 pub use serve::serve;
 
 /// What a token, a request and a connection may cost the relay (the

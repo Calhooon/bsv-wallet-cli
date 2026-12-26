@@ -14,7 +14,9 @@
 //!
 //! - **live**: admitted, the next power is asked;
 //! - **revoked**: 400 `ERR_PERMISSION_DENIED` `The user has denied the
-//!   request for permission.` at once, no pending row (W3);
+//!   request for permission.` at once, no pending row (W3); at a door whose
+//!   power is the same whatever its body says, before the body is read
+//!   ([`refuse_revoked`], #753);
 //! - **none, or expired**: the call opens or joins the power's pending row
 //!   and is **held** until the owner answers it (`grant` asks the next
 //!   power, `deny` is 400 `Permission denied.`), the row is deleted (a
@@ -59,8 +61,11 @@
 
 use std::time::Duration;
 
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
+use axum::http::Method;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use bsv_sdk::wallet::{Counterparty, Protocol, SecurityLevel};
 use tokio::sync::oneshot;
 
@@ -102,6 +107,38 @@ pub const PENDING_LIMIT: &str =
 /// The shutdown's answer to a held call, the MetaNet Client's text
 /// (`electron/httpServer.ts:277-281` at bsv-desktop `b791cb2`).
 pub const SHUTTING_DOWN: &str = "WALLET_BRIDGE_UNAVAILABLE: HTTP server shutting down";
+
+/// `listCertificates`' protocol, whatever its body names.
+pub(crate) const CERTIFICATE_LIST: &str = "certificate list";
+/// The two discovery doors' protocol, whatever their bodies name.
+pub(crate) const IDENTITY_RESOLUTION: &str = "identity resolution";
+
+/// The protocol the door at `path` asks whatever its body says. Every other
+/// door that asks a power names it from its body: a revoked row is one
+/// power's (its kind and its key), and the key is the body's.
+fn fixed_protocol(path: &str) -> Option<&'static str> {
+    match path {
+        "/listCertificates" => Some(CERTIFICATE_LIST),
+        "/discoverByIdentityKey" | "/discoverByAttributes" => Some(IDENTITY_RESOLUTION),
+        _ => None,
+    }
+}
+
+/// The layer between the gate and the body's read (#753): a call its door
+/// would refuse for a revoked row whatever its body says is refused here,
+/// the body unread. Every other call goes on to its door, which asks as
+/// before.
+pub(crate) async fn refuse_revoked(asker: Asker, request: Request, next: Next) -> Response {
+    let door = request.uri().path();
+    let refusal = match fixed_protocol(door) {
+        Some(name) if request.method() == Method::POST => asker.revoked_for(door, name).await,
+        _ => Ok(()),
+    };
+    match refusal {
+        Ok(()) => next.run(request).await,
+        Err(refused) => refused.into_response(),
+    }
+}
 
 /// One power a door asks, as its handler names it from its arguments.
 pub(crate) struct Ask {
@@ -363,6 +400,25 @@ impl Asker {
     ) -> Result<(), AppError> {
         let ask = Ask::of_protocol(p, counterparty, usage);
         self.ask(call, None, vec![ask]).await
+    }
+
+    /// The refusal of a call to `call` whose fixed protocol `name` is revoked
+    /// for its originator ([`refuse_revoked`]). The seed is asked nothing.
+    async fn revoked_for(&self, call: &str, name: &str) -> Result<(), AppError> {
+        let Some(admitted) = self.admitted.as_ref().filter(|a| a.seed.is_none()) else {
+            return Ok(());
+        };
+        let power = Power::protocol(false, 1, name, None).map_err(|e| refused(&e.into()))?;
+        let row = grants::lookup(
+            self.wallet.storage(),
+            &admitted.originator,
+            &power,
+            clock()?,
+        );
+        match row.await.map_err(|e| refused(&e))? {
+            Standing::Revoked(row) => Err(revoked(admitted, &row, call)),
+            _ => Ok(()),
+        }
     }
 
     /// One power: live, revoked, or held for the owner.

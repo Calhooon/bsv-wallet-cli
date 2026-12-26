@@ -22,7 +22,9 @@
 //! parsed `Origin` and an agreeing originator with no row, within the
 //! bound per originator (#541, `super::open_bounds`; past it 429
 //! `ERR_RATE_LIMITED`). Every other door asks its powers after its
-//! arguments parse (`powers::Asker::ask`).
+//! arguments parse (`powers::Asker::ask`); a door whose power its body does
+//! not decide refuses a revoked row before the body is read
+//! (`powers::refuse_revoked`, #753).
 //!
 //! Where this is stricter than the client, by the ruling's rule 1 and the
 //! stack's charter section 13 (`lean/BrowserGate.lean` `gate`): the legacy
@@ -43,13 +45,14 @@ use axum::response::{IntoResponse, Response};
 use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
 
 use super::error::{AppError, Kind};
+use super::handlers::json_body::Bounded;
 use super::open_bounds::{self, Class, OpenBounds};
 use super::probes::Probes;
 pub use crate::config::originator::OriginatorRule;
 
 /// The route the gate does not judge: Arcade's webhook, server to server,
 /// sends no `Origin` and is authenticated by the callback token.
-const EXEMPT: &str = "/arc-callback";
+pub(super) const EXEMPT: &str = "/arc-callback";
 
 /// The client's text for a call without an `Origin`.
 pub(crate) const NO_ORIGIN: &str = "Origin header is required";
@@ -399,7 +402,10 @@ pub(crate) async fn preflight(request: Request, next: Next) -> Response {
 
 /// The refusal of a read body whose `originator` disagrees with the
 /// admitted `Origin` (#411), when the gate admitted the call.
-pub(crate) fn refuse_body(extensions: &axum::http::Extensions, body: &[u8]) -> Option<Response> {
+pub(crate) fn refuse_body(
+    extensions: &axum::http::Extensions,
+    body: Bounded<'_>,
+) -> Option<Response> {
     let admitted = extensions.get::<Admitted>()?;
     body_disagrees(admitted, body).map(IntoResponse::into_response)
 }
@@ -410,7 +416,8 @@ pub(crate) fn refuse_body(extensions: &axum::http::Extensions, body: &[u8]) -> O
 /// walk cannot read once it has met one. A body that is not a JSON object
 /// names none, and a fault before any `originator` is the door's own (its
 /// reader stops at the same byte); either way its door reads it as before.
-pub(crate) fn body_disagrees(admitted: &Admitted, body: &[u8]) -> Option<AppError> {
+pub(crate) fn body_disagrees(admitted: &Admitted, body: Bounded<'_>) -> Option<AppError> {
+    let body = body.to_parse();
     // Only an object names a field: an array body is a door's positional
     // call.
     let object = body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
@@ -495,6 +502,11 @@ mod tests {
             );
         }
         h
+    }
+
+    /// [`super::body_disagrees`] of a body within its bounds.
+    fn body_disagrees(admitted: &Admitted, body: &[u8]) -> Option<AppError> {
+        super::body_disagrees(admitted, Bounded::of(body).expect("within the bounds"))
     }
 
     fn listed() -> AllowedOrigins {
