@@ -128,7 +128,7 @@ fn named(txid: &str, why: &str) -> Vec<(String, String)> {
     vec![(format!("{txid}.0"), why.to_string())]
 }
 
-async fn run_sql(storage: &StorageSqlx, sql: &'static str) {
+pub(super) async fn run_sql(storage: &StorageSqlx, sql: &'static str) {
     sqlx::query(sql).write_on(storage).await.unwrap();
 }
 
@@ -688,7 +688,7 @@ async fn without_execute_nothing_is_written() {
 /// The report's numbers: the rows turned on per basket, the balance before
 /// and after (the default basket's rows alone), and the bound, which is each
 /// phase's own: phase (c) asks about that many coins, the most recently
-/// changed first, and phase (b) about that many spendable ones, the coins
+/// changed first and then by row from its place, and phase (b) about that many spendable ones, the coins
 /// phase (c) just offered not among them.
 #[tokio::test]
 async fn the_report_measures_what_came_back_and_bounds_each_phase_by_itself() {
@@ -704,8 +704,8 @@ async fn the_report_measures_what_came_back_and_bounds_each_phase_by_itself() {
     .last_insert_rowid();
     let mut off = Vec::new();
     for (seed, in_basket, sats, age) in [
-        ("a1", basket, 1_000, 3),
-        ("a2", protocol, 700, 2),
+        ("a1", protocol, 700, 3),
+        ("a2", basket, 1_000, 2),
         ("a3", basket, 40, 1),
     ] {
         let at = (user, in_basket);
@@ -726,21 +726,21 @@ async fn the_report_measures_what_came_back_and_bounds_each_phase_by_itself() {
         on.push(coin(&storage, at, &seed.repeat(32), false, Some(900), sats, 9).await);
     }
 
-    // A bound of 2: phase (c) asks about the two newest and leaves one;
-    // phase (b) still asks about two spendable coins and leaves one.
+    // A bound of 2: phase (c) asks about the newest, then the first by row,
+    // and leaves one; phase (b) still asks about two spendable coins and leaves one.
     let (report, asked) = pass(&storage, true, 2, UNSPENT).await;
     assert_eq!(asked, 4);
     assert_eq!((report.back_on_checked, report.more_off), (2, 1));
     assert_eq!((report.chain_checked, report.more_to_check), (2, 1));
     assert_eq!(report.unspent_count, 2);
     assert_eq!(
-        flag(&storage, off[0]).await.0,
+        flag(&storage, off[1]).await.0,
         0,
-        "the oldest is left unasked"
+        "neither the newest nor the first by row: left unasked"
     );
     assert_eq!(
         (
-            flag(&storage, off[1]).await.0,
+            flag(&storage, off[0]).await.0,
             flag(&storage, off[2]).await.0
         ),
         (1, 1)
@@ -773,9 +773,9 @@ async fn the_report_measures_what_came_back_and_bounds_each_phase_by_itself() {
             "Phase (c) back on: 2 output(s) that read off with no spender probed (1 more not asked about: \
              --max-chain-checks bounds each phase by itself; run again with --execute to go on)"
                 .to_string(),
-            "  changed in the last day, taken first: 2".to_string(),
-            "  by output row: none; 1 left before it starts again from the first; \
-             the next pass starts from the first"
+            "  changed in the last day, taken first: 1".to_string(),
+            "  by output row: 1 to 1; 1 left before it starts again from the first; \
+             the next pass goes on after 1"
                 .to_string(),
             "  unspent by two providers' clean answers — offered again: 2 (740 sats)".to_string(),
             "  left off: 0".to_string(),
@@ -800,7 +800,7 @@ async fn the_report_measures_what_came_back_and_bounds_each_phase_by_itself() {
 
     let (next, _) = pass(&storage, true, 2, UNSPENT).await;
     assert_eq!((next.back_on_checked, next.more_off), (1, 0));
-    assert_eq!(flag(&storage, off[0]).await.0, 1);
+    assert_eq!(flag(&storage, off[1]).await.0, 1);
     assert_eq!(
         (next.balance_before, next.balance_after),
         (9_340, Some(10_340))

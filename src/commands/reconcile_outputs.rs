@@ -155,11 +155,12 @@ impl Standing {
 }
 
 /// Of phase (c)'s bound, how many the coins changed in the last day may take
-/// ahead of the place: all but a quarter. The rest is the place's, so a store
-/// that turned off more coins in a day than the bound still goes on through
-/// every other one, those of the day that did not fit among them.
+/// ahead of the place: at most three quarters, rounded down, so at least one
+/// check of every pass goes on from the place. A store that turned off more
+/// coins in a day than the bound still goes through every other one, those of
+/// the day that did not fit among them.
 const fn first_share(bound: usize) -> usize {
-    bound - bound / 4
+    bound - bound.div_ceil(4)
 }
 
 #[derive(Default, Debug, Clone)]
