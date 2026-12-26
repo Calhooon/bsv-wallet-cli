@@ -203,6 +203,10 @@ pub const CLAIM_HELD_WITHOUT_A_TRACKER: &str = "claim held, not announced: no ch
 pub const RECORD_HELD_WITHOUT_A_TRACKER: &str = "mined, and its record in the wallet is held: no \
      chain tracker is configured (CHAINTRACKS_URL=off), so the wallet could not record it; it is \
      recorded once CHAINTRACKS_URL names your header service";
+/// The fault of a mined row whose header was to be read again and was not
+/// answered.
+const HEADER_UNREAD: &str = "the header of its block was not answered: it stays mined as stored \
+     and is read again at the next pass";
 /// Recent tips kept to see a moved header (without the feed).
 pub(crate) const TIP_RING: usize = 12;
 /// Headers one read asks the header service for at once, at most: one batch of
@@ -1930,12 +1934,11 @@ async fn moved_since<V: WalletServices + ?Sized>(
     let mut unread = false;
     for at in (0..ring.len()).rev() {
         let height = ring[at].0;
-        if height > tip_height {
-            unread = true;
-            continue;
-        }
         let active = if height == tip_height {
             tip_hash.clone()
+        } else if height > tip_height {
+            unread = true;
+            continue;
         } else {
             snapshot.extend(services, [height]).await;
             let Ok(Some(header)) = snapshot.header_at(height) else {
@@ -2058,7 +2061,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     // row is. With the feed the crate's own step rechecks them on the event
     // (ruling (5)), so the pass reads no ring and no mined row.
     let mut snapshot = HeaderSnapshot::take(services, []).await;
-    let (moved_from, ring) = if opts.feed_held {
+    let (moved_from, mut ring) = if opts.feed_held {
         (None, None)
     } else {
         moved_since(services, &mut snapshot, read_ring(storage).await).await
@@ -2104,8 +2107,20 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
 
     // Step: replay each row, feed its hints, tick its clock.
     let mut states: HashMap<TxId, State> = HashMap::new();
+    let mut unread: Vec<TxId> = Vec::new();
     for row in rows.iter_mut() {
         let (state, fault) = row.replay(&params, &snapshot);
+        let could_not_look = matches!(
+            fault,
+            Some(CheckError::Headers(_) | CheckError::Unavailable(_))
+        );
+        if could_not_look && row.stored_word.as_deref() == Some("mined") {
+            // Its header was not answered, which is no word on its block: the
+            // row is not written, and it is read again at the next pass.
+            report.faults.push(format!("{}: {HEADER_UNREAD}", row.txid));
+            unread.push(row.txid.clone());
+            continue;
+        }
         if let Some(fault) = fault {
             // The stored path does not check against the active header:
             // the row is back at its hint-tier word with a re-ask, due now.
@@ -2127,6 +2142,10 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
             row.next_ask_at = None;
         }
         states.insert(row.txid.clone(), state);
+    }
+    if !unread.is_empty() {
+        rows.retain(|row| !unread.contains(&row.txid));
+        ring = None;
     }
     while let Ok(Some((txid, hint))) = hints.next_hint() {
         let (Some(state), Some(row)) = (

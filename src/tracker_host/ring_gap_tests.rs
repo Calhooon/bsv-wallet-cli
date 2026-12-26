@@ -2,11 +2,13 @@
 //! ring is gone (#799): every mined row above the last tip that stands,
 //! whatever the ring skipped, and on an ordinary new block none.
 
+use super::dead_proof_tests::stored_bytes;
 use super::tests::{
     header_with_hash, insert_tx, opts, path_of, proof_answer, wallet_storage, FixedClock,
 };
 use super::*;
 use crate::test_support::fixture_txid;
+use crate::test_support::slow_headers::SlowHeaders;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 
 /// The block of the mined row below every ring here.
@@ -59,7 +61,7 @@ async fn passes_at(tips: &[Height]) -> StorageSqlx {
     storage
 }
 
-async fn pass(storage: &StorageSqlx, services: &MockWalletServices) -> TickReport {
+async fn pass(storage: &StorageSqlx, services: &impl WalletServices) -> TickReport {
     tick(storage, services, &FixedClock(1_800_000_000), &opts())
         .await
         .unwrap()
@@ -160,6 +162,26 @@ async fn a_low_tip_over_a_replaced_ring_tip_reads_again() {
     let read = next_pass(&storage, &chain(104, Some(102))).await;
     assert_eq!(read, (Some(101), 1, 2, vec![LOW]));
     assert_eq!(ring_heights(&storage).await, [100, 104]);
+}
+
+/// A block between two ring tips is replaced and its header is not answered:
+/// that is no word on the block. The row there is as it was, to the byte, the
+/// ring too, and the pass says it could not look; at the next one, answered,
+/// the row leaves `mined`.
+#[tokio::test]
+async fn a_row_whose_header_is_not_answered_stays_as_it_is_until_it_is() {
+    let storage = passes_at(&[100, 105]).await;
+    let was = stored_bytes(&storage, &txid(OURS)).await;
+    let silent = SlowHeaders::silent_at(chain(106, Some(102)), &[OURS]);
+    for _ in 0..2 {
+        let report = pass(&storage, &silent).await;
+        assert_eq!(report.faults.len(), 1, "{:?}", report.faults);
+        assert_eq!(stored_bytes(&storage, &txid(OURS)).await, was);
+        assert_eq!(ring_heights(&storage).await, [100, 105]);
+    }
+    let read = next_pass(&storage, &chain(106, Some(102))).await;
+    assert_eq!(read, (Some(101), 1, 3, vec![LOW]));
+    assert_eq!(ring_heights(&storage).await, [100, 106]);
 }
 
 /// The control: an ordinary new block, one or several after the last pass,
