@@ -103,6 +103,11 @@ class Stub {
         send(res, status, { error: String(e.message || e) });
       });
     });
+    // An idle connection is the client's to close. Node's default closes it
+    // after 6 s, and a wallet that posts at that moment on its pooled
+    // connection is answered by a reset: E2E.22's payment was held for want
+    // of a broadcaster's word, in one run and not the next (#797).
+    server.keepAliveTimeout = 0;
     // The wall: a CONNECT is a TLS tunnel to a real host. Refused, counted.
     server.on('connect', (req, socket) => {
       this.leak(`CONNECT ${req.url}`);
