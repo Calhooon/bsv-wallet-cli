@@ -488,6 +488,10 @@ pub(crate) async fn gate(request: Request, next: Next) -> Response {
                 "host",
             );
         }
+        // Admitted with no bearer set: a listed page, or a caller that
+        // carries no mark of a browser's page. Its answer is written to its
+        // end whoever needs a place.
+        super::connections::vouch(&request);
     }
 
     let mut response = next.run(request).await;

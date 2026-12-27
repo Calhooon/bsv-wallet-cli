@@ -1,6 +1,7 @@
 pub mod audit;
 pub mod broadcast_follow_up;
 pub mod browser_gate;
+pub mod connections;
 pub mod handlers;
 pub mod post_word;
 pub mod types;
@@ -132,7 +133,9 @@ async fn auth_middleware(headers: HeaderMap, request: Request, next: Next) -> Re
             .and_then(|v| v.strip_prefix("Bearer "));
 
         match provided {
-            Some(t) if t == expected => {}
+            // The bearer's caller: its answer is written to its end
+            // whoever needs a place.
+            Some(t) if t == expected => connections::vouch(&request),
             _ => {
                 return (
                     StatusCode::UNAUTHORIZED,
@@ -394,6 +397,10 @@ async fn arc_callback(
             .into_response();
     }
 
+    // The broadcaster's own caller: only now is its body read, and its
+    // answer is written to its end whoever needs a place.
+    connections::vouch(&request);
+    let json = says_json(request.headers());
     let bytes = match axum::body::to_bytes(request.into_body(), 1_000_000).await {
         Ok(b) => b,
         Err(_) => {
@@ -403,6 +410,12 @@ async fn arc_callback(
             )
                 .into_response();
         }
+    };
+    // Read as every other door's JSON body is ([`lenient_json_body`]).
+    let bytes = if json {
+        lenient(bytes, "/arc-callback")
+    } else {
+        bytes
     };
     let payload: serde_json::Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
@@ -504,15 +517,36 @@ const BEEF_DOORS: [&str; 2] = ["/createAction", "/internalizeAction"];
 /// The body cap of the routes that carry no BEEF.
 const BODY_CAP: usize = 50 * 1024 * 1024;
 
-/// Rewrite lone surrogate escapes in JSON request bodies before the `Json`
-/// extractors see them (see [`sanitize_lone_surrogates`]).
-async fn lenient_json_body(request: Request, next: Next) -> Response {
-    let is_json = request
-        .headers()
+/// Whether a request says its body is JSON, as [`lenient_json_body`] reads
+/// it.
+fn says_json(headers: &HeaderMap) -> bool {
+    headers
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.to_ascii_lowercase().contains("json"));
-    if !is_json {
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("json"))
+}
+
+/// A JSON body with its lone surrogate escapes rewritten
+/// ([`sanitize_lone_surrogates`]), said at warn for `path` where one was.
+fn lenient(bytes: axum::body::Bytes, path: &str) -> axum::body::Bytes {
+    match sanitize_lone_surrogates(&bytes) {
+        std::borrow::Cow::Borrowed(_) => bytes,
+        std::borrow::Cow::Owned(fixed) => {
+            tracing::warn!(
+                path = %path,
+                "json body carried a lone UTF-16 surrogate escape; substituted U+FFFD"
+            );
+            fixed.into()
+        }
+    }
+}
+
+/// Rewrite lone surrogate escapes in JSON request bodies before the `Json`
+/// extractors see them (see [`sanitize_lone_surrogates`]). The callback's
+/// door reads its own body, after it has judged its token
+/// ([`arc_callback`]): no body is read here for a caller no layer admitted.
+async fn lenient_json_body(request: Request, next: Next) -> Response {
+    if !says_json(request.headers()) || request.uri().path() == "/arc-callback" {
         return next.run(request).await;
     }
     let (parts, body) = request.into_parts();
@@ -531,16 +565,7 @@ async fn lenient_json_body(request: Request, next: Next) -> Response {
                 .into_response();
         }
     };
-    let body = match sanitize_lone_surrogates(&bytes) {
-        std::borrow::Cow::Borrowed(_) => axum::body::Body::from(bytes),
-        std::borrow::Cow::Owned(fixed) => {
-            tracing::warn!(
-                path = %parts.uri.path(),
-                "json body carried a lone UTF-16 surrogate escape; substituted U+FFFD"
-            );
-            axum::body::Body::from(fixed)
-        }
-    };
+    let body = axum::body::Body::from(lenient(bytes, parts.uri.path()));
     next.run(Request::from_parts(parts, body)).await
 }
 
@@ -559,6 +584,7 @@ pub async fn run_listing(
     config: ServerConfig,
     origins: AllowedOrigins,
 ) -> Result<()> {
+    connections::ready(config.tls.is_some());
     // Once at start (daemon and serve both come here): the holds a 0.15
     // process left in `spend_gate_holds` are change again. The gate writes
     // no hold from 0.16: it offers (`create_action_offering`). A heal that
@@ -573,30 +599,13 @@ pub async fn run_listing(
     let app = make_router_listing(wallet, config, owed, origins);
     let addr = SocketAddr::from((bind_addr, port));
 
-    #[cfg(feature = "tls")]
-    if let Some(tls_cfg) = tls {
-        use axum_server::tls_rustls::RustlsConfig;
-        let rustls = RustlsConfig::from_pem_file(&tls_cfg.cert_path, &tls_cfg.key_path).await?;
-        tracing::info!("HTTPS server listening on {addr}");
-        eprintln!("HTTPS server listening on {addr}");
-        axum_server::bind_rustls(addr, rustls)
-            .serve(app.into_make_service())
-            .await?;
-        return Ok(());
-    }
-
-    #[cfg(not(feature = "tls"))]
-    if tls.is_some() {
-        anyhow::bail!("TLS requested but binary was built without `--features tls`");
-    }
-
-    tracing::info!("HTTP server listening on {addr}");
-    eprintln!("HTTP server listening on {addr}");
+    let scheme = if tls.is_some() { "HTTPS" } else { "HTTP" };
+    let tls = tls.as_ref().map(connections::tls).transpose()?;
+    tracing::info!("{scheme} server listening on {addr}");
+    eprintln!("{scheme} server listening on {addr}");
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    connections::serve_over(listener, app, tls, shutdown_signal()).await;
 
     Ok(())
 }
@@ -749,6 +758,13 @@ async fn permission_audit_reset(headers: HeaderMap) -> Response {
 pub fn allowed_origins_from_env() -> Result<AllowedOrigins> {
     AllowedOrigins::from_env().map_err(|refused| anyhow::anyhow!("{refused}"))
 }
+
+#[cfg(test)]
+mod connections_tests;
+
+#[cfg(test)]
+#[cfg(feature = "tls")]
+mod tls_tests;
 
 #[cfg(test)]
 mod lenient_json_tests {
