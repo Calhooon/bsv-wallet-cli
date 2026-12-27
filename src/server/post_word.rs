@@ -57,6 +57,12 @@ pub struct PostWord {
     /// proof, a competitor's checked proof or `bsv-wallet release-held`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held: Option<HeldWord>,
+    /// Why the payment is not settled and must not be paid again, where a
+    /// broadcaster keeps it beside another transaction that spends the same
+    /// coin ([`crate::not_settled`]). `createAction`'s and `signAction`'s
+    /// answers alone carry it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_settled: Option<String>,
 }
 
 /// An open hold as an answer carries it, the three fields `GET /tx/{txid}`
@@ -141,7 +147,30 @@ pub async fn post_word(storage: &StorageSqlx, identity: &str, txid: &str) -> Opt
             road,
             reason,
         }),
+        not_settled: None,
     })
+}
+
+/// [`post_word`] of a payment of the caller's own, with what a person is told
+/// where it is contended: by the follow-up's probe (`contended`), or by a
+/// broadcaster's own last word on record.
+pub async fn payment_word(
+    storage: &StorageSqlx,
+    identity: &str,
+    txid: &str,
+    contended: bool,
+) -> Option<PostWord> {
+    use crate::refusal_hold::release::{kept_on_record, Why};
+    let mut word = post_word(storage, identity, txid).await?;
+    let on_record = kept_on_record(storage, txid).await.unwrap_or_else(|fault| {
+        tracing::warn!(%txid, %fault, "the payment's post record was not read for its answer");
+        None
+    });
+    if contended || on_record == Some(Why::Contending) {
+        let told = crate::not_settled::NotSettled::payment(txid, word.held.is_some());
+        word.not_settled = Some(told.to_string());
+    }
+    Some(word)
 }
 
 /// What the broadcasters said to the last post of the payment `txid`, as its

@@ -203,3 +203,13 @@ fn the_dry_run_of_a_beaten_hold_says_what_may_still_be_mined() {
     let refused = dry_answer(&Ok(hold("aa", Road::Daemon, "refused", 4_000)), &[], NOW);
     assert_eq!(refused.json["warning"], RELEASE_WARNING);
 }
+
+/// A payment a broadcaster contends was neither refused nor found absent, and
+/// its mark says what may still become of it (#746).
+#[test]
+fn a_contended_payments_mark_says_that_it_may_still_be_mined() {
+    let reason = crate::refusal_hold::CONTENDED_REASON;
+    let line = mark(&hold("cc", Road::CreateAction, reason, 4_000), NOW);
+    assert!(line.contains("one of the two will be mined"), "{line}");
+    assert!(!line.contains("refused and absent"), "{line}");
+}

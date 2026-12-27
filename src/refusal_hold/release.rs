@@ -259,6 +259,13 @@ pub async fn may_hold_now(
 ///
 /// A failed read.
 pub async fn kept_on_record(storage: &StorageSqlx, txid: &str) -> Result<Option<Why>> {
+    // The library keeps the words on the request's history: with none there is
+    // no word to read.
+    let history = crate::store::history_of(storage.pool(), txid).await?;
+    let history = history.unwrap_or_default();
+    if matches!(history.trim(), "" | "{}") {
+        return Ok(None);
+    }
     let record = crate::retire_guard::post_record(storage, txid).await?;
     if let Some(record) = record.filter(|record| record.written_as_leaving) {
         let kept = record.answers.iter().filter(|one| !one.keeps_nothing);
@@ -266,8 +273,6 @@ pub async fn kept_on_record(storage: &StorageSqlx, txid: &str) -> Result<Option<
         let contending = words.iter().find(|why| **why == Why::Contending);
         return Ok(contending.or_else(|| words.first()).copied());
     }
-    let found = crate::store::request_history(storage.pool(), txid).await?;
-    let history = found.map(|(history, _)| history).unwrap_or_default();
     let last = answers::posts(&history, txid).pop();
     Ok(last
         .filter(|post| !post.holds.is_empty())

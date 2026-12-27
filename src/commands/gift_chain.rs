@@ -11,6 +11,7 @@ use anyhow::{anyhow, Result};
 use bsv_sdk::transaction::{Beef, MerklePath, Transaction};
 use bsv_sdk::wallet::{InternalizeActionArgs, InternalizeOutput, WalletPayment};
 use bsv_tracker::{Clock, Hint, HintStatus};
+use bsv_wallet_cli::not_settled::NotSettled;
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
 use crate::atomic_beef;
@@ -51,6 +52,9 @@ pub(crate) struct ClaimPost {
     pub claim_txid: String,
     pub beef: Vec<u8>,
     pub answer: PostAnswer,
+    /// A broadcaster keeps the claim beside another transaction that spends
+    /// the gift's coin.
+    pub contended: bool,
 }
 
 /// Post the claim through the wallet's broadcasters (`post_beef`: the
@@ -111,10 +115,16 @@ pub(crate) async fn broadcast_claim<V: WalletServices>(
         .post_beef(&beef, std::slice::from_ref(&claim_txid))
         .await
         .map_err(|e| anyhow!("broadcast failed: {e}"))?;
+    let contended = results.iter().flat_map(|r| &r.txid_results).any(|t| {
+        t.txid == claim_txid
+            && t.double_spend
+            && t.holding == bsv_wallet_toolbox::services::Holding::Holds
+    });
     Ok(ClaimPost {
         claim_txid,
         beef,
         answer: tracker_host::read_post(&results),
+        contended,
     })
 }
 
@@ -210,6 +220,9 @@ pub(crate) struct ClaimOutcome {
 ///   The refusal is a hint; the claim is kept with its BEEF and announced
 ///   again at the lock time by the tracker's pass (`serve`'s loop, or
 ///   `tracker-tick`).
+/// - Contended (a broadcaster keeps it beside another transaction that spends
+///   the gift's coin, #746): it may still be mined. The tracker holds it with
+///   the wallet's record, and the error is [`NotSettled`], never a refusal.
 /// - Any other refusal: an error that says what they said.
 ///
 /// `pay_script` is the wallet's deposit script: the claim's outputs paying
@@ -286,6 +299,13 @@ pub(crate) async fn announce_claim<V: WalletServices, C: Clock>(
                 not_final: Some(format!("{provider}: {said}")),
                 record: None,
             })
+        }
+        PostAnswer::NotFinal { said, .. } | PostAnswer::Refused { said } if post.contended => {
+            let refused = HintStatus::Rejected { reason: said };
+            let hint = Hint::new("post|contended".to_string(), refused, now);
+            let (txid, keep) = (&post.claim_txid, Keep::Record(record));
+            tracker_host::heard(storage, clock, opts, txid, hint, held_until, keep).await?;
+            Err(NotSettled::claim(txid).into())
         }
         PostAnswer::NotFinal { provider, said } => Err(anyhow!(
             "broadcast rejected by every broadcaster ({provider}: {said})"

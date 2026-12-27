@@ -111,6 +111,21 @@ pub async fn request_history(reader: &SqlitePool, txid: &str) -> Result<Option<(
     .await?)
 }
 
+/// The request history of `txid`, whoever's it is.
+///
+/// # Errors
+///
+/// Propagates a failed read.
+pub async fn history_of(reader: &SqlitePool, txid: &str) -> Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ? LIMIT 1")
+            .bind(txid)
+            .fetch_optional(reader)
+            .await?
+            .flatten(),
+    )
+}
+
 /// Whose the transaction `txid` is, `(identity key, user)`; `None` when the
 /// store holds no such transaction.
 ///

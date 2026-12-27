@@ -50,10 +50,19 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<std::process::ExitCode> {
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    let flags = flags(&cli, &matches);
+    match command(&cli, &matches).await {
+        Ok(()) => Ok(std::process::ExitCode::SUCCESS),
+        Err(fault) => bsv_wallet_cli::not_settled::exit_code(fault, cli.json)
+            .map(std::process::ExitCode::from),
+    }
+}
+
+/// The command `cli` names, run.
+async fn command(cli: &Cli, matches: &clap::ArgMatches) -> Result<()> {
+    let flags = flags(cli, matches);
     // `init` writes the working directory's `.env` and takes no setting: it
     // opens none, its own or one above.
     let config = match &cli.command {

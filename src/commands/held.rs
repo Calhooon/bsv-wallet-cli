@@ -10,7 +10,8 @@ use super::prepared::{age_seconds, age_words};
 use crate::refusal_hold::{OpenHold, Road};
 
 /// Why the hold stands, as the mark says it: the absence, or for a row of
-/// road `upgrade` the upgrade pass's label, or that it was beaten.
+/// road `upgrade` the upgrade pass's label, or that it was beaten, or that a
+/// broadcaster contends it.
 fn why(hold: &OpenHold) -> &str {
     if hold.road == Road::Beaten.as_str() && hold.held_inputs == 0 {
         "another transaction beat it and is not SPEND_DEPTH blocks deep yet; it spent no coin of \
@@ -19,6 +20,8 @@ fn why(hold: &OpenHold) -> &str {
         "another transaction beat it and is not SPEND_DEPTH blocks deep yet"
     } else if hold.road == Road::Upgrade.as_str() {
         crate::refusal_hold::UPGRADE_REASON
+    } else if hold.reason == crate::refusal_hold::CONTENDED_REASON {
+        crate::refusal_hold::CONTENDED_REASON
     } else {
         "refused and absent everywhere"
     }

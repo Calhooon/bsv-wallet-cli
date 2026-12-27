@@ -188,10 +188,7 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
 
     // Same loud-failure bar as `send`/`drain`: a gift whose broadcast was
     // silently dropped must not print a claimable txid + exit 0.
-    ctx.verifier()
-        .verify(&txid_hex)
-        .await
-        .into_send_result(&txid_hex)?;
+    ctx.settled(&txid_hex).await?;
 
     let beef_hex = result.beef.as_ref().and_then(|b| {
         Beef::from_binary(b)

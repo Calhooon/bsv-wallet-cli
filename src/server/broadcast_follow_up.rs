@@ -112,6 +112,9 @@ pub enum FollowUp {
     /// (a broadcaster did not answer its post) and the client is answered
     /// that it is held. The handler reads which from the store.
     Rejected,
+    /// The broadcaster keeps it beside another transaction that spends the
+    /// same coin: the caller proceeds, and tells the payer not to pay again.
+    Contended,
 }
 
 /// Run the post-broadcast verification for `txid` according to `disposition`.
@@ -187,9 +190,10 @@ where
             on_report(txid, report).await;
             match verification {
                 BroadcastVerification::Rejected => FollowUp::Rejected,
-                BroadcastVerification::Confirmed
-                | BroadcastVerification::Contended
-                | BroadcastVerification::Inconclusive => FollowUp::Proceed,
+                BroadcastVerification::Contended => FollowUp::Contended,
+                BroadcastVerification::Confirmed | BroadcastVerification::Inconclusive => {
+                    FollowUp::Proceed
+                }
             }
         }
     }
@@ -674,6 +678,19 @@ mod tests {
             .await;
             assert_eq!(outcome, FollowUp::Proceed);
         }
+    }
+
+    /// The payer is told of a contended payment by its own outcome (#746).
+    #[tokio::test]
+    async fn an_ambiguous_broadcast_a_broadcaster_contends_is_told_as_contended() {
+        let outcome = follow_up(
+            BroadcastDisposition::Ambiguous,
+            TXID_HEX.to_string(),
+            |_txid| async { report(BroadcastVerification::Contended) },
+            |_txid, _report| async {},
+        )
+        .await;
+        assert_eq!(outcome, FollowUp::Contended);
     }
 
     #[tokio::test]

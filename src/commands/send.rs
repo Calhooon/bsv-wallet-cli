@@ -155,10 +155,16 @@ pub async fn run<S: WalletServices + Send + Sync + 'static>(
     // on a deep unconfirmed BEEF), because the toolbox misclassifies a 465 as a
     // transient service error. Confirm the tx actually reached the network before
     // reporting success, so a phantom (never-mined) txid is never printed + exit 0.
-    ctx.verifier()
-        .verify(&txid_hex)
-        .await
-        .into_send_result(&txid_hex)?;
+    let settled = ctx.settled(&txid_hex).await;
+    // One that is not settled may still be mined: its output to this wallet
+    // is recorded below, then it is told.
+    let not_settled = match settled {
+        Err(told) if told.is::<bsv_wallet_cli::not_settled::NotSettled>() => Some(told),
+        settled => {
+            settled?;
+            None
+        }
+    };
 
     // Build AtomicBEEF hex from result for direct wallet-to-wallet transfers
     let beef_hex = result.beef.as_ref().and_then(|beef_bytes| {
@@ -181,11 +187,20 @@ pub async fn run<S: WalletServices + Send + Sync + 'static>(
             satoshis,
             &description,
         );
-        let (vout, taken) = vout.await?;
+        let vout = vout.await;
+        if let (Some(_), Err(fault)) = (&not_settled, &vout) {
+            tracing::warn!(marker = "own_payment_not_kept", txid = %txid_hex, "{fault:#}");
+        }
+        let (vout, taken) = match (not_settled, vout) {
+            (Some(told), _) => return Err(told),
+            (None, vout) => vout?,
+        };
         if let Some(words) = taken.held_words() {
             tracing::warn!(marker = "own_payment_held", txid = %txid_hex, "{words}");
         }
         Some((vout, taken.held_words()))
+    } else if let Some(told) = not_settled {
+        return Err(told);
     } else {
         None
     };

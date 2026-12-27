@@ -167,7 +167,7 @@ pub enum BroadcastVerification {
 
 impl BroadcastVerification {
     /// Map a verification into a `Result`, failing loudly only on a definitive
-    /// `Rejected`. `Confirmed` and `Inconclusive` are both treated as "proceed".
+    /// `Rejected`; `Contended` is [`crate::not_settled::NotSettled`]. `Confirmed` and `Inconclusive` are both treated as "proceed".
     pub fn into_send_result(self, txid: &str) -> anyhow::Result<()> {
         match self {
             BroadcastVerification::Rejected => Err(anyhow::anyhow!(
@@ -179,7 +179,9 @@ impl BroadcastVerification {
                  Fetch merkle proofs for the confirmed ancestors (run `bsv-wallet tick` with \
                  CHAINTRACKS_URL set) or fund from a confirmed UTXO, then retry."
             )),
-            BroadcastVerification::Contended => Err(anyhow::anyhow!("not settled: {txid}")),
+            BroadcastVerification::Contended => {
+                Err(crate::not_settled::NotSettled::payment(txid, false).into())
+            }
             BroadcastVerification::Confirmed | BroadcastVerification::Inconclusive => Ok(()),
         }
     }

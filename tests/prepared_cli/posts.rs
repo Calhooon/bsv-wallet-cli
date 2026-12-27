@@ -1038,6 +1038,131 @@ mod released {
         });
     }
 
+    /// What a payer is told is read from both: the status Arcade gives now,
+    /// whatever it answered the post, and its answer to the post, whatever
+    /// its status gives now. A payment every broadcaster refused is neither's.
+    #[test]
+    fn a_payer_is_told_of_the_contention_by_the_status_and_by_the_record() {
+        on_runtime(|| async {
+            let gone = (StatusCode::NOT_FOUND, "{}");
+            for (post, (status, body), told) in [
+                (Post::Refused, (StatusCode::OK, CONTENDS), true),
+                (Post::Contending, gone, true),
+                (Post::Refused, (StatusCode::OK, REJECTED), false),
+            ] {
+                let p = posted_to(post).await;
+                let storage = p.store().await;
+                let report = arcade_says(status, body).await.verify_report(&p.txid).await;
+                let (services, opts) = (MockWalletServices::new(), TickOptions::default());
+                let read = bsv_wallet_cli::not_settled::of_payment(
+                    &storage, &services, &opts, &p.txid, &report,
+                );
+                let answer = read.await.unwrap().map(|told| told.to_string());
+                assert_eq!(answer.is_some(), told, "{post:?} {body}: {answer:?}");
+                let held = bsv_wallet_cli::refusal_hold::is_held(storage.pool(), &p.txid);
+                assert_eq!(held.await.unwrap(), told, "{post:?} {body}: held");
+            }
+        });
+    }
+
+    /// Arcade that contends whatever it is posted, the chain indexes that
+    /// have never seen it (both also refuse a post), and the header service
+    /// of a chain whose every block is the coin's, all at one base.
+    async fn contending_network(coin: &str) -> String {
+        let root = coin.to_string();
+        let app = Router::new().fallback(
+            move |method: axum::http::Method, uri: axum::http::Uri| async move {
+                let path = uri.path();
+                let last = path.rsplit('/').next().unwrap_or_default().to_string();
+                let arcade = path.starts_with("/arcade/");
+                if arcade && method == axum::http::Method::POST {
+                    return (
+                        StatusCode::ACCEPTED,
+                        axum::Json(json!({"status": "submitted"})),
+                    );
+                }
+                if arcade {
+                    let word = json!({"txid": last, "txStatus": "DOUBLE_SPEND_ATTEMPTED",
+                        "competingTxs": ["0e".repeat(32)]});
+                    return (StatusCode::OK, axum::Json(word));
+                }
+                if path.starts_with("/index/") {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        axum::Json(json!({"error": "not found"})),
+                    );
+                }
+                let height = uri.query().and_then(|q| q.strip_prefix("height="));
+                let height: u32 = height.and_then(|h| h.parse().ok()).unwrap_or(870_900);
+                let value = if path.ends_with("getPresentHeight") {
+                    json!(870_900)
+                } else {
+                    json!({"height": height, "version": 1, "previousHash": "00".repeat(32),
+                        "merkleRoot": root, "time": 1_700_000_000, "bits": 486_604_799_u32,
+                        "nonce": 0, "hash": "cc".repeat(32)})
+                };
+                let answer = json!({"status": "success", "value": value});
+                (StatusCode::OK, axum::Json(answer))
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        format!("http://{at}")
+    }
+
+    /// The binary itself: `send` of a payment Arcade contends exits 3, one
+    /// object on stdout under `--json` and nothing on it without, the
+    /// sentence on stderr both ways.
+    #[test]
+    fn send_of_a_contended_payment_exits_three_and_says_not_settled() {
+        on_runtime(|| async {
+            for json_output in [true, false] {
+                let (dir, root, storage, coin) = of_one_coin().await;
+                let base = contending_network(&coin).await;
+                let p = Prepared {
+                    dir,
+                    root,
+                    txid: String::new(),
+                    reference: String::new(),
+                    coin,
+                    spent: 0,
+                };
+                let (arcade, index) = (format!("{base}/arcade"), format!("{base}/index"));
+                let settings = [
+                    ("CHAINTRACKS_URL", base.as_str()),
+                    ("ARC_URL", &arcade),
+                    ("ARC_MODE", "arcade"),
+                    ("WOC_BASE", &index),
+                    ("BITAILS_BASE", &index),
+                    ("NO_PROXY", "127.0.0.1"),
+                    ("BSV_WALLET_BROADCAST_VERIFY_ATTEMPTS", "1"),
+                ];
+                let to = PrivateKey::random().public_key().to_address();
+                let mut args = vec!["send", to.as_str(), "1000"];
+                if json_output {
+                    args.insert(0, "--json");
+                }
+                let (code, out, err) = cli_under(&p, &settings, &args);
+                eprintln!("{code:?}\n{out}\n{err}");
+                assert_eq!(code, Some(3), "{out}{err}");
+                let (txid, _) = the_payment(&storage).await;
+                assert!(err.contains(&format!("not settled: {txid} was handed over")));
+                assert!(err.contains("DO NOT PAY AGAIN"), "{err}");
+                if json_output {
+                    let told: Value = serde_json::from_str(&out).unwrap();
+                    assert_eq!(told["code"], "NOT_SETTLED", "{told}");
+                    assert_eq!(told["status"], "not settled", "{told}");
+                    assert_eq!(told["txid"], txid, "{told}");
+                    assert!(err.contains(told["message"].as_str().unwrap()), "{told}");
+                } else {
+                    assert_eq!(out, "");
+                }
+                not_retired(&p, &storage, "after send").await;
+            }
+        });
+    }
+
     /// `cleanup-abandoned --execute`, the binary, over the payment made an
     /// hour ago: Arcade answers `status` and `body`, both chain indexes a
     /// clean 404.

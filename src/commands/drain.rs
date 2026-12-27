@@ -99,10 +99,7 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
     // same way). `drain` skipping this check is exactly how 24 phantom
     // recovery drains printed clean TxIDs while the network never saw one —
     // a drain that did not propagate must exit nonzero, never print success.
-    ctx.verifier()
-        .verify(&txid_hex)
-        .await
-        .into_send_result(&txid_hex)?;
+    ctx.settled(&txid_hex).await?;
 
     if ctx.json_output {
         println!(

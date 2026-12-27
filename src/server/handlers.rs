@@ -480,11 +480,15 @@ pub async fn create_action(
     //     `built`), 502 BROADCAST_REJECTED, only when every broadcaster that
     //     received it answered a definitive refusal; where one did not
     //     answer, it is held under the default setting and the answer
-    //     carries the hold (`broadcast.held`). Otherwise the answer carries
+    //     carries the hold (`broadcast.held`). One a broadcaster keeps beside
+    //     another transaction that spends the same coin is never retired, and
+    //     the answer says not to pay again (`broadcast.notSettled`). Otherwise
+    //     the answer carries
     //     the word `built` and the toolbox's hint (`broadcast`).
     //   * Not broadcast (noSend / delayed / deferred signing): nothing.
     let disposition =
         super::broadcast_follow_up::disposition(&result, opt_no_send, opt_accept_delayed);
+    let mut contended = false;
     if let Some(txid) = result.txid.as_ref() {
         let txid_hex = txid.to_string();
         let probe = verifier.clone();
@@ -514,6 +518,7 @@ pub async fn create_action(
             },
         )
         .await;
+        contended = outcome == super::broadcast_follow_up::FollowUp::Contended;
         if outcome == super::broadcast_follow_up::FollowUp::Rejected
             && super::broadcast_follow_up::tx_status(wallet.storage(), &txid_hex).await
                 == Some("failed".to_string())
@@ -527,6 +532,7 @@ pub async fn create_action(
         &wallet,
         result.txid.as_ref(),
         result.send_with_results.as_deref(),
+        contended,
     )
     .await;
 
@@ -1263,6 +1269,7 @@ pub async fn sign_action(
         &wallet,
         result.txid.as_ref(),
         result.send_with_results.as_deref(),
+        false,
     )
     .await;
     // Same wire shape as create_action: txid as hex, tx (AtomicBEEF) as a
@@ -1280,15 +1287,17 @@ pub async fn sign_action(
 
 /// The broadcast word an action's answer carries: the stored post's, when
 /// the immediate post drew no accepting word (`sending`); else none.
+/// `contended`: the follow-up's probe read it so.
 async fn post_word_of(
     wallet: &WalletState,
     txid: Option<&bsv_sdk::Txid>,
     sent: Option<&[bsv_sdk::wallet::SendWithResult]>,
+    contended: bool,
 ) -> Option<super::post_word::PostWord> {
     match txid {
         Some(t) if super::broadcast_follow_up::sending(sent, t) => {
-            super::post_word::post_word(wallet.storage(), wallet.identity_key(), &t.to_string())
-                .await
+            let (storage, identity) = (wallet.storage(), wallet.identity_key());
+            super::post_word::payment_word(storage, identity, &t.to_string(), contended).await
         }
         _ => None,
     }

@@ -201,74 +201,90 @@ fn mock_router(
     (presence, door): (Presence, Door),
     keep: bool,
 ) -> Router {
-    Router::new().fallback(move |method: axum::http::Method, uri: axum::http::Uri| {
-        let (storage, funding, calls) = (storage.clone(), funding.clone(), calls.clone());
-        async move {
-            if method == axum::http::Method::POST {
-                calls.posts.fetch_add(1, Ordering::SeqCst);
-                if door.contends {
-                    return contending();
-                }
-                let (code, detail) = if door.refuses {
-                    (465, "fee too low")
-                } else {
-                    (503, "unavailable")
-                };
-                return (
-                    StatusCode::from_u16(code).unwrap(),
-                    Json(json!({"status": code, "detail": detail})),
-                )
-                    .into_response();
-            }
-            if uri.path().starts_with("/v1/tx/") || uri.path().starts_with("/tx/hash/") {
-                calls.probes.fetch_add(1, Ordering::SeqCst);
-                if keep {
-                    let txid = uri.path().rsplit('/').next().unwrap();
-                    storage
-                        .record_broadcast_status(txid, "witness", "accepted")
-                        .await
-                        .unwrap();
-                }
-                if matches!(presence, Presence::Retired) {
-                    sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
-                        .bind(uri.path().rsplit('/').next().unwrap())
-                        .write_on(&storage)
-                        .await
-                        .unwrap();
-                }
-                if door.contends && uri.path().starts_with("/v1/tx/") {
-                    return contending();
-                }
-                return match presence {
-                    Presence::Absent | Presence::Retired => (
-                        StatusCode::NOT_FOUND,
-                        Json(json!({"status": 404, "detail": "not found"})),
+    Router::new().fallback(
+        move |method: axum::http::Method, uri: axum::http::Uri, sent: axum::body::Bytes| {
+            let (storage, funding, calls) = (storage.clone(), funding.clone(), calls.clone());
+            async move {
+                if method == axum::http::Method::POST {
+                    calls.posts.fetch_add(1, Ordering::SeqCst);
+                    if door.contends {
+                        return contending(&posted(&sent));
+                    }
+                    let (code, detail) = if door.refuses {
+                        (465, "fee too low")
+                    } else {
+                        (503, "unavailable")
+                    };
+                    return (
+                        StatusCode::from_u16(code).unwrap(),
+                        Json(json!({"status": code, "detail": detail})),
                     )
-                        .into_response(),
-                    Presence::Seen => Json(json!({"txStatus": "SEEN_ON_NETWORK"})).into_response(),
-                    Presence::Unknown => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                        .into_response();
+                }
+                if uri.path().starts_with("/v1/tx/") || uri.path().starts_with("/tx/hash/") {
+                    calls.probes.fetch_add(1, Ordering::SeqCst);
+                    if keep {
+                        let txid = uri.path().rsplit('/').next().unwrap();
+                        storage
+                            .record_broadcast_status(txid, "witness", "accepted")
+                            .await
+                            .unwrap();
+                    }
+                    if matches!(presence, Presence::Retired) {
+                        sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
+                            .bind(uri.path().rsplit('/').next().unwrap())
+                            .write_on(&storage)
+                            .await
+                            .unwrap();
+                    }
+                    if door.contends && uri.path().starts_with("/v1/tx/") {
+                        return contending(uri.path().rsplit('/').next().unwrap());
+                    }
+                    return match presence {
+                        Presence::Absent | Presence::Retired => (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({"status": 404, "detail": "not found"})),
+                        )
+                            .into_response(),
+                        Presence::Seen => {
+                            Json(json!({"txStatus": "SEEN_ON_NETWORK"})).into_response()
+                        }
+                        Presence::Unknown => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    };
+                }
+                let height = if uri.query() == Some("height=800") {
+                    800
+                } else {
+                    900
                 };
+                Json(json!({"status": "success", "value": {
+                    "height": height, "version": 1, "previousHash": "00".repeat(32),
+                    "merkleRoot": if height == 800 { funding } else { "0c".repeat(32) },
+                    "time": 1_700_000_000, "bits": 486_604_799_u32, "nonce": 0,
+                    "hash": format!("{height:064x}")
+                }}))
+                .into_response()
             }
-            let height = if uri.query() == Some("height=800") {
-                800
-            } else {
-                900
-            };
-            Json(json!({"status": "success", "value": {
-                "height": height, "version": 1, "previousHash": "00".repeat(32),
-                "merkleRoot": if height == 800 { funding } else { "0c".repeat(32) },
-                "time": 1_700_000_000, "bits": 486_604_799_u32, "nonce": 0,
-                "hash": format!("{height:064x}")
-            }}))
-            .into_response()
-        }
-    })
+        },
+    )
+}
+
+/// The txid of the transaction ARC was posted as `{"rawTx": hex}`: a BEEF's
+/// last, or one in extended format.
+fn posted(sent: &[u8]) -> String {
+    use bsv_sdk::transaction::Transaction;
+    let body: Value = serde_json::from_slice(sent).unwrap();
+    let raw = hex::decode(body["rawTx"].as_str().unwrap()).unwrap();
+    let of_beef = Beef::from_binary(&raw)
+        .ok()
+        .and_then(|beef| beef.txs().last().map(|tx| tx.txid().to_string()));
+    of_beef.unwrap_or_else(|| Transaction::from_ef(&raw).unwrap().id())
 }
 
 /// ARC's answer for a payment it keeps beside another that spends the same
 /// coin.
-fn contending() -> axum::response::Response {
-    let word = json!({"txid": "ab".repeat(32), "txStatus": "DOUBLE_SPEND_ATTEMPTED",
+fn contending(txid: &str) -> axum::response::Response {
+    let word = json!({"txid": txid, "txStatus": "DOUBLE_SPEND_ATTEMPTED",
         "competingTxs": ["0e".repeat(32)]});
     Json(word).into_response()
 }
