@@ -243,7 +243,93 @@ async fn a_hold_ended_without_a_proof_is_not_taken_for_one() {
             assert!(!parent_ended(pair.0, &before, &after), "{road:?}: {reason}");
             assert!(!child_ended(TAKEN, &before, &after), "{road:?}: {reason}");
         }
+        // Kept, it is not kept for ever: the network's word ends both.
+        let nets = Nets {
+            parent: Net::new(Some(bench.b.parent.clone())).await,
+            all: Net::new(None).await,
+        };
+        bench.keep(Snapshot::Driven).await;
+        let stuck = exits::walk(&bench, pair, exits::By::Network, &nets).await;
+        assert_eq!(stuck, None, "{reason}");
     }
+}
+
+/// WHAT THE STATES LEAVE OUT of a payment never handed over by itself
+/// ([`state`]): no road opens a hold of it, whatever is built on it, and the
+/// pass that finds a payment beaten looks for no competitor of one.
+#[tokio::test]
+async fn no_road_holds_a_payment_that_was_never_handed_over() {
+    let unsent = [Status::Unprocessed, Status::NoSend, Status::NonFinal];
+    for status in unsent {
+        let one = State::of(status, Hold::None, Word::None);
+        for pair in [
+            (one, None),
+            (one, Some(LIVE)),
+            (one, Some(TAKEN)),
+            (LIVE, Some(one)),
+            (FAILED, Some(one)),
+        ] {
+            let mut bench = Bench::new().await;
+            bench.plant(pair).await;
+            let of = match pair.0 == one {
+                true => bench.b.parent.clone(),
+                false => bench.b.child.clone(),
+            };
+            let nets = Nets {
+                parent: Net::new(Some(bench.b.parent.clone())).await,
+                all: Net::new(None).await,
+            };
+            let recorded = |bench: &Bench| {
+                let (pool, of) = (bench.b.storage.pool().clone(), of.clone());
+                async move {
+                    sqlx::query_scalar::<_, i64>(
+                        "SELECT (SELECT COUNT(*) FROM refusal_holds WHERE txid = ?1) + \
+                           (SELECT COUNT(*) FROM tracker_states \
+                             WHERE txid = ?1 AND verdict IS NOT NULL)",
+                    )
+                    .bind(of)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+                }
+            };
+            for road in ROADS {
+                bench.put_back(Snapshot::Pair).await;
+                let cell = Cell::of(&bench, pair).await;
+                cell.stage(road).await;
+                cell.drive(road, &nets.parent).await;
+                assert_eq!(recorded(&bench).await, 0, "{road:?} | {pair:?}");
+            }
+            bench.put_back(Snapshot::Pair).await;
+            let deep = bench.deep(pair, &of);
+            bench.found_beaten(&of, pair, &deep).await;
+            assert_eq!(recorded(&bench).await, 0, "found beaten | {pair:?}");
+        }
+    }
+}
+
+/// WHAT THE STATES LEAVE OUT of a payment whose record says that a road judged
+/// it: the library writes its post record anew at each post, so a word that
+/// comes later takes the mark off.
+#[tokio::test]
+async fn a_later_post_takes_the_mark_of_a_judged_end_off() {
+    let mut bench = Bench::new().await;
+    bench.plant((RETIRED, None)).await;
+    let (s, p) = (bench.b.storage.clone(), bench.b.parent.clone());
+    let marked = || async {
+        let history = crate::store::history_of(s.pool(), &p).await.unwrap();
+        crate::store::refusal_hold::judged_mark(&history.unwrap())
+    };
+    assert!(marked().await, "as the retire left it");
+    for sql in [
+        "UPDATE transactions SET status = 'sending' WHERE txid = ?",
+        "UPDATE proven_tx_reqs SET status = 'unsent', updated_at = '2026-01-01T00:00:00+00:00' \
+         WHERE txid = ?",
+    ] {
+        write(&s, sql, &p).await;
+    }
+    posted(&bench, vec![answered(&[&p], true)]).await;
+    assert!(!marked().await, "a post was reported since");
 }
 
 /// The broadcaster's answer to a post about each of `about`: taken, or refused

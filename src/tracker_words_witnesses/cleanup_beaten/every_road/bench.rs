@@ -10,7 +10,7 @@ use sqlx::{ConnectOptions, SqliteConnection};
 
 /// `tracker_host::MAX_ASKS_PER_TX`, which the library keeps to itself: a row
 /// asked fewer times reads as asked for still, and its cells go red.
-const ASKED_OUT: i64 = 16;
+pub(super) const ASKED_OUT: i64 = 16;
 
 /// The block of a child's competitor that stands at the depth or was replaced.
 const CHILDS_RIVAL_AT: u32 = 940;
@@ -21,6 +21,14 @@ struct Taker {
     raw: Vec<u8>,
     height: u32,
     replaced: bool,
+}
+
+/// The path of both of `takers`, the two transactions of one block.
+fn in_one_block(takers: &[Taker; 2]) -> bsv_sdk::transaction::MerklePath {
+    let leaves = [0, 1].map(|at: usize| {
+        bsv_sdk::transaction::MerklePathLeaf::new_txid(at as u64, takers[at].txid.parse().unwrap())
+    });
+    bsv_sdk::transaction::MerklePath::new(takers[0].height, vec![leaves.into()]).unwrap()
 }
 
 /// A pair of states: the payment asked about, and what is built on it.
@@ -91,11 +99,67 @@ async fn masked(storage: &StorageSqlx, txid: &str, answer: &str) {
     .await;
 }
 
+/// The post record of `txid`: `answer` of one broadcaster, and `other` of a
+/// second, each with whether it keeps nothing.
+async fn two_answered(
+    storage: &StorageSqlx,
+    txid: &str,
+    answer: Option<&str>,
+    other: Option<&str>,
+) {
+    let word = |answer: Option<&str>| serde_json::json!({"answer": answer, "keepsNothing": answer == Some("465")});
+    let posts = serde_json::json!({"dirty": false,
+        "words": {ARCADE: word(answer), "TAAL": word(other)}});
+    sqlx::query(
+        "UPDATE proven_tx_reqs SET history = json_set(history, '$.posts', json(?)) WHERE txid = ?",
+    )
+    .bind(posts.to_string())
+    .bind(txid)
+    .write_on(storage)
+    .await
+    .unwrap();
+}
+
+/// The note of the one post of `txid`, answered `word`, on a request with no
+/// post record: a payment of a version from before the library kept one.
+async fn noted(storage: &StorageSqlx, txid: &str, word: Word) {
+    use crate::test_support::posts::{result, Said};
+    let said = match word {
+        Word::Unanswered => Said::Silent,
+        _ => Said::Refused,
+    };
+    let mut answer = result(ARCADE, txid, said);
+    let one = &mut answer.txid_results[0];
+    match word {
+        Word::Took => {
+            one.status = "success".to_string();
+            answer.status = "success".to_string();
+        }
+        Word::Contends => (one.status, one.double_spend) = ("doubleSpend".to_string(), true),
+        Word::Orphan => (one.status, one.orphan_mempool) = ("error".to_string(), true),
+        _ => {}
+    }
+    let at = chrono::Utc::now() - chrono::Duration::hours(2);
+    let note = serde_json::json!({"what": "processActionPost", "when": at.to_rfc3339(),
+        "reqStatus": "sending", "attempts": 0, "words": [answer]});
+    sqlx::query(
+        "UPDATE proven_tx_reqs SET history = json_set(json_remove(history, '$.posts'), \
+           '$.notes', json_array(json(?))) WHERE txid = ?",
+    )
+    .bind(note.to_string())
+    .bind(txid)
+    .write_on(storage)
+    .await
+    .unwrap();
+}
+
 /// As a retire of this wallet's under `release` leaves the record.
 async fn marked_retired(storage: &StorageSqlx, txid: &str) {
     write(
         storage,
-        "UPDATE proven_tx_reqs SET history = json_set(history, '$.posts.retired', json('true')) \
+        "UPDATE proven_tx_reqs SET history = json_set(history, \
+           CASE WHEN json_type(history, '$.posts') = 'object' THEN '$.posts.retired' \
+             ELSE '$.retired' END, json('true')) \
          WHERE txid = ?",
         txid,
     )
@@ -206,8 +270,8 @@ impl Bench {
     pub(super) async fn digest(&mut self) -> String {
         let parts = [
             "SELECT group_concat(transaction_id || status, ';') FROM transactions",
-            "SELECT group_concat(txid || status || COALESCE(history ->> '$.posts', ''), ';') \
-             FROM proven_tx_reqs",
+            "SELECT group_concat(txid || status || COALESCE(history ->> '$.posts', '') \
+               || COALESCE(history ->> '$.retired', ''), ';') FROM proven_tx_reqs",
             "SELECT group_concat(output_id || ',' || spendable || COALESCE(spent_by, '-'), ';') \
              FROM outputs",
             "SELECT group_concat(txid || road || COALESCE(ended_by, '-'), ';') FROM refusal_holds",
@@ -272,7 +336,10 @@ impl Bench {
             }
             Status::Unprocessed => Some(("unprocessed", "unprocessed")),
             Status::NoSend => Some(("nosend", "nosend")),
-            Status::Unproven => Some(("unproven", "unmined")),
+            Status::Unproven if state.place == Place::Request => Some(("unproven", "unmined")),
+            Status::Unproven => Some(("unproven", "unsent")),
+            Status::NonFinal => Some(("nonfinal", "nonfinal")),
+            Status::Unfail => Some(("unfail", "unfail")),
             Status::Completed => Some(("completed", "completed")),
             Status::Sending | Status::Failed => None,
         };
@@ -290,10 +357,17 @@ impl Bench {
         if let Some(words) = words.filter(|_| !last) {
             set(words).await;
         }
-        let held = !matches!(state.hold, Hold::None | Hold::Retired);
+        let held = !matches!(state.hold, Hold::None | Hold::Retired | Hold::EndedUnproven);
         match state.rival {
-            Rival::None if held => hold_open(s, txid).await,
-            Rival::None => {}
+            _ if state.rival == Rival::None || state.unopened() => {
+                if held {
+                    hold_open(s, txid).await;
+                }
+            }
+            Rival::Named => {
+                self.recorded_beaten(txid).await;
+                crate::refusal_hold::beaten::open(s, now).await.unwrap();
+            }
             Rival::LetGoHeldBefore => {
                 hold_open(s, txid).await;
                 self.beaten_before(txid).await;
@@ -303,8 +377,10 @@ impl Bench {
         if state.status == Status::Failed {
             failed(s, txid).await;
         }
-        if matches!(state.rival, Rival::LetGo | Rival::LetGoHeldBefore) {
-            self.let_go(txid, pair).await;
+        match state.rival {
+            Rival::LetGo | Rival::LetGoHeldBefore => self.let_go(txid, pair, ASKED_OUT).await,
+            Rival::Asked => self.let_go(txid, pair, 3).await,
+            _ => {}
         }
         self.word(txid, state).await;
         let ended = match state.hold {
@@ -318,6 +394,32 @@ impl Bench {
         if state.hold == Hold::Retired {
             marked_retired(s, txid).await;
         }
+        if (state.word, state.place) == (Word::Took, Place::Request) && words.is_none() {
+            write(
+                s,
+                "UPDATE proven_tx_reqs SET status = 'unmined' WHERE txid = ?",
+                txid,
+            )
+            .await;
+        }
+        if state.unopened() {
+            self.recorded_beaten(txid).await;
+        }
+        if state.hold == Hold::EndedUnproven {
+            if state.rival == Rival::None {
+                // Found beaten by a version that kept no name.
+                let sql = "UPDATE proven_tx_reqs SET status = 'doubleSpend' WHERE txid = ?";
+                write(s, sql, txid).await;
+            }
+            write(
+                s,
+                "INSERT INTO refusal_holds (txid, opened_at, road, reason, held_inputs, \
+                   held_satoshis, ended_at, ended_by) VALUES (?, 1, 'beaten', \
+                   'beaten under an earlier version: left as it was', 0, 0, 1, 'competitor')",
+                txid,
+            )
+            .await;
+        }
         if let Some(words) = words.filter(|_| last) {
             set(words).await;
         }
@@ -328,7 +430,19 @@ impl Bench {
     async fn word(&self, txid: &str, state: State) {
         let s = &self.b.storage;
         match (state.word, state.place) {
-            (Word::None, _) | (Word::Took, Place::Request) => {}
+            (Word::None, _) => {}
+            (Word::Took, Place::Request) => unanswered_on_record(s, txid).await,
+            (word, Place::Notes) => noted(s, txid, word).await,
+            (word, Place::BesideRefusal | Place::BesideSilence) => {
+                let answer = match word {
+                    Word::Took => Some("success"),
+                    Word::Contends => Some("doubleSpend"),
+                    Word::Orphan => Some("orphanMempool"),
+                    _ => None,
+                };
+                let refuses = state.place == Place::BesideRefusal;
+                two_answered(s, txid, answer, refuses.then_some("465")).await;
+            }
             (Word::Took, Place::Record) => {
                 answered_on_record(s, txid, ARCADE, "success", false).await;
             }
@@ -351,10 +465,13 @@ impl Bench {
                 // Beside a post that nobody answered.
                 unanswered_on_record(s, txid).await;
             }
-            (Word::Took, Place::Seen) => {
+            (Word::Took, Place::Seen | Place::SeenRefused) => {
                 let took = s.record_broadcast_status(txid, "arcade", "accepted");
                 took.await.unwrap();
-                unanswered_on_record(s, txid).await;
+                match state.place {
+                    Place::Seen => unanswered_on_record(s, txid).await,
+                    _ => refused(s, txid).await,
+                }
             }
             (Word::Contends, Place::Record) => contends_on_record(s, txid, ARCADE).await,
             (Word::Contends, _) => masked(s, txid, "doubleSpend").await,
@@ -394,12 +511,13 @@ impl Bench {
             }
             Hold::Open => None,
             Hold::EndedOperator => Some("operator"),
-            Hold::EndedCompetitor => Some("competitor"),
+            Hold::EndedCompetitor | Hold::EndedUnproven => Some("competitor"),
             Hold::EndedProof => Some("proof"),
         };
         let (road, by) = hold.unwrap_or_else(|| panic!("{state:?}: no hold"));
         assert_eq!(by.as_deref(), ended, "{state:?}");
-        let beaten = !matches!(state.rival, Rival::None | Rival::LetGoHeldBefore);
+        let refused_first = matches!(state.rival, Rival::None | Rival::LetGoHeldBefore);
+        let beaten = state.hold == Hold::EndedUnproven || !refused_first && !state.unopened();
         assert_eq!(road == BEATEN, beaten, "{state:?}: {road}");
         let kept: Option<(bool, i64)> = sqlx::query_as(
             "SELECT verdict ->> '$.proof' IS NOT NULL, COALESCE(verdict ->> '$.asks', 0) \
@@ -412,19 +530,25 @@ impl Bench {
         let (proof, asks) = kept.unwrap_or_default();
         assert_eq!(
             proof,
-            matches!(state.rival, Rival::Short | Rival::Deep),
+            matches!(state.rival, Rival::Short | Rival::Deep | Rival::Replaced)
+                && !state.unopened(),
             "{state:?}"
         );
         let over = matches!(state.rival, Rival::LetGo | Rival::LetGoHeldBefore);
         assert_eq!(asks == ASKED_OUT, over, "{state:?}");
     }
 
+    /// Whether no proof of such a competitor stands on the cell's chain.
+    fn not_found(rival: Rival) -> bool {
+        !matches!(rival, Rival::None | Rival::Short | Rival::Deep)
+    }
+
     /// The tip a cell of `parent` is driven at.
     fn tip(parent: State) -> u32 {
         match parent.rival {
             Rival::Short => BEATEN_AT,
-            Rival::LetGo | Rival::LetGoHeldBefore => BEATEN_AT + 60,
             Rival::None | Rival::Deep => BEATEN_AT + 1,
+            _ => BEATEN_AT + 60,
         }
     }
 
@@ -435,7 +559,7 @@ impl Bench {
                 txid: self.b.competitor.clone(),
                 raw: self.b.competitor_raw.clone(),
                 height: BEATEN_AT,
-                replaced: matches!(parent.rival, Rival::LetGo | Rival::LetGoHeldBefore),
+                replaced: Self::not_found(parent.rival),
             };
         }
         let raw = raw_tx(&[(&self.b.coins[2].0, 0)], &[(600, p2pkh([4; 20]))]);
@@ -447,19 +571,28 @@ impl Bench {
                 Rival::Short => Self::tip(parent),
                 _ => CHILDS_RIVAL_AT,
             },
-            replaced: matches!(rival, Rival::LetGo | Rival::LetGoHeldBefore),
+            replaced: Self::not_found(rival),
         }
     }
 
     /// The chain at `tip` with the competitors of the pair in it, each whose
-    /// block was replaced gone from it (`gone`), and the bytes and proof of the
+    /// block was replaced gone from it (where `gone` says so, the payment's and
+    /// that of what is built on it), and the bytes and proof of the
     /// one of `asked`.
-    fn chain(&self, tip: u32, pair: Pair, asked: &str, gone: bool) -> MockWalletServices {
+    fn chain(&self, tip: u32, pair: Pair, asked: &str, gone: [bool; 2]) -> MockWalletServices {
         let of = self.taker(asked, pair);
-        let path = bsv_sdk::transaction::MerklePath::from_coinbase_txid(
-            of.txid.parse().unwrap(),
-            of.height,
-        );
+        let takers = [
+            self.taker(&self.b.parent, pair),
+            self.taker(&self.b.child, pair),
+        ];
+        // Two that are in one block are its two transactions.
+        let path = match takers[0].height == takers[1].height {
+            true => in_one_block(&takers),
+            false => bsv_sdk::transaction::MerklePath::from_coinbase_txid(
+                of.txid.parse().unwrap(),
+                of.height,
+            ),
+        };
         let path = bsv_wallet_toolbox::services::mock::MockResponse::Success(
             bsv_wallet_toolbox::GetMerklePathResult {
                 name: Some("mock".to_string()),
@@ -473,14 +606,18 @@ impl Bench {
         for ((txid, _), height) in self.b.coins.iter().zip(COINS_AT) {
             services.set_header_for_height(header(height, txid));
         }
-        let takers = [
-            self.taker(&self.b.parent, pair),
-            self.taker(&self.b.child, pair),
-        ];
+        let gone = [0, 1].map(|at: usize| gone[at] && takers[at].replaced);
         let root = |height: u32| {
-            let at = takers.iter().find(|one| one.height == height);
+            let at = takers.iter().position(|one| one.height == height);
             match at {
-                Some(one) if !(gone && one.replaced) => one.txid.clone(),
+                Some(_) if takers[0].height == takers[1].height => match !gone[0] && !gone[1] {
+                    true => in_one_block(&takers)
+                        .compute_root(None)
+                        .unwrap()
+                        .to_string(),
+                    false => "0d".repeat(32),
+                },
+                Some(at) if !gone[at] => takers[at].txid.clone(),
                 Some(_) => "0d".repeat(32),
                 None => "0c".repeat(32),
             }
@@ -496,11 +633,11 @@ impl Bench {
 
     /// The services a cell of `pair` is driven with.
     pub(super) fn services(&self, pair: Pair) -> MockWalletServices {
-        self.chain(Self::tip(pair.0), pair, &self.b.parent, true)
+        self.chain(Self::tip(pair.0), pair, &self.b.parent, [true, true])
     }
 
-    /// The chain once each competitor is deep.
-    pub(super) fn deep(&self, pair: Pair) -> MockWalletServices {
+    /// The chain once each competitor is deep, the one of `asked` answered for.
+    pub(super) fn deep(&self, pair: Pair, asked: &str) -> MockWalletServices {
         let whole = (
             State {
                 rival: Rival::Deep,
@@ -511,7 +648,7 @@ impl Bench {
                 ..child
             }),
         );
-        self.chain(BEATEN_AT + 1, whole, &self.b.parent, false)
+        self.chain(BEATEN_AT + 1, whole, asked, [false, false])
     }
 
     /// `txid` found beaten by `cleanup-abandoned`, its competitor's proof kept
@@ -521,10 +658,15 @@ impl Bench {
         let ended = state.hold == Hold::EndedCompetitor;
         let at_the_depth = ended && state.status == Status::Failed;
         let tip = height + u32::from(at_the_depth);
-        self.found_beaten(txid, pair, &self.chain(tip, pair, txid, false))
+        self.found_beaten(txid, pair, &self.chain(tip, pair, txid, [false, false]))
             .await;
         if ended && !at_the_depth {
-            let services = self.chain(height + 1, pair, txid, false);
+            // The payment's own competitor stands where it did.
+            let (tip, gone) = match txid == self.b.parent {
+                true => (height + 1, [false, false]),
+                false => (Self::tip(pair.0), [true, false]),
+            };
+            let services = self.chain(tip, pair, txid, gone);
             let now = chrono::Utc::now().timestamp() + 9_000;
             crate::refusal_hold::close_ended(&self.b.storage, &services, &tick(), now)
                 .await
@@ -593,10 +735,14 @@ impl Bench {
     }
 
     /// The competitor's block replaced, its proof let go, and the asks since
-    /// answered with none until the asking is over.
-    async fn let_go(&self, txid: &str, pair: Pair) {
+    /// answered with none, `asked` times.
+    async fn let_go(&self, txid: &str, pair: Pair, asked: i64) {
         let s = &self.b.storage;
-        let replaced = self.chain(BEATEN_AT + 60, pair, txid, true);
+        let tip = match txid == self.b.parent {
+            true => BEATEN_AT + 60,
+            false => Self::tip(pair.0),
+        };
+        let replaced = self.chain(tip, pair, txid, [true, true]);
         let now = chrono::Utc::now().timestamp();
         for at in [now, now + 1_300, now + 9_000] {
             crate::refusal_hold::close_ended(s, &replaced, &tick(), at)
@@ -616,7 +762,7 @@ impl Bench {
             "UPDATE tracker_states SET verdict = \
                json_set(verdict, '$.asks', ?, '$.nextAt', NULL) WHERE txid = ?",
         )
-        .bind(ASKED_OUT)
+        .bind(asked)
         .bind(txid)
         .write_on(s)
         .await

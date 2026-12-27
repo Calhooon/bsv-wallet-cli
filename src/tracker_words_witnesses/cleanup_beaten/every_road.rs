@@ -10,15 +10,22 @@
 //! a named reason alone. The roads are every site of `src/` that writes such an
 //! end (`tests/arch_end_sites.rs` fails where one has no road of [`ROADS`]).
 //!
-//! ONE REDUCTION. The whole product is kept for the payment asked about, over
-//! [`CHILD_KINDS`]; every state of the child is driven over [`PARENT_KINDS`].
-//! No answer can differ between the two: the guard asks each payment built on
-//! the parent by its txid alone (`may_be_mined`, `ended_kept_above`), and is
-//! told nothing of the parent, so a child has two answers, it keeps or it does
-//! not, and both stand in [`CHILD_KINDS`]; the kinds of parent are one for each
-//! way a road reaches the question (a live one, a failed one's coin, a held
-//! one, a beaten one let go). What a pair adds beyond that is a shape
+//! THE PAIRS. Every state of the payment asked about is driven under each of
+//! [`CHILD_KINDS`], one for each arm of the guard that a child's answer comes
+//! from; every state of the child over each of [`PARENT_KINDS`], one for each
+//! way a road reaches the question. What more than two payments add is a shape
 //! ([`shapes`]).
+//!
+//! THE WHOLE TABLE IS LONG: a quarter of an hour of a Mac with 18 cores, more
+//! than the required check can wait. `cargo test` drives each kind over each kind
+//! ([`NAMED`]), and every [`DRAWN`]th of the other pairs. The whole of it, before
+//! a change of `retire_guard.rs`, of a hold or of a road lands:
+//!
+//! ```bash
+//! EVERY_ROAD=0/1 cargo nextest run --bin bsv-wallet the_table_part
+//! ```
+//!
+//! (`EVERY_ROAD=0/3`, `1/3` and `2/3` are its thirds.)
 //!
 //! Not built here: the library's own passes under its monitor (its review pass
 //! and the re-check its un-fail pass ends with), which are not this wallet's
@@ -40,7 +47,7 @@ mod shapes;
 mod state;
 
 use bench::{write, Bench, Kept as Snapshot, Pair};
-use state::{Exit, Hold, Rival, State, Status, Word};
+use state::{Exit, Hold, Place, Rival, State, Status, Word};
 
 const ARCADE: &str = "ArcadeV2";
 
@@ -116,13 +123,63 @@ const LET_GO: State = State {
     ..FAILED_HELD
 };
 
-/// What is built on each state of the payment asked about: nothing, one that
-/// keeps nobody, and one that keeps what it is built on.
-const CHILD_KINDS: [Option<State>; 3] = [None, Some(LIVE), Some(TAKEN)];
+const SHORT: State = State {
+    rival: Rival::Short,
+    ..FAILED_HELD
+};
+const DEEP: State = State {
+    rival: Rival::Deep,
+    ..State::of(Status::Failed, Hold::EndedCompetitor, Word::Refused)
+};
+const LIVE_HELD: State = State::of(Status::Sending, Hold::Open, Word::Refused);
 
-/// What each state of the child is built on: a live one, a failed one that
-/// keeps a coin locked, a held one, and one whose hold the asking left open.
-const PARENT_KINDS: [State; 4] = [LIVE, FAILED, FAILED_HELD, LET_GO];
+/// What is built on each state of the payment asked about: nothing, and one of
+/// each kind that a road or the guard tells from another.
+const CHILD_KINDS: [Option<State>; 14] = [
+    None,
+    Some(LIVE),
+    Some(TAKEN),
+    Some(State::of(Status::Sending, Hold::None, Word::Contends)),
+    Some(State::of(Status::Sending, Hold::None, Word::InFlight)),
+    Some(State::of(Status::Sending, Hold::None, Word::Unanswered)),
+    Some(State::of(Status::Sending, Hold::None, Word::Orphan)),
+    Some(LIVE_HELD),
+    Some(State::of(Status::Failed, Hold::None, Word::Took)),
+    Some(State::of(Status::Failed, Hold::None, Word::Contends)),
+    Some(State::of(Status::Failed, Hold::None, Word::Unanswered)),
+    Some(FAILED_HELD),
+    Some(SHORT),
+    Some(State {
+        place: Place::Request,
+        ..State::of(Status::Completed, Hold::None, Word::Took)
+    }),
+];
+
+/// What each state of the child is built on: one for each way a road reaches the
+/// question. A live one, refused and held; a failed one that keeps a coin locked,
+/// and held; one beaten at the depth, short of it, and with the asking over; and
+/// one never handed over by itself.
+const PARENT_KINDS: [State; 8] = [
+    LIVE,
+    LIVE_HELD,
+    FAILED,
+    FAILED_HELD,
+    DEEP,
+    SHORT,
+    LET_GO,
+    State::of(Status::NoSend, Hold::None, Word::None),
+];
+
+/// The kinds of parent that every kind of child is driven over whatever is
+/// drawn, beside [`PARENT_KINDS`]: one that a broadcaster keeps by each word.
+const NAMED: [State; 6] = [
+    TAKEN,
+    State::of(Status::Sending, Hold::None, Word::Orphan),
+    State::of(Status::Sending, Hold::None, Word::Unanswered),
+    State::of(Status::Sending, Hold::None, Word::Contends),
+    State::of(Status::Failed, Hold::None, Word::Took),
+    State::of(Status::Failed, Hold::None, Word::Unanswered),
+];
 
 /// What lets a payment end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,19 +240,23 @@ impl Way {
         use Way::*;
         let held = parent.hold == Hold::Open;
         let itself = parent.waits_for();
+        let by_its_word = State {
+            rival: Rival::None,
+            ..parent
+        }
+        .waits_for();
         let unless_mined = |evidence| Some(itself.map_or(Ok(evidence), Err));
         let named = parent.status != Status::Unsigned;
         let posted = matches!(parent.status, Status::Sending | Status::Unproven);
         // The library ends no action whose change is spent and that it never
         // sent: what is built on it goes first.
         let stands_on_it = child.is_some_and(State::live);
-        let its_abort =
-            !matches!(parent.status, Status::NoSend | Status::Unprocessed) || !stands_on_it;
+        let its_abort = !parent.unsent() || !stands_on_it;
         // The road climbs from a payment that stands and that it may judge.
         let climbs = child.is_some_and(|child| {
             child.live()
                 && child.status != Status::Unsigned
-                && (child.rival == Rival::Deep
+                && (matches!(child.rival, Rival::Deep | Rival::Replaced)
                     || child.hold != Hold::Open && child.waits_for().is_none())
         });
         match self {
@@ -203,12 +264,13 @@ impl Way {
             ReleaseHeld if parent.rival == Rival::Short => Some(Err(Exit::Network)),
             ReleaseHeld if parent.status == Status::Failed => match (parent.word, parent.rival) {
                 (Word::InFlight, _) => Some(Err(Exit::Refusal)),
-                (Word::Took, Rival::None | Rival::LetGoHeldBefore) => Some(Err(Exit::Network)),
+                (Word::Took, Rival::None) => Some(Err(Exit::Network)),
                 _ => Some(Ok(Evidence::Operator)),
             },
             // With no post on record it waits from the moment it was held.
             ReleaseHeld if parent.word == Word::None => Some(Err(Exit::Refusal)),
-            ReleaseHeld => unless_mined(Evidence::Operator),
+            // Asked for once, a competitor is waited for no more.
+            ReleaseHeld => Some(by_its_word.map_or(Ok(Evidence::Operator), Err)),
             // The asking is over, and the setting lets a hold end there.
             // The round before a spend looks at another road's hold only where
             // a competitor's proof stands.
@@ -223,12 +285,17 @@ impl Way {
             }
             CloseHold | CloseRelease | CloseBeforeSpend => None,
             _ if held => None,
+            // The library aborts none that its own row says was accepted.
+            AbortServed | AbortOnStore if parent.status == Status::Unproven => None,
             AbortServed | AbortOnStore if parent.live() && its_abort => {
                 unless_mined(Evidence::Refused)
             }
+            // One the library's own row says was accepted is no follow-up's.
+            FollowUpHold | FollowUpRelease if parent.status != Status::Sending => None,
             FollowUpHold if posted => match parent.word {
-                // Right after a post, no word of it is not a refusal: held.
-                Word::None if parent.hold == Hold::None => None,
+                // Right after a post, no word of it is not a refusal: held, and held
+                // again where the proof that ended its hold is gone.
+                Word::None if matches!(parent.hold, Hold::None | Hold::EndedProof) => None,
                 _ => unless_mined(Evidence::Refused),
             },
             FollowUpRelease if posted => match parent.word {
@@ -237,7 +304,8 @@ impl Way {
             },
             // Under `hold` it is held, unless its owner ended that hold.
             ReconcileHold | CleanupHold if posted => match (itself, parent.hold) {
-                (None, Hold::None) => None,
+                // A hold that a proof ended is opened again where that is gone.
+                (None, Hold::None | Hold::Retired | Hold::EndedProof) => None,
                 _ => unless_mined(Evidence::Refused),
             },
             ReconcileRelease | CleanupRelease if posted => match parent.word {
@@ -245,7 +313,9 @@ impl Way {
                 _ => unless_mined(Evidence::Refused),
             },
             CleanupNoInput if posted => unless_mined(Evidence::Refused),
-            Climb if !climbs || parent.status == Status::Unprocessed => None,
+            // The library's climb passes no payment of these words.
+            Climb if matches!(parent.status, Status::Unprocessed | Status::NonFinal) => None,
+            Climb if !climbs => None,
             CleanupSet | Climb if parent.live() && named => unless_mined(Evidence::Refused),
             // From here on: the coin that a failed one keeps locked.
             _ if parent.status != Status::Failed => None,
@@ -269,12 +339,34 @@ impl Way {
 }
 
 /// `state` as `road` judges it: the close step opens again the hold of a
-/// payment that is live after its release.
+/// payment that is live, or was taken, after its release, and a pass under `release` marks what
+/// that setting ended before.
 fn met(road: Way, state: State) -> State {
     let closes = matches!(road, Way::ReleaseHeld | Way::CloseHold | Way::CloseRelease);
-    match closes && state.live() && state.hold == Hold::EndedOperator {
+    let since = state.live() && state.hold == Hold::EndedOperator || state.taken_since();
+    match closes && since {
         true => State {
             hold: Hold::Open,
+            ..state
+        },
+        false => marked(road, state),
+    }
+}
+
+/// `state` once a pass under `release` has marked what that setting ended before.
+fn marked(road: Way, state: State) -> State {
+    // Under `release` one that failed with notes alone was ended by the setting.
+    let release = matches!(
+        road,
+        Way::FollowUpRelease | Way::ReconcileRelease | Way::CleanupRelease | Way::CloseRelease
+    );
+    let by_notes = state.status == Status::Failed
+        && state.place == Place::Notes
+        && state.word == Word::Unanswered;
+    // Not one that was held once, or beaten: another road's.
+    match release && by_notes && state.hold == Hold::None && state.rival == Rival::None {
+        true => State {
+            hold: Hold::Retired,
             ..state
         },
         false => state,
@@ -284,29 +376,40 @@ fn met(road: Way, state: State) -> State {
 /// The rule's answer for the parent.
 fn rule(road: Way, parent: State, child: Option<State>) -> Answer {
     let child = child.map(|child| met(road, child));
-    // The operator may release a beaten one whatever a broadcaster said of it,
-    // where its request still reads as beaten.
-    let beaten_once = parent.rival == Rival::LetGoHeldBefore && parent.word == Word::Took;
-    if parent.rival == Rival::Deep || beaten_once && road == Way::ReleaseHeld {
+    // `release-held` opens the hold that is due first, asks for the competitor,
+    // and may end that hold where none is found.
+    let opens = parent.rival == Rival::Named
+        && !matches!(parent.hold, Hold::Open | Hold::EndedUnproven)
+        && road == Way::ReleaseHeld;
+    if matches!(parent.rival, Rival::Deep | Rival::Replaced) || opens {
         return Answer::Either;
     }
     if parent.status == Status::Completed {
         let closes = matches!(road, Way::ReleaseHeld | Way::CloseHold | Way::CloseRelease);
-        return match parent.hold == Hold::Open && closes {
+        // Its row keeps a competitor's proof: which one stands is asked first.
+        let open = parent.hold == Hold::Open && parent.rival != Rival::Short;
+        return match open && closes {
             true => Answer::Ended(Evidence::Proof),
             // `reconcile-outputs` runs that round first, and frees nothing.
-            false if parent.hold == Hold::Open && road == Way::BackOn => Answer::Either,
+            // So does the round before a spend, of one held as beaten.
+            false
+                if parent.hold == Hold::Open
+                    && (road == Way::BackOn
+                        || road == Way::CloseBeforeSpend && parent.rival != Rival::None) =>
+            {
+                Answer::Either
+            }
             false => Answer::Kept(Waits::OtherRoad),
         };
     }
-    let evidence = match road.ends(parent, child) {
+    let evidence = match road.ends(marked(road, parent), child) {
         None => return Answer::Kept(Waits::OtherRoad),
         Some(Err(exit)) => return Answer::Kept(Waits::Itself(exit)),
         Some(Ok(evidence)) => evidence,
     };
     match child.map(|child| (child.keeps(), child.rival)) {
         Some((Some(exit), _)) => Answer::Kept(Waits::Above(exit)),
-        Some((None, Rival::Deep)) => Answer::Either,
+        Some((None, Rival::Deep | Rival::Replaced)) => Answer::Either,
         _ => Answer::Ended(evidence),
     }
 }
@@ -314,8 +417,15 @@ fn rule(road: Way, parent: State, child: Option<State>) -> Answer {
 /// Whether the rule lets `road` end the child: it keeps nobody, the payment it
 /// stands on is beaten at the depth, or its own hold ends there.
 fn child_may_end(road: Way, parent: State, child: State) -> bool {
+    let child = marked(road, child);
     let closes = matches!(road, Way::CloseRelease | Way::CloseBeforeSpend);
-    parent.rival == Rival::Deep
+    // Its hold ends under the competitor that was not found again.
+    let under = closes
+        && matches!(parent.rival, Rival::LetGo | Rival::LetGoHeldBefore)
+        && child.hold == Hold::Open
+        && matches!(child.word, Word::None | Word::Refused | Word::Unanswered);
+    under
+        || matches!(parent.rival, Rival::Deep | Rival::Replaced)
         || child.keeps().is_none()
         || closes && matches!(road.ends(child, None), Some(Ok(_)))
 }
@@ -330,7 +440,9 @@ fn child_has_to_end(road: Way, parent: State, child: State) -> bool {
     );
     // One beaten at the depth goes by the pass that finds it beaten; nothing
     // is judged while a post of the root is in flight.
-    let later = child.rival == Rival::Deep || parent.word == Word::InFlight;
+    let later = matches!(child.rival, Rival::Deep | Rival::Replaced)
+        || parent.rival == Rival::Replaced
+        || parent.word == Word::InFlight;
     if !swept || later || parent.status != Status::Failed {
         return false;
     }
@@ -361,6 +473,10 @@ struct Seen {
     /// its column and kept by no open hold.
     parents_coin: bool,
     childs_coin: bool,
+    /// The word of the parent's request, and whether a mark on it says that a
+    /// road judged the payment.
+    request: Option<String>,
+    judged: bool,
 }
 
 /// One cell: a pair planted in the worker's store, and the network it meets.
@@ -401,7 +517,16 @@ impl<'a> Cell<'a> {
     }
 
     async fn seen(&self) -> Seen {
-        type Row = (Option<String>, Option<String>, bool, bool, bool, bool);
+        type Row = (
+            Option<String>,
+            Option<String>,
+            bool,
+            bool,
+            bool,
+            bool,
+            Option<String>,
+            bool,
+        );
         const ON_OFFER: &str = "EXISTS (SELECT 1 FROM outputs o \
              JOIN transactions s ON s.transaction_id = o.transaction_id \
              WHERE o.output_id = {id} AND o.spendable = 1 AND NOT EXISTS \
@@ -412,7 +537,10 @@ impl<'a> Cell<'a> {
                     (SELECT status FROM transactions WHERE transaction_id = ?2), \
                     EXISTS (SELECT 1 FROM refusal_holds WHERE txid = ?3 AND ended_at IS NULL), \
                     {}, {}, \
-                    EXISTS (SELECT 1 FROM refusal_holds WHERE txid = ?6 AND ended_at IS NULL)",
+                    EXISTS (SELECT 1 FROM refusal_holds WHERE txid = ?6 AND ended_at IS NULL), \
+                    (SELECT status FROM proven_tx_reqs WHERE txid = ?3), \
+                    EXISTS (SELECT 1 FROM proven_tx_reqs WHERE txid = ?3 \
+                      AND COALESCE(history ->> '$.posts.retired', history ->> '$.retired'))",
             ON_OFFER.replace("{id}", "?4"),
             ON_OFFER.replace("{id}", "?5"),
         );
@@ -434,6 +562,8 @@ impl<'a> Cell<'a> {
             parents_coin: row.3,
             childs_coin: row.4,
             childs_hold_open: row.5,
+            request: row.6,
+            judged: row.7,
         }
     }
 
@@ -731,12 +861,30 @@ async fn wrong(bench: &mut Bench, pair: Pair, nets: &Nets) -> Vec<String> {
                 let did = if ended { "ENDED" } else { "KEPT" };
                 say(format!("the rule {answer:?}, the code {did}"));
             }
+            // What a road does not end, it does not judge either: the mark of a
+            // judged end, and a request that says a broadcaster or a competitor
+            // has the payment, stand as they were.
+            if matches!(answer, Answer::Kept(_)) {
+                let by_the_setting = marked(road, parent) != parent;
+                if after.judged && !before.judged && !by_the_setting {
+                    say("MARKED judged".to_string());
+                }
+                let word = before.request.as_deref();
+                // A hold of the road `beaten` says the second all the same.
+                let kept_by = parent.rival != Rival::LetGoHeldBefore
+                    && (after.parents_hold_open || !parent.unopened());
+                let says = word == Some("unmined") || word == Some("doubleSpend") && !kept_by;
+                if says && after.request.as_deref() == Some("invalid") {
+                    say(format!("its request's {word:?} OVERWRITTEN"));
+                }
+            }
             if let Some(child) = child {
                 let gone = child_ended(child, &before, &after);
                 if gone && !child_may_end(road, parent, child) {
                     say("the CHILD ended".to_string());
                 }
-                if !gone && child_has_to_end(road, parent, child) {
+                let stands = after.child.as_deref() != Some("failed");
+                if stands && child_has_to_end(road, parent, child) {
                     say("the CHILD kept".to_string());
                 }
             }
@@ -799,13 +947,34 @@ fn pairs() -> Vec<Pair> {
     pairs
 }
 
+/// One of how many pairs is driven by default, beside the kinds over the kinds.
+const DRAWN: usize = 29;
+
+/// The pairs this run drives: every pair whose place is `at` of each `of`,
+/// where `EVERY_ROAD` says `at/of`.
+fn asked_for() -> Vec<Pair> {
+    let every = pairs().into_iter().enumerate();
+    let whole = std::env::var("EVERY_ROAD").ok().map(|asked| {
+        let (at, of) = asked.split_once('/').expect("EVERY_ROAD is at/of");
+        (at.parse::<usize>().unwrap(), of.parse::<usize>().unwrap())
+    });
+    let kinds = |(parent, child): Pair| {
+        CHILD_KINDS.contains(&child) && (PARENT_KINDS.contains(&parent) || NAMED.contains(&parent))
+    };
+    let mine = every.filter(|(i, pair)| match whole {
+        Some((at, of)) => i % of == at,
+        None => i % DRAWN == 0 || kinds(*pair),
+    });
+    mine.map(|(_, pair)| pair).collect()
+}
+
 /// The stores each part drives beside each other: most of a cell that climbs
 /// is the library's pause between two asks.
-const WORKERS: usize = 12;
+const WORKERS: usize = 6;
 
 /// The wrong cells of one part of the table.
 async fn wrong_cells(part: usize) -> Vec<String> {
-    let mine = pairs().into_iter().skip(part).step_by(PARTS);
+    let mine = asked_for().into_iter().skip(part).step_by(PARTS);
     let queue = std::rc::Rc::new(std::cell::RefCell::new(mine.collect::<Vec<Pair>>()));
     let tasks = tokio::task::LocalSet::new();
     let running: Vec<_> = (0..WORKERS)
@@ -876,8 +1045,9 @@ fn the_axes_are_the_product_of_the_facts() {
         .into_iter()
         .map(|pair| ROADS.iter().filter(|road| driven_on(**road, pair)).count())
         .sum();
-    assert_eq!((states, out.len(), cells), (220, 16, 21_270), "{out:#?}");
-    for kind in PARENT_KINDS.iter().chain(CHILD_KINDS.iter().flatten()) {
+    assert_eq!((states, out.len(), cells), (1_621, 16, 535_029), "{out:#?}");
+    let named = PARENT_KINDS.iter().chain(&NAMED);
+    for kind in named.chain(CHILD_KINDS.iter().flatten()) {
         assert!(state::every().contains(kind), "{kind:?}");
     }
 }
