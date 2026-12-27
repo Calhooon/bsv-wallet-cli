@@ -1,0 +1,1 @@
+- **The re-check of locked coins waits for what is built on their payment (#746).** The coin a failed payment kept locked was given back as soon as a chain index called it unspent, though a newer payment built on that one might still be mined and spend it. The wallet now looks again every ten minutes and gives the coin back once nothing built on the payment may be mined.

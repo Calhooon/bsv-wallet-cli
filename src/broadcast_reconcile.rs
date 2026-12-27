@@ -542,9 +542,7 @@ pub async fn run_pass(
     }
 
     // 4. Kept-locked inputs.
-    report.locked = storage
-        .recheck_locked_inputs(services, opts.max_locked_checks, opts.execute)
-        .await?;
+    report.locked = recheck_locked(storage, services, opts.max_locked_checks, opts.execute).await?;
 
     Ok(report)
 }
@@ -657,14 +655,36 @@ pub async fn run_sweep(
             }
         }
     }
-    let locked = storage
-        .recheck_locked_inputs(services, DEFAULT_MAX_LOCKED_CHECKS, execute)
-        .await?;
+    let locked = recheck_locked(storage, services, DEFAULT_MAX_LOCKED_CHECKS, execute).await?;
     Ok(SweepReport {
         poison,
         kept_announced,
         locked,
     })
+}
+
+/// The library's re-check of the coins failed payments keep locked, the one
+/// place it is run. It frees a coin a chain index calls unspent, and asks
+/// nothing of what is built on the payment that spends it: where one of those
+/// may still be mined ([`kept_above`](crate::retire_guard::kept_above)), and
+/// the payment with it, its coins are not due yet. Put off for longer than
+/// passes are apart, so the library's own re-check, which its un-fail pass
+/// ends with, finds none of them due either.
+async fn recheck_locked(
+    storage: &StorageSqlx,
+    services: &dyn WalletServices,
+    limit: usize,
+    execute: bool,
+) -> Result<LockedInputReport> {
+    storage.adopt_locked_inputs().await?;
+    for payment in crate::store::locked::built_on(storage.pool()).await? {
+        if let Some((above, why)) = crate::retire_guard::kept_above(storage, &payment).await? {
+            tracing::info!(txid = %payment, above = %above, "its coins stay locked: {}", why.why());
+            crate::store::locked::put_off(storage, &payment).await?;
+        }
+    }
+    let checked = storage.recheck_locked_inputs(services, limit, execute);
+    Ok(checked.await?)
 }
 
 /// What [`retire_never_announced`] did.

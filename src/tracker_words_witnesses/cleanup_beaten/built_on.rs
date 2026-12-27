@@ -290,11 +290,12 @@ async fn what_is_built_on_a_beaten_payment_goes_from_under_an_older_failed_one()
                 .await
                 .unwrap();
             assert_eq!(set.word(&set.b.child).await, "failed", "{case}");
-            // R's own coin, given back when R failed, and M's.
-            let mut free = vec![set.b.coins[1].1, set.b.coins[2].1];
+            // M's coin, and R's own once nothing on it may still be mined.
+            let mut free = vec![set.b.coins[2].1];
             if sibling == Word::Nothing {
                 assert_eq!(set.word(&set.sibling).await, "failed", "{case}");
                 assert_eq!(sweep.kept_announced, [], "{case}");
+                free.insert(0, set.b.coins[1].1);
                 free.push(set.siblings_coin.1);
             } else {
                 assert_eq!(set.word(&set.sibling).await, stands, "{case}");

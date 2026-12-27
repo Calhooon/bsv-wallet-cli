@@ -25,6 +25,7 @@ pub mod back_on;
 pub mod chain;
 pub use chain::{require_chain, ChainMismatch};
 pub mod competitors;
+pub mod locked;
 pub mod origin_grants;
 pub mod refusal_hold;
 pub mod respend;
