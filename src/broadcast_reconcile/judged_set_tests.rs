@@ -1,0 +1,253 @@
+//! The real run follows a dry run the guard judged, or it does not happen: an
+//! answer that changes between the two retires nothing nobody judged.
+
+use super::tests::{insert_output, insert_tx, output_state, tx_status, wallet_storage};
+use super::*;
+use crate::test_support::posts::contends_on_record;
+use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
+use bsv_wallet_toolbox::services::{GetStatusForTxidsResult, TxStatusDetail};
+use bsv_wallet_toolbox::WriteOne;
+
+const LONG_AGO: &str = "2020-01-01T00:00:00+00:00";
+
+/// One answer of the status source: it holds `known`, and nothing else.
+fn answers(known: Option<&str>) -> MockResponse<GetStatusForTxidsResult> {
+    let held = known.map(|txid| TxStatusDetail {
+        txid: txid.to_string(),
+        status: "known".to_string(),
+        depth: None,
+        merkle_path: None,
+        block_height: None,
+        block_hash: None,
+    });
+    MockResponse::Success(GetStatusForTxidsResult {
+        name: "MockProvider".to_string(),
+        status: "success".to_string(),
+        error: None,
+        results: held.into_iter().collect(),
+    })
+}
+
+/// A status source that gives `each` in turn, the last one ever after.
+fn status_source(each: Vec<MockResponse<GetStatusForTxidsResult>>) -> MockWalletServices {
+    MockWalletServices::builder()
+        .get_status_for_txids_response(MockResponse::Sequence(each))
+        .build()
+}
+
+async fn insert_req(storage: &StorageSqlx, txid: &str, status: &str, history: &str) {
+    sqlx::query(
+        "INSERT INTO proven_tx_reqs (txid, status, attempts, history, notified, notify, raw_tx, \
+           created_at, updated_at) VALUES (?, ?, 1, ?, 0, '{}', X'01000000', ?, ?)",
+    )
+    .bind(txid)
+    .bind(status)
+    .bind(history)
+    .bind(LONG_AGO)
+    .bind(LONG_AGO)
+    .write_on(storage)
+    .await
+    .unwrap();
+}
+
+/// What a broadcaster says of the member.
+#[derive(Debug, Clone, Copy)]
+enum Word {
+    Took,
+    Contends,
+}
+
+/// A failed payment, and the member `C` built on its change that also spends a
+/// coin from outside: `(store, root, member, the outside coin)`.
+async fn failed_with_a_member(word: Word) -> (StorageSqlx, String, String, i64) {
+    let (storage, user, basket) = wallet_storage().await;
+    let txid = crate::test_support::fixture_txid;
+    let (root, member, outside) = (txid(0xa1), txid(0xa2), txid(0xa3));
+    let status = match word {
+        Word::Took => "unproven",
+        Word::Contends => "sending",
+    };
+    let r = insert_tx(&storage, user, &root, "failed", LONG_AGO).await;
+    let c = insert_tx(&storage, user, &member, status, LONG_AGO).await;
+    let g = insert_tx(&storage, user, &outside, "completed", LONG_AGO).await;
+    insert_output(&storage, user, basket, r, &root, false, Some(c)).await;
+    let coin = insert_output(&storage, user, basket, g, &outside, false, Some(c)).await;
+    insert_req(&storage, &root, "invalid", "{}").await;
+    match word {
+        Word::Took => insert_req(&storage, &member, "unmined", "{}").await,
+        Word::Contends => {
+            insert_req(&storage, &member, "unsent", "{}").await;
+            contends_on_record(&storage, &member, "ArcadeV2").await;
+        }
+    }
+    (storage, root, member, coin)
+}
+
+/// The status source holds the set's root at the first ask and no longer at
+/// the second: the pass whose dry run said "alive" retires nothing, and the
+/// next one asks the guard, which keeps the set.
+async fn an_answer_that_changes_retires_nothing(word: Word) {
+    let (storage, root, member, coin) = failed_with_a_member(word).await;
+    let stands = tx_status(&storage, &member).await;
+    let services = status_source(vec![answers(Some(&root)), answers(None)]);
+    let sweep = |services| {
+        let storage = &storage;
+        async move {
+            run_sweep(storage, services, true, (30, &TickOptions::default()))
+                .await
+                .unwrap()
+        }
+    };
+
+    let first = sweep(&services).await;
+    assert_eq!(tx_status(&storage, &member).await, stands, "{word:?}");
+    assert_eq!(
+        output_state(&storage, coin).await.0,
+        0,
+        "{word:?}: its coin"
+    );
+    let said: Vec<&PoisonOutcome> = first.poison.iter().map(|one| &one.outcome).collect();
+    assert_eq!(said, [&PoisonOutcome::Alive], "{word:?}: the dry run's");
+    assert!(first.kept_announced.is_empty(), "{word:?}: not judged yet");
+
+    let next = sweep(&services).await;
+    assert_eq!(next.kept_announced, [(root, member.clone())], "{word:?}");
+    assert!(next.poison.is_empty(), "{word:?}");
+    assert_eq!(tx_status(&storage, &member).await, stands, "{word:?}");
+    assert_eq!(
+        output_state(&storage, coin).await.0,
+        0,
+        "{word:?}: its coin"
+    );
+}
+
+#[tokio::test]
+async fn a_taken_member_stays_when_the_root_is_seen_and_then_is_not() {
+    an_answer_that_changes_retires_nothing(Word::Took).await;
+}
+
+#[tokio::test]
+async fn a_contended_member_stays_when_the_root_is_seen_and_then_is_not() {
+    an_answer_that_changes_retires_nothing(Word::Contends).await;
+}
+
+/// `P`, made at `parent_made`, with two payments built on it: `C`, the origin,
+/// which nobody took, and `S`, which a broadcaster took. All stand.
+async fn parent_with_two(parent_made: &str) -> (StorageSqlx, [String; 3]) {
+    let (storage, user, basket) = wallet_storage().await;
+    let txid = crate::test_support::fixture_txid;
+    let [parent, origin, taken] = [txid(0xb1), txid(0xb2), txid(0xb3)];
+    let p = insert_tx(&storage, user, &parent, "sending", parent_made).await;
+    let c = insert_tx(&storage, user, &origin, "sending", LONG_AGO).await;
+    let s = insert_tx(&storage, user, &taken, "unproven", LONG_AGO).await;
+    insert_output(&storage, user, basket, p, &parent, false, Some(c)).await;
+    sqlx::query(
+        "INSERT INTO outputs (user_id, transaction_id, basket_id, vout, satoshis, \
+           locking_script, txid, type, spendable, change, spent_by, provided_by, purpose, \
+           output_description, created_at, updated_at) \
+         SELECT user_id, transaction_id, basket_id, 1, satoshis, locking_script, txid, type, \
+           spendable, change, ?, provided_by, purpose, output_description, created_at, \
+           updated_at FROM outputs WHERE transaction_id = ?",
+    )
+    .bind(s)
+    .bind(p)
+    .write_on(&storage)
+    .await
+    .unwrap();
+    insert_req(&storage, &taken, "unmined", "{}").await;
+    (storage, [parent, origin, taken])
+}
+
+async fn retired_from(storage: &StorageSqlx, services: &MockWalletServices, origin: &str) {
+    let act = RetireAct {
+        execute: true,
+        absence_minutes: 30,
+        tick: &TickOptions::default(),
+    };
+    retire_never_announced(storage, services, origin, &act)
+        .await
+        .unwrap();
+}
+
+/// The dry run stops below a parent the status source holds, and judges the
+/// origin alone; the parent is not found a moment later. The real run retires
+/// what was judged and climbs no further.
+#[tokio::test]
+async fn the_real_run_climbs_no_higher_than_the_set_that_was_judged() {
+    let (storage, [parent, origin, taken]) = parent_with_two(LONG_AGO).await;
+    let services = status_source(vec![answers(Some(&parent)), answers(None)]);
+    retired_from(&storage, &services, &origin).await;
+    assert_eq!(tx_status(&storage, &origin).await, "failed", "judged");
+    assert_eq!(tx_status(&storage, &parent).await, "sending", "not judged");
+    assert_eq!(tx_status(&storage, &taken).await, "unproven", "taken");
+}
+
+/// The same by the clock: the parent turns the absence minutes between the two
+/// runs (each climb waits 350 ms before it asks). On a machine too slow for the
+/// dry run to begin before the turn, the guard keeps the set: the parent and
+/// the taken payment stand either way.
+#[tokio::test]
+async fn the_minute_that_turns_between_the_two_runs_retires_nothing_more() {
+    let (storage, [parent, origin, taken]) = parent_with_two(LONG_AGO).await;
+    let made = Utc::now() - chrono::Duration::minutes(30) + chrono::Duration::milliseconds(300);
+    sqlx::query("UPDATE transactions SET created_at = ? WHERE txid = ?")
+        .bind(made.to_rfc3339())
+        .bind(&parent)
+        .write_on(&storage)
+        .await
+        .unwrap();
+    retired_from(&storage, &status_source(vec![answers(None)]), &origin).await;
+    assert_eq!(tx_status(&storage, &parent).await, "sending", "not judged");
+    assert_eq!(tx_status(&storage, &taken).await, "unproven", "taken");
+}
+
+/// `(transaction, request, its history)` of `txid`.
+async fn words(storage: &StorageSqlx, txid: &str) -> (String, String, String) {
+    sqlx::query_as(
+        "SELECT t.status, r.status, r.history FROM transactions t \
+         JOIN proven_tx_reqs r ON r.txid = t.txid WHERE t.txid = ?",
+    )
+    .bind(txid)
+    .fetch_one(storage.pool())
+    .await
+    .unwrap()
+}
+
+/// A root the status source holds is written as the wallet library's own real
+/// run writes it, whatever its words were: its proof is asked for from then on.
+#[tokio::test]
+async fn a_root_that_is_seen_is_raised_as_the_librarys_real_run_raises_it() {
+    let root = crate::test_support::fixture_txid(0xc1);
+    let history = r#"{"notes":[],"offers":{"a":1},"reasks":{"reasks":2},"lastTake":{"b":1}}"#;
+    for tx in ["sending", "unproven", "failed", "nosend"] {
+        for req in [
+            "unsent",
+            "sending",
+            "unknown",
+            "callback",
+            "unconfirmed",
+            "invalid",
+            "unmined",
+            "doubleSpend",
+            "nosend",
+        ] {
+            let mut wrote = Vec::new();
+            for library in [true, false] {
+                let (storage, user, _) = wallet_storage().await;
+                insert_tx(&storage, user, &root, tx, LONG_AGO).await;
+                insert_req(&storage, &root, req, history).await;
+                let services = status_source(vec![answers(Some(&root))]);
+                if library {
+                    storage
+                        .retire_poisoned_chain_from(&services, &root, "invalid", true, 30)
+                        .await
+                        .unwrap();
+                } else {
+                    retired_from(&storage, &services, &root).await;
+                }
+                wrote.push(words(&storage, &root).await);
+            }
+            assert_eq!(wrote[0], wrote[1], "{tx} / {req}");
+        }
+    }
+}

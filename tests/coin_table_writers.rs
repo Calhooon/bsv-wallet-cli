@@ -21,6 +21,10 @@ const TABLES: &[&str] = &["outputs", "transactions", "proven_tx_reqs", "proven_t
 /// `(file, what it writes)`, as the tree does today.
 const WRITERS: &[(&str, &str)] = &[
     (
+        "src/broadcast_reconcile.rs",
+        "transactions, proven_tx_reqs: a payment a status source holds, its proof asked for; no coin",
+    ),
+    (
         "src/commands/cleanup_abandoned.rs",
         "outputs, transactions, proven_tx_reqs: a dead payment retired, its inputs given back or left off",
     ),

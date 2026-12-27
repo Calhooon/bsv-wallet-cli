@@ -750,7 +750,9 @@ fn silent_sources(services: &dyn WalletServices, since: DateTime<Utc>) -> Vec<St
 /// unproven descendant; the root's alive check runs and writes nothing but
 /// the chain-evidence row it always writes); each of its retirable members
 /// is then asked of [`crate::retire_guard::broadcaster_took`]. Only a set
-/// no broadcaster took or contends is retired whole. What is built on a payment
+/// no broadcaster took or contends is retired whole, from the root the dry run
+/// found; when the dry run says that the set does not go, its report is the
+/// answer and the next pass judges again. What is built on a payment
 /// beaten at the depth goes all the same ([`Guarded::Parted`]): it can never
 /// be mined.
 ///
@@ -842,13 +844,55 @@ async fn guarded_retire(
             return Ok(parted(ended, Guarded::Kept { members, taken }));
         }
     }
-    if !execute {
+    if !execute || !retired {
+        // Anything but "the set goes" ends this pass here: the real run asks
+        // again, and a changed answer would retire a set nobody judged.
+        if execute && dry.outcome == PoisonOutcome::Alive {
+            raise_seen_root(storage, &dry.root).await?;
+        }
         return Ok(parted(ended, Guarded::Ran(dry)));
     }
-    let ran = storage
-        .retire_poisoned_chain_from(services, origin, "invalid", true, absence_minutes)
+    // From the root that was judged, with no second climb: a parent gone
+    // absent since would bring in a set nobody judged.
+    let mut ran = storage
+        .retire_poisoned_chain(services, &dry.root, "invalid", true)
         .await?;
+    ran.origin = dry.origin;
+    ran.climbed = dry.climbed;
     Ok(parted(ended, Guarded::Ran(ran)))
+}
+
+/// What the library's real run writes of a root the status source holds, and
+/// its dry run does not: the request asks for its proof from now on, and a
+/// standing transaction reads as taken. It is written here because the real
+/// run could retire instead. The history's counts go as the library's own
+/// `history_when_taken!` takes them.
+async fn raise_seen_root(storage: &StorageSqlx, root: &str) -> Result<()> {
+    let now = Utc::now();
+    let mut write = storage.write_tx().await?;
+    sqlx::query(
+        "UPDATE proven_tx_reqs SET status = 'unmined', updated_at = ?, history = \
+           CASE WHEN status NOT IN ('unmined', 'unknown', 'callback', 'unconfirmed') \
+                     AND json_valid(history) \
+                THEN json_remove(history, '$.offers', '$.reasks', '$.lastTake') \
+                ELSE history END \
+         WHERE txid = ? AND status IN \
+           ('unsent', 'sending', 'unknown', 'callback', 'unconfirmed', 'invalid')",
+    )
+    .bind(now)
+    .bind(root)
+    .execute(&mut *write)
+    .await?;
+    sqlx::query(
+        "UPDATE transactions SET status = 'unproven', updated_at = ? \
+         WHERE txid = ? AND status IN ('sending', 'unproven')",
+    )
+    .bind(now)
+    .bind(root)
+    .execute(&mut *write)
+    .await?;
+    write.commit().await?;
+    Ok(())
 }
 
 /// `rest`, with what went apart from it when anything did.
@@ -1637,6 +1681,9 @@ async fn drain_sse(storage: &StorageSqlx, sse: &ArcadeSse) -> (u64, Vec<String>)
 }
 
 #[cfg(test)]
+mod judged_set_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::http::StatusCode;
@@ -1835,7 +1882,7 @@ mod tests {
     }
 
     /// A migrated wallet's store with one user and its default basket.
-    async fn wallet_storage() -> (StorageSqlx, i64, i64) {
+    pub(super) async fn wallet_storage() -> (StorageSqlx, i64, i64) {
         let storage = crate::test_support::file_store().await;
         storage
             .migrate("reconcile-tests", &("02".to_string() + &"ab".repeat(32)))
@@ -1854,7 +1901,7 @@ mod tests {
         (storage, user.user_id, basket)
     }
 
-    async fn insert_tx(
+    pub(super) async fn insert_tx(
         storage: &StorageSqlx,
         user_id: i64,
         txid: &str,
@@ -1878,7 +1925,7 @@ mod tests {
         .last_insert_rowid()
     }
 
-    async fn insert_output(
+    pub(super) async fn insert_output(
         storage: &StorageSqlx,
         user_id: i64,
         basket: i64,
@@ -2102,7 +2149,7 @@ mod tests {
         format!("http://{}", addr)
     }
 
-    async fn tx_status(storage: &StorageSqlx, txid: &str) -> String {
+    pub(super) async fn tx_status(storage: &StorageSqlx, txid: &str) -> String {
         sqlx::query_scalar("SELECT status FROM transactions WHERE txid = ?")
             .bind(txid)
             .fetch_one(storage.pool())
@@ -2110,7 +2157,7 @@ mod tests {
             .unwrap()
     }
 
-    async fn output_state(storage: &StorageSqlx, id: i64) -> (i64, Option<i64>) {
+    pub(super) async fn output_state(storage: &StorageSqlx, id: i64) -> (i64, Option<i64>) {
         sqlx::query_as("SELECT spendable, spent_by FROM outputs WHERE output_id = ?")
             .bind(id)
             .fetch_one(storage.pool())

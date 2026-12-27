@@ -48,7 +48,7 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
         "src/broadcast_reconcile.rs",
         "guarded_retire",
         "objection(",
-        "true, absence_minutes",
+        "&dry.root, ",
     ),
     (
         "src/broadcast_reconcile.rs",
