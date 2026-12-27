@@ -1,0 +1,1 @@
+- **`reconcile-outputs` turns no coin on that a failed payment still spends (#746).** A coin that reads off and names no spender was offered again once a chain index called it unspent, unless a payment that stands spends it by its bytes. One that a failed payment spends is now left off too while that payment, or one built on it, may still be mined, and the report says so.

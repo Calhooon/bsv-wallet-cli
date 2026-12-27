@@ -419,7 +419,7 @@ where
         if nth >= report.recent_first {
             went.push(coin.output_id);
         }
-        if let Some(spender) = back_on::spent_by_ours(storage.pool(), &coin).await? {
+        if let Some(spender) = back_on::spent_by_ours(storage, &coin).await? {
             report.left_off.push((coin.outpoint(), spender));
             continue;
         }

@@ -186,3 +186,34 @@ where
     .await?;
     Ok(found.is_some())
 }
+
+/// The `failed` transactions of this store that spend `source`.`vout`, read
+/// from their bytes as [`standing_spend`] reads them, or named by the index of
+/// what each one's bytes spend.
+///
+/// # Errors
+///
+/// A failed read, or a `source` that is not a txid.
+pub async fn failed_spends(
+    conn: &mut sqlx::SqliteConnection,
+    source: &str,
+    vout: u32,
+) -> Result<Vec<String>> {
+    let mut outpoint = hex::decode(source)?;
+    outpoint.reverse();
+    outpoint.extend_from_slice(&vout.to_le_bytes());
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT t.txid FROM transactions t \
+           LEFT JOIN proven_tx_reqs r ON r.txid = t.txid \
+         WHERE t.status = 'failed' AND t.txid IS NOT NULL \
+           AND (instr(t.raw_tx, ?1) > 0 OR instr(r.raw_tx, ?1) > 0 \
+             OR EXISTS (SELECT 1 FROM tx_inputs i WHERE i.txid = t.txid \
+                  AND i.source_txid = lower(?2) AND i.source_vout = ?3)) \
+         ORDER BY t.txid",
+    )
+    .bind(outpoint)
+    .bind(source)
+    .bind(i64::from(vout))
+    .fetch_all(conn)
+    .await?)
+}

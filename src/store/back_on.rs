@@ -302,6 +302,39 @@ pub async fn spent_here(db: &mut SqliteConnection, coin: &Coin) -> Result<Option
     Ok(spent.then(|| SPENT_HERE.to_string()))
 }
 
+/// The sentence for a coin a failed transaction of this store spends by its
+/// bytes that may still be mined, or that such a one is built on.
+pub const MAY_BE_MINED: &str = "a failed transaction of ours spends it by its bytes, and it or \
+     one built on it may still be mined";
+
+/// Whether a `failed` transaction of this store that spends `coin` by its bytes
+/// may still be mined, or has one built on it that may, in the report's words:
+/// the question every road asks of a payment whose coin it frees. No row need
+/// name that spender. The spenders are read on `db`; what is known of each is
+/// the store's last committed word.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn failed_but_not_over(
+    storage: &StorageSqlx,
+    db: &mut SqliteConnection,
+    coin: &Coin,
+) -> Result<Option<String>> {
+    for txid in super::competitors::failed_spends(db, &coin.source_txid, coin.vout).await? {
+        if crate::retire_guard::root_kept(storage, &txid, false)
+            .await?
+            .is_some()
+            || crate::retire_guard::kept_above(storage, &txid)
+                .await?
+                .is_some()
+        {
+            return Ok(Some(MAY_BE_MINED.to_string()));
+        }
+    }
+    Ok(None)
+}
+
 /// The record that keeps `coin` off, in the report's words; `None` when the
 /// store holds none: each of [`RECORDS`], then a hold that has ended and is
 /// still watched ([`WATCHED`]). Read on `db`, so the write reads it inside
@@ -345,13 +378,18 @@ pub async fn kept_off(reader: &SqlitePool, coin: &Coin) -> Result<Option<String>
     kept_off_by(&mut *reader.acquire().await?, coin).await
 }
 
-/// [`spent_here`] on the reader, before the chain is asked.
+/// [`spent_here`] and [`failed_but_not_over`] on the reader, before the chain
+/// is asked.
 ///
 /// # Errors
 ///
 /// A failed read.
-pub async fn spent_by_ours(reader: &SqlitePool, coin: &Coin) -> Result<Option<String>> {
-    spent_here(&mut *reader.acquire().await?, coin).await
+pub async fn spent_by_ours(storage: &StorageSqlx, coin: &Coin) -> Result<Option<String>> {
+    let reader = &mut *storage.pool().acquire().await?;
+    match spent_here(reader, coin).await? {
+        None => failed_but_not_over(storage, reader, coin).await,
+        spent => Ok(spent),
+    }
 }
 
 /// What the write found.
@@ -382,7 +420,10 @@ pub async fn turn_on(storage: &StorageSqlx, coin: &Coin) -> Result<TurnedOn> {
         None if beaten::due_lists(&mut tx, &coin.source_txid, coin.vout).await? => {
             Some(HELD.to_string())
         }
-        None => spent_here(&mut tx, coin).await?,
+        None => match spent_here(&mut tx, coin).await? {
+            None => failed_but_not_over(storage, &mut tx, coin).await?,
+            spent => spent,
+        },
     };
     if let Some(record) = kept {
         tx.rollback().await?;
