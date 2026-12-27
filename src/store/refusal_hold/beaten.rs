@@ -166,6 +166,19 @@ pub async fn mark_first_open(storage: &StorageSqlx, now: i64) -> Result<bool> {
     Ok(made)
 }
 
+/// Whether `txid` was written down as beaten at the first open, its hold of
+/// another road open then: that hold stays on its road, and ends on it.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn written_down_before(reader: &SqlitePool, txid: &str) -> Result<bool> {
+    if super::tables_present(reader, &TABLES).await? < TABLES.len() {
+        return Ok(false);
+    }
+    replaced::beaten_before(&mut *reader.acquire().await?, txid).await
+}
+
 /// Whether the store's first open is on record.
 async fn marked(reader: &SqlitePool) -> Result<bool> {
     let found: Option<i64> = sqlx::query_scalar("SELECT 1 FROM refusal_hold_meta WHERE key = ?")

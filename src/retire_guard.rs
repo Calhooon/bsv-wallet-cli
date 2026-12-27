@@ -207,7 +207,8 @@ fn history_has_acceptance(value: &serde_json::Value, txid: &str) -> bool {
 }
 
 /// The first of `txids` a broadcaster took ([`broadcaster_took`]), if any.
-pub async fn first_taken<'a>(
+#[cfg(test)]
+async fn first_taken<'a>(
     pool: &SqlitePool,
     txids: impl IntoIterator<Item = &'a str>,
 ) -> Result<Option<String>> {
@@ -283,7 +284,7 @@ pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
     use crate::server::post_word::answers;
     use crate::store::refusal_hold::beaten::BEATEN;
     let pool = storage.pool();
-    if broadcaster_took(pool, txid).await? {
+    if still_taken(storage, txid).await? {
         return Ok(Some(MayBeMined::Taken));
     }
     let hold = crate::store::refusal_hold::open_hold_of(pool, txid).await?;
@@ -319,6 +320,35 @@ pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
         Some(MayBeMined::Held)
     } else {
         (left || !holding.is_empty()).then_some(MayBeMined::MayBeHeld)
+    })
+}
+
+/// Whether a broadcaster took `txid` ([`broadcaster_took`]) and nobody let it go
+/// since: one that another transaction beat is released by the operator, or by
+/// the setting, whatever a broadcaster said of it, and that word holds on every
+/// road, for its coins and for what it is built on. A release leaves no take on
+/// the request, so one that reads there came after it, and is no part of what was
+/// let go.
+async fn still_taken(storage: &StorageSqlx, txid: &str) -> Result<bool> {
+    use crate::store::refusal_hold::{beaten, end_of, tx_status};
+    let pool = storage.pool();
+    if !broadcaster_took(pool, txid).await? {
+        return Ok(false);
+    }
+    if tx_status(pool, txid).await?.as_deref() != Some("failed") {
+        return Ok(true);
+    }
+    let word = crate::store::refusal_hold::request_word(pool, txid).await?;
+    if word.is_some_and(|word| TAKEN_REQ_STATUSES.contains(&word.as_str())) {
+        return Ok(true);
+    }
+    let released = end_of(pool, txid).await?.filter(|end| end.by == "operator");
+    Ok(match released {
+        None => true,
+        Some(end) if end.road == beaten::BEATEN => false,
+        // Held as refused before its competitor was recorded, that hold stayed
+        // on its own road.
+        Some(_) => !beaten::written_down_before(pool, txid).await?,
     })
 }
 
@@ -609,18 +639,12 @@ pub async fn by_its_words(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
 /// A failed read.
 pub async fn by_a_word(storage: &StorageSqlx, txid: &str) -> Result<Option<MayBeMined>> {
     use crate::refusal_hold::release::{kept_on_record, Why};
-    use crate::store::refusal_hold::beaten::BEATEN;
-    let pool = storage.pool();
     if post_in_flight(storage, txid).await? {
         return Ok(Some(MayBeMined::MayBeHeld));
     }
-    let judged = judged(storage, txid).await?;
-    let word = if broadcaster_took(pool, txid).await? {
-        // The operator let a beaten one go, told that it may be mined.
-        let end = crate::store::refusal_hold::end_of(pool, txid).await?;
-        let let_go = judged && end.is_some_and(|end| end.by == "operator" && end.road == BEATEN);
-        (!let_go).then_some(MayBeMined::Taken)
-    } else if judged {
+    let word = if still_taken(storage, txid).await? {
+        Some(MayBeMined::Taken)
+    } else if judged(storage, txid).await? {
         None
     } else {
         let kept = kept_on_record(storage, txid).await?;
@@ -690,7 +714,7 @@ async fn dead_line(storage: &StorageSqlx, root: &str) -> Result<bool> {
     for one in asked {
         if crate::store::refusal_hold::is_held(pool, &one).await?
             || post_in_flight(storage, &one).await?
-            || broadcaster_took(pool, &one).await?
+            || still_taken(storage, &one).await?
             || kept_on_record(storage, &one).await? == Some(Why::Contending)
         {
             return Ok(false);
@@ -713,9 +737,10 @@ pub async fn objection(
     origin: &str,
     members: &[String],
 ) -> Result<Option<(String, MayBeMined)>> {
-    let of_the_set = members.iter().map(String::as_str);
-    if let Some(taken) = first_taken(storage.pool(), of_the_set).await? {
-        return Ok(Some((taken, MayBeMined::Taken)));
+    for member in members {
+        if still_taken(storage, member).await? {
+            return Ok(Some((member.clone(), MayBeMined::Taken)));
+        }
     }
     for member in members.iter().filter(|member| *member != origin) {
         if let Some(why) = may_be_mined(storage, member).await? {

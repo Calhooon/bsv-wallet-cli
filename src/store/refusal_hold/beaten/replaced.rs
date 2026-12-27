@@ -428,7 +428,7 @@ pub struct HeldUnproven {
 /// was written down as beaten before the first open ([`mark_first_open`]).
 ///
 /// [`mark_first_open`]: super::mark_first_open
-async fn beaten_before(conn: &mut SqliteConnection, payment: &str) -> Result<bool> {
+pub(super) async fn beaten_before(conn: &mut SqliteConnection, payment: &str) -> Result<bool> {
     let read: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM refusal_hold_meta WHERE key = ?1 || ?2")
             .bind(BEATEN_BEFORE_KEY)
