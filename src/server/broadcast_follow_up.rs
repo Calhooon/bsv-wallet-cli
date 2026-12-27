@@ -26,10 +26,10 @@
 //!   retires it through the toolbox's RELEASE-RULE path
 //!   (`retire_undeliverable_txid`: alive-check, per-input chain
 //!   verification, own outputs unspendable, every unproven descendant with
-//!   it) only when every broadcaster that received the bytes answered a
-//!   definitive refusal: the caller's own call ending in its own failure,
-//!   told at once that nothing is held. A fault or a silence beside a
-//!   refusal is a post with no written answer, and that broadcaster may
+//!   it) only when nobody may hold it, by the rule `release-held` waits by
+//!   ([`may_hold_now`]): the caller's own call ending in its own failure,
+//!   told at once that nothing is held. A broadcaster that faulted, was
+//!   silent, or answered that another transaction spends the same coin may
 //!   still hold the payment: under `REFUSED_PAYMENT_COINS=hold` (the
 //!   default) the payment is held instead ([`crate::refusal_hold`], road
 //!   `createAction`) and the caller is answered that it is held, not failed;
@@ -56,6 +56,7 @@ use bsv_wallet_toolbox::{
 };
 
 use crate::broadcast_verify::{BroadcastVerification, NetworkEvidence, PresenceReport};
+use crate::refusal_hold::release::may_hold_now;
 use crate::refusal_hold::{AtAbsence, Holding, Road};
 use crate::tracker_host::TickOptions;
 
@@ -278,31 +279,29 @@ pub async fn apply_presence_report(
     }
 }
 
-/// Whether every broadcaster that received `txid`'s bytes at its last post
-/// answered a definitive refusal, as the request's history records it
-/// ([`super::post_word::answers`]). A history that was not read, or that
-/// records no post, says no: nothing is retired on a guess.
-async fn every_broadcaster_refused(storage: &StorageSqlx, txid: &str) -> bool {
-    match crate::store::request_history(storage.pool(), txid).await {
-        Ok(Some((history, _))) => {
-            super::post_word::answers::every_broadcaster_refused(&history, txid)
-        }
-        Ok(None) => false,
+/// Whether a broadcaster may still hold `txid`, by the one rule `release-held`
+/// waits by ([`may_hold_now`]). A record that could not be read says yes:
+/// nothing is retired on a guess.
+async fn somebody_may_hold(storage: &StorageSqlx, txid: &str) -> bool {
+    match may_hold_now(storage, txid, None).await {
+        Ok(holding) => !holding.is_empty(),
         Err(e) => {
             tracing::warn!(
                 txid = %txid,
                 error = %e,
                 "the post's answers could not be read: read as a post with no written answer"
             );
-            false
+            true
         }
     }
 }
 
 /// A payment no broadcaster took, found definitively absent right after its
 /// post. It is retired at once ([`retire_rejected_broadcast`]) only when
-/// every broadcaster that received its bytes answered a definitive refusal
-/// and so keeps nothing. Otherwise one of them may still hold it: under
+/// nobody may hold it: every broadcaster that received its bytes answered
+/// that it keeps nothing, and no post of it is unreported. Otherwise one of
+/// them may still get it mined (one that names another transaction of the
+/// same coin keeps both): under
 /// `hold` its hold is opened by the reconciler's own step
 /// ([`crate::refusal_hold::hold_on_absence`]) and nothing is freed; under
 /// `release` it is retired as before. A payment that holds no input of ours
@@ -318,7 +317,7 @@ pub async fn absent_untaken(
     // A payment another road retired while the probe ran is ended already:
     // a hold of it would keep nothing a retire has not judged.
     let live = tx_status(storage, txid).await.as_deref() != Some("failed");
-    if holding.holds() && live && !every_broadcaster_refused(storage, txid).await {
+    if holding.holds() && live && somebody_may_hold(storage, txid).await {
         let now = chrono::Utc::now().timestamp();
         let proof = Some((services, opts));
         let at = crate::refusal_hold::hold_on_absence(storage, txid, holding, true, now, proof);
@@ -326,7 +325,7 @@ pub async fn absent_untaken(
             Ok(AtAbsence::Held | AtAbsence::Open) => {
                 tracing::warn!(
                     txid = %txid,
-                    "absent broadcast held, not retired: a broadcaster that received it did not answer a definitive refusal and may still hold it"
+                    "absent broadcast held, not retired: a broadcaster that received it did not answer that it keeps nothing and may still hold it"
                 );
                 return;
             }

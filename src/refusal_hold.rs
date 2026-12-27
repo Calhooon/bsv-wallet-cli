@@ -67,9 +67,10 @@ pub const ABSENCE_REASON: &str = "refused by the broadcaster, absent from every 
 
 /// The reason the served `createAction` records ([`Road::CreateAction`]):
 /// the payment is absent where it was asked for, and a broadcaster that
-/// received its bytes gave no written answer, so it may still hold them.
+/// received its bytes did not answer that it keeps nothing: it gave no
+/// answer, or said that another transaction spends the same coin.
 pub const UNANSWERED_REASON: &str =
-    "a broadcaster did not answer its post; absent from the broadcaster asked and every chain index";
+    "a broadcaster that received it may still hold it; absent from the broadcaster asked and every chain index";
 
 /// What a place does with a refused payment on the definitive absence: the
 /// setting it runs under and the road it opens a hold by.

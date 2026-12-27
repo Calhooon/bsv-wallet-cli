@@ -200,26 +200,43 @@ fn already_failed(hold: &OpenHold) -> bool {
     hold.tx_status.as_deref() == Some("failed")
 }
 
-/// The broadcasters that may still hold the held payment, by [`may_hold`].
+/// The broadcasters that may still hold the payment `txid`, by [`may_hold`]:
+/// the one judgment, asked by `release-held` of a held payment (`held`, its
+/// hold) and by the served `createAction`'s follow-up of one just posted
+/// (`None`), which it retires at once only where there are none.
 ///
 /// A payment posted by a version from before the wallet library's post record
-/// has the notes of its posts alone: for a live payment a request that is
+/// has the notes of its posts alone. For a live held payment a request that is
 /// gone, or a history that does not read or records no post, is a post nobody
 /// answered, made when the hold opened ([`answers::unanswered_since_held`]);
-/// for one already failed it says nothing ([`answers::unanswered`]). Reads
-/// only, and creates no table.
+/// for one already failed it says nothing ([`answers::unanswered`]). With no
+/// hold the notes clear a payment only where they say that every broadcaster
+/// plainly refused it ([`answers::every_broadcaster_refused`]). Reads only,
+/// and creates no table.
 ///
 /// # Errors
 ///
 /// A failed read.
-pub async fn may_hold_now(storage: &StorageSqlx, hold: &OpenHold) -> Result<Vec<MayHold>> {
-    let found = crate::store::request_history(storage.pool(), &hold.txid).await?;
+pub async fn may_hold_now(
+    storage: &StorageSqlx,
+    txid: &str,
+    held: Option<&OpenHold>,
+) -> Result<Vec<MayHold>> {
+    let found = crate::store::request_history(storage.pool(), txid).await?;
     let history = found.map(|(history, _)| history).unwrap_or_default();
-    let record = crate::retire_guard::post_record(storage, &hold.txid).await?;
-    let silent = match record.filter(|record| record.written_as_leaving) {
-        Some(record) => return Ok(may_hold(&record, &answers::posts(&history, &hold.txid))),
-        None if already_failed(hold) => answers::unanswered(&history, &hold.txid),
-        None => answers::unanswered_since_held(&history, &hold.txid, hold.opened_at),
+    let record = crate::retire_guard::post_record(storage, txid).await?;
+    if let Some(record) = record.filter(|record| record.written_as_leaving) {
+        return Ok(may_hold(&record, &answers::posts(&history, txid)));
+    }
+    let silent = match held {
+        Some(hold) if already_failed(hold) => answers::unanswered(&history, txid),
+        Some(hold) => answers::unanswered_since_held(&history, txid, hold.opened_at),
+        None if answers::every_broadcaster_refused(&history, txid) => Vec::new(),
+        None => vec![Unanswered {
+            broadcaster: NOBODY.to_string(),
+            since: None,
+            asked_again: None,
+        }],
     };
     let why = Why::Silent;
     Ok(silent
@@ -657,7 +674,7 @@ impl Releaser<'_> {
     /// ahead of this.
     async fn post_unanswered(&self, hold: &OpenHold) -> Result<Option<Refusal>> {
         let age = self.tick.age_threshold;
-        let mut waiting = may_hold_now(self.storage, hold).await?;
+        let mut waiting = may_hold_now(self.storage, &hold.txid, Some(hold)).await?;
         waiting.retain(|one| !one.wait.asked_again_after(age));
         Ok((!waiting.is_empty()).then(|| Refusal::PostUnanswered(Waits::of(&waiting), age)))
     }

@@ -190,7 +190,7 @@ pub async fn answers_each(
             // A read of the payment's own post record; the dry run writes
             // nothing and creates no table.
             let held_by = match one {
-                Ok(hold) => may_hold_now(releaser.storage, hold).await?,
+                Ok(hold) => may_hold_now(releaser.storage, &hold.txid, Some(hold)).await?,
                 Err(_) => Vec::new(),
             };
             let mut answer = dry_answer(one, &held_by, now);

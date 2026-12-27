@@ -3,6 +3,12 @@
 //! history. Nothing is stored here and nothing is asked: the record is the
 //! library's, and this is its one reader in this wallet.
 //!
+//! Who may still hold a payment is the wallet library's post record's to say
+//! ([`may_hold_now`](crate::refusal_hold::release::may_hold_now)). These
+//! notes give that judgment the times of the posts, which the record does not
+//! keep; they are all there is for a payment posted before that record was
+//! kept, and `abort-action` reads from them that such a payment was posted.
+//!
 //! Two notes record a post. `processActionPost` is the post `createAction`
 //! and `signAction` make: its `words` are each broadcaster's result as the
 //! library serializes it ([`PostBeefResult`]), and `serviceError` stands
@@ -189,14 +195,17 @@ fn answer(result: &PostBeefResult, txid: &str) -> Answer {
 }
 
 /// Whether every broadcaster that received `txid`'s bytes at its last post
-/// answered a definitive refusal: the one state in which nobody holds a
-/// payment no broadcaster took. False for a post nobody answered, for one
-/// with a fault or a silence beside a refusal, and when the history records
-/// no post.
+/// answered a definitive refusal, by the notes alone: asked only of a payment
+/// with no post record of the library's
+/// ([`may_hold_now`](crate::refusal_hold::release::may_hold_now)). False for a
+/// post nobody answered, for one with a fault or a silence beside a refusal,
+/// for one a broadcaster said it keeps ([`Post::holds`]: a double spend reads
+/// as refused among the answers), and when the history records no post.
 #[must_use]
 pub fn every_broadcaster_refused(history: &str, txid: &str) -> bool {
     posts(history, txid).last().is_some_and(|post| {
         !post.answers.is_empty()
+            && post.holds.is_empty()
             && post
                 .answers
                 .iter()
@@ -467,6 +476,13 @@ mod tests {
             let mixed = history(&[process_post(0, &[refused("arcade"), beside])]);
             assert!(!every_broadcaster_refused(&mixed, T), "{mixed}");
         }
+        // A double spend is a refusal by its status, and the broadcaster
+        // keeps the payment contending.
+        let mut contends = refused("arcade");
+        contends.txid_results[0].double_spend = true;
+        let kept = history(&[process_post(0, &[contends])]);
+        assert_eq!(posts(&kept, T)[0].answers[0].1, Answer::Refused);
+        assert!(!every_broadcaster_refused(&kept, T));
         // No record of a post, a post that failed, a note that does not read.
         assert!(!every_broadcaster_refused("{}", T));
         assert!(!every_broadcaster_refused("not json", T));
