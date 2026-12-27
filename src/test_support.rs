@@ -31,6 +31,7 @@ mod no_tracker;
 pub(crate) mod contending;
 pub(crate) mod first_headers;
 pub(crate) mod parked;
+pub(crate) mod posting;
 pub(crate) mod slow_headers;
 // The binary's tests read it; the library's do not.
 #[allow(unused_imports)]

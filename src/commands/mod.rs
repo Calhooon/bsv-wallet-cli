@@ -1,5 +1,8 @@
 pub mod actions;
 pub mod address;
+/// What a person is told after a payment, by command (#746).
+#[cfg(test)]
+mod after_post_tests;
 pub mod backup;
 pub mod balance;
 pub mod certificates;
