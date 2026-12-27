@@ -11,14 +11,17 @@
 //!    standing the
 //!    operator may release it: a payment already `failed` skips steps 3 and
 //!    4, which ask about an absence that is not its reason.
-//! 2. The request reads `sending` (a post in flight): refused.
+//! 2. The request reads `sending`, or the wallet library's post record says
+//!    a post is in flight in this process: refused.
 //! 3. A broadcaster took it since it was held
-//!    ([`crate::retire_guard::broadcaster_took`]): refused. Then the post's
-//!    own answers ([`unanswered_post`]): while a broadcaster that received
-//!    the bytes has given no written answer, and no later offer made one age
-//!    threshold after that post has gone unanswered too, refused
-//!    `post_unanswered`. For a live payment alone: one already `failed` is
-//!    never offered again, so it has no such offer to wait for.
+//!    ([`crate::retire_guard::broadcaster_took`], or a take on the post
+//!    record): refused. Then who may still hold it ([`unanswered_post`]): the
+//!    post record says who, and nobody ends the wait at once. A broadcaster
+//!    that only ever stays silent is this wallet's to judge, for the record
+//!    never does: until an offer made one age threshold after the post it
+//!    left unanswered has gone unanswered too, refused `post_unanswered`. For
+//!    a live payment alone: one already `failed` is never offered again, so
+//!    it has no such offer to wait for.
 //! 4. The definitive absence asked again now
 //!    ([`BroadcastVerifier::verify_report`], read as place 1 reads it):
 //!    anything but the broadcaster's own negative beside every voting chain
@@ -48,6 +51,7 @@
 //! run reads and writes nothing.
 
 use anyhow::Result;
+use bsv_wallet_toolbox::storage::{PostAnswer, PostRecord};
 use bsv_wallet_toolbox::{PoisonOutcome, StorageSqlx, WalletServices};
 
 use super::{EndedBy, OpenHold, Road};
@@ -104,12 +108,17 @@ fn already_failed(hold: &OpenHold) -> bool {
     hold.tx_status.as_deref() == Some("failed")
 }
 
-/// The broadcasters that received the held payment's bytes and have given no
-/// written answer, as the wallet library's notes on its request record each
-/// post. For a live payment a request that is gone, or a history that does
-/// not read or records no post, is a post nobody answered, made when the hold
-/// opened ([`answers::unanswered_since_held`]); for one already failed it
-/// says nothing ([`answers::unanswered`]). Reads only, and creates no table.
+/// The broadcasters that may still hold the held payment. Who they are is the
+/// wallet library's post record's word ([`PostRecord::left`], by which its
+/// `abortAction` refuses); since when each has been silent is on the notes of
+/// the posts, for the record keeps no time. None where the record says that
+/// nobody holds it.
+///
+/// A payment posted by a version from before the record has the notes alone:
+/// for a live payment a request that is gone, or a history that does not read
+/// or records no post, is a post nobody answered, made when the hold opened
+/// ([`answers::unanswered_since_held`]); for one already failed it says
+/// nothing ([`answers::unanswered`]). Reads only, and creates no table.
 ///
 /// # Errors
 ///
@@ -117,11 +126,50 @@ fn already_failed(hold: &OpenHold) -> bool {
 pub async fn unanswered_post(storage: &StorageSqlx, hold: &OpenHold) -> Result<Vec<Unanswered>> {
     let found = crate::store::request_history(storage.pool(), &hold.txid).await?;
     let history = found.map(|(history, _)| history).unwrap_or_default();
-    Ok(if already_failed(hold) {
-        answers::unanswered(&history, &hold.txid)
-    } else {
-        answers::unanswered_since_held(&history, &hold.txid, hold.opened_at)
+    let posts = crate::retire_guard::post_record(storage, &hold.txid).await?;
+    Ok(match posts.filter(|posts| posts.written_as_leaving) {
+        Some(posts) => may_hold(&posts, answers::unanswered(&history, &hold.txid)),
+        None if already_failed(hold) => answers::unanswered(&history, &hold.txid),
+        None => answers::unanswered_since_held(&history, &hold.txid, hold.opened_at),
     })
+}
+
+/// Who may hold a payment by its post record `posts`, each with the times of
+/// its silence in `silent`, the notes' word. One the notes have no silence of
+/// has no times, so only its answer to a later offer, or its silence there
+/// and one age on, ends the wait for it.
+fn may_hold(posts: &PostRecord, mut silent: Vec<Unanswered>) -> Vec<Unanswered> {
+    if !posts.may_have_left() {
+        return Vec::new();
+    }
+    let untimed = |broadcaster: &str| Unanswered {
+        broadcaster: broadcaster.to_string(),
+        since: None,
+        asked_again: None,
+    };
+    let holding: Vec<&str> = posts
+        .answers
+        .iter()
+        .filter(|one| !one.keeps_nothing)
+        .map(|one| one.broadcaster.as_str())
+        .collect();
+    if holding.is_empty() {
+        // Every one on record refused, and a later post has not reported: the
+        // notes say whom that post left silent, or nobody knows.
+        if silent.is_empty() {
+            silent.push(untimed(NOBODY));
+        }
+        return silent;
+    }
+    // A refusal the record knows and the notes do not (an explorer's answer
+    // reads `error` there) is no silence.
+    silent.retain(|one| holding.contains(&one.broadcaster.as_str()));
+    for name in holding {
+        if !silent.iter().any(|one| one.broadcaster == name) {
+            silent.push(untimed(name));
+        }
+    }
+    silent
 }
 
 /// What the dry run prints after [`RELEASE_WARNING`]: a release cannot be
@@ -157,6 +205,9 @@ pub enum Refusal {
     NoHold,
     /// The request reads `sending`: a post of it is in flight.
     Sending,
+    /// This process has a post of it out, by the wallet library's post
+    /// record, whatever the request reads.
+    InFlight,
     /// The payment read again after the retire is not retired: a post took
     /// it up while the release ran. `(transaction, request)` as they read.
     PostedWhileReleasing(String, String),
@@ -189,7 +240,7 @@ impl Refusal {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::NoHold => "no_hold",
-            Self::Sending | Self::PostedWhileReleasing(..) => "sending",
+            Self::Sending | Self::InFlight | Self::PostedWhileReleasing(..) => "sending",
             Self::Taken(_) => "taken",
             Self::Seen(_) => "seen",
             Self::NotAbsent(_) => "not_absent",
@@ -209,6 +260,10 @@ impl Refusal {
             Self::Sending => format!(
                 "release-held refused: {txid}'s request reads sending: a post of it is in flight. \
                  Its hold stays; run release-held again after the post's word"
+            ),
+            Self::InFlight => format!(
+                "release-held refused: a post of {txid} is in flight. Its hold stays; run \
+                 release-held again after the post's word"
             ),
             Self::PostedWhileReleasing(tx, req) => format!(
                 "release-held refused: {txid}'s request reads {req}, its transaction {tx}: a \
@@ -409,8 +464,12 @@ impl Releaser<'_> {
         if let Some(refusal) = self.short_of_the_depth(txid, beaten).await? {
             return Ok(Some(refusal));
         }
+        let posts = crate::retire_guard::post_record(self.storage, txid).await?;
         if hold.req_status.as_deref() == Some("sending") {
             return Ok(Some(Refusal::Sending));
+        }
+        if posts.as_ref().is_some_and(|posts| posts.in_flight) {
+            return Ok(Some(Refusal::InFlight));
         }
         // Its word came from a competitor, not from an absence: a
         // broadcaster may have taken it, and an index may know it.
@@ -422,6 +481,11 @@ impl Releaser<'_> {
         }
         if ended_by_a_competitor {
             return Ok(None);
+        }
+        if let Some(taker) = posts.as_ref().and_then(taker) {
+            return Ok(Some(Refusal::Taken(format!(
+                "the record of its posts: {taker} took it"
+            ))));
         }
         // Whatever road held it: a broadcaster that never answered the post
         // of a live payment may still hold it. One already failed is never
@@ -586,6 +650,16 @@ impl Releaser<'_> {
     }
 }
 
+/// The broadcaster whose word kept on the post record is a take.
+fn taker(posts: &PostRecord) -> Option<&str> {
+    let took = |one: &&PostAnswer| one.answer.as_deref() == Some("success");
+    posts
+        .answers
+        .iter()
+        .find(took)
+        .map(|one| one.broadcaster.as_str())
+}
+
 /// Claim `txid`'s request for the release
 /// ([`crate::store::refusal_hold::claim_request`]): `Ok` with the word the
 /// claim took (`None` when it took none), or the refusal: `sending` for a
@@ -694,5 +768,75 @@ const fn evidence_word(e: NetworkEvidence) -> &'static str {
     match e {
         NetworkEvidence::Seen => "seen",
         NetworkEvidence::Mined => "mined",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A post record of `answers`: each broadcaster, its word (`None`,
+    /// silent) and whether it keeps nothing.
+    fn record(unanswered: bool, answers: &[(&str, Option<&str>, bool)]) -> PostRecord {
+        PostRecord {
+            txid: "aa".repeat(32),
+            written_as_leaving: true,
+            unanswered,
+            in_flight: false,
+            answers: answers
+                .iter()
+                .map(|(broadcaster, answer, keeps_nothing)| PostAnswer {
+                    broadcaster: (*broadcaster).to_string(),
+                    answer: answer.map(str::to_string),
+                    keeps_nothing: *keeps_nothing,
+                })
+                .collect(),
+        }
+    }
+
+    fn silent(broadcaster: &str) -> Unanswered {
+        Unanswered {
+            broadcaster: broadcaster.to_string(),
+            since: Some(100),
+            asked_again: Some(900),
+        }
+    }
+
+    /// The record says who, the notes since when; and where the two do not
+    /// meet the wait stands.
+    #[test]
+    fn who_may_hold_a_payment_is_the_records_word_and_since_when_the_notes() {
+        let noted = || vec![silent("Arcade"), silent("WoC")];
+        let refused = [("Arcade", Some("465"), true), ("WoC", Some("error"), true)];
+
+        // Every one refused: nobody, whatever the notes say.
+        assert!(may_hold(&record(false, &refused), noted()).is_empty());
+
+        // One fault: that one alone, with the notes' times.
+        let fault = [("Arcade", Some("465"), true), ("WoC", Some("error"), false)];
+        assert_eq!(may_hold(&record(false, &fault), noted()), [silent("WoC")]);
+
+        // One the notes know nothing of has no times: no age lifts it.
+        let held = may_hold(&record(false, &fault), Vec::new());
+        assert_eq!(names(&held), "WoC");
+        assert!(!held[0].asked_again_after(0));
+
+        // Every one refused once, and a later post never reported: whom the
+        // notes say it left silent, or nobody known, and no age lifts that.
+        assert_eq!(may_hold(&record(true, &refused), noted()), noted());
+        let held = may_hold(&record(true, &refused), Vec::new());
+        assert_eq!(names(&held), NOBODY);
+        assert!(!held[0].asked_again_after(0));
+    }
+
+    #[test]
+    fn a_take_on_the_post_record_names_its_broadcaster() {
+        let took = [
+            ("Arcade", Some("465"), true),
+            ("WoC", Some("success"), false),
+        ];
+        assert_eq!(taker(&record(false, &took)), Some("WoC"));
+        let fault = [("Arcade", Some("465"), true), ("WoC", Some("error"), false)];
+        assert_eq!(taker(&record(false, &fault)), None);
     }
 }

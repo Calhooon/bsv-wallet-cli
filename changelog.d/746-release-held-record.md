@@ -1,0 +1,1 @@
+- **`release-held` reads the wallet library's record of the payment's posts (#746).** A payment every broadcaster has refused, in its first post or a later offer, is no longer waited for. A post in flight now is refused `sending`, and a take on that record `taken`. A broadcaster that stays silent is waited for as before.

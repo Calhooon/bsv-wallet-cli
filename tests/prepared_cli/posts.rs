@@ -14,7 +14,7 @@ use bsv_sdk::transaction::ChainTracker;
 use bsv_sdk::wallet::WalletInterface;
 use bsv_wallet_cli::server::{self, ServerConfig};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
-use bsv_wallet_toolbox::services::{PostBeefResult, PostTxResultForTxid};
+use bsv_wallet_toolbox::services::{Holding, PostBeefResult, PostTxResultForTxid};
 use bsv_wallet_toolbox::{Chain, Error, Result, Services, ServicesOptions, StorageSqlx, Wallet};
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
@@ -31,9 +31,13 @@ enum Post {
     /// Two broadcasters answer: one refuses, the other's answer does not
     /// name the payment.
     Silent,
+    /// One refuses and the other, an explorer, answers a fault of its own:
+    /// whether its node holds the payment is not known.
+    Fault,
     /// One of the two takes it.
     Taken,
-    /// Both refuse it (ARC's 465).
+    /// Both refuse it: ARC's 465, and an explorer relaying its node's
+    /// refusal, whose status is `error` as every refusal of an explorer's is.
     Refused,
 }
 
@@ -41,8 +45,9 @@ enum Post {
 /// has arrived (`arrived` gains a permit), then waits for one of `answer`.
 struct Broadcasters(MockWalletServices, Post, Arc<Semaphore>, Arc<Semaphore>);
 
-/// One broadcaster's `status` for `txid`.
-pub fn answer(name: &str, txid: &str, status: &str) -> PostBeefResult {
+/// One broadcaster's `status` for `txid`, and whether it holds the
+/// transaction after it.
+pub fn answer(name: &str, txid: &str, status: &str, holding: Holding) -> PostBeefResult {
     PostBeefResult {
         name: name.to_string(),
         status: if status == "success" { status } else { "error" }.to_string(),
@@ -54,6 +59,7 @@ pub fn answer(name: &str, txid: &str, status: &str) -> PostBeefResult {
             data: None,
             orphan_mempool: false,
             service_error: false,
+            holding,
             block_hash: None,
             block_height: None,
             notes: Vec::new(),
@@ -75,11 +81,13 @@ forward_to_the_mock!(Broadcasters, {
         let other = "0e".repeat(32);
         let second = match self.1 {
             Post::Failed => return Err(Error::ServiceError("no answer".to_string())),
-            Post::Silent => answer("Bitails", &other, "465"),
-            Post::Taken => answer("Bitails", txid, "success"),
-            Post::Refused => answer("Bitails", txid, "465"),
+            Post::Silent => answer("Bitails", &other, "465", Holding::DoesNotHold),
+            Post::Fault => answer("Bitails", txid, "error", Holding::NotKnown),
+            Post::Taken => answer("Bitails", txid, "success", Holding::Holds),
+            Post::Refused => answer("Bitails", txid, "error", Holding::DoesNotHold),
         };
-        Ok(vec![answer("ArcadeV2", txid, "465"), second])
+        let first = answer("ArcadeV2", txid, "465", Holding::DoesNotHold);
+        Ok(vec![first, second])
     }
 
     fn set_broadcast_memory(
@@ -259,15 +267,20 @@ fn an_abort_beside_the_payments_post_in_flight_is_refused() {
 }
 
 /// (b) A post that drew no answer keeps the payment: one whose call failed,
-/// and one a broadcaster answered without naming the payment, whatever the
-/// other refused.
+/// one a broadcaster answered without naming the payment, and one an explorer
+/// answered with a fault of its own, whatever the other refused.
 #[test]
 fn an_abort_of_a_payment_whose_post_drew_no_answer_is_refused() {
     on_runtime(|| async {
-        for does in [Post::Failed, Post::Silent] {
+        let fault = "handed to Bitails, which answered 'error'";
+        for (does, left) in [
+            (Post::Failed, NO_ANSWER),
+            (Post::Silent, NO_ANSWER),
+            (Post::Fault, fault),
+        ] {
             let p = posted_to(does).await;
             let storage = p.store().await;
-            let why = left_words(&p.txid, NO_ANSWER);
+            let why = left_words(&p.txid, left);
             both_refuse(&p, &storage, &format!("(b) {does:?}"), &why).await;
         }
     });
@@ -288,8 +301,8 @@ fn an_abort_of_a_payment_a_broadcaster_took_is_refused() {
     });
 }
 
-/// (d) never posted and (e) refused by every broadcaster: each door aborts
-/// it. The payment is `failed` and its coin spendable again.
+/// (d) never posted and (e) refused by every broadcaster in the one post
+/// made of it, an explorer among them: each door aborts it. The payment is `failed` and its coin spendable again.
 #[test]
 fn an_abort_of_a_payment_never_posted_or_refused_by_all_goes_through() {
     on_runtime(|| async {
@@ -322,4 +335,176 @@ fn an_abort_of_a_payment_never_posted_or_refused_by_all_goes_through() {
             }
         }
     });
+}
+
+/// `release-held` by what the library's record says of the payment's posts:
+/// each record the library's own, of its `createAction` and of its pass that
+/// offers a waiting payment again (`send_waiting_transactions`, what `daemon`
+/// and `tick` run). The status sources are local and both say the payment is
+/// nowhere; the wait is the age threshold, in seconds, as the option takes it.
+mod released {
+    use super::*;
+    use axum::{routing::get, Router};
+    use bsv_wallet_cli::broadcast_verify::BroadcastVerifier;
+    use bsv_wallet_cli::refusal_hold::release::{Refusal, Releaser, Verdict};
+    use bsv_wallet_cli::refusal_hold::{open, Road};
+    use bsv_wallet_cli::tracker_host::TickOptions;
+    use bsv_wallet_toolbox::{MonitorStorage, WalletStorageProvider, WriteOne};
+    use std::time::Duration;
+
+    /// `TRACKER_AGE_SECS` as it is by default.
+    const DEFAULT_AGE: u64 = 600;
+
+    fn now() -> i64 {
+        chrono::Utc::now().timestamp()
+    }
+
+    /// A local server that answers every lookup `status` and `body`.
+    async fn answering(status: StatusCode, body: &'static str) -> String {
+        let handler = move || async move { (status, body) };
+        let app = Router::new()
+            .route("/tx/{txid}", get(handler))
+            .route("/v1/tx/{txid}", get(handler))
+            .route("/tx/hash/{txid}", get(handler));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        format!("http://{at}")
+    }
+
+    /// `release-held --execute` of `txid`, the payment absent everywhere.
+    async fn release(storage: &StorageSqlx, txid: &str, age_threshold: u64) -> Verdict {
+        let refused = answering(StatusCode::OK, r#"{"txid":"x","txStatus":"REJECTED"}"#).await;
+        let nowhere = answering(StatusCode::NOT_FOUND, "{}").await;
+        let verifier = BroadcastVerifier::explicit(true, &refused, Some(&nowhere));
+        let tick = TickOptions {
+            age_threshold,
+            ..Default::default()
+        };
+        let releaser = Releaser {
+            storage,
+            services: &MockWalletServices::new(),
+            verifier: &verifier,
+            tick: &tick,
+            absence_minutes: 30,
+        };
+        releaser.release(txid, now()).await.unwrap()
+    }
+
+    /// The payment posted to [`Broadcasters`] that do `does`, its hold open.
+    async fn held_after(does: Post) -> (Prepared, StorageSqlx) {
+        let p = posted_to(does).await;
+        let storage = p.store().await;
+        let road = Road::ReconcileBroadcasts;
+        let opened = open(&storage, &p.txid, road, "absent everywhere", now()).await;
+        assert!(opened.unwrap().is_some(), "the hold opened");
+        (p, storage)
+    }
+
+    /// The library's pass offers the payment again to [`Broadcasters`] that
+    /// do `does`. Its schedule alone is brought due.
+    async fn offered_again(storage: &StorageSqlx, txid: &str, does: Post) {
+        let arrived = Arc::new(Semaphore::new(0));
+        let services = Broadcasters(
+            MockWalletServices::builder().build(),
+            does,
+            arrived.clone(),
+            Arc::new(Semaphore::new(1)),
+        );
+        storage.set_services(Arc::new(services));
+        sqlx::query(
+            "UPDATE proven_tx_reqs SET created_at = datetime(created_at, '-1 hour'), \
+             history = json_set(history, '$.offers.lastAt', '2026-01-01T00:00:00Z') \
+             WHERE txid = ?",
+        )
+        .bind(txid)
+        .write_on(storage)
+        .await
+        .unwrap();
+        storage
+            .send_waiting_transactions(Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(arrived.available_permits(), 1, "offered once");
+    }
+
+    /// Refused `post_unanswered`, waiting for Bitails alone, nothing moved.
+    async fn waits_for_bitails(storage: &StorageSqlx, txid: &str, age: u64) {
+        let before = standing(storage).await;
+        let verdict = release(storage, txid, age).await;
+        let Verdict::Refused(Refusal::PostUnanswered(who, Some(_), _)) = &verdict else {
+            panic!("{verdict:?}");
+        };
+        assert_eq!(who, "Bitails", "Arcade refused, and is not waited for");
+        assert_eq!(standing(storage).await, before);
+    }
+
+    async fn assert_released(p: &Prepared, storage: &StorageSqlx, age: u64) {
+        let verdict = release(storage, &p.txid, age).await;
+        assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+        let (word, _, coins) = standing(storage).await;
+        assert_eq!(word, "failed");
+        let coin = coins.iter().find(|(txid, _, _)| *txid == p.coin).unwrap();
+        assert_eq!((coin.1, coin.2), (true, None), "the coin is free");
+    }
+
+    /// Every broadcaster refused the one post, an explorer among them, whose
+    /// answer reads `error` on the notes: nobody holds it, so nothing is
+    /// waited for.
+    #[test]
+    fn a_payment_every_broadcaster_refused_is_released_with_no_wait() {
+        on_runtime(|| async {
+            let (p, storage) = held_after(Post::Refused).await;
+            assert_released(&p, &storage, DEFAULT_AGE).await;
+        });
+    }
+
+    /// The wallet's own last step, for a broadcaster that never says: the
+    /// first post alone lifts nothing whatever the age, a second offer it
+    /// leaves unanswered lifts the wait one age on and not before.
+    #[test]
+    fn a_broadcaster_that_only_ever_faults_is_waited_for_until_an_offer_one_age_on() {
+        on_runtime(|| async {
+            for does in [Post::Fault, Post::Silent] {
+                let (p, storage) = held_after(does).await;
+                waits_for_bitails(&storage, &p.txid, 1).await;
+                tokio::time::sleep(Duration::from_millis(2_100)).await;
+                waits_for_bitails(&storage, &p.txid, 1).await;
+                offered_again(&storage, &p.txid, does).await;
+                waits_for_bitails(&storage, &p.txid, DEFAULT_AGE).await;
+                assert_released(&p, &storage, 1).await;
+            }
+        });
+    }
+
+    /// The silent one refuses a later offer: nobody holds it, however soon.
+    #[test]
+    fn a_later_refusal_by_the_silent_broadcaster_ends_the_wait_at_once() {
+        on_runtime(|| async {
+            let (p, storage) = held_after(Post::Silent).await;
+            waits_for_bitails(&storage, &p.txid, DEFAULT_AGE).await;
+            offered_again(&storage, &p.txid, Post::Refused).await;
+            assert_released(&p, &storage, DEFAULT_AGE).await;
+        });
+    }
+
+    /// While a post of it is out in this process the release is refused
+    /// `sending`, though the request does not read it and every broadcaster
+    /// has refused the payment before.
+    #[test]
+    fn a_payment_whose_post_is_in_flight_is_refused_sending() {
+        on_runtime(|| async {
+            let (p, storage) = held_after(Post::Refused).await;
+            let before = standing(&storage).await;
+            assert_eq!(before.1, "unsent");
+            let of = [p.txid.clone()];
+            let out = WalletStorageProvider::post_in_flight(&storage, &of).await;
+            let verdict = release(&storage, &p.txid, DEFAULT_AGE).await;
+            assert_eq!(verdict, Verdict::Refused(Refusal::InFlight));
+            assert_eq!(Refusal::InFlight.code(), "sending");
+            assert_eq!(standing(&storage).await, before);
+            drop(out);
+            assert_released(&p, &storage, DEFAULT_AGE).await;
+        });
+    }
 }
