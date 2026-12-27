@@ -42,6 +42,11 @@ const BEATEN_BEFORE_KEY: &str = "beaten_before:";
 pub const BEATEN_REASON: &str =
     "another transaction took one of its inputs, and that one can still be replaced";
 
+/// Why the hold of a payment stands that was left with none when it was beaten,
+/// and that keeps something: it lists no coin that was on offer when it opened.
+const LEFT_BEATEN: &str = "another transaction took one of its inputs, and a broadcaster may \
+     still have it: it keeps a coin or a payment from its end";
+
 /// The reason of a payment beaten before this version first opened the store.
 const BEATEN_BEFORE: &str = "beaten under an earlier version: left as it was";
 
@@ -315,6 +320,62 @@ pub async fn open_seen(
     Ok(opened)
 }
 
+/// Whether the payment `txid` was beaten and left with no hold, and nobody looks
+/// for what beat it: its row ended with no proof ([`UNPROVEN`]), or there is
+/// none, its request reading `doubleSpend` with no competitor named or on a store
+/// whose first open is not on record.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn left_beaten(reader: &SqlitePool, txid: &str) -> Result<bool> {
+    if let Some(end) = super::end_of(reader, txid).await? {
+        return Ok(end.by == "competitor" && !end.proven());
+    }
+    Ok(!super::is_held(reader, txid).await?
+        && super::request_word(reader, txid).await?.as_deref() == Some("doubleSpend"))
+}
+
+/// Open the hold of a payment that is [`left_beaten`], whatever it has to keep,
+/// so that its competitor is asked for and `release-held` ends it. Answers what it
+/// lists; `None` where a hold of it is open by now.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn open_left(storage: &StorageSqlx, txid: &str, now: i64) -> Result<Option<Beaten>> {
+    ensure_schema(storage).await?;
+    let mut tx = storage.write_tx().await?;
+    let opened = sqlx::query(
+        "INSERT INTO refusal_holds (txid, opened_at, road, reason, held_inputs, held_satoshis) \
+         VALUES (?1, ?2, 'beaten', ?3, 0, 0) \
+         ON CONFLICT(txid) DO UPDATE SET road = 'beaten', reason = excluded.reason, \
+           opened_at = excluded.opened_at, ended_at = NULL, ended_by = NULL \
+         WHERE ended_by = 'competitor'",
+    )
+    .bind(txid)
+    .bind(now)
+    .bind(LEFT_BEATEN)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if opened == 0 {
+        return Ok(None);
+    }
+    list_coins(&mut tx, &[txid.to_string()]).await?;
+    let (coins, satoshis) =
+        sqlx::query_as("SELECT held_inputs, held_satoshis FROM refusal_holds WHERE txid = ?")
+            .bind(txid)
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok(Some(Beaten {
+        txid: txid.to_string(),
+        coins,
+        satoshis,
+    }))
+}
+
 /// Write the rows of `txids` (opened, or turned to the road when a row is
 /// there) and list their families' coins. One that lists no coin stays open
 /// while its family has an unspent output of our making, which the open hold
@@ -527,7 +588,8 @@ async fn list_coins(conn: &mut SqliteConnection, txids: &[String]) -> Result<()>
 /// by the outputs that name a member their spender. A coin that will not come
 /// back when the competitor stands has 0 satoshis, withheld and never promised
 /// in a sum: the one the competitor took, one a member of the family made, and
-/// one a standing payment outside the family spends.
+/// one a standing payment outside the family spends. A hold opened for one
+/// [`left_beaten`] takes no coin that is on offer: what was given back stays so.
 async fn coins_of(conn: &mut SqliteConnection, txids: &[String]) -> Result<Vec<Coin>> {
     let members = members_of(conn, txids).await?;
     let mut taken = taken_by_the_proven(conn, &members).await?;
@@ -569,12 +631,18 @@ async fn coins_of(conn: &mut SqliteConnection, txids: &[String]) -> Result<Vec<C
          FROM coin c JOIN outputs o ON o.output_id = c.output_id \
            JOIN transactions s ON s.transaction_id = o.transaction_id \
            LEFT JOIN transactions p ON p.transaction_id = o.spent_by \
-         WHERE s.txid IS NOT NULL GROUP BY c.root, lower(s.txid), o.vout",
+         WHERE s.txid IS NOT NULL AND NOT (o.spendable = 1 AND o.spent_by IS NULL \
+           AND s.status <> 'failed' \
+           AND EXISTS (SELECT 1 FROM refusal_holds h WHERE h.txid = c.root AND h.reason = ?5) \
+           AND NOT EXISTS (SELECT 1 FROM refusal_hold_inputs i WHERE i.txid = c.root \
+             AND i.source_txid = lower(s.txid) AND i.vout = o.vout)) \
+         GROUP BY c.root, lower(s.txid), o.vout",
     )
     .bind(&family)
     .bind(&spends)
     .bind(&taken)
     .bind(&gone)
+    .bind(LEFT_BEATEN)
     .fetch_all(&mut *conn)
     .await?)
 }

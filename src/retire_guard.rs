@@ -344,10 +344,12 @@ pub async fn judged(storage: &StorageSqlx, txid: &str) -> Result<bool> {
     match crate::store::refusal_hold::end_of(pool, txid).await? {
         Some(end) if end.by == "operator" => return Ok(true),
         // One beaten before its hold was kept is left as it was, but where a
-        // broadcaster keeps it beside the other.
+        // broadcaster keeps it beside the other: notes alone do not tell that
+        // word from an orphan's.
         Some(end) if end.by == "competitor" => {
-            let kept = crate::refusal_hold::release::kept_on_record(storage, txid).await?;
-            return Ok(kept != Some(crate::refusal_hold::release::Why::Contending));
+            use crate::refusal_hold::release::{kept_on_record, Why};
+            let kept = kept_on_record(storage, txid).await?;
+            return Ok(!matches!(kept, Some(Why::Contending | Why::Silent)));
         }
         _ => {}
     }
@@ -397,20 +399,45 @@ pub async fn ended_kept_above(storage: &StorageSqlx, root: &str) -> Result<Vec<S
 const FAILED_UNANSWERED: &str =
     "failed while a broadcaster that was sent it had not answered that it keeps nothing";
 
+/// The hold that a payment with none needs, for something to end it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Needs {
+    /// Nobody answered its post, and it is never offered again: the operator's.
+    Silent,
+    /// Another transaction beat it, and no road asks for that one any more: a
+    /// hold of the road `beaten`, which asks for it, and which the operator ends.
+    Beaten,
+}
+
 /// Whether `keeper`, which keeps a coin or a payment from its end, is a `failed`
-/// one with no hold that waits for no word of the network: no offer of it is
-/// ever made again, so its end is the operator's.
+/// one with no hold that nothing would end: no offer of it is ever made again,
+/// and no road looks for what beat it.
 ///
 /// # Errors
 ///
 /// A failed read.
 pub async fn needs_a_hold(storage: &StorageSqlx, keeper: &str) -> Result<bool> {
+    Ok(which_hold(storage, keeper).await?.is_some())
+}
+
+async fn which_hold(storage: &StorageSqlx, keeper: &str) -> Result<Option<Needs>> {
     let pool = storage.pool();
     let word = crate::store::refusal_hold::tx_status(pool, keeper).await?;
-    Ok(word.as_deref() == Some("failed")
-        && !crate::store::refusal_hold::is_held(pool, keeper).await?
-        && !post_in_flight(storage, keeper).await?
-        && by_its_words(storage, keeper).await? == Some(MayBeMined::MayBeHeld))
+    if word.as_deref() != Some("failed")
+        || crate::store::refusal_hold::is_held(pool, keeper).await?
+        || post_in_flight(storage, keeper).await?
+    {
+        return Ok(None);
+    }
+    let Some(why) = by_its_words(storage, keeper).await? else {
+        return Ok(None);
+    };
+    let beaten = crate::store::refusal_hold::beaten::left_beaten(pool, keeper).await?;
+    Ok(match why {
+        _ if beaten => Some(Needs::Beaten),
+        MayBeMined::MayBeHeld => Some(Needs::Silent),
+        _ => None,
+    })
 }
 
 /// Hold `keeper` where it [`needs_a_hold`], so that `release-held` ends it. Asked
@@ -422,8 +449,10 @@ pub async fn needs_a_hold(storage: &StorageSqlx, keeper: &str) -> Result<bool> {
 ///
 /// A failed read or write.
 pub async fn hold_the_keeper(storage: &StorageSqlx, keeper: &str, now: i64) -> Result<()> {
-    if !needs_a_hold(storage, keeper).await? {
-        return Ok(());
+    match which_hold(storage, keeper).await? {
+        None => return Ok(()),
+        Some(Needs::Beaten) => return hold_the_beaten(storage, keeper, now).await,
+        Some(Needs::Silent) => {}
     }
     let why = (
         crate::refusal_hold::Road::Upgrade.as_str(),
@@ -438,6 +467,23 @@ pub async fn hold_the_keeper(storage: &StorageSqlx, keeper: &str, now: i64) -> R
             held_satoshis = held.held_satoshis,
             "failed payment held: {FAILED_UNANSWERED}, and it kept a coin or a payment from its \
              end; it stays until its proof, a competitor's checked proof or the operator \
+             (bsv-wallet release-held {keeper} --execute)"
+        );
+    }
+    Ok(())
+}
+
+/// [`hold_the_keeper`] of one that another transaction beat.
+async fn hold_the_beaten(storage: &StorageSqlx, keeper: &str, now: i64) -> Result<()> {
+    let opened = crate::store::refusal_hold::beaten::open_left(storage, keeper, now).await?;
+    if let Some(held) = opened {
+        tracing::warn!(
+            marker = "refusal_held",
+            txid = %keeper,
+            held_inputs = held.coins,
+            held_satoshis = held.satoshis,
+            "beaten payment held: a broadcaster may still have it, and it kept a coin or a payment \
+             from its end; it stays until its proof, a competitor's checked proof or the operator \
              (bsv-wallet release-held {keeper} --execute)"
         );
     }

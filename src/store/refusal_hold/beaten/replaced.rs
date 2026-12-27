@@ -7,7 +7,9 @@ use anyhow::Result;
 use bsv_wallet_toolbox::StorageSqlx;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::{members_of, open_in, verdicts_kept, BEATEN, BEATEN_BEFORE_KEY, BEATEN_REASON};
+use super::{
+    members_of, open_in, verdicts_kept, BEATEN, BEATEN_BEFORE_KEY, BEATEN_REASON, LEFT_BEATEN,
+};
 use crate::store::competitors::inputs_of;
 use crate::store::refusal_hold::{tables_present, tables_present_on, TABLES};
 
@@ -208,7 +210,8 @@ fn ended_under(of: &str) -> String {
            SELECT r.txid, h.txid, h.txid = r.txid, r.waits FROM fam f \
              CROSS JOIN root r ON r.txid = f.root \
              CROSS JOIN refusal_holds h ON h.txid = f.txid \
-           WHERE (h.held_inputs > 0 OR (h.road = 'beaten' AND h.reason = '{BEATEN_REASON}')) \
+           WHERE (h.held_inputs > 0 OR (h.road = 'beaten' \
+             AND h.reason IN ('{BEATEN_REASON}', '{LEFT_BEATEN}'))) \
              AND h.ended_by = 'competitor' \
              AND (h.txid = r.txid OR NOT EXISTS (SELECT 1 FROM tracker_states k \
                  WHERE k.txid = h.txid AND CASE WHEN json_valid(k.verdict) \
