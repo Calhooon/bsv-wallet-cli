@@ -76,7 +76,7 @@ test = false
 doc = false
 bench = false
 
-# Writes the seed corpus under `corpus/<target>/` (see docs/NIGHTLY.md).
+# Writes the seed corpus under `corpus/<target>/` (see its own doc).
 # An example, not a bin: `cargo fuzz build` links every bin against
 # libFuzzer's `main`.
 [[example]]

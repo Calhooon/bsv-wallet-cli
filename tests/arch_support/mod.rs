@@ -645,7 +645,7 @@ pub fn judge(rule: &str, found: &[Hit], allowed: &[(&str, usize, &str)]) {
     }
     assert!(
         faults.is_empty(),
-        "{rule} (docs/ARCH-RULES.md):\n{}",
+        "{rule} (docs/ARCHITECTURE.md, section 13):\n{}",
         faults.join("\n")
     );
 }
@@ -722,7 +722,7 @@ pub fn imports(line: &Line, names: &[&str]) -> usize {
     }
 }
 
-/// One rule of docs/ARCH-RULES.md as data: its message, the files it never
+/// One rule of the arch tests as data: its message, the files it never
 /// reads (its homes), its allowlist `(file, today's count, why)`, and the
 /// sites it counts on a line.
 pub struct Rule {

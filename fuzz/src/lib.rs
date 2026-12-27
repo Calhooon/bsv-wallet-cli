@@ -7,7 +7,7 @@
 //! `#[path]` and replays on stable over the committed seeds (#396).
 //!
 //! The mirror names the lines it copies. It drifts when its source changes;
-//! `docs/NIGHTLY.md` names it, and the cure is a function in the toolbox
+//! this note names it, and the cure is a function in the toolbox
 //! the target calls. The CLI's own door mappings are functions the targets
 //! call (`server::handlers::create_action_args`, `internalize_args`).
 //!
@@ -15,7 +15,7 @@
 //! toolbox pins are the root `Cargo.toml`'s, moved with them in every pin
 //! PR and the lock regenerated; CI's `build` job checks every target
 //! against the lock and its `locks` job holds the stack at the root lock's
-//! versions (#301, `docs/NIGHTLY.md`).
+//! versions (#301).
 
 use bsv_sdk::primitives::{PrivateKey, PublicKey};
 use bsv_sdk::transaction::{Beef, MerklePath, Transaction};

@@ -13,7 +13,7 @@ const BITAILS_BASE = hermetic.enabled ? hermetic.bases.bitails : 'https://api.bi
 const BANANABLOCKS_BASE = hermetic.enabled ? hermetic.bases.bananablocks : 'https://bananablocks.com/api/v1';
 
 /**
- * The auditor's rungs, the explorer ladder rule (CLAUDE.md, #50): one
+ * The auditor's rungs, the explorer ladder rule (docs/ARCHITECTURE.md, section 9, #50): one
  * explorer's 404 is "not yet indexed there", never "not on the network".
  * Each returns the explorer's status for GET /tx/{txid}; a network error
  * is a fault, reported as its message.

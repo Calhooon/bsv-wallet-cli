@@ -34,7 +34,7 @@ use tokio::runtime::Runtime;
 
 pub type BenchWallet = Wallet<StorageSqlx, MockWalletServices>;
 
-/// The wallet sizes of the scoreboard (#106).
+/// The wallet sizes of the epic (#106).
 pub const SIZES: [usize; 2] = [1_000, 10_000];
 
 /// Criterion's samples per bench id. Flat sampling gives every sample the

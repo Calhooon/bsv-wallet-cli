@@ -10,7 +10,7 @@ bsv-wallet-cli is one Rust binary that is both a command-line BSV wallet and an 
 - The fixtures are `tests/wire/`; `docs/WIRE.md` says how to change one.
 - A changed consumer fixture (`tests/wire_consumers/`): tell that consumer before the release (`docs/DEPENDENTS.md`).
 ## One lock for spends, and write transactions only through `write_tx`
-- `createAction` takes the one `SpendingLock`; the other endpoints run side by side.
+- `createAction` and `relinquishOutput` take the one `SpendingLock`; the other endpoints run side by side.
 - `write_tx` (or `WriteOne::write_on`) is the wallet library's; never the store's raw writer.
 ## `noSend` is not a dry run
 - It signs a real transaction and holds its coins; only the broadcast is left out.
@@ -41,7 +41,7 @@ bsv-wallet-cli is one Rust binary that is both a command-line BSV wallet and an 
 ```bash
 cargo build --release              # target/release/bsv-wallet
 bsv-wallet daemon                  # the wallet and its server, port 3322
-cargo test --workspace --locked    # every test, no network
+cargo test --workspace --locked    # every test
 E2E_HERMETIC=1 NODE_USE_ENV_PROXY=1 node tests/e2e/run.js   # 37 scenarios on a local stub
 ```
 ## Where the rest is

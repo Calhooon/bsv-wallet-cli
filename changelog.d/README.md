@@ -24,7 +24,7 @@ or CI wiring. Editing, deleting or renaming an unchanged fragment does not
 count as adding one. Never add a line to CHANGELOG.md's Unreleased section.
 Adding a label does not trigger CI (`pull_request` runs on opened, synchronize
 and reopened); a `no-changelog` label added after a failure counts when the
-ratchet job is re-run.
+`lint` job is re-run.
 
 From the repository root:
 
