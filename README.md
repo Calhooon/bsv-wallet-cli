@@ -952,9 +952,10 @@ every other key as before. `bsv-wallet actions --prepared` lists only the
 prepared actions, every one, from the oldest.
 
 `bsv-wallet abort-action <txid|reference>` aborts the one action it names
-through the host's `abortAction`, with the served door's guard: a transaction a
-broadcaster took, or may still hold (its post in flight, or handed to a
-broadcaster that has not refused it), is never aborted (`CONFLICT`). The wallet frees the inputs and
+through the host's `abortAction`, with the served door's guard: a transaction is
+never aborted (`CONFLICT`) when a broadcaster took, or may still hold (its post
+in flight, or handed to a broadcaster that has not refused it), the transaction
+itself or one built on it. The wallet frees the inputs and
 writes the action `failed`, so it never sends it. An abort frees this wallet's
 coins and nothing more: a prepared transaction whose bytes were handed to
 someone else can still be posted by them, and then spends the freed coins. Abort

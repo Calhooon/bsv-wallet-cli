@@ -310,3 +310,68 @@ async fn health_names_the_change_of_a_beaten_payment_apart() {
     assert_eq!(counted.2, None, "another road holds no change");
     assert_eq!(held, (Some(4_000), counted.1.map(|b| b - 900), Some(900)));
 }
+
+/// The served abort of a payment no broadcaster took, with one built on it that
+/// a broadcaster took or may still hold: 409 `CONFLICT` naming the newer, the
+/// two and the coin as they were. Once every broadcaster has refused the newer
+/// the same call aborts both.
+#[tokio::test]
+async fn abort_is_refused_409_under_a_payment_that_may_still_be_mined() {
+    use crate::test_support::posts;
+    let root = PrivateKey::random();
+    let identity = root.public_key().to_hex();
+    let (storage, txid, input) = refused(&identity, 0xc7, false).await;
+    let above = fixture_txid(0xc9);
+    let (user, basket, row): (i64, i64, i64) = sqlx::query_as(
+        "SELECT o.user_id, o.basket_id, o.spent_by FROM outputs o WHERE o.output_id = ?",
+    )
+    .bind(input)
+    .fetch_one(storage.pool())
+    .await
+    .unwrap();
+    let newer =
+        crate::test_support::holds::refused_payment(&storage, user, &above, "ref-above").await;
+    sqlx::query(
+        "INSERT INTO outputs (user_id, transaction_id, basket_id, vout, satoshis, locking_script, txid, type, spendable, change, spent_by, provided_by, purpose, output_description, created_at, updated_at) \
+         VALUES (?, ?, ?, 0, 900, X'76a914dbc0a7c84983c5bf199b7b2d41b3acf0408ee5aa88ac', ?, 'P2PKH', 0, 1, ?, 'storage', 'change', 'c', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+    )
+    .bind(user)
+    .bind(row)
+    .bind(basket)
+    .bind(&txid)
+    .bind(newer)
+    .write_on(&storage)
+    .await
+    .unwrap();
+    let before = state(&storage, &txid, input).await;
+    let wallet = wallet_of(storage, root).await;
+    let store = wallet.storage();
+    for answer in ["success", "doubleSpend", "none"] {
+        match answer {
+            "none" => posts::unanswered_on_record(store, &above).await,
+            _ => posts::answered_on_record(store, &above, "ArcadeV2", answer, false).await,
+        }
+        let body = conflict_of(&wallet, txid.clone()).await;
+        assert_eq!(
+            body["message"],
+            format!(
+                "Invalid operation: a broadcaster took, or may still hold, transaction {above}, \
+                 which is built on this one, and an abort would end both; this one is not aborted"
+            ),
+            "{answer}"
+        );
+        assert_eq!(state(store, &txid, input).await, before, "{answer}");
+        assert_eq!(state(store, &above, input).await.0, "sending", "{answer}");
+    }
+    posts::answered_on_record(store, &above, "ArcadeV2", "465", true).await;
+    let args = AbortActionArgs {
+        reference: txid.clone(),
+    };
+    let aborted = crate::server::handlers::abort_guarded(&wallet, args, "witness.local").await;
+    assert!(aborted.unwrap().aborted);
+    assert_eq!(
+        state(store, &txid, input).await,
+        ("failed".to_string(), (1, None))
+    );
+    assert_eq!(state(store, &above, input).await.0, "failed");
+}
