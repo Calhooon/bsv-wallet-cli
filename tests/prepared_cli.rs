@@ -55,7 +55,7 @@ const CLOSED: &str = "http://127.0.0.1:9";
 
 /// The run's environment: each variable set, or (`None`) removed so the
 /// shell's value never reaches the run.
-const ENVIRONMENT: [(&str, Option<&str>); 23] = [
+const ENVIRONMENT: [(&str, Option<&str>); 24] = [
     ("CHAINTRACKS_URL", Some("off")),
     ("ARC_URL", Some(CLOSED)),
     ("WOC_BASE", Some(CLOSED)),
@@ -79,6 +79,7 @@ const ENVIRONMENT: [(&str, Option<&str>); 23] = [
     ("SPEND_DEPTH", None),
     ("SPEND_OWN_CHANGE", None),
     ("BREAK_GLASS_EXPLORER_HEADERS", None),
+    ("REFUSED_PAYMENT_COINS", None),
 ];
 
 /// What an abort is and is not, as every listing and the abort print it.
@@ -336,6 +337,15 @@ fn on_runtime<F: std::future::Future<Output = ()>>(f: impl FnOnce() -> F) {
 /// The binary run on the wallet `p` with `args`: (exit code, stdout,
 /// stderr).
 fn cli(p: &Prepared, args: &[&str]) -> (Option<i32>, String, String) {
+    cli_under(p, &[], args)
+}
+
+/// [`cli`] with `settings` over the run's environment.
+fn cli_under(
+    p: &Prepared,
+    settings: &[(&str, &str)],
+    args: &[&str],
+) -> (Option<i32>, String, String) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bsv-wallet"));
     cmd.current_dir(p.dir.path());
     for (name, value) in ENVIRONMENT {
@@ -345,6 +355,7 @@ fn cli(p: &Prepared, args: &[&str]) -> (Option<i32>, String, String) {
         };
     }
     let out = cmd
+        .envs(settings.iter().copied())
         .env("ROOT_KEY", p.root.to_hex())
         .args(["--db", "wallet.db"])
         .args(args)

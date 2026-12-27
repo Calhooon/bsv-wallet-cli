@@ -20,7 +20,9 @@ use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
-use super::{cli, of_one_coin, on_runtime, payment_args, prepared, said, Prepared, CLOSED};
+use super::{
+    cli, cli_under, of_one_coin, on_runtime, payment_args, prepared, said, Prepared, CLOSED,
+};
 use super::{DESCRIPTION, PAYMENT};
 
 /// What the broadcasters do with a post.
@@ -392,7 +394,9 @@ fn an_abort_of_a_payment_never_posted_or_refused_by_all_goes_through() {
 mod released {
     use super::*;
     use axum::{routing::get, Router};
+    use bsv_wallet_cli::broadcast_reconcile::{run_pass, ReconcileOptions};
     use bsv_wallet_cli::broadcast_verify::{BroadcastVerification, BroadcastVerifier};
+    use bsv_wallet_cli::config::RefusedPaymentCoins;
     use bsv_wallet_cli::refusal_hold::release::{open_hold, Refusal, Releaser, Verdict};
     use bsv_wallet_cli::refusal_hold::{open, Road};
     use bsv_wallet_cli::server::broadcast_follow_up::apply_presence_report;
@@ -811,7 +815,7 @@ mod released {
     }
 
     /// The served `createAction`'s follow-up over the payment, its probe
-    /// finding it absent (Arcade answers `status` and `body`), then the pass
+    /// finding it nowhere (Arcade answers `status` and `body`), then the pass
     /// that offers a retired payment's coins again.
     async fn followed_up(
         p: &Prepared,
@@ -819,19 +823,37 @@ mod released {
         status: StatusCode,
         body: &'static str,
     ) {
+        followed_up_under(RefusedPaymentCoins::Hold, p, storage, status, body).await;
+    }
+
+    /// [`followed_up`] with `REFUSED_PAYMENT_COINS` at `refused_coins`.
+    async fn followed_up_under(
+        refused_coins: RefusedPaymentCoins,
+        p: &Prepared,
+        storage: &StorageSqlx,
+        status: StatusCode,
+        body: &'static str,
+    ) {
         let report = arcade_says(status, body).await.verify_report(&p.txid).await;
-        assert_eq!(report.verification, BroadcastVerification::Rejected);
+        assert_ne!(report.verification, BroadcastVerification::Confirmed);
         let services = MockWalletServices::new();
-        let opts = TickOptions::default();
+        let opts = TickOptions {
+            refused_coins,
+            ..Default::default()
+        };
         apply_presence_report(storage, &services, &opts, &p.txid, &[], &report).await;
-        // The daemon's re-check of a retired payment's coins, which offers
-        // them again: its schedule alone is brought due.
+        coins_asked_again(storage, &services).await;
+    }
+
+    /// The daemon's re-check of a retired payment's coins, which offers
+    /// them again: its schedule alone is brought due.
+    async fn coins_asked_again(storage: &StorageSqlx, services: &MockWalletServices) {
         storage.adopt_locked_inputs().await.unwrap();
         sqlx::query("UPDATE locked_input_checks SET next_check_at = datetime('now', '-1 hour')")
             .write_on(storage)
             .await
             .unwrap();
-        let recheck = storage.recheck_locked_inputs(&services, 10, true).await;
+        let recheck = storage.recheck_locked_inputs(services, 10, true).await;
         recheck.unwrap();
     }
 
@@ -892,6 +914,188 @@ mod released {
                 assert_eq!((word.as_str(), coin.1), (expected, retired), "{does:?}");
                 let hold = open_hold(&storage, &p.txid).await.unwrap();
                 assert_eq!(hold.is_none(), retired, "{does:?}");
+            }
+        });
+    }
+
+    /// Arcade's two answers for a payment it keeps beside another: it does not
+    /// know it (yet, or by this name), and its word that it contends.
+    const KEPT: [(StatusCode, &str); 2] =
+        [(StatusCode::NOT_FOUND, "{}"), (StatusCode::OK, CONTENDS)];
+    const VALUES: [RefusedPaymentCoins; 2] =
+        [RefusedPaymentCoins::Hold, RefusedPaymentCoins::Release];
+
+    /// The payment is not retired and its coin is still spent by it.
+    async fn not_retired(p: &Prepared, storage: &StorageSqlx, case: &str) {
+        let (word, request, coins) = standing(storage).await;
+        let coin = coins.iter().find(|(txid, _, _)| *txid == p.coin).unwrap();
+        eprintln!(
+            "{case}: transaction {word}, request {request}, coin offered {}",
+            coin.1
+        );
+        assert_eq!((word.as_str(), coin.1), ("sending", false), "{case}");
+        assert_ne!(request, "invalid", "{case}");
+        assert!(coin.2.is_some(), "{case}: its coin is spent by it");
+    }
+
+    /// Under `REFUSED_PAYMENT_COINS=release` too the follow-up retires
+    /// nothing a broadcaster keeps contending: it may still be mined, and a
+    /// caller told that it failed would pay again.
+    #[test]
+    fn under_release_the_follow_up_keeps_a_payment_a_broadcaster_contends() {
+        on_runtime(|| async {
+            for does in [Post::ContendingAlone, Post::Contending] {
+                for (status, body) in KEPT {
+                    let p = posted_to(does).await;
+                    let storage = p.store().await;
+                    let release = RefusedPaymentCoins::Release;
+                    followed_up_under(release, &p, &storage, status, body).await;
+                    not_retired(&p, &storage, &format!("{does:?}, {status}")).await;
+                }
+            }
+        });
+    }
+
+    /// The control: a refusal by every broadcaster, with the indexes' clean
+    /// 404s, is retired at once under `release` as it always was.
+    #[test]
+    fn under_release_the_follow_up_retires_what_every_broadcaster_refused() {
+        on_runtime(|| async {
+            for (status, body) in [(StatusCode::NOT_FOUND, "{}"), (StatusCode::OK, REJECTED)] {
+                let p = posted_to(Post::Refused).await;
+                let storage = p.store().await;
+                let release = RefusedPaymentCoins::Release;
+                followed_up_under(release, &p, &storage, status, body).await;
+                let (word, _, coins) = standing(&storage).await;
+                let coin = coins.iter().find(|(txid, _, _)| *txid == p.coin).unwrap();
+                assert_eq!((word.as_str(), coin.1), ("failed", true), "{body}");
+            }
+        });
+    }
+
+    /// The payment's age: a pass reads no payment younger than ten minutes.
+    async fn made_an_hour_ago(storage: &StorageSqlx) {
+        let sql = "UPDATE transactions SET created_at = datetime('now', '-1 hour') \
+                   WHERE is_outgoing = 1";
+        sqlx::query(sql).write_on(storage).await.unwrap();
+    }
+
+    /// `reconcile-broadcasts --execute` over the payment, `refused_coins` the
+    /// setting's value: Arcade answers `status` and `body`, every chain index
+    /// a clean 404, the library's status source knows nothing of it.
+    async fn reconciled(
+        storage: &StorageSqlx,
+        refused_coins: RefusedPaymentCoins,
+        (status, body): (StatusCode, &'static str),
+    ) {
+        made_an_hour_ago(storage).await;
+        let verifier = arcade_says(status, body).await;
+        let services = MockWalletServices::new();
+        let opts = ReconcileOptions::for_command(true, 10, 0, None, refused_coins);
+        let report = run_pass(storage, &services, &verifier, &opts).await;
+        assert_eq!(report.unwrap().probed, 1);
+        coins_asked_again(storage, &services).await;
+    }
+
+    /// `reconcile-broadcasts --execute` retires nothing a broadcaster
+    /// contends, whichever value the setting has and whichever way it is
+    /// known: by its status now, or by its last word on the record.
+    #[test]
+    fn reconcile_broadcasts_never_retires_a_payment_a_broadcaster_contends() {
+        on_runtime(|| async {
+            for coins in VALUES {
+                for says in KEPT {
+                    let p = posted_to(Post::Contending).await;
+                    let storage = p.store().await;
+                    reconciled(&storage, coins, says).await;
+                    not_retired(&p, &storage, &format!("{coins:?}, {}", says.1)).await;
+                }
+                // Known by Arcade's status alone: the record says that the
+                // other broadcaster never answered.
+                let p = posted_to(Post::Failed).await;
+                let storage = p.store().await;
+                reconciled(&storage, coins, (StatusCode::OK, CONTENDS)).await;
+                not_retired(&p, &storage, &format!("{coins:?}, by its status")).await;
+            }
+        });
+    }
+
+    /// The control: what every broadcaster refused is retired under
+    /// `release` and held under `hold`.
+    #[test]
+    fn reconcile_broadcasts_retires_or_holds_what_every_broadcaster_refused() {
+        on_runtime(|| async {
+            for coins in VALUES {
+                let p = posted_to(Post::Refused).await;
+                let storage = p.store().await;
+                reconciled(&storage, coins, (StatusCode::OK, REJECTED)).await;
+                let held = coins == RefusedPaymentCoins::Hold;
+                let word = if held { "sending" } else { "failed" };
+                assert_eq!(standing(&storage).await.0, word, "{coins:?}");
+                let hold = open_hold(&storage, &p.txid).await.unwrap();
+                assert_eq!(hold.is_some(), held, "{coins:?}");
+            }
+        });
+    }
+
+    /// `cleanup-abandoned --execute`, the binary, over the payment made an
+    /// hour ago: Arcade answers `status` and `body`, both chain indexes a
+    /// clean 404.
+    async fn cleaned_up(
+        p: &Prepared,
+        storage: &StorageSqlx,
+        coins: RefusedPaymentCoins,
+        (status, body): (StatusCode, &'static str),
+    ) -> String {
+        made_an_hour_ago(storage).await;
+        let arcade = answering(status, body).await;
+        let nowhere = answering(StatusCode::NOT_FOUND, "{}").await;
+        let value = match coins {
+            RefusedPaymentCoins::Hold => "hold",
+            RefusedPaymentCoins::Release => "release",
+        };
+        let settings = [
+            ("ARC_URL", arcade.as_str()),
+            ("WOC_BASE", &nowhere),
+            ("BITAILS_BASE", &nowhere),
+            ("NO_PROXY", "127.0.0.1"),
+            ("REFUSED_PAYMENT_COINS", value),
+        ];
+        let (code, out, err) = cli_under(p, &settings, &["cleanup-abandoned", "--execute"]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        out
+    }
+
+    /// `cleanup-abandoned --execute` retires nothing a broadcaster contends,
+    /// under either value.
+    #[test]
+    fn cleanup_abandoned_never_retires_a_payment_a_broadcaster_contends() {
+        on_runtime(|| async {
+            for coins in VALUES {
+                for says in KEPT {
+                    let p = posted_to(Post::Contending).await;
+                    let storage = p.store().await;
+                    let out = cleaned_up(&p, &storage, coins, says).await;
+                    not_retired(&p, &storage, &format!("{coins:?}, {}: {out}", says.1)).await;
+                }
+            }
+        });
+    }
+
+    /// The control: what every broadcaster refused is failed under `release`
+    /// and held under `hold`.
+    #[test]
+    fn cleanup_abandoned_retires_or_holds_what_every_broadcaster_refused() {
+        on_runtime(|| async {
+            for coins in VALUES {
+                let p = posted_to(Post::Refused).await;
+                let storage = p.store().await;
+                let out = cleaned_up(&p, &storage, coins, (StatusCode::OK, REJECTED)).await;
+                let held = coins == RefusedPaymentCoins::Hold;
+                let word = if held { "sending" } else { "failed" };
+                assert_eq!(standing(&storage).await.0, word, "{coins:?}: {out}");
+                let hold = open_hold(&storage, &p.txid).await.unwrap();
+                assert_eq!(hold.is_some(), held, "{coins:?}");
             }
         });
     }
