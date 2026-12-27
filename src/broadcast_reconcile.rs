@@ -831,10 +831,14 @@ async fn guarded_retire(
         absence_minutes,
         ..
     } = act;
-    // `release-held` refuses this in words of its own ahead of its trial run.
-    if execute && crate::retire_guard::post_in_flight(storage, origin).await? {
-        let why = MayBeMined::MayBeHeld;
-        tracing::warn!(origin = %origin, "retire refused, a post of it is in flight: {}", why.why());
+    // `release-held` makes a trial run of a held one, and refuses a post in
+    // flight in words of its own.
+    let stands = match execute {
+        true => crate::retire_guard::root_stands(storage, origin).await?,
+        false => None,
+    };
+    if let Some(why) = stands {
+        tracing::warn!(origin = %origin, "retire refused: {}", why.why());
         return Ok(Guarded::Kept {
             members: vec![origin.to_string()],
             taken: origin.to_string(),

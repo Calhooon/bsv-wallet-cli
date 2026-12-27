@@ -455,6 +455,24 @@ pub async fn post_in_flight(storage: &StorageSqlx, txid: &str) -> Result<bool> {
     Ok(record.is_some_and(|record| record.in_flight))
 }
 
+/// Why `txid`, a root about to be retired, stands whatever its road judged: a
+/// post of it is in flight, or it is live and its hold is open. One that a
+/// competitor beat is retired under its hold, which goes on keeping its coins.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn root_stands(storage: &StorageSqlx, txid: &str) -> Result<Option<MayBeMined>> {
+    if post_in_flight(storage, txid).await? {
+        return Ok(Some(MayBeMined::MayBeHeld));
+    }
+    let pool = storage.pool();
+    let hold = crate::store::refusal_hold::open_hold_of(pool, txid).await?;
+    let held = hold.is_some_and(|(_, road, _)| road != crate::store::refusal_hold::beaten::BEATEN);
+    let live = || crate::store::refusal_hold::tx_status(pool, txid);
+    Ok((held && live().await?.as_deref() != Some("failed")).then_some(MayBeMined::Held))
+}
+
 /// What the wallet library records of the posts of our transaction `txid`:
 /// whether its bytes were written as leaving, and what each broadcaster said
 /// of them. [`PostRecord::left`] is the one judgment of whether a broadcaster
