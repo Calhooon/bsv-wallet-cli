@@ -62,7 +62,7 @@ The field names are BRC-100 at `5119a9b` (2026-10-19), the line's pin of record:
   | `not-spendable` | one mined coin the wallet can sign for (50,000 sats, a one-leaf block of its own that the header stub answers), then marked `spendable = 0` with no spender by an SQL update, the record `reconcile-outputs --execute`, `cleanup-abandoned --execute` and the spend guard write for a coin never to be selected; no broadcaster (a closed port); row 291 (#646) |
   | `refusal-held` | one mined coin (40,000 sats, a one-leaf block of its own that the header stub answers) spent by our refused payment `7a..7a` (`sending`, its request `unsent`, the tracker's word `built`), whose refusal hold is open (road `daemon`, opened at a fixed hour), then the coin's column flipped back to spendable with no spender; rows 301 to 303 and 305 (the hold default) |
   | `broken-holds` | `fresh` with the refusal hold's two tables there to read and keeping none of the columns the read asks, so `GET /health` answers 500 `ERR_HEALTH` (row 306) |
-  | `abort-posts` | two payments of ours a broadcaster may still hold (#746): `7b..7b`, whose post is in flight (the wallet library's own guard, held), and `7c..7c`, handed to a broadcaster with no answer on record; rows 320 and 321 |
+  | `abort-posts` | two payments of ours a broadcaster may still hold (#746): `7b..7b`, whose post is in flight (the wallet library's own guard, held), and `7c..7c`, handed to a broadcaster with no answer on record; and `7d..7d`, which no broadcaster took, with `7e..7e` built on it, which one did; rows 320 to 322 |
 
 - **Order**: files run in name order, and the fixtures of one world share it, so a later file may read what an earlier one left (a certificate acquired, then listed; a template built, then signed or aborted). The permission audit is the process's, so `/permission-audit` lists every audited call of the files before it, in every world.
 - **`request.json`** is sent as its compact bytes with `content-type: application/json`; **`request.raw`** is sent byte for byte (a malformed body); **`request.fill`** is a body of that many spaces (an oversized one; the file carries the count, not the megabyte).
@@ -158,7 +158,7 @@ A new served call or refusal gets a case in one of the `record_*` functions `rec
 
 A fixture's reason goes in the manifest's `notes`, written by the recorder (`write_manifest` in `tests/wire_harness/recorder.rs`, which gathers the note lists there and in the `cases_*.rs` files), so it is re-recorded with the file.
 
-Removing a fixture: `a_recording_is_not_a_replay` holds a floor on the number of fixtures (`listed.len() > 318` today: the corpus holds 319). A fixture that goes takes that number down in the same change, for a reader to see.
+Removing a fixture: `a_recording_is_not_a_replay` holds a floor on the number of fixtures (`listed.len() > 321` today: the corpus holds 322). A fixture that goes takes that number down in the same change, for a reader to see.
 
 Two recordings in a row are byte-identical: a re-record with no change in `src/` leaves `git status` clean. A bound request value is written as `<bound>`, never as the value sent, for that reason.
 

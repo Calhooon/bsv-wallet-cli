@@ -1,0 +1,27 @@
+{
+  "world": "abort-posts",
+  "request": {
+    "method": "POST",
+    "path": "/abortAction",
+    "headers": {
+      "origin": "http://wire.test"
+    },
+    "json": {
+      "reference": "ref-7d7d7d7d"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-origin": "http://wire.test",
+      "access-control-expose-headers": "retry-after",
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers"
+    },
+    "json": {
+      "code": "CONFLICT",
+      "message": "Invalid operation: a broadcaster took, or may still hold, transaction 7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e, which is built on this one, and an abort would end both; this one is not aborted"
+    }
+  }
+}

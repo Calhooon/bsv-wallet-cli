@@ -256,7 +256,7 @@ pub(crate) struct Rows {
     /// A handle of the wallet's store: each row is one write of it.
     pub(crate) store: StorageSqlx,
     pub(crate) user: i64,
-    basket: i64,
+    pub(crate) basket: i64,
 }
 
 /// A coin of the wallet's, written as the toolbox would have stored it.
