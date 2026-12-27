@@ -599,6 +599,7 @@ where
     let crate::refusal_hold::HoldingAt(holding, proof) = holding.into();
     let pool = storage.pool();
     if execute {
+        crate::refusal_hold::beaten::open(storage, chrono::Utc::now().timestamp()).await?;
         crate::retire_guard::judge_by_the_setting(storage, holding.coins).await?;
     }
     let mut report = ReconcileReport {

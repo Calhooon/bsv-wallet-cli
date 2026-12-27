@@ -422,7 +422,8 @@ pub async fn reopen(storage: &StorageSqlx, txid: &str, now: i64) -> Result<Optio
 /// `failed` with its request `doubleSpend` (the close step's own competitor
 /// reading), or with its own hold ended by its competitor
 /// (`cleanup-abandoned`, which leaves the request `invalid`), the nearest
-/// first, then by txid. A received transaction is never
+/// first, then by txid. The first step is by the coins its hold lists and by its
+/// bytes: a coin that was on offer when the hold opened is not listed. A received transaction is never
 /// a root, and the walk does not climb through one. Empty when the chain
 /// reaches none.
 ///
@@ -435,7 +436,9 @@ pub async fn dead_roots_of(reader: &SqlitePool, txid: &str) -> Result<Vec<String
     }
     Ok(sqlx::query_scalar(
         "WITH RECURSIVE up(txid, depth) AS ( \
-           SELECT i.source_txid, 1 FROM refusal_hold_inputs i WHERE i.txid = ? \
+           SELECT i.source_txid, 1 FROM refusal_hold_inputs i WHERE i.txid = ?1 \
+           UNION \
+           SELECT i.source_txid, 1 FROM tx_inputs i WHERE i.txid = ?1 \
            UNION \
            SELECT s.txid, up.depth + 1 FROM up \
              JOIN transactions c ON c.txid = up.txid AND c.status = 'failed' \

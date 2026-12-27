@@ -53,4 +53,12 @@ WITH RECURSIVE
         JOIN transactions b ON b.txid = i.txid
         WHERE i.txid = l.below AND o.spendable = 0
           AND (o.spent_by IS NULL OR o.spent_by = b.transaction_id)))
-SELECT COUNT(*) FROM posted WHERE txid NOT IN (SELECT txid FROM dead);
+SELECT COUNT(*) FROM (
+  SELECT txid FROM posted WHERE txid NOT IN (SELECT txid FROM dead)
+  UNION
+  -- A beaten payment that one still standing is built on, and waits for.
+  SELECT t.txid FROM transactions t
+    JOIN proven_tx_reqs r ON r.txid = t.txid AND r.status = 'doubleSpend'
+    JOIN tx_inputs i ON i.source_txid = t.txid
+    JOIN transactions c ON c.txid = i.txid AND c.status NOT IN ('failed', 'completed')
+   WHERE t.status = 'failed');

@@ -38,6 +38,36 @@ pub async fn due_soon(reader: &SqlitePool) -> Result<Vec<String>> {
     .await?)
 }
 
+/// Roots of poisoned chains an earlier verdict left half done: `failed`
+/// transactions with unproven spenders of their outputs. One that a competitor's
+/// checked proof at the depth ended takes a spender that was never sent by itself
+/// too: a broadcaster that took it from inside another's post keeps its owner from
+/// aborting it, and it can never be mined.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn sweep_roots(pool: &SqlitePool) -> Result<Vec<String>> {
+    let dead = match crate::store::refusal_hold::readable(pool).await? {
+        true => format!(
+            "OR c.txid IS NOT NULL AND c.status IN ('unprocessed', 'nonfinal', 'unfail') \
+               AND EXISTS (SELECT 1 FROM refusal_holds h WHERE h.txid = p.txid AND {})",
+            crate::store::refusal_hold::beaten::proven_end("h")
+        ),
+        false => String::new(),
+    };
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT p.txid FROM transactions p \
+         JOIN outputs o ON o.transaction_id = p.transaction_id \
+         JOIN transactions c ON c.transaction_id = o.spent_by \
+         WHERE p.status = 'failed' AND p.txid IS NOT NULL \
+           AND (c.status IN ('unproven', 'sending', 'nosend') {dead}) \
+         GROUP BY p.txid ORDER BY MIN(p.transaction_id)"
+    )))
+    .fetch_all(pool)
+    .await?)
+}
+
 /// The failed payments with no post record of the wallet library's, posted
 /// before it kept one, that no road has judged, held or found beaten: each with
 /// its request's history.

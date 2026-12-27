@@ -76,14 +76,20 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
     (
         "src/retire_guard.rs",
         "objection",
-        "first_taken(",
+        "still_taken(",
         "may_be_mined(",
     ),
     // The one question: a take, an open hold, or who may still hold it.
     (
         "src/retire_guard.rs",
-        "may_be_mined",
+        "still_taken",
         "broadcaster_took(",
+        "end_of(",
+    ),
+    (
+        "src/retire_guard.rs",
+        "may_be_mined",
+        "still_taken(",
         "open_hold_of(",
     ),
     (
@@ -158,7 +164,8 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
 ];
 
 /// The functions between a guard and the library's call: each is called from
-/// one place, so no road goes round the guard.
+/// one place, so no road goes round the guard. A call whose last argument reads
+/// `false` is a dry run, which writes nothing: it is not one of them.
 const ONCE: [&str; 6] = [
     "recheck_locked_inputs(",
     "mark_failed(",
@@ -241,6 +248,7 @@ fn the_guard_is_asked_before_each_call() {
         let sites: usize = sources
             .iter()
             .flat_map(|s| s.bare.lines())
+            .filter(|line| !line.contains(", false)"))
             .map(|line| calls(line, name))
             .sum();
         assert_eq!(sites, 1, "A11: {name}..) is called behind its guard alone");

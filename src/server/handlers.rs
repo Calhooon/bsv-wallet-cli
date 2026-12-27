@@ -1365,12 +1365,15 @@ pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
                     .map(|(_, road, _)| road)
             }
             crate::retire_guard::AbortRefusal::Taken(_)
-            | crate::retire_guard::AbortRefusal::KeptAbove(..) => None,
+            | crate::retire_guard::AbortRefusal::KeptAbove(..)
+            | crate::retire_guard::AbortRefusal::MayBeHeld(_) => None,
         };
-        return Err(AppError::new(
-            Kind::Conflict,
-            abort_refusal_text(&refused, road.as_deref()),
-        ));
+        let text = abort_refusal_text(&refused, road.as_deref());
+        let refusal = AppError::new(Kind::Conflict, text);
+        return Err(match refused {
+            crate::retire_guard::AbortRefusal::MayBeHeld(_) => refusal.with_hint(MAY_STILL_BE_HELD),
+            _ => refusal,
+        });
     }
     let refused = match wallet.abort_action(args, Some(originator)).await {
         Ok(done) => return Ok(done),
@@ -1417,6 +1420,10 @@ fn abort_refusal_text(refused: &crate::retire_guard::AbortRefusal, road: Option<
         crate::retire_guard::AbortRefusal::Taken(txid) => format!(
             "Invalid operation: a broadcaster took transaction {txid}; it is not aborted. It stays, \
              re-asked, until a proof, a node verdict or a competitor's checked proof decides it"
+        ),
+        crate::retire_guard::AbortRefusal::MayBeHeld(txid) => format!(
+            "Invalid operation: a broadcaster that was sent transaction {txid} has not answered \
+             that it keeps nothing of it; it is not aborted"
         ),
         crate::retire_guard::AbortRefusal::KeptAbove(txid, MayBeMined::Held) => format!(
             "Invalid operation: transaction {txid}, which is built on this one, is held and may \

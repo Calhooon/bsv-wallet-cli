@@ -202,7 +202,14 @@ async fn hold_for(
         Opening::Opened(_) => Ok(AtAbsence::Held),
         Opening::AlreadyOpen => Ok(AtAbsence::Open),
         Opening::Ended(by, at) if by == EndedBy::Proof.as_str() => {
-            ended_on_a_proof(storage, txid, (execute, now), at, proof).await
+            let at = ended_on_a_proof(storage, txid, (execute, now), at, proof).await?;
+            // One that spends no coin of ours is held as any such payment is.
+            match at {
+                AtAbsence::Retire => {
+                    hold_the_unanswered(storage, txid, (holding, reason), (execute, now)).await
+                }
+                at => Ok(at),
+            }
         }
         Opening::Ended(..) | Opening::NoInput => {
             hold_the_unanswered(storage, txid, (holding, reason), (execute, now)).await
@@ -760,7 +767,6 @@ async fn settle<V: WalletServices + ?Sized>(
                 }
             }
             Word::Live => live.push(hold),
-            Word::Stays => {}
             Word::Beaten => {
                 // Beaten while it was live: its own proof may still come.
                 if hold.tx_status.as_deref() != Some("failed") {
@@ -770,8 +776,8 @@ async fn settle<V: WalletServices + ?Sized>(
             }
             // Beaten, and its competitor short of the depth: no breach, and
             // no other payment's competitor ends it.
-            Word::Breach if waits => {}
-            Word::Breach => breached.push(hold),
+            Word::Breach | Word::Stays if waits => {}
+            Word::Breach | Word::Stays => breached.push(hold),
         }
     }
     // Ahead of the others: a payment held as refused under a beaten one is
@@ -815,7 +821,8 @@ async fn open_satoshis(storage: &StorageSqlx) -> Result<i64> {
 /// mined: one that is held, or whose competitor does not end the hold now, is
 /// passed over for the next (#818). One beaten itself before this version
 /// first opened the store, whose hold is left what it was (the upgrade pass's
-/// too), waits for its own. Anything else is a breach.
+/// too), waits for its own. Anything else is a breach, but a payment that had
+/// failed before it was held ([`Word::Stays`]).
 async fn close_breached<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
@@ -831,7 +838,7 @@ async fn close_breached<V: WalletServices + ?Sized>(
     } else {
         crate::store::refusal_hold::dead_roots_of(pool, &hold.txid).await?
     };
-    if roots.is_empty() {
+    if roots.is_empty() && !matches!(word_of(hold), Word::Stays) {
         log_breach(hold);
         report.breaches.push(hold.txid.clone());
     }

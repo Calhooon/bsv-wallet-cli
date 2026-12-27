@@ -508,7 +508,7 @@ pub async fn run_pass(
 
     // 3. Poisoned chains: this pass's verdicts plus whatever earlier
     // verdicts (SSE, webhook, cleanup) left half done.
-    for root in sweep_roots(storage).await? {
+    for root in crate::store::locked::sweep_roots(storage.pool()).await? {
         if !roots.iter().any(|(t, _)| t == &root) {
             roots.push((root, "failed transaction with unproven descendants"));
         }
@@ -641,7 +641,7 @@ pub async fn run_sweep(
     // A broadcaster's `rejected` memory row chooses no root here: the sweep
     // reads no chain index, so it holds no definitive absence, and one
     // broadcaster's refusal is a hint, kept on record.
-    for root in sweep_roots(storage).await? {
+    for root in crate::store::locked::sweep_roots(storage.pool()).await? {
         if covered.contains(&root) {
             continue;
         }
@@ -871,6 +871,10 @@ async fn guarded_retire(
         absence_minutes,
         ..
     } = act;
+    if execute {
+        // One recorded beaten since a road last looked is held before it is judged.
+        crate::refusal_hold::beaten::open(storage, Utc::now().timestamp()).await?;
+    }
     let word = crate::store::refusal_hold::tx_status(storage.pool(), origin).await?;
     let live = word.as_deref() != Some("failed");
     // `release-held` makes a trial run of a held one, and refuses a post in
@@ -959,7 +963,18 @@ async fn guarded_retire(
                 ended.push(went.await?);
             }
         }
-        if kept.as_ref().is_some_and(|(_, why)| why.ends_on_its_own()) && !dry.climbed.is_empty() {
+        let waits = match &kept {
+            Some((_, why)) if why.ends_on_its_own() => true,
+            // One that failed already, which the climb came to, is ended by nothing
+            // here, and would wait for the newest as that one for it.
+            Some((taken, _)) if *taken != origin => {
+                let word = crate::store::refusal_hold::tx_status(storage.pool(), taken).await?;
+                word.as_deref() == Some("failed")
+                    && (*taken == dry.root || dry.climbed.contains(taken))
+            }
+            _ => false,
+        };
+        if waits && !dry.climbed.is_empty() {
             // The climb brought in payments that wait for their own end: the
             // newest goes first, by what is built on it alone.
             let own = storage.retire_poisoned_chain(services, origin, "invalid", false);
@@ -1037,9 +1052,16 @@ pub(crate) async fn retire_judged(
     if dry.outcome != PoisonOutcome::Retired {
         return Ok(dry);
     }
+    let word = crate::store::refusal_hold::tx_status(storage.pool(), &dry.root).await?;
+    let said = crate::retire_guard::who_has_it(storage.pool(), &dry.root).await?;
     let mut ran = storage
         .retire_poisoned_chain(services, &dry.root, "invalid", true)
         .await?;
+    if let (Some("failed"), Some(said)) = (word.as_deref(), said) {
+        // It failed before: what goes is built on it, and what its request says
+        // of who has it is no less so.
+        crate::store::refusal_hold::unclaim_request(storage, &dry.root, &said).await?;
+    }
     log_unjudged(&dry, &ran);
     ran.origin = dry.origin;
     ran.climbed = dry.climbed;
@@ -1790,22 +1812,6 @@ async fn unproven_parents(storage: &StorageSqlx, txid: &str) -> Result<Vec<Strin
     Ok(rows.iter().map(|r| r.get::<String, _>("txid")).collect())
 }
 
-/// Roots of poisoned chains an earlier verdict left half done: `failed`
-/// transactions with unproven spenders of their outputs.
-async fn sweep_roots(storage: &StorageSqlx) -> Result<Vec<String>> {
-    let rows = sqlx::query(
-        "SELECT DISTINCT p.txid FROM transactions p \
-         JOIN outputs o ON o.transaction_id = p.transaction_id \
-         JOIN transactions c ON c.transaction_id = o.spent_by \
-         WHERE p.status = 'failed' AND p.txid IS NOT NULL \
-           AND c.status IN ('unproven', 'sending', 'nosend') \
-         ORDER BY p.transaction_id ASC",
-    )
-    .fetch_all(storage.pool())
-    .await?;
-    Ok(rows.iter().map(|r| r.get::<String, _>("txid")).collect())
-}
-
 /// Drain the wallet's Arcade SSE stream once: connect, apply every status
 /// frame the replay delivers, stop when the stream idles or the budget is
 /// spent. Returns `(events applied, fatal txids)`.
@@ -2256,7 +2262,9 @@ mod tests {
             "a failed parent is not credited"
         );
 
-        let roots = sweep_roots(&storage).await.unwrap();
+        let roots = crate::store::locked::sweep_roots(storage.pool())
+            .await
+            .unwrap();
         assert_eq!(
             roots,
             vec![crate::test_support::fixture_txid(0xaa)],
@@ -2272,7 +2280,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            sweep_roots(&storage).await.unwrap(),
+            crate::store::locked::sweep_roots(storage.pool())
+                .await
+                .unwrap(),
             vec![crate::test_support::fixture_txid(0xaa)],
             "a broadcaster's rejected row chooses no root"
         );
