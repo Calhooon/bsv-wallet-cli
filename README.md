@@ -918,7 +918,8 @@ prepared actions, every one, from the oldest.
 
 `bsv-wallet abort-action <txid|reference>` aborts the one action it names
 through the host's `abortAction`, with the served door's guard: a transaction a
-broadcaster took is never aborted (`CONFLICT`). The wallet frees the inputs and
+broadcaster took, or may still hold (its post in flight, or handed to a
+broadcaster that has not refused it), is never aborted (`CONFLICT`). The wallet frees the inputs and
 writes the action `failed`, so it never sends it. An abort frees this wallet's
 coins and nothing more: a prepared transaction whose bytes were handed to
 someone else can still be posted by them, and then spends the freed coins. Abort
@@ -926,10 +927,10 @@ only a payment that was not handed over. No command aborts more than the one
 action named. Under `--json` the answer names the action, what it was and what
 it freed, and a refusal prints the door's `{code, message}` and exits 1.
 
-An abort of a payment that was posted (its request records a post) prints one
-more sentence with its result, in the same one step: a broadcaster that
-received it may still hold it; if it is mined all the same the wallet takes it
-back, and a payment made meanwhile with a freed coin is beaten; if you pay the
+An abort of a payment that was posted prints one more sentence with its result,
+in the same one step: every broadcaster on this wallet's record refused it (or,
+for a post an earlier version made, one that received it may still hold it); if
+it is mined all the same the wallet takes it back, and a payment made meanwhile with a freed coin is beaten; if you pay the
 same person again with other coins and this one is mined too, they have been
 paid twice. Under `--json` the answer gains `posted` and `warning`.
 
@@ -1080,7 +1081,7 @@ open, and `release-held` is the way out; under `release` it ends there.
 releasing it means, and writes nothing. `--execute` releases at that moment:
 
 1. a proof present closes the hold and frees nothing;
-2. a request that reads `sending` (a post in flight) is refused;
+2. a request that reads `sending`, or a post in flight, is refused;
 3. a payment a broadcaster took since the hold is refused (`taken`, naming
    the broadcast memory's accepting row when the record has one); then a
    payment whose post a broadcaster never answered is refused
@@ -1089,8 +1090,7 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
    that post and that broadcaster has still not answered. `bsv-wallet daemon`
    makes those offers on its schedule, and `bsv-wallet tick` one when it is
    due; `serve` makes none. A broadcaster that has since answered a definitive
-   refusal is no longer waited for, when the record of that offer names the
-   payment. A live payment with no post on record that reads is waited for in
+   refusal is no longer waited for. A live payment with no post on record that reads is waited for in
    the same way, from the moment its hold opened. A payment already failed is
    never offered again, and is not waited for;
 4. the definitive absence is asked again, and anything short of it is
