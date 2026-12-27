@@ -13,7 +13,7 @@ use super::two_writers::{proof_kept, tracked_live};
 use super::unread::Left;
 use super::{balance, empty_handed, release, Family, Shape, BEATEN_AT};
 use crate::config::RefusedPaymentCoins;
-use crate::refusal_hold::release::Verdict;
+use crate::refusal_hold::release::{Refusal, Verdict};
 use crate::spend_gate::tests::{assess, opts, UserCoins};
 use crate::spend_gate::{assess_named, refusal, GateError, HeldCoin};
 use crate::store::refusal_hold::beaten::sums;
@@ -87,14 +87,22 @@ impl Family {
         deep
     }
 
-    /// P retired with no proof of its competitor found, and the operator
-    /// releases the hold; the services asked.
+    /// P retired with no proof of its competitor found, and the hold ended by
+    /// the operator; the services asked. Where a broadcaster took what is built
+    /// on P the release is refused now, and the row is as an earlier version,
+    /// which did not ask, left it.
     pub(super) async fn ended_by_the_operator(&self) -> MockWalletServices {
         set_words(self, &self.parent, "failed", "invalid").await;
         let gone = empty_handed(self, BEATEN_AT + 60);
         let now = chrono::Utc::now().timestamp() + 700;
         let verdict = release(self, &gone, now).await;
-        assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+        if matches!(&verdict, Verdict::Refused(Refusal::Taken(why)) if why.contains(&self.child)) {
+            let release = crate::store::refusal_hold::end_by_operator;
+            let ended = release(&self.storage, &self.parent, now, true).await;
+            assert!(ended.unwrap());
+        } else {
+            assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+        }
         self.hold_was_ended_by("operator").await;
         gone
     }

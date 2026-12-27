@@ -773,9 +773,16 @@ impl Releaser<'_> {
         if beaten {
             return Ok(None);
         }
+        // One whose own competitor was let go waits for this one's release
+        // instead: its hold stands on the coin until then.
         let pool = self.storage.pool();
-        let other = crate::store::refusal_hold::beaten::holds_a_coin_of(pool, txid).await?;
-        Ok(other.map(Refusal::BelowDepth))
+        for other in crate::store::refusal_hold::beaten::holding_a_coin_of(pool, txid).await? {
+            let row = crate::tracker_host::beaten::read(self.storage, &other).await?;
+            if row.proof.is_some() || row.asks == 0 {
+                return Ok(Some(Refusal::BelowDepth(other)));
+            }
+        }
+        Ok(None)
     }
 
     /// What took a held payment: the broadcast memory's accepting row when
@@ -835,15 +842,13 @@ impl Releaser<'_> {
     /// `sending`), then the payment read again ([`still_retired`]), so what
     /// is released reads `invalid` (or has no request) and `failed`
     /// afterwards. The guard is asked of what is built on it here, for no
-    /// retire asks it; not where a competitor beat it, whose release is the
-    /// operator's once no proof of that one stands ([`BEATEN_WARNING`]). `Some`
-    /// refusal when it releases nothing.
+    /// retire asks it, whatever ended it: that no proof of a competitor stands
+    /// says nothing of whether this one may be mined. `Some` refusal when it
+    /// releases nothing.
     async fn claim_failed(&self, hold: &OpenHold) -> Result<Option<Refusal>> {
         let (storage, txid) = (self.storage, hold.txid.as_str());
-        if !by_a_competitor(hold) {
-            if let Some((above, why)) = crate::retire_guard::kept_above(storage, txid).await? {
-                return Ok(Some(kept_in_the_set(&above, why)));
-            }
+        if let Some((above, why)) = crate::retire_guard::kept_above(storage, txid).await? {
+            return Ok(Some(kept_in_the_set(&above, why)));
         }
         if let Err(refusal) = claim(storage, txid).await? {
             return Ok(Some(refusal));

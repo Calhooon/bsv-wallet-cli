@@ -15,7 +15,7 @@ use super::two_writers::proof_kept;
 use super::unread::file_family;
 use super::{empty_handed, first_open, release_of, waits_until, Family, Shape, BEATEN_AT};
 use crate::config::RefusedPaymentCoins;
-use crate::refusal_hold::release::Verdict;
+use crate::refusal_hold::release::{Refusal, Verdict};
 use crate::refusal_hold::Road;
 use crate::test_support::coins::mined_coin;
 use crate::test_support::{p2pkh, raw_tx, txid_of};
@@ -27,7 +27,8 @@ enum Parent {
     Before(Road),
     /// The same, and P had no hold at all.
     Bare,
-    /// The same as [`Self::Before`], and the operator released the hold.
+    /// The same as [`Self::Before`], and the operator released the hold with
+    /// an earlier version.
     Released,
     /// P was beaten after the first open: its hold lists its whole family.
     Beaten,
@@ -71,8 +72,17 @@ async fn held(parent: Parent) -> (tempfile::TempDir, Family, (String, Vec<String
             family.forget_the_proof().await;
             let nothing = empty_handed(&family, BEATEN_AT + 60);
             let now = chrono::Utc::now().timestamp();
+            // Refused while C is held; an earlier version did not ask, and left
+            // the hold of P ended under C's.
             let said = release_of(&family, &family.parent, &nothing, now).await;
-            assert!(matches!(said, Verdict::Released(_)), "{said:?}");
+            let above = Refusal::MayBeMinedAbove(family.child.clone());
+            assert!(
+                matches!(&said, Verdict::Refused(why) if *why == above),
+                "{said:?}"
+            );
+            let release = crate::store::refusal_hold::end_by_operator;
+            let ended = release(&family.storage, &family.parent, now, true).await;
+            assert!(ended.unwrap());
             the_wait_is_over(&family).await;
             (dir, family)
         }

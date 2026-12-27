@@ -809,22 +809,22 @@ pub async fn sums(reader: &SqlitePool) -> Result<Sums> {
     Ok(Beside::read(reader).await?.sums())
 }
 
-/// The beaten payment whose open hold keeps a coin that the hold of `txid`
-/// lists too, if there is one.
+/// The beaten payments whose open hold keeps a coin that the hold of `txid`
+/// lists too.
 ///
 /// # Errors
 ///
 /// A failed read.
-pub async fn holds_a_coin_of(reader: &SqlitePool, txid: &str) -> Result<Option<String>> {
+pub async fn holding_a_coin_of(reader: &SqlitePool, txid: &str) -> Result<Vec<String>> {
     Ok(sqlx::query_scalar(
-        "SELECT h.txid FROM refusal_hold_inputs mine \
+        "SELECT DISTINCT h.txid FROM refusal_hold_inputs mine \
            JOIN refusal_hold_inputs i ON i.source_txid = mine.source_txid AND i.vout = mine.vout \
            JOIN refusal_holds h ON h.txid = i.txid \
          WHERE mine.txid = ?1 AND h.txid <> ?1 AND h.road = 'beaten' AND h.ended_at IS NULL \
-         ORDER BY h.txid LIMIT 1",
+         ORDER BY h.txid",
     )
     .bind(txid)
-    .fetch_optional(reader)
+    .fetch_all(reader)
     .await?)
 }
 
