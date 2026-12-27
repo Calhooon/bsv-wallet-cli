@@ -530,6 +530,102 @@ async fn a_claim_a_broadcaster_never_answered_is_not_settled_and_is_followed() {
     }
 }
 
+/// A claim nobody answered is offered again by the wallet itself, one
+/// `TRACKER_AGE_SECS` later and not before, and again while nobody answers
+/// (a silence, a post that reached nobody, a call that failed): a silence is no
+/// refusal. Taken then, or refused then, it is offered no more, and either way
+/// its coin is taken in once it is mined.
+#[tokio::test]
+async fn a_claim_nobody_answered_is_offered_again_until_somebody_answers() {
+    use crate::test_support::posts::{result, Said};
+    use bsv_wallet_toolbox::services::mock::{success_post_beef_result, MockErrorKind};
+
+    let age = opts().age_threshold;
+    for taken in [true, false] {
+        let gift = Claim::new();
+        let txid = gift.plan.claim_txid.clone();
+        let silent = || MockResponse::Success(vec![result("ArcadeV2", &txid, Said::Faulted)]);
+        let mut left_alone = result("ArcadeV2", &txid, Said::Faulted);
+        left_alone.status = "nothingSent".to_string();
+        let last = if taken {
+            success_post_beef_result("ArcadeV2", &[&txid])
+        } else {
+            result("ArcadeV2", &txid, Said::Refused)
+        };
+        let services = unmined_then_mined(&gift)
+            .get_merkle_path_response(proof_of(&gift.deposit, None))
+            .post_beef_response(MockResponse::Sequence(vec![
+                silent(),
+                silent(),
+                MockResponse::Success(vec![left_alone]),
+                MockResponse::Error(MockErrorKind::NetworkError, "timed out".to_string()),
+                MockResponse::Success(vec![last]),
+            ]))
+            .build();
+        let ctx = context(&gift.root, storage().await, services, Chain::Main).await;
+        let told = match claim_gift(&ctx, &gift).await {
+            Ok(report) => panic!("told as claimed: {}", report.text()),
+            Err(told) => format!("{told:#}"),
+        };
+        assert!(told.contains("the wallet offers it again itself"), "{told}");
+        let posts = || ctx.wallet.services().call_count("post_beef");
+        assert_eq!(posts(), 1);
+
+        let mut at = now();
+        pass(&ctx, at + 1).await;
+        assert_eq!(posts(), 1, "not before its age");
+        for offers in 2..=4 {
+            // The pause grows with the asks for a proof that brought nothing.
+            at += age * 64 + 10;
+            let report = pass(&ctx, at).await;
+            assert_eq!(posts(), offers, "{report:?}");
+            assert!(report.reannounced.is_empty(), "{report:?}");
+            let refused = report.faults.iter().find(|said| said.contains("refused"));
+            assert_eq!(refused, None, "a silence is no refusal");
+        }
+        at += age * 64 + 10;
+        let report = pass(&ctx, at).await;
+        assert_eq!(posts(), 5);
+        assert_eq!(report.reannounced.len(), usize::from(taken), "{report:?}");
+        let refused = report.faults.iter().any(|said| said.contains("refused"));
+        assert_eq!(refused, !taken, "{report:?}");
+
+        at += age * 64 + 10;
+        pass(&ctx, at).await;
+        assert_eq!(posts(), 5, "answered: offered no more");
+        let kept = held(&ctx, &txid).await;
+        assert!(kept.contains("record=held"), "{kept}");
+    }
+}
+
+/// A claim handed over before its lock time that nobody answered is offered
+/// again at the lock time, no sooner: before it no block can hold it.
+#[tokio::test]
+async fn a_claim_nobody_answered_before_its_lock_time_waits_for_it() {
+    use crate::test_support::posts::{result, Said};
+
+    let gift = Claim::new();
+    let txid = gift.plan.claim_txid.clone();
+    let silent = result("ArcadeV2", &txid, Said::Faulted);
+    let services = unmined_then_mined(&gift)
+        .post_beef_response(MockResponse::Success(vec![silent]))
+        .build();
+    let ctx = context(&gift.root, storage().await, services, Chain::Main).await;
+    let (store, services) = (ctx.wallet.storage(), ctx.wallet.services());
+    let (deposit, claim, early) = (&gift.deposit, &gift.claim, gift.lock - 86_400);
+    let (clock, opts) = (At(early), opts());
+    let told = announce_claim(
+        store, services, &clock, &opts, deposit, claim, &gift.pay, gift.lock, true,
+    )
+    .await
+    .unwrap_err();
+    assert!(told.to_string().contains("not settled"), "{told}");
+    pass(&ctx, gift.lock - 1).await;
+    assert_eq!(services.call_count("post_beef"), 1);
+    pass(&ctx, gift.lock).await;
+    assert_eq!(services.call_count("post_beef"), 2);
+}
+
 /// A claim that reached nobody (no broadcaster is configured, or each was
 /// left alone) was not handed over: an ordinary error, nothing followed.
 #[tokio::test]

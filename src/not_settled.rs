@@ -254,8 +254,9 @@ const CONTENDED: &str = "a broadcaster holds it beside another transaction that 
 enum Act {
     /// A payment of this wallet's; `held` when its hold is open.
     Payment { held: bool },
-    /// The claim of a gift.
-    Claim,
+    /// The claim of a gift; `offered_again` when the wallet keeps it to offer
+    /// it again itself.
+    Claim { offered_again: bool },
 }
 
 /// A payment, or a claim, handed over and not settled. A command's error,
@@ -290,13 +291,15 @@ impl NotSettled {
     #[must_use]
     pub fn claim(txid: &str) -> Self {
         Self {
-            act: Act::Claim,
+            act: Act::Claim {
+                offered_again: false,
+            },
             ..Self::payment(txid, false)
         }
     }
 
     /// The gift's claim `txid`, which a broadcaster received and did not say
-    /// it let go: `said` is what came back, by name.
+    /// it let go: `said` is what came back, by name. The wallet offers it again.
     #[must_use]
     pub fn claim_unanswered(txid: &str, said: &str) -> Self {
         let why = format!(
@@ -304,7 +307,9 @@ impl NotSettled {
              still be mined"
         );
         Self {
-            act: Act::Claim,
+            act: Act::Claim {
+                offered_again: true,
+            },
             ..Self::of(txid, false, why)
         }
     }
@@ -334,7 +339,16 @@ impl std::fmt::Display for NotSettled {
         let (again, see) = match self.act {
             Act::Payment { held: true } => ("DO NOT PAY AGAIN", "`bsv-wallet actions --held` and "),
             Act::Payment { held: false } => ("DO NOT PAY AGAIN", "`bsv-wallet actions` and "),
-            Act::Claim => ("DO NOT CLAIM IT AGAIN", ""),
+            Act::Claim {
+                offered_again: false,
+            } => ("DO NOT CLAIM IT AGAIN", ""),
+            Act::Claim {
+                offered_again: true,
+            } => (
+                "DO NOT CLAIM IT AGAIN: the wallet offers it again itself, by `daemon`, `serve` \
+                 or `bsv-wallet tracker-tick`, until a broadcaster answers",
+                "",
+            ),
         };
         write!(
             f,

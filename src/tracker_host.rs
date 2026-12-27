@@ -113,7 +113,9 @@
 //! One re-ask is an announce, not a proof request: a transaction a
 //! broadcaster called not final (a forced `gift-claim` before its lock
 //! time) is kept with its BEEF and handed to the broadcasters again at the
-//! lock time ([`heard`], and the re-announce step of [`tick`]).
+//! lock time ([`heard`], and the re-announce step of [`tick`]). So is a
+//! `gift-claim` nobody answered, one `TRACKER_AGE_SECS` later, until somebody
+//! answers: a silence is no refusal ([`unanswered`]).
 //!
 //! # A record the wallet owes itself (#638, #620)
 //!
@@ -1442,6 +1444,36 @@ pub fn read_post(results: &[PostBeefResult]) -> PostAnswer {
     }
 }
 
+/// What the broadcasters that received `txid` and did not say that they keep
+/// nothing of it answered in `results`, by name; `None` where every one that
+/// received it refused it. "Not final" is a refusal: nothing is kept.
+pub fn unanswered(results: &[PostBeefResult], txid: &str) -> Option<String> {
+    if results.is_empty() {
+        return Some("none answered".to_string());
+    }
+    let let_go = |result: &PostBeefResult| {
+        let mut own = result.txid_results.iter().filter(|one| one.txid == txid);
+        let first = own.next();
+        first.is_some_and(|one| one.holding == bsv_wallet_toolbox::services::Holding::DoesNotHold)
+            && own.all(|one| one.holding == bsv_wallet_toolbox::services::Holding::DoesNotHold)
+            || says_not_final(&words_of(result))
+    };
+    let may_hold: Vec<String> = results
+        .iter()
+        .filter(|result| !result.sent_nothing() && !let_go(result))
+        .map(|result| format!("{}: {}", result.name, words_of(result)))
+        .collect();
+    (!may_hold.is_empty()).then(|| may_hold.join("; "))
+}
+
+/// [`unanswered`], or that the post reached nobody: why no broadcaster's word
+/// on `txid` is in `results`; `None` where one refused it and none may hold it.
+fn unheard(results: &[PostBeefResult], txid: &str) -> Option<String> {
+    let reached_nobody = results.iter().all(PostBeefResult::sent_nothing);
+    unanswered(results, txid)
+        .or_else(|| reached_nobody.then(|| "it reached no broadcaster".to_string()))
+}
+
 /// A BEEF to hand to the broadcasters again, and when.
 #[derive(Debug, Clone)]
 pub struct Reannounce {
@@ -1458,8 +1490,8 @@ pub struct Reannounce {
 pub enum Keep {
     /// Nothing more.
     Nothing,
-    /// A broadcaster called it not final: the BEEF to hand over again, and
-    /// when.
+    /// A broadcaster called it not final, or none that received it answered:
+    /// the BEEF to hand over again, and when.
     Reannounce(Reannounce),
     /// A broadcaster took it: the record the wallet owes itself for it,
     /// kept until the wallet has made it (#638).
@@ -2192,7 +2224,8 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
             row.next_ask_at = None;
         }
     }
-    // Announce again what a broadcaster called not final, at its time.
+    // Announce again what a broadcaster called not final, or none answered,
+    // at its time.
     // The lock time passing on our clock is not the node's rule passing
     // (the node reads the median time past, about an hour behind; the rule
     // is the sibling's, bsv-script-lean `docs/BLOCK-CONSENSUS.md` section
@@ -2238,9 +2271,19 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
         let answer = services
             .post_beef(&beef, std::slice::from_ref(&row.txid))
             .await
-            .map(|results| read_post(&results));
+            .map(|results| (read_post(&results), unheard(&results, &row.txid)));
+        // Nobody's word yet: the same again after the pause its asks for a
+        // proof have earned, which go on beside it.
+        let look_again = now.saturating_add(backoff(opts.age_threshold, row.asks));
         match answer {
-            Ok(PostAnswer::Accepted { provider }) => {
+            Ok((PostAnswer::Refused { .. }, Some(said))) => {
+                row.reannounce_at = Some(look_again);
+                report.faults.push(format!(
+                    "{}: nobody answered when it was announced again; it is announced again later: {said}",
+                    row.txid
+                ));
+            }
+            Ok((PostAnswer::Accepted { provider }, _)) => {
                 let hint = Hint::new(format!("{provider}|accepted"), HintStatus::Accepted, now);
                 row.hear(state, &params, &snapshot, hint);
                 row.reannounce_beef = None;
@@ -2255,7 +2298,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
                     report.on_accept.push((row.txid.clone(), args));
                 }
             }
-            Ok(PostAnswer::NotFinal { .. }) => {
+            Ok((PostAnswer::NotFinal { .. }, _)) => {
                 row.asks = row.asks.saturating_add(1);
                 row.next_ask_at = pause;
                 if row.asks >= MAX_ASKS_PER_TX {
@@ -2270,7 +2313,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
                 }
             }
             // Followed as it stands: its record waits for its proof.
-            Ok(PostAnswer::Contended { said }) => {
+            Ok((PostAnswer::Contended { said }, _)) => {
                 row.reannounce_at = None;
                 row.next_ask_at = pause;
                 report.faults.push(format!(
@@ -2278,7 +2321,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
                     row.txid
                 ));
             }
-            Ok(PostAnswer::Refused { said }) => {
+            Ok((PostAnswer::Refused { said }, None)) => {
                 row.reannounce_at = None;
                 row.next_ask_at = pause;
                 report.faults.push(format!(
@@ -2287,8 +2330,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
                 ));
             }
             Err(e) => {
-                // Could not look: the same time again, one pause on.
-                row.reannounce_at = pause;
+                row.reannounce_at = Some(look_again);
                 report
                     .faults
                     .push(format!("{}: could not announce again: {e}", row.txid));

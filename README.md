@@ -852,7 +852,8 @@ may pay twice. The message says why it is not settled, and
 `bsv-wallet actions --held` and `GET /tx/<txid>` show what became of it.
 `gift-claim` ends the same way when a broadcaster contends the claim, or
 received it and did not say that it let it go (a timeout, a 503): do not claim
-it again.
+it again. A claim nobody answered is offered again by the wallet itself
+(`daemon`, `serve` or `bsv-wallet tracker-tick`) until a broadcaster answers.
 
 The coins of a payment that was not sent come back once the wallet has checked
 each again, a minute or more later (`daemon` and `serve` do it by themselves);

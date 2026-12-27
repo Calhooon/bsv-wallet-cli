@@ -12,7 +12,6 @@ use bsv_sdk::transaction::{Beef, MerklePath, Transaction};
 use bsv_sdk::wallet::{InternalizeActionArgs, InternalizeOutput, WalletPayment};
 use bsv_tracker::{Clock, Hint, HintStatus};
 use bsv_wallet_cli::not_settled::NotSettled;
-use bsv_wallet_toolbox::services::{Holding, PostBeefResult};
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
 use crate::atomic_beef;
@@ -54,30 +53,8 @@ pub(crate) struct ClaimPost {
     pub beef: Vec<u8>,
     pub answer: PostAnswer,
     /// What came back from each broadcaster that may still hold it though it
-    /// did not say so ([`unanswered`]); `None` where every one let it go.
+    /// did not say so ([`tracker_host::unanswered`]); `None` where every one let it go.
     pub unanswered: Option<String>,
-}
-
-/// What the broadcasters that received `txid` and did not say that they keep
-/// nothing of it answered in `results`, by name; `None` where every one that
-/// received it refused it. "Not final" is a refusal: nothing is kept.
-fn unanswered(results: &[PostBeefResult], txid: &str) -> Option<String> {
-    if results.is_empty() {
-        return Some("none answered".to_string());
-    }
-    let let_go = |result: &PostBeefResult| {
-        let mut own = result.txid_results.iter().filter(|one| one.txid == txid);
-        let first = own.next();
-        first.is_some_and(|one| one.holding == Holding::DoesNotHold)
-            && own.all(|one| one.holding == Holding::DoesNotHold)
-            || tracker_host::says_not_final(&tracker_host::words_of(result))
-    };
-    let may_hold: Vec<String> = results
-        .iter()
-        .filter(|result| !result.sent_nothing() && !let_go(result))
-        .map(|result| format!("{}: {}", result.name, tracker_host::words_of(result)))
-        .collect();
-    (!may_hold.is_empty()).then(|| may_hold.join("; "))
 }
 
 /// Post the claim through the wallet's broadcasters (`post_beef`: the
@@ -141,7 +118,7 @@ pub(crate) async fn broadcast_claim<V: WalletServices>(
     let (answer, unanswered) = match posted {
         Ok(results) => (
             tracker_host::read_post(&results),
-            unanswered(&results, &claim_txid),
+            tracker_host::unanswered(&results, &claim_txid),
         ),
         Err(e @ bsv_wallet_toolbox::Error::NoServicesAvailable) => {
             return Err(anyhow!("broadcast failed: {e}"));
@@ -255,7 +232,10 @@ pub(crate) struct ClaimOutcome {
 ///   the gift's coin, #746): it may still be mined. The tracker holds it with
 ///   the wallet's record, and the error is [`NotSettled`], never a refusal.
 /// - Not taken, and one that received it did not say that it let it go (a
-///   timeout, a 503, silence): the same, for it may still be mined too.
+///   timeout, a 503, silence): the same, for it may still be mined too; and
+///   the claim is kept with its BEEF and announced again one
+///   `TRACKER_AGE_SECS` later, at its lock time at the soonest, for its bytes
+///   may never have arrived.
 /// - Refused by every one that received it: an error that says what they said.
 ///
 /// `pay_script` is the wallet's deposit script: the claim's outputs paying
@@ -346,7 +326,12 @@ pub(crate) async fn announce_claim<V: WalletServices, C: Clock>(
                 reason: said.clone(),
             };
             let hint = Hint::new("post|unanswered".to_string(), unheard, now);
-            let (txid, keep) = (&post.claim_txid, Keep::Record(record));
+            let again = Reannounce {
+                beef: post.beef,
+                at: now.saturating_add(opts.age_threshold).max(lock_until),
+                on_accept: Some(record),
+            };
+            let (txid, keep) = (&post.claim_txid, Keep::Reannounce(again));
             tracker_host::heard(storage, clock, opts, txid, hint, held_until, keep).await?;
             Err(NotSettled::claim_unanswered(txid, &said).into())
         }

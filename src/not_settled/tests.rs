@@ -14,7 +14,12 @@ fn each_act_says_what_not_to_do_again_and_where_to_look() {
     let claim = NotSettled::claim(TXID);
     let told = claim.to_string();
     assert!(told.contains("DO NOT CLAIM IT AGAIN") && !told.contains("bsv-wallet actions"));
-    for told in [held, kept, told] {
+    assert!(!told.contains("offers it again"), "{told}");
+    let unanswered = NotSettled::claim_unanswered(TXID, "Arcade: timed out").to_string();
+    let again = "DO NOT CLAIM IT AGAIN: the wallet offers it again itself, by `daemon`, `serve` \
+                 or `bsv-wallet tracker-tick`, until a broadcaster answers. To see";
+    assert!(unanswered.contains(again), "{unanswered}");
+    for told in [held, kept, told, unanswered] {
         assert!(told.starts_with(&format!("not settled: {TXID} was handed over")));
         assert!(told.contains(&format!("`GET /tx/{TXID}`")), "{told}");
     }
