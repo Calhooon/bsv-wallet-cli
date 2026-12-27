@@ -10,7 +10,6 @@ use super::unread::Left;
 use super::{Family, BEATEN_AT};
 use crate::spend_gate::tests::{opts, UserCoins};
 use crate::spend_gate::{assess_named, HeldCoin};
-use crate::test_support::first_headers::FirstHeaders;
 
 /// What the two doors say of the payment's output: whether the plain offer
 /// lists it, and why the named door holds it (`None`: it is offered).
@@ -68,13 +67,6 @@ impl Family {
         });
         (plain, why)
     }
-
-    /// The competitor named with the header service out, as the sweep does.
-    async fn name_it(&self) {
-        self.hold_as_seen().await;
-        let services = FirstHeaders::new(self.services(BEATEN_AT, false), BEATEN_AT, [None]);
-        self.named_beaten(&services, &self.competitor).await;
-    }
 }
 
 /// The row of one kind of output.
@@ -82,7 +74,7 @@ async fn row_of(basket: bool, spendable: bool) -> Row {
     let (_dir, family, change) = alone().await;
     family.output_as(basket, spendable, change).await;
     let before = family.doors(change).await;
-    family.name_it().await;
+    family.name_unread().await;
     let keeps = family.left().await == Left::Open;
     let after = family.doors(change).await;
     Row {
