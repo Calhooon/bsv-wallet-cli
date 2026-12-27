@@ -462,6 +462,12 @@ pub async fn retire_rejected_broadcast(
                 restored,
                 kept
             );
+            // Its silence, if any, was judged: this road runs under `release`
+            // alone, or where nobody may hold it.
+            let marked = crate::store::refusal_hold::mark_judged(storage, &[txid]).await;
+            if let Err(e) = marked {
+                tracing::warn!(txid = %txid, error = %e, "retired, and not marked so on its post record: what it is built on is kept for it");
+            }
             Some(outcome)
         }
         Ok(Some(RetireOutcome::Alive)) => {

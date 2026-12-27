@@ -247,10 +247,12 @@ pub async fn may_hold_now(
     if let Some(record) = record.filter(|record| record.written_as_leaving) {
         return Ok(may_hold(&record, &answers::posts(&history, txid)));
     }
+    let word = crate::store::refusal_hold::tx_status(storage.pool(), txid).await?;
     let silent = match held {
         Some(hold) if already_failed(hold) => answers::unanswered(&history, txid),
         Some(hold) => answers::unanswered_since_held(&history, txid, hold.opened_at),
         None if answers::every_broadcaster_refused(&history, txid) => Vec::new(),
+        None if word.as_deref() == Some("failed") => answers::unanswered(&history, txid),
         None => vec![Unanswered {
             broadcaster: NOBODY.to_string(),
             since: None,

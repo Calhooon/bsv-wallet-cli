@@ -888,6 +888,8 @@ where
             .map(|(id, txid, _)| (*id, txid.clone()))
             .collect();
         let (failed, reqs) = mark_failed(storage, &targets).await?;
+        let abandoned: Vec<&str> = report.abandoned.iter().map(String::as_str).collect();
+        crate::store::refusal_hold::mark_judged(storage, &abandoned).await?;
         report.failed = failed;
         report.reqs_retired += reqs;
         report.phantom_count = phantoms.0;

@@ -703,8 +703,8 @@ pub async fn open_hold_of(
 /// spend, and by the coins its own hold lists (one of the `beaten` road lists
 /// its whole family's, so it says nothing of what it is itself built on). The
 /// wallet library's own walk leaves out a failed one whose coins were given
-/// back. Not one whose hold the operator ended, nor one that a competitor's
-/// proof at the depth ended or anything built on that.
+/// back. Not one that a competitor's proof at the depth ended, nor anything
+/// built on that.
 ///
 /// # Errors
 ///
@@ -720,7 +720,7 @@ pub async fn failed_above(reader: &SqlitePool, txid: &str) -> Result<Vec<String>
             "AND NOT EXISTS (SELECT 1 FROM refusal_holds h \
                WHERE h.txid = c.txid AND h.ended_by = 'competitor')",
             "AND NOT EXISTS (SELECT 1 FROM refusal_holds h \
-               WHERE h.txid = a.txid AND h.ended_by IN ('operator', 'competitor'))",
+               WHERE h.txid = a.txid AND h.ended_by = 'competitor')",
         ),
         false => ("", "", ""),
     };
@@ -743,6 +743,119 @@ pub async fn failed_above(reader: &SqlitePool, txid: &str) -> Result<Vec<String>
     .bind(txid)
     .fetch_all(reader)
     .await?)
+}
+
+/// How a hold ended.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct End {
+    /// What ended it: `proof`, `competitor` or `operator`.
+    pub by: String,
+    /// The hold's road.
+    pub road: String,
+}
+
+/// How the hold of `txid` ended; `None` where it has none, or an open one.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn end_of(reader: &SqlitePool, txid: &str) -> Result<Option<End>> {
+    if !readable(reader).await? {
+        return Ok(None);
+    }
+    Ok(sqlx::query_as(
+        "SELECT ended_by AS by, road FROM refusal_holds WHERE txid = ? AND ended_at IS NOT NULL",
+    )
+    .bind(txid)
+    .fetch_optional(reader)
+    .await?)
+}
+
+/// Write on the wallet library's post record of each of `txids` that a road of
+/// this wallet judged its last words and retired it. The library writes that
+/// object anew at each post and each report of one, so a word that comes later
+/// takes the mark off. A payment with no such record gets none.
+///
+/// # Errors
+///
+/// A failed write; one not marked is taken for unjudged, and kept.
+pub async fn mark_judged(storage: &StorageSqlx, txids: &[&str]) -> Result<()> {
+    for txid in txids {
+        sqlx::query(
+            "UPDATE proven_tx_reqs SET history = json_set(history, '$.posts.retired', json('true')) \
+             WHERE txid = ? AND json_valid(history) AND json_type(history, '$.posts') = 'object'",
+        )
+        .bind(txid)
+        .write_on(storage)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Hold `txid` whatever its coins' columns say: a payment that may still be
+/// mined, and that no other hold can be opened for. It lists what its columns
+/// name it the spender of, and by its bytes each coin of ours that names no
+/// other; a payment that spends no coin of ours is held with none, so that
+/// `release-held` can end it. A hold that ended is opened again on its row.
+/// Answers whether this call opened it.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn open_by_bytes(
+    storage: &StorageSqlx,
+    txid: &str,
+    (road, reason): (&str, &str),
+    now: i64,
+) -> Result<Option<Opened>> {
+    ensure_schema(storage).await?;
+    let mut tx = storage.write_tx().await?;
+    let inputs: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT s.txid, o.vout, o.satoshis FROM transactions p \
+           JOIN outputs o ON o.spent_by = p.transaction_id AND o.spendable = 0 \
+           JOIN transactions s ON s.transaction_id = o.transaction_id AND s.txid IS NOT NULL \
+           WHERE p.txid = ?1 \
+         UNION \
+         SELECT s.txid, o.vout, o.satoshis FROM tx_inputs i \
+           JOIN transactions s ON s.txid = i.source_txid \
+           JOIN outputs o ON o.transaction_id = s.transaction_id AND o.vout = i.source_vout \
+             AND o.spent_by IS NULL AND o.basket_id IS NOT NULL \
+           WHERE i.txid = ?1",
+    )
+    .bind(txid)
+    .fetch_all(&mut *tx)
+    .await?;
+    let opened = Opened {
+        held_inputs: i64::try_from(inputs.len()).unwrap_or(i64::MAX),
+        held_satoshis: inputs.iter().map(|(_, _, sats)| *sats).sum(),
+    };
+    let wrote = sqlx::query(
+        "INSERT INTO refusal_holds \
+           (txid, opened_at, road, reason, held_inputs, held_satoshis) VALUES (?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(txid) DO UPDATE SET opened_at = excluded.opened_at, \
+           reason = excluded.reason, held_inputs = excluded.held_inputs, \
+           held_satoshis = excluded.held_satoshis, ended_at = NULL, ended_by = NULL \
+         WHERE ended_at IS NOT NULL",
+    )
+    .bind(txid)
+    .bind(now)
+    .bind(road)
+    .bind(reason)
+    .bind(opened.held_inputs)
+    .bind(opened.held_satoshis)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if wrote == 0 {
+        return Ok(None);
+    }
+    sqlx::query("DELETE FROM refusal_hold_inputs WHERE txid = ?")
+        .bind(txid)
+        .execute(&mut *tx)
+        .await?;
+    insert_inputs(&mut tx, txid, &inputs).await?;
+    tx.commit().await?;
+    Ok(Some(opened))
 }
 
 /// The default basket's spendable sum beside the holds: a coin a hold keeps is
@@ -912,7 +1025,7 @@ pub async fn unclaim_request(storage: &StorageSqlx, txid: &str, prior: &str) -> 
 }
 
 /// The word of `txid`'s proof request, `None` with no request.
-async fn request_word(reader: &SqlitePool, txid: &str) -> Result<Option<String>> {
+pub(crate) async fn request_word(reader: &SqlitePool, txid: &str) -> Result<Option<String>> {
     Ok(
         sqlx::query_scalar("SELECT status FROM proven_tx_reqs WHERE txid = ? LIMIT 1")
             .bind(txid)

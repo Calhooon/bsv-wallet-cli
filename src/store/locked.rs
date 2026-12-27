@@ -35,6 +35,39 @@ pub async fn built_on(reader: &SqlitePool) -> Result<Vec<String>> {
     .await?)
 }
 
+/// The failed payments with no hold, open or ended by the operator or by a
+/// competitor, that something waits for: a coin the library keeps locked by
+/// one, a coin that reads off and that one spends by its bytes, or a payment of
+/// ours, not mined yet, that one is built on.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn failed_with_no_hold(reader: &SqlitePool) -> Result<Vec<String>> {
+    let held = if crate::store::refusal_hold::readable(reader).await? {
+        "AND NOT EXISTS (SELECT 1 FROM refusal_holds h WHERE h.txid = t.txid \
+           AND (h.ended_at IS NULL OR h.ended_by IN ('operator', 'competitor')))"
+    } else {
+        ""
+    };
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT DISTINCT t.txid FROM transactions t \
+         WHERE t.status = 'failed' AND t.txid IS NOT NULL {held} \
+           AND (EXISTS (SELECT 1 FROM outputs o \
+                  JOIN locked_input_checks c ON c.output_id = o.output_id \
+                  WHERE o.spent_by = t.transaction_id) \
+             OR EXISTS (SELECT 1 FROM tx_inputs i \
+                  JOIN transactions p ON p.txid = i.source_txid \
+                  LEFT JOIN outputs o ON o.transaction_id = p.transaction_id \
+                    AND o.vout = i.source_vout AND o.spendable = 0 AND o.spent_by IS NULL \
+                    AND o.basket_id IS NOT NULL \
+                  WHERE i.txid = t.txid AND (p.status <> 'completed' OR o.output_id IS NOT NULL))) \
+         ORDER BY t.txid"
+    )))
+    .fetch_all(reader)
+    .await?)
+}
+
 /// Look at the coins the failed payment `txid` keeps locked in ten minutes, not
 /// before.
 ///

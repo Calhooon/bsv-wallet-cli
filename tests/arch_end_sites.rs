@@ -77,6 +77,7 @@ const SITES: &[(&str, &str, usize, Is)] = &[
     ("src/store/refusal_hold.rs", "claim_request", 1, Roads(&["ReleaseHeld"])),
     ("src/store/refusal_hold.rs", "end_by_operator", 1, Roads(&["ReleaseHeld"])),
     ("src/store/refusal_hold.rs", "end_in", 1, Roads(&["CleanupHold", "CleanupRelease", "CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
+    ("src/store/refusal_hold.rs", "open_by_bytes", 2, No("a hold that opens, or opens again on its row: its coins are locked, none is let go")),
     ("src/store/refusal_hold.rs", "reopen", 1, No("the coins of a hold that opens again, listed anew in the same write: none is let go")),
     ("src/store/refusal_hold.rs", "unclaim_request", 1, No("a request given back the word that the claim took from it, after a retire that wrote nothing")),
     ("src/store/refusal_hold/beaten.rs", "mark_first_open", 2, No("the first open of a store: a payment an earlier version ended gets the row of an ended hold; no coin moves")),

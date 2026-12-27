@@ -676,6 +676,9 @@ async fn recheck_locked(
     execute: bool,
 ) -> Result<LockedInputReport> {
     storage.adopt_locked_inputs().await?;
+    if execute {
+        crate::retire_guard::hold_the_unjudged(storage, Utc::now().timestamp()).await?;
+    }
     for payment in crate::store::locked::built_on(storage.pool()).await? {
         if let Some((above, why)) = crate::retire_guard::kept_above(storage, &payment).await? {
             tracing::info!(txid = %payment, above = %above, "its coins stay locked: {}", why.why());
@@ -831,6 +834,8 @@ async fn guarded_retire(
         absence_minutes,
         ..
     } = act;
+    let word = crate::store::refusal_hold::tx_status(storage.pool(), origin).await?;
+    let live = word.as_deref() != Some("failed");
     // `release-held` makes a trial run of a held one, and refuses a post in
     // flight in words of its own.
     let stands = match execute {
@@ -933,7 +938,16 @@ async fn guarded_retire(
         return Ok(parted(ended, Guarded::Ran(dry)));
     }
     let ran = retire_judged(storage, services, dry).await?;
+    if ran.outcome == PoisonOutcome::Retired && live && under_release(act.tick) {
+        crate::store::refusal_hold::mark_judged(storage, &[origin]).await?;
+    }
     Ok(parted(ended, Guarded::Ran(ran)))
+}
+
+/// Whether the setting lets a road end a payment found absent that nobody
+/// answered of: that road judged its silence.
+fn under_release(tick: &TickOptions) -> bool {
+    tick.refused_coins == crate::config::RefusedPaymentCoins::Release
 }
 
 /// The library's real retire of the set the dry run `dry` named and the guard
