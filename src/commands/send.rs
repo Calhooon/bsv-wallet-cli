@@ -150,20 +150,16 @@ pub async fn run<S: WalletServices + Send + Sync + 'static>(
         .context("create_action returned no txid for a signed, sent spend")?;
     let txid_hex = txid.to_string();
 
-    // Fail loudly if the broadcast was silently dropped. `create_action` returns
-    // Ok with a txid even when ARC rejected the tx with error 465 ("fee too low"
-    // on a deep unconfirmed BEEF), because the toolbox misclassifies a 465 as a
-    // transient service error. Confirm the tx actually reached the network before
-    // reporting success, so a phantom (never-mined) txid is never printed + exit 0.
-    let settled = ctx.settled(&txid_hex).await;
-    // One that is not settled may still be mined: its output to this wallet
-    // is recorded below, then it is told.
-    let not_settled = match settled {
-        Err(told) if told.is::<bsv_wallet_cli::not_settled::NotSettled>() => Some(told),
-        settled => {
-            settled?;
-            None
-        }
+    // `create_action` answers a txid whatever the broadcasters said: what
+    // became of the payment is read before anything is said of it. One that is
+    // not settled may still be mined: its output to this wallet is recorded
+    // below, then it is told. One the wallet has failed records nothing.
+    let not_settled = match ctx.settled(&txid_hex).await {
+        Ok(()) => None,
+        Err(fault) => match fault.downcast_ref::<bsv_wallet_cli::not_settled::NotSettled>() {
+            Some(told) if to.own && !told.failed() => Some(fault),
+            _ => return Err(fault),
+        },
     };
 
     // Build AtomicBEEF hex from result for direct wallet-to-wallet transfers
@@ -199,8 +195,6 @@ pub async fn run<S: WalletServices + Send + Sync + 'static>(
             tracing::warn!(marker = "own_payment_held", txid = %txid_hex, "{words}");
         }
         Some((vout, taken.held_words()))
-    } else if let Some(told) = not_settled {
-        return Err(told);
     } else {
         None
     };

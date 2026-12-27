@@ -139,33 +139,19 @@ impl<S: WalletServices + Send + Sync + 'static> WalletContext<S> {
         crate::broadcast_verify::BroadcastVerifier::new(self.chain, &self.config)
     }
 
-    /// What became of the payment `txid` a command just posted, asked of the
-    /// network by the verifier: an error where it was dropped, and
-    /// [`bsv_wallet_cli::not_settled::NotSettled`] where a broadcaster keeps
-    /// it without having taken it.
+    /// What became of the payment `txid` a command just posted, the network
+    /// asked by the verifier ([`bsv_wallet_cli::not_settled::after_post`]):
+    /// an error where it was not sent, and where it is not settled.
     pub async fn settled(&self, txid: &str) -> Result<()> {
+        use bsv_wallet_cli::not_settled::{after_post, Outcome};
         let report = self.verifier().verify_report(txid).await;
-        self.settled_by(txid, &report).await?;
-        report.verification.into_send_result(txid)
-    }
-
-    /// [`Self::settled`] by the post's own record, the network not asked.
-    pub async fn settled_on_record(&self, txid: &str) -> Result<()> {
-        use crate::broadcast_verify::{BroadcastVerification, PresenceReport};
-        let unasked = PresenceReport::from_verification(BroadcastVerification::Inconclusive);
-        self.settled_by(txid, &unasked).await
-    }
-
-    async fn settled_by(
-        &self,
-        txid: &str,
-        report: &crate::broadcast_verify::PresenceReport,
-    ) -> Result<()> {
         let opts = crate::tracker_host::TickOptions::from_config(&self.config);
         let (storage, services) = (self.wallet.storage(), self.wallet.services());
-        let told =
-            bsv_wallet_cli::not_settled::of_payment(storage, services, &opts, txid, report).await?;
-        told.map_or(Ok(()), |told| Err(told.into()))
+        match after_post(storage, services, &opts, txid, &report).await {
+            Outcome::Taken => Ok(()),
+            Outcome::NotSent(told) => Err(told.into()),
+            Outcome::NotSettled(told) => Err(told.into()),
+        }
     }
 }
 

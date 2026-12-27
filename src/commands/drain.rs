@@ -93,12 +93,10 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
         .context("create_action returned no txid for a signed, sent drain")?
         .to_string();
 
-    // Same loud-failure bar as `send` (2026-08-27): `create_action` returns Ok
-    // with a txid even when the broadcast never reached the network (ARC 465
-    // misclassified as transient; keyless ARC auth rejection swallowed the
-    // same way). `drain` skipping this check is exactly how 24 phantom
-    // recovery drains printed clean TxIDs while the network never saw one —
-    // a drain that did not propagate must exit nonzero, never print success.
+    // Same bar as `send` (2026-08-27): `create_action` answers a txid even
+    // when the payment never reached the network. A drain that skipped this
+    // is how 24 phantom recovery drains printed clean TxIDs while the network
+    // never saw one.
     ctx.settled(&txid_hex).await?;
 
     if ctx.json_output {

@@ -186,8 +186,8 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
         .ok_or_else(|| anyhow!("wallet returned no txid"))?;
     let txid_hex = txid.to_string();
 
-    // Same loud-failure bar as `send`/`drain`: a gift whose broadcast was
-    // silently dropped must not print a claimable txid + exit 0.
+    // Same bar as `send` and `drain`: a gift that is not sent, or not settled,
+    // must not print a claimable txid.
     ctx.settled(&txid_hex).await?;
 
     let beef_hex = result.beef.as_ref().and_then(|b| {

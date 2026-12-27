@@ -43,7 +43,8 @@ pub(crate) fn header(height: u32, root: &str, hashed: bool) -> BlockHeader {
 /// a payment to its deposit script whose BEEF proves it at `height`, taken
 /// in through the toolbox's own `internalizeAction` as `fund` takes one.
 /// The mock's header service carries each block and the tip; the storage's
-/// tracker answers every root. The coins' txids.
+/// tracker answers every root. The post-broadcast verifier is off: no
+/// explorer is asked. The coins' txids.
 pub(crate) async fn wallet_with_proven(
     root: &PrivateKey,
     coins: &[(u32, u64)],
@@ -57,6 +58,8 @@ pub(crate) async fn wallet_with_proven(
         .max(TIP);
     let services = MockWalletServices::builder().build();
     services.set_tip_header(header(tip, &"0e".repeat(32), true));
+    let mut config = crate::config::Config::default();
+    config.verify.skip = true;
     let ctx = WalletContext::on_store(
         root.clone(),
         store(root, store_chain, tip).await,
@@ -64,7 +67,7 @@ pub(crate) async fn wallet_with_proven(
         store_chain,
         false,
         ":memory:",
-        &std::sync::Arc::default(),
+        &std::sync::Arc::new(config),
     )
     .await
     .unwrap();

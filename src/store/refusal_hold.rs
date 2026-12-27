@@ -547,6 +547,23 @@ pub async fn tx_status(reader: &SqlitePool, txid: &str) -> Result<Option<String>
     )
 }
 
+/// Whether a coin of the store is still recorded as spent by the payment
+/// `txid`.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn still_spends(reader: &SqlitePool, txid: &str) -> Result<bool> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM outputs o JOIN transactions p ON o.spent_by = p.transaction_id \
+         WHERE p.txid = ? LIMIT 1",
+    )
+    .bind(txid)
+    .fetch_optional(reader)
+    .await?;
+    Ok(found.is_some())
+}
+
 /// The coins the open holds keep, by outpoint: `(source txid lowercased, vout)`.
 #[derive(Debug, Default)]
 pub struct Kept {

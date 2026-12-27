@@ -165,28 +165,6 @@ pub enum BroadcastVerification {
     Inconclusive,
 }
 
-impl BroadcastVerification {
-    /// Map a verification into a `Result`, failing loudly only on a definitive
-    /// `Rejected`; `Contended` is [`crate::not_settled::NotSettled`]. `Confirmed` and `Inconclusive` are both treated as "proceed".
-    pub fn into_send_result(self, txid: &str) -> anyhow::Result<()> {
-        match self {
-            BroadcastVerification::Rejected => Err(anyhow::anyhow!(
-                "broadcast rejected: transaction {txid} is absent from BOTH the broadcaster \
-                 it was submitted to AND an independent chain index, after the full probe \
-                 window. The broadcaster dropped it — most likely error 465 \"fee too low\", \
-                 because a monitor-less wallet presented a deep unconfirmed BEEF and ARC \
-                 charged the fee for the whole unconfirmed package. The funds were NOT sent. \
-                 Fetch merkle proofs for the confirmed ancestors (run `bsv-wallet tick` with \
-                 CHAINTRACKS_URL set) or fund from a confirmed UTXO, then retry."
-            )),
-            BroadcastVerification::Contended => {
-                Err(crate::not_settled::NotSettled::payment(txid, false).into())
-            }
-            BroadcastVerification::Confirmed | BroadcastVerification::Inconclusive => Ok(()),
-        }
-    }
-}
-
 /// Network-level presence a source reported: the transaction was seen by a
 /// node (so its parents connected), or mined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1752,10 +1730,6 @@ mod tests {
         assert!(report.network_absent);
         assert!(!report.broadcaster_fatal);
         assert_eq!(report.evidence, None);
-        assert!(
-            report.verification.into_send_result(TXID).is_err(),
-            "a Rejected verification must map to Err so the send fails loudly"
-        );
     }
 
     #[tokio::test]
@@ -1852,7 +1826,6 @@ mod tests {
         ]);
         let outcome = verifier.verify(TXID).await;
         assert_eq!(outcome, BroadcastVerification::Confirmed);
-        assert!(outcome.into_send_result(TXID).is_ok());
     }
 
     #[tokio::test]
@@ -1865,7 +1838,6 @@ mod tests {
         )]);
         let outcome = verifier.verify(TXID).await;
         assert_eq!(outcome, BroadcastVerification::Confirmed);
-        assert!(outcome.into_send_result(TXID).is_ok());
     }
 
     #[tokio::test]
@@ -1879,7 +1851,6 @@ mod tests {
         ]);
         let outcome = verifier.verify(TXID).await;
         assert_eq!(outcome, BroadcastVerification::Inconclusive);
-        assert!(outcome.into_send_result(TXID).is_ok());
     }
 
     #[tokio::test]

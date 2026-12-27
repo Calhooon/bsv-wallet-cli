@@ -397,6 +397,7 @@ mod released {
     use bsv_wallet_cli::broadcast_reconcile::{run_pass, ReconcileOptions};
     use bsv_wallet_cli::broadcast_verify::{BroadcastVerification, BroadcastVerifier};
     use bsv_wallet_cli::config::RefusedPaymentCoins;
+    use bsv_wallet_cli::not_settled::Outcome;
     use bsv_wallet_cli::refusal_hold::release::{open_hold, Refusal, Releaser, Verdict};
     use bsv_wallet_cli::refusal_hold::{open, Road};
     use bsv_wallet_cli::server::broadcast_follow_up::apply_presence_report;
@@ -1054,10 +1055,13 @@ mod released {
                 let storage = p.store().await;
                 let report = arcade_says(status, body).await.verify_report(&p.txid).await;
                 let (services, opts) = (MockWalletServices::new(), TickOptions::default());
-                let read = bsv_wallet_cli::not_settled::of_payment(
+                let read = bsv_wallet_cli::not_settled::after_post(
                     &storage, &services, &opts, &p.txid, &report,
                 );
-                let answer = read.await.unwrap().map(|told| told.to_string());
+                let answer = match read.await {
+                    Outcome::NotSettled(told) => Some(told.to_string()),
+                    Outcome::NotSent(_) | Outcome::Taken => None,
+                };
                 assert_eq!(answer.is_some(), told, "{post:?} {body}: {answer:?}");
                 let held = bsv_wallet_cli::refusal_hold::is_held(storage.pool(), &p.txid);
                 assert_eq!(held.await.unwrap(), told, "{post:?} {body}: held");

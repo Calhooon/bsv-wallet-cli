@@ -169,15 +169,22 @@ fn words_of(at: Option<i64>) -> Option<String> {
     Some(at.format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
+/// Who may still hold `payment` and why, by name: the one wording of it, for
+/// the dry run, `actions` and what a payer is told.
+#[must_use]
+pub fn who_may_hold(waiting: &[MayHold], payment: &str) -> String {
+    let untimed = Waits::of(waiting)
+        .into_iter()
+        .map(|one| Waits { since: None, ..one });
+    let who: Vec<String> = untimed.map(|one| one.says(payment)).collect();
+    who.join("; ")
+}
+
 /// What the dry run prints for a payment a broadcaster may still hold: which
 /// and why, and what follows if it is mined after the release.
 #[must_use]
 pub fn may_hold_warning(waiting: &[MayHold]) -> String {
-    let untimed = Waits::of(waiting)
-        .into_iter()
-        .map(|one| Waits { since: None, ..one });
-    let who: Vec<String> = untimed.map(|one| one.says("this payment")).collect();
-    let who = who.join("; ");
+    let who = who_may_hold(waiting, "this payment");
     // The one sentence that starts with a small letter of its own.
     let mut letters = who.chars();
     let first = letters

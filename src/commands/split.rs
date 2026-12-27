@@ -225,8 +225,9 @@ pub async fn run<S: bsv_wallet_toolbox::WalletServices + Send + Sync + 'static>(
         &sender_identity_key,
     )
     .await;
-    // The post's own record alone: split asks the network nothing.
-    ctx.settled_on_record(&txid_hex).await?;
+    // After the outputs are recorded, so that none is lost if this is cut
+    // short: a split that was not sent takes them down with it.
+    ctx.settled(&txid_hex).await?;
     let self_internalized = recorded(taken.as_ref());
     let held = taken.as_ref().and_then(TakenIn::held_words);
 

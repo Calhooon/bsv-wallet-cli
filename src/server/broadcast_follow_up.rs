@@ -57,6 +57,7 @@ use bsv_wallet_toolbox::{
 };
 
 use crate::broadcast_verify::{BroadcastVerification, NetworkEvidence, PresenceReport};
+use crate::not_settled::Asked;
 use crate::refusal_hold::release::may_hold_now;
 use crate::refusal_hold::{AtAbsence, Holding, Road};
 use crate::tracker_host::TickOptions;
@@ -105,16 +106,13 @@ pub fn disposition(
 /// What the request handler does once the follow-up returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FollowUp {
-    /// Answer the client with the txid.
+    /// Answer the client with the txid: nothing was posted, or a broadcaster
+    /// took it.
     Proceed,
-    /// The inline verification found the transaction definitively absent:
-    /// the hook retired it and the client must see a failure, or held it
-    /// (a broadcaster did not answer its post) and the client is answered
-    /// that it is held. The handler reads which from the store.
-    Rejected,
-    /// The broadcaster keeps it beside another transaction that spends the
-    /// same coin: the caller proceeds, and tells the payer not to pay again.
-    Contended,
+    /// The post drew no accepting word: the network was asked and `on_report`
+    /// has run. The handler reads what became of it from the store
+    /// ([`crate::not_settled::read`]).
+    Asked(Asked),
 }
 
 /// Run the post-broadcast verification for `txid` according to `disposition`.
@@ -123,7 +121,7 @@ pub enum FollowUp {
 /// * `Accepted`: `verify` is SPAWNED; this function returns at once. The
 ///   report is handed to `on_report` in that background task.
 /// * `Ambiguous`: `verify` is AWAITED and its report handed to `on_report`
-///   before returning; a `Rejected` verdict returns [`FollowUp::Rejected`].
+///   before returning; the answer is [`FollowUp::Asked`].
 ///
 /// `on_report` is where the wallet acts (see [`apply_presence_report`]): a
 /// `Rejected` verdict retires the transaction or holds it, network evidence
@@ -188,13 +186,7 @@ where
                 );
             }
             on_report(txid, report).await;
-            match verification {
-                BroadcastVerification::Rejected => FollowUp::Rejected,
-                BroadcastVerification::Contended => FollowUp::Contended,
-                BroadcastVerification::Confirmed | BroadcastVerification::Inconclusive => {
-                    FollowUp::Proceed
-                }
-            }
+            FollowUp::Asked(verification.into())
         }
     }
 }
@@ -652,7 +644,7 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(outcome, FollowUp::Rejected);
+        assert_eq!(outcome, FollowUp::Asked(Asked::Absent));
         assert!(
             started.elapsed() >= Duration::from_millis(200),
             "an ambiguous broadcast must wait for the verdict"
@@ -664,7 +656,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ambiguous_broadcast_proceeds_on_confirmed_or_inconclusive() {
+    async fn ambiguous_broadcast_is_read_from_the_record_on_confirmed_or_inconclusive() {
         for verdict in [
             BroadcastVerification::Confirmed,
             BroadcastVerification::Inconclusive,
@@ -676,7 +668,7 @@ mod tests {
                 move |_txid, _report| async move {},
             )
             .await;
-            assert_eq!(outcome, FollowUp::Proceed);
+            assert_eq!(outcome, FollowUp::Asked(Asked::Nothing));
         }
     }
 
@@ -690,7 +682,7 @@ mod tests {
             |_txid, _report| async {},
         )
         .await;
-        assert_eq!(outcome, FollowUp::Contended);
+        assert_eq!(outcome, FollowUp::Asked(Asked::Contended));
     }
 
     #[tokio::test]

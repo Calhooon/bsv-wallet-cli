@@ -29,10 +29,13 @@ pub(super) enum Presence {
     Seen,
     Absent,
     /// Absent, and another road of this store retired the payment while the
-    /// probe was in flight. The served wallet's own retire cannot be driven
-    /// here: the library asks every status source first, two of them have no
-    /// base to point at the mock, and the network is sealed.
+    /// probe was in flight, every broadcaster having refused a later offer of
+    /// it. The served wallet's own retire cannot be driven here: the library
+    /// asks every status source first, two of them have no base to point at
+    /// the mock, and the network is sealed.
     Retired,
+    /// As [`Presence::Retired`], a broadcaster not having answered.
+    FailedUnanswered,
     Unknown,
 }
 
@@ -231,17 +234,27 @@ fn mock_router(
                             .unwrap();
                     }
                     if matches!(presence, Presence::Retired) {
-                        sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
-                            .bind(uri.path().rsplit('/').next().unwrap())
-                            .write_on(&storage)
-                            .await
-                            .unwrap();
+                        let txid = uri.path().rsplit('/').next().unwrap();
+                        retired_by_another_road(&storage, txid).await;
+                    }
+                    if matches!(presence, Presence::FailedUnanswered) {
+                        for sql in [
+                            "UPDATE transactions SET status = 'failed' WHERE txid = ?",
+                            "UPDATE proven_tx_reqs SET status = 'invalid' WHERE txid = ?",
+                        ] {
+                            let txid = uri.path().rsplit('/').next().unwrap();
+                            sqlx::query(sql)
+                                .bind(txid)
+                                .write_on(&storage)
+                                .await
+                                .unwrap();
+                        }
                     }
                     if door.contends && uri.path().starts_with("/v1/tx/") {
                         return contending(uri.path().rsplit('/').next().unwrap());
                     }
                     return match presence {
-                        Presence::Absent | Presence::Retired => (
+                        Presence::Absent | Presence::Retired | Presence::FailedUnanswered => (
                             StatusCode::NOT_FOUND,
                             Json(json!({"status": 404, "detail": "not found"})),
                         )
@@ -267,6 +280,24 @@ fn mock_router(
             }
         },
     )
+}
+
+/// `txid` retired: its record says that its broadcaster refused it and keeps
+/// nothing, its transaction reads `failed` and its request `invalid`.
+async fn retired_by_another_road(storage: &StorageSqlx, txid: &str) {
+    let refused = json!({"posts": {"dirty": false,
+        "words": {"arcTaal": {"answer": "465", "keepsNothing": true}}}});
+    sqlx::query("UPDATE proven_tx_reqs SET status = 'invalid', history = ? WHERE txid = ?")
+        .bind(refused.to_string())
+        .bind(txid)
+        .write_on(storage)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
+        .bind(txid)
+        .write_on(storage)
+        .await
+        .unwrap();
 }
 
 /// The txid of the transaction ARC was posted as `{"rawTx": hex}`: a BEEF's
@@ -476,8 +507,7 @@ async fn a_post_no_broadcaster_answered_is_held_under_the_default() {
 /// A payment ARC contends, at the post and at the follow-up's probe, both
 /// chain indexes unable to see it: `createAction` (under either value) and
 /// `signAction` answer 200 and say it in `broadcast.notSettled`: handed over,
-/// held beside another, not to be paid again. A payment nobody contends has no
-/// such word.
+/// held beside another, not to be paid again.
 #[tokio::test]
 async fn a_contended_payment_is_answered_as_not_settled() {
     for coins in [RELEASE.coins, Door::default().coins] {
@@ -507,7 +537,74 @@ async fn a_contended_payment_is_answered_as_not_settled() {
             }
         }
     }
-    let (_, _, answer) = absent_at(Door::default()).await;
+}
+
+/// A payment some broadcaster never answered about is in the same state, and
+/// the doors say it by the same word, held (`hold`) or not (`release`):
+/// `broadcast.notSettled` is what a caller branches on. The sentence names
+/// who may hold it, and nothing contends it.
+#[tokio::test]
+async fn a_payment_a_broadcaster_did_not_answer_about_is_answered_as_not_settled() {
+    for coins in [RELEASE.coins, Door::default().coins] {
+        for refuses in [false, true] {
+            let door = Door {
+                refuses,
+                coins,
+                ..RELEASE
+            };
+            let (w, _, created) = absent_at(door).await;
+            let held = holds_of(&w).await.len() == 1;
+            assert_eq!(held, coins != RELEASE.coins);
+            assert_eq!(created["broadcast"].get("held").is_some(), held);
+            let seed = Some("handler.test".into());
+            let w = World::at(Presence::Absent, false, seed, door).await;
+            let (status, signed) = w.signed(json!({})).await;
+            assert_eq!(status, StatusCode::OK, "{signed}");
+            for answer in [created, signed] {
+                let told = answer["broadcast"]["notSettled"].as_str();
+                let told = told.unwrap_or_else(|| panic!("no word of it: {answer}"));
+                for words in [
+                    answer["txid"].as_str().unwrap(),
+                    "Bitails, WoC",
+                    "may still be mined",
+                    "DO NOT PAY AGAIN",
+                ] {
+                    assert!(told.contains(words), "{words}: {told}");
+                }
+                assert!(!told.contains("another transaction"), "{told}");
+                assert_eq!(told.contains("arcTaal"), !refuses, "{told}");
+            }
+        }
+    }
+}
+
+/// A payment the wallet failed while a broadcaster had not answered
+/// (`release`) may still be mined: the door does not answer that it was
+/// rejected, which a client reads as leave to pay again.
+#[tokio::test]
+async fn a_payment_failed_with_a_broadcaster_silent_is_not_answered_as_rejected() {
+    let w = World::new(Presence::FailedUnanswered, false).await;
+    let (status, answer) = w.create(json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let txid = answer["txid"].as_str().unwrap();
+    assert_eq!(word_of(&w, txid).await.as_deref(), Some("failed"));
+    let broadcast = &answer["broadcast"];
+    let told = broadcast["notSettled"].as_str().unwrap();
+    assert!(told.contains("DO NOT PAY AGAIN"), "{told}");
+    assert_eq!(broadcast["word"], "built", "{answer}");
+    assert_eq!(broadcast["request"], "invalid", "{answer}");
+}
+
+/// A payment queued for a later send was never handed over: nothing became of
+/// it, and it carries no such word.
+#[tokio::test]
+async fn a_payment_queued_for_a_later_send_is_not_told_as_handed_over() {
+    let w = World::new(Presence::Absent, false).await;
+    let options = json!({"acceptDelayedBroadcast": true});
+    let (status, answer) = w.create(options).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["sendWithResults"][0]["status"], "sending");
+    assert_eq!(answer["broadcast"]["word"], "built", "{answer}");
     assert!(answer["broadcast"].get("notSettled").is_none(), "{answer}");
 }
 

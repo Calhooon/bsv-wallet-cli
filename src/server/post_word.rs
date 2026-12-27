@@ -40,7 +40,8 @@ pub const INPUTS_LOCKED: &str = "locked";
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PostWord {
-    /// The tracker's word: `built`, a template no broadcaster took.
+    /// The tracker's word: `built`, a template no broadcaster took, or
+    /// `announced`, where one took it and nobody asked since has it.
     pub word: &'static str,
     /// The proof request's status (`unsent` for the re-ask on the cadence).
     pub request: String,
@@ -57,10 +58,10 @@ pub struct PostWord {
     /// proof, a competitor's checked proof or `bsv-wallet release-held`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held: Option<HeldWord>,
-    /// Why the payment is not settled and must not be paid again, where a
-    /// broadcaster keeps it beside another transaction that spends the same
-    /// coin ([`crate::not_settled`]). `createAction`'s and `signAction`'s
-    /// answers alone carry it.
+    /// The word to branch on: present where the payment is not settled
+    /// ([`crate::not_settled`]), whatever the reason, and then one sentence
+    /// for a person: why, that it must not be paid again and where to look.
+    /// `createAction`'s and `signAction`'s answers alone carry it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_settled: Option<String>,
 }
@@ -151,26 +152,60 @@ pub async fn post_word(storage: &StorageSqlx, identity: &str, txid: &str) -> Opt
     })
 }
 
-/// [`post_word`] of a payment of the caller's own, with what a person is told
-/// where it is contended: by the follow-up's probe (`contended`), or by a
-/// broadcaster's own last word on record.
+/// The word for the caller's own payment `txid`, which is not settled:
+/// [`post_word`], or what stands of it where that has none (a broadcaster took
+/// it, or the wallet has failed it), with what a person is `told`.
 pub async fn payment_word(
     storage: &StorageSqlx,
     identity: &str,
     txid: &str,
-    contended: bool,
-) -> Option<PostWord> {
-    use crate::refusal_hold::release::{kept_on_record, Why};
-    let mut word = post_word(storage, identity, txid).await?;
-    let on_record = kept_on_record(storage, txid).await.unwrap_or_else(|fault| {
-        tracing::warn!(%txid, %fault, "the payment's post record was not read for its answer");
-        None
-    });
-    if contended || on_record == Some(Why::Contending) {
-        let told = crate::not_settled::NotSettled::payment(txid, word.held.is_some());
-        word.not_settled = Some(told.to_string());
+    told: &crate::not_settled::NotSettled,
+) -> PostWord {
+    let mut word = match post_word(storage, identity, txid).await {
+        Some(word) => word,
+        None => past_the_post(storage, txid).await,
+    };
+    word.not_settled = Some(told.to_string());
+    word
+}
+
+/// The word for a posted payment that no longer waits for its next offer.
+async fn past_the_post(storage: &StorageSqlx, txid: &str) -> PostWord {
+    let pool = storage.pool();
+    let took = crate::retire_guard::broadcaster_took(pool, txid).await;
+    let kept = crate::store::request_history(pool, txid).await;
+    let words = crate::store::refusal_hold::payment_words(pool, txid).await;
+    let (history, user) = kept.ok().flatten().unwrap_or_default();
+    PostWord {
+        word: if matches!(took, Ok(true)) {
+            "announced"
+        } else {
+            "built"
+        },
+        request: words
+            .ok()
+            .and_then(|(_, request)| request)
+            .unwrap_or_else(|| "unknown".to_string()),
+        hint: last_post_note(&history, Some(user)),
+        inputs: INPUTS_LOCKED,
+        held: None,
+        not_settled: None,
     }
-    Some(word)
+}
+
+/// Whether the bytes of `txid` were ever handed to a broadcaster, by the
+/// wallet's record: a payment queued for a later send was not. A record that
+/// cannot be read says yes.
+pub async fn was_posted(storage: &StorageSqlx, txid: &str) -> bool {
+    let record = crate::retire_guard::post_record(storage, txid).await;
+    let history = crate::store::history_of(storage.pool(), txid).await;
+    match (record, history) {
+        (Ok(record), Ok(history)) => {
+            record.is_some_and(|record| record.written_as_leaving)
+                || !answers::posts(&history.unwrap_or_default(), txid).is_empty()
+        }
+        _ => true,
+    }
 }
 
 /// What the broadcasters said to the last post of the payment `txid`, as its

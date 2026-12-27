@@ -13,7 +13,7 @@ use crate::test_support::posting::{Post, Posting};
 use axum::http::StatusCode;
 use bsv_sdk::primitives::PrivateKey;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
-use bsv_wallet_toolbox::Chain;
+use bsv_wallet_toolbox::{Chain, WriteOne};
 use serde_json::json;
 use RefusedPaymentCoins::{Hold, Release};
 
@@ -133,9 +133,22 @@ async fn payment(ctx: &Ctx) -> (String, String, String) {
     .unwrap()
 }
 
-/// What the wallet offers of its own, in satoshis: the whole coin once the
-/// payment let it go.
+/// What the wallet offers of its own, in satoshis, once the wallet library's
+/// check of a failed payment's coins has run (its schedule, a minute after
+/// the payment failed, alone brought due): the whole coin where the payment
+/// let it go.
 async fn offered(ctx: &Ctx) -> i64 {
+    let storage = ctx.wallet.storage();
+    storage.adopt_locked_inputs().await.unwrap();
+    sqlx::query("UPDATE locked_input_checks SET next_check_at = datetime('now', '-1 hour')")
+        .write_on(storage)
+        .await
+        .unwrap();
+    let services = ctx.wallet.services();
+    storage
+        .recheck_locked_inputs(services, 10, true)
+        .await
+        .unwrap();
     sqlx::query_scalar("SELECT COALESCE(SUM(satoshis), 0) FROM outputs WHERE spendable = 1")
         .fetch_one(ctx.wallet.storage().pool())
         .await
@@ -164,6 +177,7 @@ async fn each_command_tells(post: Post, says: Network, coins: RefusedPaymentCoin
                 code == 1
                     && said.contains("NOT sent")
                     && said.contains("safe to pay again")
+                    && said.contains("Its coins come back once the wallet has checked them")
                     && (transaction.as_str(), request.as_str()) == ("failed", "invalid")
                     && !held
                     && offered == COIN
@@ -200,8 +214,9 @@ async fn a_payment_taken_and_not_asked_about_is_sent() {
     each_command_tells(Post::Taken, Network::Down, Hold, Told::Sent).await;
 }
 
-/// Nobody keeps it, it is nowhere, the wallet has failed it and offers its
-/// coin again: the one case in which a person may pay again.
+/// Nobody keeps it, it is nowhere and the wallet has failed it: the one case
+/// in which a person may pay again. Its coin is not back yet, for the wallet
+/// library gives none back when it fails a payment, and the sentence says so.
 #[tokio::test]
 async fn a_payment_everybody_refused_and_nobody_has_is_not_sent() {
     for coins in [Hold, Release] {

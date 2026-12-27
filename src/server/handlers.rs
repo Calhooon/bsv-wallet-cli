@@ -477,18 +477,14 @@ pub async fn create_action(
     //   * No accepting word (`sending`: a refusal, a transient word, no
     //     broadcaster reached): verify inline. A definitive absence of a
     //     transaction no broadcaster took retires it (the host's act on
-    //     `built`), 502 BROADCAST_REJECTED, only when every broadcaster that
-    //     received it answered a definitive refusal; where one did not
-    //     answer, it is held under the default setting and the answer
-    //     carries the hold (`broadcast.held`). One a broadcaster keeps beside
-    //     another transaction that spends the same coin is never retired, and
-    //     the answer says not to pay again (`broadcast.notSettled`). Otherwise
-    //     the answer carries
-    //     the word `built` and the toolbox's hint (`broadcast`).
+    //     `built`) when nobody may hold it, and holds it otherwise. Then the
+    //     one function says what became of it (`not_settled::read`): not
+    //     sent is 502 BROADCAST_REJECTED; not settled is 200 with the reason,
+    //     and not to pay again, in `broadcast.notSettled`.
     //   * Not broadcast (noSend / delayed / deferred signing): nothing.
     let disposition =
         super::broadcast_follow_up::disposition(&result, opt_no_send, opt_accept_delayed);
-    let mut contended = false;
+    let mut asked = crate::not_settled::Asked::Nothing;
     if let Some(txid) = result.txid.as_ref() {
         let txid_hex = txid.to_string();
         let probe = verifier.clone();
@@ -518,23 +514,19 @@ pub async fn create_action(
             },
         )
         .await;
-        contended = outcome == super::broadcast_follow_up::FollowUp::Contended;
-        if outcome == super::broadcast_follow_up::FollowUp::Rejected
-            && super::broadcast_follow_up::tx_status(wallet.storage(), &txid_hex).await
-                == Some("failed".to_string())
-        {
-            // Retired, its inputs released: the spend leaves the tally.
-            open.drop_row(&wallet).await;
-            return Err(AppError::broadcast_rejected(&txid_hex));
+        if let super::broadcast_follow_up::FollowUp::Asked(answer) = outcome {
+            asked = answer;
         }
     }
-    let broadcast = post_word_of(
-        &wallet,
-        result.txid.as_ref(),
-        result.send_with_results.as_deref(),
-        contended,
-    )
-    .await;
+    let sent = result.send_with_results.as_deref();
+    let broadcast = match post_word_of(&wallet, result.txid.as_ref(), sent, asked).await {
+        Ok(broadcast) => broadcast,
+        Err(rejected) => {
+            // Retired, its inputs released: the spend leaves the tally.
+            open.drop_row(&wallet).await;
+            return Err(rejected);
+        }
+    };
 
     Ok(Json(McCreateActionRes {
         txid: result.txid.map(|t| t.to_string()),
@@ -1269,9 +1261,9 @@ pub async fn sign_action(
         &wallet,
         result.txid.as_ref(),
         result.send_with_results.as_deref(),
-        false,
+        crate::not_settled::Asked::Nothing,
     )
-    .await;
+    .await?;
     // Same wire shape as create_action: txid as hex, tx (AtomicBEEF) as a
     // number array — see McSignActionRes for why the toolbox struct cannot be
     // serialized directly.
@@ -1285,21 +1277,35 @@ pub async fn sign_action(
     }))
 }
 
-/// The broadcast word an action's answer carries: the stored post's, when
-/// the immediate post drew no accepting word (`sending`); else none.
-/// `contended`: the follow-up's probe read it so.
+/// The broadcast word an action's answer carries when its immediate post drew
+/// no accepting word (`sending`), by what became of the payment since
+/// ([`crate::not_settled::read`], the network having answered `asked`); none
+/// where it was sent. One queued for a later send was not posted, so nothing
+/// became of it yet.
+///
+/// # Errors
+///
+/// `BROADCAST_REJECTED` where the payment was not sent.
 async fn post_word_of(
     wallet: &WalletState,
     txid: Option<&bsv_sdk::Txid>,
     sent: Option<&[bsv_sdk::wallet::SendWithResult]>,
-    contended: bool,
-) -> Option<super::post_word::PostWord> {
-    match txid {
-        Some(t) if super::broadcast_follow_up::sending(sent, t) => {
-            let (storage, identity) = (wallet.storage(), wallet.identity_key());
-            super::post_word::payment_word(storage, identity, &t.to_string(), contended).await
-        }
-        _ => None,
+    asked: crate::not_settled::Asked,
+) -> Result<Option<super::post_word::PostWord>, AppError> {
+    use super::post_word::{payment_word, post_word, was_posted};
+    use crate::not_settled::Outcome;
+    let Some(txid) = txid.filter(|txid| super::broadcast_follow_up::sending(sent, txid)) else {
+        return Ok(None);
+    };
+    let (storage, identity) = (wallet.storage(), wallet.identity_key());
+    let txid = txid.to_string();
+    if !was_posted(storage, &txid).await {
+        return Ok(post_word(storage, identity, &txid).await);
+    }
+    match crate::not_settled::read(storage, &txid, asked).await {
+        Outcome::Taken => Ok(None),
+        Outcome::NotSent(_) => Err(AppError::broadcast_rejected(&txid)),
+        Outcome::NotSettled(told) => Ok(Some(payment_word(storage, identity, &txid, &told).await)),
     }
 }
 
