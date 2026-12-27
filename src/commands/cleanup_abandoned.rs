@@ -1154,10 +1154,12 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
     // descendants under THE RELEASE RULE. On a dry run it only lists them.
     // A set holding a transaction a broadcaster took is kept whole.
     let mut descendants_retired = 0usize;
+    let tick = crate::tracker_host::TickOptions::from_config(&ctx.config);
     for txid in report.dead_txids() {
         let act = crate::broadcast_reconcile::RetireAct {
             execute,
             absence_minutes: report.absence_minutes,
+            tick: &tick,
         };
         let poison = match crate::broadcast_reconcile::retire_never_announced(
             ctx.wallet.storage(),

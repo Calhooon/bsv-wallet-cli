@@ -514,6 +514,7 @@ pub async fn run_pass(
     let act = RetireAct {
         execute: opts.execute,
         absence_minutes: opts.absence_minutes,
+        tick: &opts.tick,
     };
     let mut covered: HashSet<String> = HashSet::new();
     for (root, reason) in roots {
@@ -608,18 +609,20 @@ pub struct SweepReport {
 }
 
 /// See [`SweepReport`]. `absence_minutes` is `BROADCAST_ABSENCE_MINUTES`
-/// (default [`DEFAULT_ABSENCE_MINUTES`]). A payment found beaten is held
+/// (default [`DEFAULT_ABSENCE_MINUTES`]) and `tick` the tracker's options,
+/// whose spend depth says when a competitor's proof ends a set. A payment found beaten is held
 /// before anything is retired or re-checked
 /// ([`crate::refusal_hold::beaten::open`]).
 pub async fn run_sweep(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
     execute: bool,
-    absence_minutes: i64,
+    (absence_minutes, tick): (i64, &TickOptions),
 ) -> Result<SweepReport> {
     let act = RetireAct {
         execute,
         absence_minutes,
+        tick,
     };
     if execute {
         crate::refusal_hold::beaten::open(storage, Utc::now().timestamp()).await?;
@@ -676,11 +679,13 @@ pub(crate) enum Guarded {
 }
 
 /// How a retire is run.
-pub(crate) struct RetireAct {
+pub(crate) struct RetireAct<'a> {
     /// Written, or only reported.
     pub(crate) execute: bool,
     /// `BROADCAST_ABSENCE_MINUTES`.
     pub(crate) absence_minutes: i64,
+    /// The tracker's options: how deep a competitor's proof ends a set.
+    pub(crate) tick: &'a TickOptions,
 }
 
 /// One root whose sources did not all answer: the pass goes on to the next.
@@ -728,7 +733,7 @@ pub(crate) async fn retire_never_announced(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
     origin: &str,
-    act: &RetireAct,
+    act: &RetireAct<'_>,
 ) -> Result<Guarded> {
     let since = Utc::now();
     match guarded_retire(storage, services, origin, act).await {
@@ -762,11 +767,12 @@ async fn guarded_retire(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
     origin: &str,
-    act: &RetireAct,
+    act: &RetireAct<'_>,
 ) -> Result<Guarded> {
     let &RetireAct {
         execute,
         absence_minutes,
+        tick,
     } = act;
     let dry = storage
         .retire_poisoned_chain_from(services, origin, "invalid", false, absence_minutes)
@@ -789,11 +795,16 @@ async fn guarded_retire(
             return Ok(Guarded::Kept { members, taken });
         }
         // The origin was judged on its own road, `release-held`'s wait among
-        // them; nothing has judged the others.
+        // them; nothing has judged the others. One a broadcaster contends may
+        // still be mined, unless the root it is built on never can be: a
+        // competitor's checked proof took the root's coin at the depth.
         for member in members.iter().filter(|member| *member != origin) {
             let kept = crate::refusal_hold::release::kept_on_record(storage, member).await?;
             if kept != Some(crate::refusal_hold::release::Why::Contending) {
                 continue;
+            }
+            if beaten_at_depth(storage, services, &dry.root, tick).await? {
+                break;
             }
             let taken = member.clone();
             tracing::warn!(
@@ -814,6 +825,19 @@ async fn guarded_retire(
             .retire_poisoned_chain_from(services, origin, "invalid", true, absence_minutes)
             .await?,
     ))
+}
+
+/// Whether the competitor of `root` stands at the spend depth now, by the
+/// checked proof the root's row keeps ([`crate::competitor_depth`]).
+async fn beaten_at_depth(
+    storage: &StorageSqlx,
+    services: &dyn WalletServices,
+    root: &str,
+    tick: &TickOptions,
+) -> Result<bool> {
+    let now = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
+    let mut judge = crate::competitor_depth::Judge::begin(storage, services, tick, now).await?;
+    judge.kept_at_depth(root).await
 }
 
 /// What one pass of the served loop did.
@@ -937,7 +961,7 @@ pub async fn run_served_pass<C: bsv_tracker::Clock>(
     };
     let tick = crate::tracker_host::tick(storage, services, clock, tracker).await?;
     let holds = close_holds(storage, services, clock, tracker).await;
-    let sweep = run_sweep(storage, services, true, absence_minutes).await?;
+    let sweep = run_sweep(storage, services, true, (absence_minutes, tracker)).await?;
     let guard = crate::spend_guard::run(storage).await?;
     Ok(ServedPassReport {
         sse_events,
@@ -2397,13 +2421,17 @@ mod tests {
             ]))
             .build();
         let (markers, _guard) = crate::test_support::Markers::capture();
-        let report = run_sweep(&storage, &services, true, 30).await.unwrap();
+        let report = run_sweep(&storage, &services, true, (30, &TickOptions::default()))
+            .await
+            .unwrap();
         assert_eq!(report.poison.len(), 1, "the second root was still read");
         assert_eq!(tx_status(&storage, &txid(0xa2)).await, "sending", "kept");
         assert_eq!(tx_status(&storage, &txid(0xa4)).await, "failed", "retired");
         let lines = markers.named("retire_status_source_unanswered");
         assert_eq!(lines.len(), 1, "{lines:?}");
-        run_sweep(&storage, &services, true, 30).await.unwrap();
+        run_sweep(&storage, &services, true, (30, &TickOptions::default()))
+            .await
+            .unwrap();
         assert_eq!(
             tx_status(&storage, &txid(0xa2)).await,
             "failed",

@@ -337,9 +337,14 @@ impl Family {
             &[],
         )
         .await;
-        crate::broadcast_reconcile::run_sweep(&self.storage, services, true, 30)
-            .await
-            .unwrap();
+        crate::broadcast_reconcile::run_sweep(
+            &self.storage,
+            services,
+            true,
+            (30, &crate::tracker_host::TickOptions::default()),
+        )
+        .await
+        .unwrap();
     }
 
     /// The holds' close step at `SPEND_DEPTH` 2.

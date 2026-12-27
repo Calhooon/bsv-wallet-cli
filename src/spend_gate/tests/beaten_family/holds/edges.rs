@@ -92,9 +92,14 @@ async fn our_own_proof_locks_again_what_a_failed_child_spends() {
     let offered = family.offered_at(&replaced, 2).await;
     assert!(!offered.contains(&outside), "the child's coin: {offered:?}");
 
-    crate::broadcast_reconcile::run_sweep(&family.storage, &replaced, true, 30)
-        .await
-        .unwrap();
+    crate::broadcast_reconcile::run_sweep(
+        &family.storage,
+        &replaced,
+        true,
+        (30, &crate::tracker_host::TickOptions::default()),
+    )
+    .await
+    .unwrap();
     let offered = family.offered_at(&replaced, 2).await;
     assert!(
         offered.contains(&outside),

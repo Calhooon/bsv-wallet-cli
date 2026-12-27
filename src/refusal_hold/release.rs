@@ -779,6 +779,7 @@ impl Releaser<'_> {
         let dry = RetireAct {
             execute: false,
             absence_minutes: self.absence_minutes,
+            tick: self.tick,
         };
         match retire_never_announced(storage, services, txid, &dry).await? {
             Guarded::Kept { taken, .. } => return Ok(Some(taken_in_the_set(&taken))),

@@ -4,3 +4,4 @@
   - The answers of `createAction` and `signAction` carry the same sentence as `broadcast.notSettled`.
   - `reconcile-broadcasts` and `cleanup-abandoned` list these payments (`reconcile-broadcasts --json`: `contended`), and `actions` says of their holds that one of the two will be mined, no longer "refused and absent everywhere".
   - The word counts from any broadcaster asked, not only the one the wallet submits through: another ARC store that keeps the payment beside a competitor is not read past because the wallet's own broadcaster refused it or does not know it. Before, that word was dropped, and such a payment was retired and told as "NOT sent".
+  - A payment built on one that another transaction beat goes with it once that transaction's checked proof is `SPEND_DEPTH` blocks deep, though a broadcaster still contends it: nothing built on the beaten one can be mined any more. Its other coins come back. Before, the sweep kept it at every pass, and nothing ended it.

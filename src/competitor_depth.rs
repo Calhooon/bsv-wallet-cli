@@ -192,6 +192,22 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
         }
     }
 
+    /// Whether the checked proof the row of `payment` keeps for its competitor
+    /// is at the depth now: a read of the row and of one header, with nothing
+    /// asked for and nothing written. A row that keeps none, a header that was
+    /// not read and a block that was replaced are each no.
+    ///
+    /// # Errors
+    ///
+    /// A failed read of the row.
+    pub async fn kept_at_depth(&mut self, payment: &str) -> Result<bool> {
+        let row = kept::read(self.storage, payment).await?;
+        let Some(proof) = &row.proof else {
+            return Ok(false);
+        };
+        Ok(matches!(self.look(proof).await, Look::Deep))
+    }
+
     /// What [`Self::takes_at_depth`] would answer were `names` kept on the
     /// row: the same reads and the same asks, with nothing written (a dry
     /// run's).

@@ -423,7 +423,9 @@ pub async fn reopen(storage: &StorageSqlx, txid: &str, now: i64) -> Result<Optio
 /// retired the held payment `txid` as a member: the parents its hold lists,
 /// followed up through failed parents of ours, to each of ours (`is_outgoing`)
 /// `failed` with its request `doubleSpend` (the close step's own competitor
-/// reading), the nearest first, then by txid. A received transaction is never
+/// reading), or with its own hold ended by its competitor
+/// (`cleanup-abandoned`, which leaves the request `invalid`), the nearest
+/// first, then by txid. A received transaction is never
 /// a root, and the walk does not climb through one. Empty when the chain
 /// reaches none.
 ///
@@ -447,7 +449,9 @@ pub async fn dead_roots_of(reader: &SqlitePool, txid: &str) -> Result<Vec<String
          SELECT up.txid FROM up \
            JOIN transactions t ON t.txid = up.txid AND t.status = 'failed' \
              AND t.is_outgoing = 1 \
-           JOIN proven_tx_reqs r ON r.txid = up.txid AND r.status = 'doubleSpend' \
+           JOIN proven_tx_reqs r ON r.txid = up.txid AND (r.status = 'doubleSpend' \
+             OR EXISTS (SELECT 1 FROM refusal_holds h \
+               WHERE h.txid = up.txid AND h.ended_by = 'competitor')) \
          GROUP BY up.txid ORDER BY MIN(up.depth), up.txid",
     )
     .bind(txid)

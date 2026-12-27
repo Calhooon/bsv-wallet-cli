@@ -11,6 +11,7 @@ use bsv_wallet_toolbox::StorageSqlx;
 use bsv_wallet_toolbox::WriteOne;
 
 use super::cleanup_depth::{header, proof_of, BEATEN_AT};
+use super::release_held::snapshot;
 use crate::broadcast_reconcile::{retire_never_announced, run_sweep, Guarded, RetireAct};
 use crate::broadcast_verify::{BroadcastVerification, PresenceReport};
 use crate::commands::cleanup_abandoned::{reconcile_with, InputSpend, ReconcileReport};
@@ -19,6 +20,7 @@ use crate::refusal_hold::{Holding, HoldingAt, Road};
 use crate::spend_gate::{assess, GateOptions, UserCoins};
 use crate::test_support::coins::{coin, mined_coin, storage_for_named};
 use crate::test_support::holds::competitor_known;
+use crate::test_support::posts::contends_on_record;
 use crate::test_support::{p2pkh, raw_tx, txid_of};
 use crate::tracker_host::TickOptions;
 
@@ -276,11 +278,14 @@ async fn a_replaced_block_holds_again(held: bool) {
     let act = RetireAct {
         execute: true,
         absence_minutes: 30,
+        tick: &tick(),
     };
     let ran = retire_never_announced(&b.storage, &deep, &b.parent, &act).await;
     assert!(matches!(ran.unwrap(), Guarded::Ran(_)));
     assert_eq!(super::tx_status(&b.storage, &b.child).await, "failed");
-    run_sweep(&b.storage, &deep, true, 30).await.unwrap();
+    run_sweep(&b.storage, &deep, true, (30, &tick()))
+        .await
+        .unwrap();
     assert_eq!(b.offered(&deep).await, [b.coins[1].1, b.coins[2].1]);
 
     let replaced = b.services(BEATEN_AT + 60, true);
@@ -302,4 +307,91 @@ async fn a_held_payment_cleanup_ended_is_held_again_when_the_block_is_replaced()
 #[tokio::test]
 async fn a_payment_never_held_that_cleanup_ended_is_held_when_the_block_is_replaced() {
     a_replaced_block_holds_again(false).await;
+}
+
+/// The payment is ended by its competitor's checked proof at the depth: what
+/// is built on it can never be mined, so the child goes with it though a
+/// broadcaster contends it. The coin it spent beside the payment's change is
+/// offered again, and its own hold, where one is open, ends.
+#[tokio::test]
+async fn a_contended_child_goes_with_a_payment_its_competitor_ended_at_the_depth() {
+    for child_held in [false, true] {
+        let b = Beaten::new(true).await;
+        if child_held {
+            crate::test_support::holds::hold_open(&b.storage, &b.child).await;
+        }
+        contends_on_record(&b.storage, &b.child, "ArcadeV2").await;
+        let deep = b.services(BEATEN_AT + 1, false);
+        let report = b.cleanup(&deep, true).await;
+        assert_eq!(report.conflicted, std::slice::from_ref(&b.parent));
+
+        let sweep = run_sweep(&b.storage, &deep, true, (30, &tick()))
+            .await
+            .unwrap();
+        assert_eq!(sweep.kept_announced, [], "held {child_held}");
+        assert_eq!(super::tx_status(&b.storage, &b.child).await, "failed");
+        let now = chrono::Utc::now().timestamp();
+        crate::refusal_hold::close_ended(&b.storage, &deep, &tick(), now)
+            .await
+            .unwrap();
+        // The coin a hold kept is checked again once its time has come.
+        sqlx::query("UPDATE locked_input_checks SET next_check_at = datetime('now', '-1 hour')")
+            .write_on(&b.storage)
+            .await
+            .unwrap();
+        run_sweep(&b.storage, &deep, true, (30, &tick()))
+            .await
+            .unwrap();
+        let free = [b.coins[1].1, b.coins[2].1];
+        assert_eq!(b.offered(&deep).await, free, "held {child_held}");
+    }
+}
+
+/// The guard of a set: a payment that ended any other way than by its
+/// competitor's checked proof at the depth (refused, its competitor one block
+/// short, or that block replaced since) may still be mined, and so may the
+/// child a broadcaster contends. Nothing is written, and the child is named.
+#[tokio::test]
+async fn a_contended_child_keeps_a_payment_no_competitor_ended_at_the_depth() {
+    for (road, proof_kept, tip, replaced) in [
+        ("refused", false, BEATEN_AT + 1, false),
+        ("one block short", true, BEATEN_AT, false),
+        ("replaced", true, BEATEN_AT + 60, true),
+    ] {
+        let b = Beaten::new(false).await;
+        if proof_kept {
+            let short = b.services(BEATEN_AT, false);
+            b.cleanup(&short, true).await;
+        }
+        sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
+            .bind(&b.parent)
+            .write_on(&b.storage)
+            .await
+            .unwrap();
+        contends_on_record(&b.storage, &b.child, "ArcadeV2").await;
+        let services = b.services(tip, replaced);
+        let before = snapshot(&b.storage, false).await;
+        for execute in [false, true] {
+            let act = RetireAct {
+                execute,
+                absence_minutes: 30,
+                tick: &tick(),
+            };
+            let guarded = retire_never_announced(&b.storage, &services, &b.parent, &act).await;
+            let Guarded::Kept { members, taken } = guarded.unwrap() else {
+                panic!("{road}: the guard let the set go");
+            };
+            assert_eq!(taken, b.child, "{road}");
+            assert!(members.contains(&b.parent), "{road}");
+        }
+        assert_eq!(snapshot(&b.storage, false).await, before, "{road}");
+        let sweep = run_sweep(&b.storage, &services, true, (30, &tick()))
+            .await
+            .unwrap();
+        let kept = [(b.parent.clone(), b.child.clone())];
+        assert_eq!(sweep.kept_announced, kept, "{road}");
+        assert_eq!(super::tx_status(&b.storage, &b.child).await, "sending");
+        let (taken, _) = super::output_state(&b.storage, b.coins[2].1).await;
+        assert_eq!(taken, 0, "{road}: the child's coin");
+    }
 }

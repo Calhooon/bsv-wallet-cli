@@ -83,6 +83,22 @@ pub(crate) async fn posted(storage: &StorageSqlx, txid: &str, at: i64, said: &[(
     append(storage, txid, note).await;
 }
 
+/// The library's post record of `txid`, on its request's history: `name`
+/// answered its last post that another transaction spends the same coin, and
+/// keeps it beside that one.
+pub(crate) async fn contends_on_record(storage: &StorageSqlx, txid: &str, name: &str) {
+    let word = json!({"answer": "doubleSpend", "keepsNothing": false});
+    let posts = json!({"dirty": false, "words": {name: word}});
+    sqlx::query(
+        "UPDATE proven_tx_reqs SET history = json_set(history, '$.posts', json(?)) WHERE txid = ?",
+    )
+    .bind(posts.to_string())
+    .bind(txid)
+    .write_on(storage)
+    .await
+    .unwrap();
+}
+
 /// A later offer of `txid` at `at`, each broadcaster's answer in `said`:
 /// the library's `sendWaitingHint` note, its words in the form its pass
 /// writes them (`provider`, `status`, `error`, `txids`). The pass lists every
