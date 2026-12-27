@@ -120,7 +120,7 @@ table; attribute discovery's stay, its answer empty without an overlay. Key-link
 Privileged-request and refusal-envelope gaps retain their existing issues.
 `getVersion` answers this wallet's name and its version's core, `bsv-wallet-cli-<major>.<minor>.<patch>`, BRC-100's `[vendor]-[major].[minor].[patch]` (line 2671) and the MetaNet Client's shape; through 0.19.0-beta.4 it answered the toolbox's `bsv-wallet-toolbox-0.1.0` (#122 item 6).
 
-## Served by the source, not in the corpus: 20 rows
+## Served by the source, not in the corpus: 21 rows
 
 Fields the server's types can serve that no fixture shows. Each is an extension the day a fixture serves it: the test then fails until the row moves to the extensions table.
 
