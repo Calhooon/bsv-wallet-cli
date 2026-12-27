@@ -168,6 +168,7 @@ fn seen_by_arcade_absent_from_chain() -> PresenceReport {
         chain_index: ChainIndexAnswer::Absent,
         chain_index_by: None,
         broadcaster_fatal: false,
+        broadcaster_contends: false,
         network_absent: true,
     }
 }
@@ -180,6 +181,7 @@ fn absent_everywhere() -> PresenceReport {
         chain_index: ChainIndexAnswer::Absent,
         chain_index_by: None,
         broadcaster_fatal: false,
+        broadcaster_contends: false,
         network_absent: true,
     }
 }

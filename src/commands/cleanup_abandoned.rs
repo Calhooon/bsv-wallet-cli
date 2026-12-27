@@ -1451,6 +1451,7 @@ mod tests {
             chain_index: ChainIndexAnswer::Present(NetworkEvidence::Mined),
             chain_index_by: None,
             broadcaster_fatal: false,
+            broadcaster_contends: false,
             network_absent: false,
         }
     }
@@ -1465,6 +1466,7 @@ mod tests {
             chain_index: ChainIndexAnswer::Absent,
             chain_index_by: None,
             broadcaster_fatal: false,
+            broadcaster_contends: false,
             network_absent: true,
         }
     }
@@ -1478,6 +1480,7 @@ mod tests {
             chain_index: ChainIndexAnswer::Absent,
             chain_index_by: None,
             broadcaster_fatal: false,
+            broadcaster_contends: false,
             network_absent: true,
         }
     }

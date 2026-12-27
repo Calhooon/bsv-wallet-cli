@@ -248,6 +248,11 @@ pub struct PresenceReport {
     /// chain index (`verification` `Rejected`), never beside a chain index
     /// that could not look.
     pub broadcaster_fatal: bool,
+    /// That fatal status is `DOUBLE_SPEND_ATTEMPTED`: the broadcaster keeps
+    /// the transaction beside another that spends the same coin, and may
+    /// still get it mined. It refuses nothing by it, so
+    /// `bsv-wallet release-held` frees nothing on it.
+    pub broadcaster_contends: bool,
     /// In the last probe round the chain index answered absent, the
     /// broadcaster answered (held, seen, absent or fatal) and no third-party
     /// node vouched for the transaction: it is not on the network right
@@ -266,6 +271,7 @@ impl PresenceReport {
             chain_index: ChainIndexAnswer::Unknown,
             chain_index_by: None,
             broadcaster_fatal: false,
+            broadcaster_contends: false,
             network_absent: false,
         }
     }
@@ -282,8 +288,9 @@ enum Presence {
     Present(NetworkEvidence),
     /// The broadcaster we submitted through reports `REJECTED` /
     /// `DOUBLE_SPEND_ATTEMPTED`: a definitive negative from the scope that
-    /// holds our submission. Counts as its absence vote.
-    Fatal,
+    /// holds our submission. Counts as its absence vote. `contends` for the
+    /// second ([`PresenceReport::broadcaster_contends`]).
+    Fatal { contends: bool },
     /// Source definitively does not have the tx (HTTP 404 from a real handler).
     Absent,
     /// Source could not give a definitive answer (auth error, 5xx, network
@@ -837,8 +844,9 @@ impl BroadcastVerifier {
                             round.broadcaster_answered = true;
                         }
                     }
-                    Presence::Fatal => {
+                    Presence::Fatal { contends } => {
                         round.fatal = true;
+                        round.contends = contends;
                         round.broadcaster_answered = true;
                         round.votes.record(src.absence);
                     }
@@ -876,6 +884,7 @@ impl BroadcastVerifier {
 
         if let Some(round) = last {
             report.broadcaster_fatal = round.fatal;
+            report.broadcaster_contends = round.contends;
             report.chain_index = if round.votes.chain_index {
                 ChainIndexAnswer::Absent
             } else {
@@ -1024,7 +1033,7 @@ impl BroadcastVerifier {
                     return reply;
                 }
                 Presence::Absent if votes => absent += 1,
-                Presence::Absent | Presence::Held | Presence::Fatal | Presence::Unknown => {
+                Presence::Absent | Presence::Held | Presence::Fatal { .. } | Presence::Unknown => {
                     if votes {
                         could_not_look = true;
                     }
@@ -1086,6 +1095,8 @@ struct RoundResult {
     broadcaster_answered: bool,
     /// The broadcaster reported a fatal verdict.
     fatal: bool,
+    /// That verdict was a double spend, which it keeps contending.
+    contends: bool,
     /// The broadcaster reported network-level presence (its plane's word,
     /// with the provider to credit).
     broadcaster_evidence: Option<(NetworkEvidence, &'static str)>,
@@ -1154,7 +1165,8 @@ fn presence_of_body(src: &StatusSource, body: &str) -> Presence {
                 BroadcastStatus::Mined => Presence::Present(NetworkEvidence::Mined),
                 BroadcastStatus::Rejected => {
                     if src.absence == AbsenceAuthority::Broadcaster {
-                        Presence::Fatal
+                        let contends = tx_status == "DOUBLE_SPEND_ATTEMPTED";
+                        Presence::Fatal { contends }
                     } else {
                         // A store we did not submit to rejecting a copy it
                         // was handed by someone says nothing about ours.
@@ -1554,7 +1566,11 @@ mod tests {
         );
         assert_eq!(
             presence_of_body(&arcade, r#"{"txid":"x","txStatus":"REJECTED"}"#),
-            Presence::Fatal
+            Presence::Fatal { contends: false }
+        );
+        assert_eq!(
+            presence_of_body(&arcade, r#"{"txStatus":"DOUBLE_SPEND_ATTEMPTED"}"#),
+            Presence::Fatal { contends: true }
         );
         assert_eq!(
             presence_of_body(&arcade, "{}"),

@@ -25,7 +25,8 @@
 //! 4. The definitive absence asked again now
 //!    ([`BroadcastVerifier::verify_report`], read as place 1 reads it):
 //!    anything but the broadcaster's own negative beside every voting chain
-//!    index's clean 404 is refused.
+//!    index's clean 404 is refused. Its word that another transaction spends
+//!    the same coin is no negative: it keeps the payment beside that one.
 //! 5. On the definitive absence: a live payment is retired by the retire
 //!    `release` would have run ([`crate::broadcast_reconcile`]'s guarded
 //!    poisoned-chain retire), and nothing wider, its request claimed just
@@ -659,6 +660,8 @@ impl Releaser<'_> {
         let presence = self.verifier.verify_report(txid).await;
         let words = presence_words(&presence);
         Ok(match classify(&presence) {
+            // Its word is that it keeps the payment beside another: no negative.
+            Probe::Fatal if presence.broadcaster_contends => Some(Refusal::NotAbsent(words)),
             Probe::Fatal => None,
             Probe::Chain(_) | Probe::Absent | Probe::Held => Some(Refusal::Seen(words)),
             Probe::Refused | Probe::Inconclusive => Some(Refusal::NotAbsent(words)),
@@ -902,7 +905,11 @@ fn not_retired(outcome: &PoisonOutcome) -> Refusal {
 /// chain indexes'.
 #[must_use]
 pub fn presence_words(report: &PresenceReport) -> String {
-    let broadcaster = if report.broadcaster_fatal {
+    let broadcaster = if report.broadcaster_contends {
+        "the broadcaster says that another transaction spends the same coin, and may still hold \
+         this one beside it"
+            .to_string()
+    } else if report.broadcaster_fatal {
         "the broadcaster refused it".to_string()
     } else {
         match report.evidence {
