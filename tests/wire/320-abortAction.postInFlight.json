@@ -21,7 +21,7 @@
     },
     "json": {
       "code": "CONFLICT",
-      "message": "Invalid transaction status: cannot abort action: transaction 7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b was handed to a broadcaster, with no answer on record; only a transaction every broadcaster keeps nothing of can be aborted (hint: a broadcaster may still hold this transaction, so its coins stay with it. It can be aborted once the wallet has offered it again by itself and every broadcaster that received it has refused it: `bsv-wallet daemon` offers it on its schedule, `bsv-wallet tick` once when an offer is due, `serve` never)"
+      "message": "Invalid transaction status: cannot abort action: transaction 7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b was handed to a broadcaster, with no answer on record; only a transaction every broadcaster keeps nothing of can be aborted (hint: a broadcaster may still hold this transaction, so its coins stay with it. It can be aborted once the wallet has offered it again by itself and every broadcaster that received it has refused it: `bsv-wallet daemon` offers it on its schedule, `bsv-wallet tick` once when an offer is due, `serve` never. One that never refuses it (its calls only time out, or it answers that it keeps it beside another transaction of the same coin) does not end that wait: then `bsv-wallet reconcile-broadcasts --execute` holds the transaction and `bsv-wallet release-held <txid> --execute` ends it, once an offer made TRACKER_AGE_SECS after the last is refused or left unanswered and two status sources do not know it)"
     }
   }
 }

@@ -17,7 +17,7 @@ use super::{
     NO_RECORD, REJECTED_WORD, RELEASE_COINS,
 };
 use crate::commands::release_held::Target;
-use crate::refusal_hold::release::{Refusal, Verdict, RELEASE_ASKING};
+use crate::refusal_hold::release::{Refusal, Verdict, Waits, Why, RELEASE_ASKING};
 use crate::refusal_hold::{Road, UNANSWERED_REASON};
 use crate::server::post_word::answers::NOBODY;
 use crate::test_support::posts::{offered_again, offered_again_naming, posted, Said};
@@ -133,6 +133,16 @@ async fn left_unanswered(storage: &StorageSqlx, t: &str) {
     posted(storage, t, NOW - 2 * AGE, &said).await;
 }
 
+/// The refusal of a release that waits for `who`, silent since `since`.
+fn waits_for(who: &str, since: i64) -> Refusal {
+    let silent = Waits {
+        why: Why::Silent,
+        who: who.to_string(),
+        since: Some(since),
+    };
+    Refusal::PostUnanswered(vec![silent], 600)
+}
+
 /// `release-held --execute <t>` is refused `refusal`, and the store is as it
 /// was: the hold, every coin, every word and history.
 async fn refused_and_untouched(storage: &StorageSqlx, t: &str, refusal: &Refusal) {
@@ -164,7 +174,7 @@ async fn dry_run(storage: &StorageSqlx, t: &str) -> crate::commands::release_hel
 async fn release_held_waits_for_an_unanswered_offer_one_age_after_the_unanswered_post() {
     let t = "a4".repeat(32);
     let (storage, coin, t_row) = held_unanswered(&t).await;
-    let refusal = Refusal::PostUnanswered(BITAILS.to_string(), Some(NOW - 2 * AGE), 600);
+    let refusal = waits_for(BITAILS, NOW - 2 * AGE);
     assert_eq!(refusal.code(), "post_unanswered");
     let still = [(ARCADE, Said::Refused), (BITAILS, Said::Faulted)];
 
@@ -214,7 +224,7 @@ async fn release_held_does_not_read_an_unnamed_refusal_as_the_payments() {
     let (storage, _, _) = held_unanswered(&t).await;
     let refusals = [(BITAILS, Said::Refused)];
     offered_again(&storage, &t, NOW - 2 * AGE + 60, &refusals).await;
-    let refusal = Refusal::PostUnanswered(BITAILS.to_string(), Some(NOW - 2 * AGE), 600);
+    let refusal = waits_for(BITAILS, NOW - 2 * AGE);
     refused_and_untouched(&storage, &t, &refusal).await;
     offered_again(&storage, &t, NOW - AGE, &refusals).await;
     assert_lets_go(&storage, &t).await;
@@ -227,7 +237,7 @@ async fn release_held_does_not_read_an_unnamed_refusal_as_the_payments() {
 async fn release_held_of_a_live_payment_with_no_post_on_record_is_refused() {
     let t = "b1".repeat(32);
     let opened = NOW - AGE;
-    let refusal = Refusal::PostUnanswered(NOBODY.to_string(), Some(opened), 600);
+    let refusal = waits_for(NOBODY, opened);
     let renamed = r#"{"notes":[{"what":"aLaterName","when":"2027-01-15T07:40:00Z","words":[]}]}"#;
     let records = [Some("{}"), Some("not json"), Some(renamed), None];
     for road in [Road::CreateAction, Road::ReconcileBroadcasts] {
@@ -280,7 +290,7 @@ async fn an_offer_one_age_after_the_hold_opened_lifts_the_wait_of_an_unrecorded_
                 } else {
                     BITAILS
                 };
-                let refusal = Refusal::PostUnanswered(name.to_string(), Some(opened), 600);
+                let refusal = waits_for(name, opened);
                 refused_and_untouched(&storage, &t, &refusal).await;
             } else {
                 assert_lets_go(&storage, &t).await;

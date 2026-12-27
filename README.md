@@ -1090,7 +1090,11 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
    that post and that broadcaster has still not answered. `bsv-wallet daemon`
    makes those offers on its schedule, and `bsv-wallet tick` one when it is
    due; `serve` makes none. A broadcaster that has since answered a definitive
-   refusal is no longer waited for. A live payment with no post on record that reads is waited for in
+   refusal is no longer waited for. One that answered that another transaction
+   spends the same coin may keep the payment beside it, and is waited for in
+   the same way, from its last such answer. After an offer whose whole call
+   failed, every broadcaster is waited for, from that offer: it may have
+   reached any of them. A live payment with no post on record that reads is waited for in
    the same way, from the moment its hold opened. A payment already failed is
    never offered again, and is not waited for;
 4. the definitive absence is asked again, and anything short of it is
@@ -1140,7 +1144,8 @@ and says that it may still hold the payment; that if the payment is mined after
 the release the wallet takes it back, and a payment made meanwhile with a freed
 coin is beaten; and that if you pay the same person again with other coins and
 this one is mined too, they have been paid twice (`--json`: `neverAnswered`,
-`neverAnsweredWarning`). For every hold it says who asks afterwards (`asking`).
+`neverAnsweredWarning`). One that may hold it for another reason is named with
+that reason (`mayStillHold`, `mayStillHoldWarning`). For every hold it says who asks afterwards (`asking`).
 While a daemon runs on the same store, a post it had already taken up can
 still go out after a release; this host re-reads the payment after the
 retire and at every pass (with `BROADCAST_RECONCILE=0`, at the pass's

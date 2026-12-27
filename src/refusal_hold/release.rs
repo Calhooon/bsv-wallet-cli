@@ -15,13 +15,13 @@
 //!    a post is in flight in this process: refused.
 //! 3. A broadcaster took it since it was held
 //!    ([`crate::retire_guard::broadcaster_took`], or a take on the post
-//!    record): refused. Then who may still hold it ([`unanswered_post`]): the
-//!    post record says who, and nobody ends the wait at once. A broadcaster
-//!    that only ever stays silent is this wallet's to judge, for the record
-//!    never does: until an offer made one age threshold after the post it
-//!    left unanswered has gone unanswered too, refused `post_unanswered`. For
-//!    a live payment alone: one already `failed` is never offered again, so
-//!    it has no such offer to wait for.
+//!    record): refused. Then who may still hold it, and since when
+//!    ([`may_hold`]); where nobody may, there is no wait. A broadcaster that
+//!    never lets the payment go is this wallet's to judge, for the record
+//!    never does: until an offer made one age threshold after the latest
+//!    moment the bytes may have reached it has gone unanswered too, refused
+//!    `post_unanswered`. For a live payment alone: one already `failed` is
+//!    never offered again, so it has no such offer to wait for.
 //! 4. The definitive absence asked again now
 //!    ([`BroadcastVerifier::verify_report`], read as place 1 reads it):
 //!    anything but the broadcaster's own negative beside every voting chain
@@ -75,19 +75,117 @@ pub const RELEASE_WARNING: &str = "Anyone who holds this payment's bytes can sti
 pub const RELEASE_ASKING: &str = "After a release the wallet goes on asking for this payment's \
      proof only while `bsv-wallet daemon` runs; under `serve` nothing asks.";
 
-/// What the dry run prints for a payment a broadcaster never answered:
-/// that broadcaster may still hold it, and what follows if it is mined after
-/// the release.
+/// Why a broadcaster may still hold a payment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// It received the payment and gave no answer about it.
+    Silent,
+    /// It answered that another transaction spends the same coin, and did not
+    /// say that it let the payment go: ARC and Arcade keep it contending.
+    Contending,
+    /// It answered that a parent is missing, and did not say that it let the
+    /// payment go: ARC and Arcade keep it until the parent comes.
+    Orphaned,
+    /// A post nobody reported may have reached it, whatever it said before.
+    Unreported,
+}
+
+/// A broadcaster that may still hold a payment ([`may_hold`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MayHold {
+    /// Its name; since when it may have held the payment, unanswered or by
+    /// its own word; and the last offer it left unanswered.
+    pub wait: Unanswered,
+    /// Why it may.
+    pub why: Why,
+}
+
+/// The broadcasters waited for for one reason, as a sentence names them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waits {
+    /// Why they may hold the payment.
+    pub why: Why,
+    /// Their names.
+    pub who: String,
+    /// The latest moment the bytes may have reached one of them (unix
+    /// seconds, where the record has a time).
+    pub since: Option<i64>,
+}
+
+impl Waits {
+    /// `waiting` by its reasons, each in the order it is first met.
+    #[must_use]
+    pub fn of(waiting: &[MayHold]) -> Vec<Self> {
+        let mut out: Vec<Self> = Vec::new();
+        for MayHold { wait, why } in waiting {
+            if let Some(same) = out.iter_mut().find(|one| one.why == *why) {
+                same.who = format!("{}, {}", same.who, wait.broadcaster);
+                same.since = same.since.max(wait.since);
+            } else {
+                out.push(Self {
+                    why: *why,
+                    who: wait.broadcaster.clone(),
+                    since: wait.since,
+                });
+            }
+        }
+        out
+    }
+
+    /// Why `payment` is waited for, in words.
+    fn says(&self, payment: &str) -> String {
+        let who = &self.who;
+        let at = words_of(self.since).map_or_else(String::new, |at| format!(" at {at}"));
+        if who == NOBODY {
+            return format!(
+                "this wallet has no record of what a broadcaster answered when {payment} was \
+                 posted, and one may still hold it"
+            );
+        }
+        match self.why {
+            Why::Silent => {
+                format!("{who} received {payment}{at} and never answered, and may still hold it")
+            }
+            Why::Contending => format!(
+                "{who} answered{at} that another transaction spends the same coin as {payment}, \
+                 and may still hold {payment} beside it"
+            ),
+            Why::Orphaned => format!(
+                "{who} answered{at} that a transaction {payment} is built on is missing, and may \
+                 still hold {payment} until it comes"
+            ),
+            Why::Unreported => format!(
+                "a post of {payment}{at} has no report of what was answered: {who} may have \
+                 received it then, and may still hold it"
+            ),
+        }
+    }
+}
+
+/// `at` as a refusal prints it.
+fn words_of(at: Option<i64>) -> Option<String> {
+    let at = chrono::DateTime::from_timestamp(at?, 0)?;
+    Some(at.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
+/// What the dry run prints for a payment a broadcaster may still hold: which
+/// and why, and what follows if it is mined after the release.
 #[must_use]
-pub fn unanswered_warning(silent: &[Unanswered]) -> String {
-    let who = names(silent);
-    let who = if who == NOBODY {
-        "This wallet has no record of what a broadcaster answered when this payment was posted, \
-         and one may still hold it"
-            .to_string()
-    } else {
-        format!("{who} received this payment and never answered, and may still hold it")
-    };
+pub fn may_hold_warning(waiting: &[MayHold]) -> String {
+    let untimed = Waits::of(waiting)
+        .into_iter()
+        .map(|one| Waits { since: None, ..one });
+    let who: Vec<String> = untimed.map(|one| one.says("this payment")).collect();
+    let who = who.join("; ");
+    // The one sentence that starts with a small letter of its own.
+    let mut letters = who.chars();
+    let first = letters
+        .next()
+        .filter(|_| who.starts_with("this ") || who.starts_with("a post"));
+    let who = first.map_or_else(
+        || who.clone(),
+        |first| format!("{}{}", first.to_ascii_uppercase(), letters.as_str()),
+    );
     format!(
         "{who}. If it is mined \
          after the release, the wallet takes it back, and a payment made meanwhile with a freed \
@@ -96,80 +194,114 @@ pub fn unanswered_warning(silent: &[Unanswered]) -> String {
     )
 }
 
-/// The silent broadcasters' names, in the order the record names them.
-fn names(silent: &[Unanswered]) -> String {
-    let names: Vec<&str> = silent.iter().map(|s| s.broadcaster.as_str()).collect();
-    names.join(", ")
-}
-
 /// Whether the held payment is failed already: retired, or ended by a
 /// competitor. The wallet never offers such a payment again.
 fn already_failed(hold: &OpenHold) -> bool {
     hold.tx_status.as_deref() == Some("failed")
 }
 
-/// The broadcasters that may still hold the held payment. Who they are is the
-/// wallet library's post record's word ([`PostRecord::left`], by which its
-/// `abortAction` refuses); since when each has been silent is on the notes of
-/// the posts, for the record keeps no time. None where the record says that
-/// nobody holds it.
+/// The broadcasters that may still hold the held payment, by [`may_hold`].
 ///
-/// A payment posted by a version from before the record has the notes alone:
-/// for a live payment a request that is gone, or a history that does not read
-/// or records no post, is a post nobody answered, made when the hold opened
-/// ([`answers::unanswered_since_held`]); for one already failed it says
-/// nothing ([`answers::unanswered`]). Reads only, and creates no table.
+/// A payment posted by a version from before the wallet library's post record
+/// has the notes of its posts alone: for a live payment a request that is
+/// gone, or a history that does not read or records no post, is a post nobody
+/// answered, made when the hold opened ([`answers::unanswered_since_held`]);
+/// for one already failed it says nothing ([`answers::unanswered`]). Reads
+/// only, and creates no table.
 ///
 /// # Errors
 ///
 /// A failed read.
-pub async fn unanswered_post(storage: &StorageSqlx, hold: &OpenHold) -> Result<Vec<Unanswered>> {
+pub async fn may_hold_now(storage: &StorageSqlx, hold: &OpenHold) -> Result<Vec<MayHold>> {
     let found = crate::store::request_history(storage.pool(), &hold.txid).await?;
     let history = found.map(|(history, _)| history).unwrap_or_default();
-    let posts = crate::retire_guard::post_record(storage, &hold.txid).await?;
-    Ok(match posts.filter(|posts| posts.written_as_leaving) {
-        Some(posts) => may_hold(&posts, answers::unanswered(&history, &hold.txid)),
+    let record = crate::retire_guard::post_record(storage, &hold.txid).await?;
+    let silent = match record.filter(|record| record.written_as_leaving) {
+        Some(record) => return Ok(may_hold(&record, &answers::posts(&history, &hold.txid))),
         None if already_failed(hold) => answers::unanswered(&history, &hold.txid),
         None => answers::unanswered_since_held(&history, &hold.txid, hold.opened_at),
-    })
+    };
+    let why = Why::Silent;
+    Ok(silent
+        .into_iter()
+        .map(|wait| MayHold { wait, why })
+        .collect())
 }
 
-/// Who may hold a payment by its post record `posts`, each with the times of
-/// its silence in `silent`, the notes' word. One the notes have no silence of
-/// has no times, so only its answer to a later offer, or its silence there
-/// and one age on, ends the wait for it.
-fn may_hold(posts: &PostRecord, mut silent: Vec<Unanswered>) -> Vec<Unanswered> {
-    if !posts.may_have_left() {
-        return Vec::new();
-    }
-    let untimed = |broadcaster: &str| Unanswered {
-        broadcaster: broadcaster.to_string(),
-        since: None,
-        asked_again: None,
+/// Who may still hold a payment, and since when: the one rule a release waits
+/// by. `record` is the wallet library's post record, `noted` the posts on the
+/// request's notes, which alone carry times.
+///
+/// WHO. Every broadcaster whose last answer on record is not that it keeps
+/// nothing: it holds the payment, or that is not known, or it was silent. And
+/// where a post has not been reported since the last report, every broadcaster
+/// this wallet has posted to: that post may have reached any of them,
+/// whatever each said before. One that has given no answer of its own since
+/// such a post stays, though another's answer has been reported.
+///
+/// SINCE WHEN. For each, the latest moment the bytes may have reached it
+/// ([`answers::silence_of`]): its silence since its last refusal, or the last
+/// post nobody reported, or its last word that it keeps the payment,
+/// whichever is latest. No silence from before that moment counts. An offer
+/// one age on that it refuses or leaves unanswered ends the wait; one it
+/// answers with the same word, or that is not reported, starts it again.
+///
+/// Where the two do not say, the wait stands: a post nobody reported that
+/// left no note has no time. A stored silence and such a post read the same on
+/// the record (`unanswered`), and there only the notes tell them apart.
+fn may_hold(record: &PostRecord, noted: &[answers::Post]) -> Vec<MayHold> {
+    // Nobody has reported since `at`, so nothing was asked again.
+    let unreported = |name: &str, at: Option<i64>| MayHold {
+        wait: Unanswered {
+            broadcaster: name.to_string(),
+            since: at,
+            asked_again: None,
+        },
+        why: Why::Unreported,
     };
-    let holding: Vec<&str> = posts
-        .answers
-        .iter()
-        .filter(|one| !one.keeps_nothing)
-        .map(|one| one.broadcaster.as_str())
+    let noted_names = answers::named(noted);
+    let a_silence_is_stored = record.answers.iter().any(|one| one.answer.is_none());
+    let last = noted.last().filter(|post| post.answers.is_empty());
+    if record.in_flight || (record.unanswered && (last.is_some() || !a_silence_is_stored)) {
+        let recorded = record.answers.iter().map(|one| one.broadcaster.as_str());
+        let mut names: Vec<&str> = recorded.collect();
+        for name in noted_names {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        if names.is_empty() {
+            names.push(NOBODY);
+        }
+        let at = last.and_then(|post| post.at);
+        return names.into_iter().map(|name| unreported(name, at)).collect();
+    }
+    let kept = record.answers.iter().filter(|one| !one.keeps_nothing);
+    let mut out: Vec<MayHold> = kept
+        .map(|one| MayHold {
+            wait: answers::silence_of(noted, &one.broadcaster).unwrap_or_else(|| Unanswered {
+                broadcaster: one.broadcaster.clone(),
+                since: None,
+                asked_again: None,
+            }),
+            why: match one.answer.as_deref() {
+                Some("doubleSpend") => Why::Contending,
+                Some("orphanMempool") => Why::Orphaned,
+                _ => Why::Silent,
+            },
+        })
         .collect();
-    if holding.is_empty() {
-        // Every one on record refused, and a later post has not reported: the
-        // notes say whom that post left silent, or nobody knows.
-        if silent.is_empty() {
-            silent.push(untimed(NOBODY));
-        }
-        return silent;
-    }
-    // A refusal the record knows and the notes do not (an explorer's answer
-    // reads `error` there) is no silence.
-    silent.retain(|one| holding.contains(&one.broadcaster.as_str()));
-    for name in holding {
-        if !silent.iter().any(|one| one.broadcaster == name) {
-            silent.push(untimed(name));
+    // Reported since, but not by these: their last answer is older than a
+    // post nobody reported.
+    for name in noted_names {
+        let own = |post: &answers::Post| post.answers.iter().any(|(one, _)| one == name);
+        let mut since = noted.iter().rev().take_while(|post| !own(post));
+        if let Some(post) = since.find(|post| post.answers.is_empty()) {
+            out.retain(|one| one.wait.broadcaster != name);
+            out.push(unreported(name, post.at));
         }
     }
-    silent
+    out
 }
 
 /// What the dry run prints after [`RELEASE_WARNING`]: a release cannot be
@@ -227,11 +359,10 @@ pub enum Refusal {
     /// A status source did not answer for it (or holds it as an orphan):
     /// which, in words. The library retires nothing until every one answers.
     Unanswered(String),
-    /// A broadcaster that received the payment's bytes never answered, and
-    /// no offer made one age threshold after that post has gone unanswered
-    /// too: who, when the unanswered post was made (unix seconds, where the
-    /// record has a time) and the age threshold in seconds.
-    PostUnanswered(String, Option<i64>, u64),
+    /// A broadcaster may still hold the payment, and no offer made one age
+    /// threshold after its bytes last reached it has been refused or left
+    /// unanswered: who and why, and the age threshold in seconds.
+    PostUnanswered(Vec<Waits>, u64),
 }
 
 impl Refusal {
@@ -303,34 +434,48 @@ impl Refusal {
                  from every status source ({words}). Its hold stays; run release-held again when \
                  each one answers"
             ),
-            Self::PostUnanswered(who, since, age) => {
-                let when = since
-                    .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
-                    .map(|at| at.format("%Y-%m-%dT%H:%M:%SZ").to_string());
-                let (why, after, still) = if who == NOBODY {
-                    let why = format!(
-                        "this wallet has no record of what a broadcaster answered when {txid} \
-                         was posted, and one may still hold it"
-                    );
-                    let after = when.unwrap_or_else(|| "that post".to_string());
-                    (why, after, String::new())
-                } else {
-                    let at = when.map(|at| format!(" at {at}")).unwrap_or_default();
-                    let why = format!(
-                        "{who} received {txid}{at} and never answered, and may still hold it"
-                    );
-                    (why, "that post".to_string(), format!(", still with no answer from {who}"))
-                };
-                format!(
-                    "release-held refused: {why}. Its hold stays. It can be released once the \
-                     payment has been offered again at least {age} seconds after \
-                     {after}{still}: `bsv-wallet daemon` offers it again on its schedule and \
-                     `bsv-wallet tick` once when an offer is due; `serve` never offers it. Then \
-                     run release-held again"
-                )
-            }
+            Self::PostUnanswered(waits, age) => post_unanswered_words(txid, waits, *age),
         }
     }
+}
+
+/// The text of [`Refusal::PostUnanswered`]: why each is waited for, and what
+/// ends the wait.
+fn post_unanswered_words(txid: &str, waits: &[Waits], age: u64) -> String {
+    let why: Vec<String> = waits.iter().map(|one| one.says(txid)).collect();
+    let nobody = waits.iter().any(|one| one.who == NOBODY);
+    let latest = words_of(waits.iter().filter_map(|one| one.since).max());
+    let (after, still) = match waits {
+        _ if nobody => (
+            latest.unwrap_or_else(|| "that post".to_string()),
+            String::new(),
+        ),
+        [Waits {
+            why: Why::Silent,
+            who,
+            ..
+        }] => (
+            "that post".to_string(),
+            format!(", still with no answer from {who}"),
+        ),
+        _ => {
+            let who: Vec<&str> = waits.iter().map(|one| one.who.as_str()).collect();
+            let after = latest.unwrap_or_else(|| "that post".to_string());
+            let still = format!(
+                ", that offer was refused or left unanswered by {}, and the payment is found \
+                 absent at two status sources",
+                who.join(", ")
+            );
+            (after, still)
+        }
+    };
+    format!(
+        "release-held refused: {}. Its hold stays. It can be released once the payment has been \
+         offered again at least {age} seconds after {after}{still}: `bsv-wallet daemon` offers \
+         it again on its schedule and `bsv-wallet tick` once when an offer is due; `serve` never \
+         offers it. Then run release-held again",
+        why.join("; ")
+    )
 }
 
 /// What `release-held --execute` did with one hold.
@@ -487,8 +632,7 @@ impl Releaser<'_> {
                 "the record of its posts: {taker} took it"
             ))));
         }
-        // Whatever road held it: a broadcaster that never answered the post
-        // of a live payment may still hold it. One already failed is never
+        // Whatever road held it: a broadcaster may still hold a live payment. One already failed is never
         // offered again, so nothing could lift the wait.
         if !already_failed(hold) {
             if let Some(refusal) = self.post_unanswered(hold).await? {
@@ -504,20 +648,18 @@ impl Releaser<'_> {
         })
     }
 
-    /// The guard on a live payment whose post a broadcaster never answered: it
-    /// is not released until one age threshold (`TRACKER_AGE_SECS`) has
-    /// passed since the unanswered post and an offer made since then has
-    /// gone unanswered by that broadcaster too
-    /// ([`Unanswered::asked_again_after`]). A broadcaster that has answered
-    /// a definitive refusal since is no longer silent, and one that took the
-    /// payment is refused `taken` ahead of this.
+    /// The guard on a live payment a broadcaster may still hold
+    /// ([`may_hold`]): it is not released until an offer made one age
+    /// threshold (`TRACKER_AGE_SECS`) after the bytes last reached that
+    /// broadcaster has gone unanswered too
+    /// ([`Unanswered::asked_again_after`]). One that has refused since is no
+    /// longer waited for, and one that took the payment is refused `taken`
+    /// ahead of this.
     async fn post_unanswered(&self, hold: &OpenHold) -> Result<Option<Refusal>> {
         let age = self.tick.age_threshold;
-        let mut waiting = unanswered_post(self.storage, hold).await?;
-        waiting.retain(|silent| !silent.asked_again_after(age));
-        // The post the wait runs from: the latest of theirs.
-        let since = waiting.iter().filter_map(|silent| silent.since).max();
-        Ok((!waiting.is_empty()).then(|| Refusal::PostUnanswered(names(&waiting), since, age)))
+        let mut waiting = may_hold_now(self.storage, hold).await?;
+        waiting.retain(|one| !one.wait.asked_again_after(age));
+        Ok((!waiting.is_empty()).then(|| Refusal::PostUnanswered(Waits::of(&waiting), age)))
     }
 
     /// Nothing is released while a competitor's checked proof stands short of
@@ -794,39 +936,301 @@ mod tests {
         }
     }
 
-    fn silent(broadcaster: &str) -> Unanswered {
-        Unanswered {
-            broadcaster: broadcaster.to_string(),
-            since: Some(100),
-            asked_again: Some(900),
+    /// What a broadcaster said to one post in the table below.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Said {
+        Refused,
+        Holds,
+        NotKnown,
+        Silent,
+    }
+
+    /// What came after the first post.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Later {
+        None,
+        /// Offered again at [`LATER`], each answering as it did at first.
+        Reported,
+        /// Offered at [`LATER`] in a call that failed whole, on the notes.
+        Unreported,
+        /// The record's mark alone, made at [`LATER`]: no note, no time.
+        Unnoted,
+        InFlight,
+    }
+
+    const T: &str = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11";
+    const ARCADE: &str = "ArcadeV2";
+    const BITAILS: &str = "Bitails";
+    /// The minute of the later post, and the age in minutes.
+    const LATER: i64 = 5;
+    const AGE: i64 = 10;
+
+    /// The record and the notes of one payment, kept here by the wallet
+    /// library's two rules (its `post_record.rs`, whose writer is private);
+    /// through its own writers: `tests/prepared_cli/posts.rs`.
+    struct Kept {
+        record: PostRecord,
+        notes: Vec<serde_json::Value>,
+    }
+
+    impl Kept {
+        fn new() -> Self {
+            Self {
+                record: record(false, &[]),
+                notes: Vec::new(),
+            }
+        }
+
+        /// A post at `minute`: `said`, each broadcaster's answer, or `None`
+        /// for a call that failed whole.
+        fn post(&mut self, minute: i64, said: Option<&[(&str, Said)]>) {
+            let at = chrono::DateTime::from_timestamp(minute * 60, 0).unwrap();
+            let mut note = serde_json::json!({"what": answers::PROCESS_POST, "words": [],
+                "when": at.to_rfc3339()});
+            self.record.unanswered = true;
+            if let Some(said) = said {
+                let mut words = Vec::new();
+                for (name, said) in said {
+                    let (answer, status) = match said {
+                        Said::Refused => (Some("465"), "465"),
+                        Said::Holds => (Some("doubleSpend"), "rejected"),
+                        Said::NotKnown => (Some("serviceError"), "error"),
+                        Said::Silent => (None, "465"),
+                    };
+                    let about = if *said == Said::Silent { "0e" } else { T };
+                    words.push(serde_json::json!({"name": name, "status": "error",
+                        "txid_results": [{"txid": about, "status": status,
+                            "double_spend": *said == Said::Holds,
+                            "service_error": *said == Said::NotKnown}]}));
+                    self.record.answers.retain(|one| one.broadcaster != *name);
+                    self.record.answers.push(PostAnswer {
+                        broadcaster: (*name).to_string(),
+                        answer: answer.map(str::to_string),
+                        keeps_nothing: *said == Said::Refused,
+                    });
+                }
+                note["words"] = words.into();
+                let silent = |one: &PostAnswer| one.answer.is_none();
+                self.record.unanswered = self.record.answers.iter().any(silent);
+            } else {
+                note["serviceError"] = "timed out".into();
+            }
+            self.notes.push(note);
+        }
+
+        fn history(&self) -> String {
+            serde_json::json!({ "notes": self.notes }).to_string()
+        }
+
+        /// Each that may hold it: its name, why, and the minute it is from.
+        fn held(&self) -> Vec<(String, Why, Option<i64>)> {
+            let held = may_hold(&self.record, &answers::posts(&self.history(), T));
+            let minutes = |at: i64| at / 60;
+            held.into_iter()
+                .map(|one| (one.wait.broadcaster, one.why, one.wait.since.map(minutes)))
+                .collect()
+        }
+
+        /// Whether the wait is over, by the rule here.
+        fn lets_go(&self) -> bool {
+            let age = (AGE * 60).unsigned_abs();
+            may_hold(&self.record, &answers::posts(&self.history(), T))
+                .iter()
+                .all(|one| one.wait.asked_again_after(age))
+        }
+
+        /// Whether it was over on beta at `fb201a4b`, which read the notes
+        /// alone (the reading a payment with no record still gets).
+        fn beta_let_go(&self) -> bool {
+            let age = (AGE * 60).unsigned_abs();
+            answers::unanswered_since_held(&self.history(), T, 60)
+                .iter()
+                .all(|one| one.asked_again_after(age))
         }
     }
 
-    /// The record says who, the notes since when; and where the two do not
-    /// meet the wait stands.
+    /// The states of a payment Arcade refused at minute 0 and Bitails
+    /// answered as the first column says, by what came after: who may hold it
+    /// and since which minute; then the first minute, from the later post on,
+    /// at which the wait is over here and on beta, the payment offered again
+    /// each minute after it, Arcade refusing and Bitails not known. No row is
+    /// earlier than beta. (Beta here reads a refusal wherever there is one;
+    /// one the notes do not carry, an explorer's or a re-offer's, it took for
+    /// a silence.)
     #[test]
-    fn who_may_hold_a_payment_is_the_records_word_and_since_when_the_notes() {
-        let noted = || vec![silent("Arcade"), silent("WoC")];
-        let refused = [("Arcade", Some("465"), true), ("WoC", Some("error"), true)];
+    fn who_may_hold_a_payment_and_since_when_by_every_state() {
+        use Later as L;
+        use Said::{Holds, NotKnown, Refused, Silent};
+        let own = |why, since| vec![(BITAILS.to_string(), why, Some(since))];
+        let all = |since| {
+            [ARCADE, BITAILS]
+                .map(|name| (name.to_string(), Why::Unreported, since))
+                .to_vec()
+        };
+        let table = [
+            (Refused, L::None, vec![], Some(0), Some(0)),
+            (Holds, L::None, own(Why::Contending, 0), Some(10), Some(0)),
+            (NotKnown, L::None, own(Why::Silent, 0), Some(10), Some(10)),
+            (Silent, L::None, own(Why::Silent, 0), Some(10), Some(10)),
+            (Refused, L::Reported, vec![], Some(5), Some(5)),
+            (
+                Holds,
+                L::Reported,
+                own(Why::Contending, 5),
+                Some(15),
+                Some(5),
+            ),
+            (
+                NotKnown,
+                L::Reported,
+                own(Why::Silent, 0),
+                Some(10),
+                Some(10),
+            ),
+            (Silent, L::Reported, own(Why::Silent, 0), Some(10), Some(10)),
+            (Refused, L::Unreported, all(Some(5)), Some(15), Some(15)),
+            (Holds, L::Unreported, all(Some(5)), Some(15), Some(15)),
+            (NotKnown, L::Unreported, all(Some(5)), Some(15), Some(10)),
+            (Silent, L::Unreported, all(Some(5)), Some(15), Some(10)),
+            (Refused, L::Unnoted, all(None), Some(16), Some(5)),
+            (Holds, L::Unnoted, all(None), Some(10), Some(5)),
+            (NotKnown, L::Unnoted, all(None), Some(10), Some(10)),
+            // The record cannot say that a post beside a stored silence was
+            // never reported.
+            (Silent, L::Unnoted, own(Why::Silent, 0), Some(10), Some(10)),
+            // Refused `sending` ahead of the wait, whatever it reads.
+            (Refused, L::InFlight, all(None), None, Some(5)),
+            (Holds, L::InFlight, all(None), None, Some(5)),
+            (NotKnown, L::InFlight, all(None), None, Some(10)),
+            (Silent, L::InFlight, all(None), None, Some(10)),
+        ];
+        for (first, later, held, released, on_beta) in table {
+            let row = format!("Bitails {first:?}, later {later:?}");
+            let mut kept = Kept::new();
+            let said = [(ARCADE, Refused), (BITAILS, first)];
+            kept.post(0, Some(&said));
+            match later {
+                L::None => {}
+                L::Reported => kept.post(LATER, Some(&said)),
+                L::Unreported => kept.post(LATER, None),
+                L::Unnoted => kept.record.unanswered = true,
+                L::InFlight => {
+                    kept.record.unanswered = true;
+                    kept.record.in_flight = true;
+                }
+            }
+            assert_eq!(kept.held(), held, "{row}");
+            let from = if later == L::None { 0 } else { LATER };
+            let (mut here, mut beta) = (None, None);
+            for minute in from..40 {
+                if minute > from {
+                    let again = [(ARCADE, Refused), (BITAILS, NotKnown)];
+                    kept.post(minute, Some(&again));
+                }
+                here = here.or(kept.lets_go().then_some(minute));
+                beta = beta.or(kept.beta_let_go().then_some(minute));
+            }
+            if later == L::InFlight {
+                here = None;
+            }
+            assert_eq!((here, beta), (released, on_beta), "{row}");
+            assert!(here.is_none_or(|here| Some(here) >= beta), "{row}");
+        }
+    }
 
-        // Every one refused: nobody, whatever the notes say.
-        assert!(may_hold(&record(false, &refused), noted()).is_empty());
+    /// Every broadcaster refused, then an offer whose whole call failed: each
+    /// is waited for from that offer, and no age lifts it until an offer
+    /// reports. With no broadcaster named anywhere, nobody is.
+    #[test]
+    fn a_post_nobody_reported_is_waited_for_until_one_reports() {
+        let refused = [(ARCADE, Said::Refused), (BITAILS, Said::Refused)];
+        let mut kept = Kept::new();
+        kept.post(0, None);
+        assert_eq!(
+            kept.held(),
+            [(NOBODY.to_string(), Why::Unreported, Some(0))]
+        );
+        kept.post(20, None);
+        assert_eq!(
+            kept.held(),
+            [(NOBODY.to_string(), Why::Unreported, Some(20))]
+        );
+        assert!(!kept.lets_go());
+        kept.post(21, Some(&refused));
+        assert!(kept.held().is_empty());
 
-        // One fault: that one alone, with the notes' times.
+        for minute in [30, 60] {
+            kept.post(minute, None);
+            let names: Vec<String> = kept.held().into_iter().map(|one| one.0).collect();
+            assert_eq!(names, [ARCADE, BITAILS]);
+            assert!(!kept.lets_go());
+        }
+        // One of them reports: it alone is settled.
+        kept.post(61, Some(&refused[..1]));
+        assert_eq!(
+            kept.held(),
+            [(BITAILS.to_string(), Why::Unreported, Some(60))]
+        );
+        kept.post(62, Some(&refused));
+        assert!(kept.held().is_empty() && kept.lets_go());
+    }
+
+    /// One the record holds and the notes never name has no time: no age
+    /// lifts it.
+    #[test]
+    fn a_broadcaster_the_notes_do_not_name_is_waited_for_with_no_time() {
         let fault = [("Arcade", Some("465"), true), ("WoC", Some("error"), false)];
-        assert_eq!(may_hold(&record(false, &fault), noted()), [silent("WoC")]);
+        let held = may_hold(&record(false, &fault), &[]);
+        assert_eq!(held.len(), 1);
+        assert_eq!(
+            (held[0].wait.broadcaster.as_str(), held[0].wait.since),
+            ("WoC", None)
+        );
+        assert!(!held[0].wait.asked_again_after(0));
+    }
 
-        // One the notes know nothing of has no times: no age lifts it.
-        let held = may_hold(&record(false, &fault), Vec::new());
-        assert_eq!(names(&held), "WoC");
-        assert!(!held[0].asked_again_after(0));
-
-        // Every one refused once, and a later post never reported: whom the
-        // notes say it left silent, or nobody known, and no age lifts that.
-        assert_eq!(may_hold(&record(true, &refused), noted()), noted());
-        let held = may_hold(&record(true, &refused), Vec::new());
-        assert_eq!(names(&held), NOBODY);
-        assert!(!held[0].asked_again_after(0));
+    /// Each reason in its own words, and what ends a wait for several.
+    #[test]
+    fn a_refusal_says_why_each_broadcaster_is_waited_for() {
+        let one = |why, who: &str, since| Waits {
+            why,
+            who: who.to_string(),
+            since,
+        };
+        let words = |waits: &[Waits]| Refusal::PostUnanswered(waits.to_vec(), 600).message("T");
+        let several = words(&[
+            one(Why::Contending, "ArcadeV2", Some(0)),
+            one(Why::Silent, "Bitails, WhatsOnChain", Some(60)),
+        ]);
+        for said in [
+            "ArcadeV2 answered at 1970-01-01T00:00:00Z that another transaction spends the same \
+             coin as T, and may still hold T beside it; Bitails, WhatsOnChain received T at \
+             1970-01-01T00:01:00Z and never answered, and may still hold it. Its hold stays",
+            "at least 600 seconds after 1970-01-01T00:01:00Z, that offer was refused or left \
+             unanswered by ArcadeV2, Bitails, WhatsOnChain, and the payment is found absent at \
+             two status sources: `bsv-wallet daemon`",
+        ] {
+            assert!(several.contains(said), "{said}: {several}");
+        }
+        let orphaned = words(&[one(Why::Orphaned, "ArcadeV2", None)]);
+        assert!(
+            orphaned.contains("a transaction T is built on is missing"),
+            "{orphaned}"
+        );
+        let unreported = MayHold {
+            wait: Unanswered {
+                broadcaster: "Bitails".to_string(),
+                since: Some(0),
+                asked_again: Some(0),
+            },
+            why: Why::Unreported,
+        };
+        let warning = may_hold_warning(&[unreported]);
+        assert!(
+            warning
+                .starts_with("A post of this payment has no report of what was answered: Bitails"),
+            "{warning}"
+        );
     }
 
     #[test]

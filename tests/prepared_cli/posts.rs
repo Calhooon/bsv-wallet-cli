@@ -236,7 +236,12 @@ fn left_words(txid: &str, left: &str) -> String {
          still hold this transaction, so its coins stay with it. It can be aborted once the \
          wallet has offered it again by itself and every broadcaster that received it has \
          refused it: `bsv-wallet daemon` offers it on its schedule, `bsv-wallet tick` once when \
-         an offer is due, `serve` never)"
+         an offer is due, `serve` never. One that never refuses it (its calls only time out, or \
+         it answers that it keeps it beside another transaction of the same coin) does not end \
+         that wait: then `bsv-wallet reconcile-broadcasts --execute` holds the transaction and \
+         `bsv-wallet release-held <txid> --execute` ends it, once an offer made \
+         TRACKER_AGE_SECS after the last is refused or left unanswered and two status sources \
+         do not know it)"
     )
 }
 
@@ -436,6 +441,11 @@ mod released {
         .write_on(storage)
         .await
         .unwrap();
+        // After a call that failed whole the pass leaves the broadcasters alone.
+        sqlx::query("DELETE FROM monitor_state WHERE key = 'broadcasters_silent'")
+            .write_on(storage)
+            .await
+            .unwrap();
         storage
             .send_waiting_transactions(Duration::ZERO)
             .await
@@ -445,13 +455,9 @@ mod released {
 
     /// Refused `post_unanswered`, waiting for Bitails alone, nothing moved.
     async fn waits_for_bitails(storage: &StorageSqlx, txid: &str, age: u64) {
-        let before = standing(storage).await;
-        let verdict = release(storage, txid, age).await;
-        let Verdict::Refused(Refusal::PostUnanswered(who, Some(_), _)) = &verdict else {
-            panic!("{verdict:?}");
-        };
-        assert_eq!(who, "Bitails", "Arcade refused, and is not waited for");
-        assert_eq!(standing(storage).await, before);
+        let words = waits(storage, txid, age).await;
+        assert!(words.contains("Bitails received"), "{words}");
+        assert!(!words.contains("Arcade"), "it refused: {words}");
     }
 
     async fn assert_released(p: &Prepared, storage: &StorageSqlx, age: u64) {

@@ -56,6 +56,10 @@ pub struct Post {
     pub at: Option<i64>,
     /// Each broadcaster that received the bytes, with its answer.
     pub answers: Vec<(String, Answer)>,
+    /// Those of them whose answer reads as a word that they keep the payment:
+    /// a double spend (it contends beside another transaction) or an orphan
+    /// (it waits for a parent). An entry that names no transaction counts.
+    pub holds: Vec<String>,
 }
 
 /// The posts of `txid` on `history`, oldest first.
@@ -92,6 +96,7 @@ fn post_of(note: &Value, txid: &str) -> Option<Post> {
         return Some(Post {
             at,
             answers: Vec::new(),
+            holds: Vec::new(),
         });
     };
     let handed: Vec<&PostBeefResult> = results.iter().filter(|r| !r.sent_nothing()).collect();
@@ -99,11 +104,25 @@ fn post_of(note: &Value, txid: &str) -> Option<Post> {
         // Every broadcaster was left alone: the bytes went nowhere.
         return None;
     }
+    let holds = handed
+        .iter()
+        .filter(|result| says_it_holds(result, txid))
+        .map(|result| result.name.clone())
+        .collect();
     let answers = handed
         .into_iter()
         .map(|result| (result.name.clone(), answer(result, txid)))
         .collect();
-    Some(Post { at, answers })
+    Some(Post { at, answers, holds })
+}
+
+/// Whether `result` reads as a word that its broadcaster keeps `txid`
+/// ([`Post::holds`]).
+fn says_it_holds(result: &PostBeefResult, txid: &str) -> bool {
+    result.txid_results.iter().any(|one| {
+        (one.double_spend || one.orphan_mempool)
+            && (one.txid.is_empty() || one.txid.eq_ignore_ascii_case(txid))
+    })
 }
 
 /// A later offer's `words` as the library's own results; `None` when they do
@@ -239,6 +258,7 @@ pub fn unanswered_since_held(history: &str, txid: &str, opened_at: i64) -> Vec<U
     let unrecorded = Post {
         at: Some(opened_at),
         answers: Vec::new(),
+        holds: Vec::new(),
     };
     posts.insert(0, unrecorded);
     let mut silent = silences(&posts);
@@ -254,15 +274,55 @@ pub fn unanswered_since_held(history: &str, txid: &str, opened_at: i64) -> Vec<U
     silent
 }
 
-/// The silences over `posts` (oldest first), one for each broadcaster whose
-/// last answer is silence.
-fn silences(posts: &[Post]) -> Vec<Unanswered> {
+/// Every broadcaster `posts` name, in the order they are first named.
+#[must_use]
+pub fn named(posts: &[Post]) -> Vec<&str> {
     let mut names: Vec<&str> = Vec::new();
     for (name, _) in posts.iter().flat_map(|post| &post.answers) {
         if !names.contains(&name.as_str()) {
             names.push(name);
         }
     }
+    names
+}
+
+/// How long `name` has been silent over `posts` (oldest first) as a release
+/// counts it: from the latest moment the payment's bytes may have reached it,
+/// to the last offer it left unanswered. That moment is the first silence
+/// after its last refusal, or, where one is later, the last post nobody
+/// reported or the last answer by which it said that it keeps the payment:
+/// no silence from before either counts. `None` when its last answer on the
+/// notes is a refusal or a take, or they never name it.
+#[must_use]
+pub fn silence_of(posts: &[Post], name: &str) -> Option<Unanswered> {
+    let mut run: Option<Unanswered> = None;
+    for post in posts.iter().rev() {
+        let holds = post.holds.iter().any(|one| one == name);
+        let restarts = post.answers.is_empty() || holds;
+        if !restarts {
+            match post.answers.iter().find(|(one, _)| one == name) {
+                None => continue,
+                Some((_, Answer::Silent)) => {}
+                Some((_, Answer::Refused | Answer::Took)) => break,
+            }
+        }
+        let asked_again = run.map_or(post.at, |run| run.asked_again);
+        run = Some(Unanswered {
+            broadcaster: name.to_string(),
+            since: post.at,
+            asked_again,
+        });
+        if restarts {
+            break;
+        }
+    }
+    run
+}
+
+/// The silences over `posts` (oldest first), one for each broadcaster whose
+/// last answer is silence.
+fn silences(posts: &[Post]) -> Vec<Unanswered> {
+    let mut names = named(posts);
     if names.is_empty() && !posts.is_empty() {
         names.push(NOBODY);
     }
@@ -390,6 +450,7 @@ mod tests {
                     ("taal".into(), Answer::Took),
                     ("orphan".into(), Answer::Silent),
                 ],
+                holds: Vec::new(),
             }]
         );
     }

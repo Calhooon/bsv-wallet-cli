@@ -1385,7 +1385,12 @@ const LEFT: &str = "handed to ";
 const MAY_STILL_BE_HELD: &str = "a broadcaster may still hold this transaction, so its coins \
      stay with it. It can be aborted once the wallet has offered it again by itself and every \
      broadcaster that received it has refused it: `bsv-wallet daemon` offers it on its schedule, \
-     `bsv-wallet tick` once when an offer is due, `serve` never";
+     `bsv-wallet tick` once when an offer is due, `serve` never. One that never refuses it (its \
+     calls only time out, or it answers that it keeps it beside another transaction of the same \
+     coin) does not end that wait: then `bsv-wallet reconcile-broadcasts --execute` holds the \
+     transaction and `bsv-wallet release-held <txid> --execute` ends it, once an offer made \
+     TRACKER_AGE_SECS after the last is refused or left unanswered and two status sources do not \
+     know it";
 
 /// The 409's text for an abort the host refuses; `road` the held payment's
 /// hold's.
