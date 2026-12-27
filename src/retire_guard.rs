@@ -394,9 +394,9 @@ pub enum AbortRefusal {
     /// ([`crate::refusal_hold`], place 3).
     Held(String),
     /// This transaction, which is built on the one named, may still be mined
-    /// by a broadcaster's doing ([`may_be_mined`]): the library's abort would
-    /// end both.
-    KeptAbove(String),
+    /// by a broadcaster's doing ([`may_be_mined`]), and why: the library's
+    /// abort would end both.
+    KeptAbove(String, MayBeMined),
 }
 
 /// [`abort_refused_for`], then the same question of what is built on the
@@ -414,7 +414,7 @@ pub async fn abort_refused(storage: &StorageSqlx, reference: &str) -> Result<Opt
         return Ok(None);
     };
     let kept = kept_above(storage, &txid).await?;
-    Ok(kept.map(|(above, _)| AbortRefusal::KeptAbove(above)))
+    Ok(kept.map(|(above, why)| AbortRefusal::KeptAbove(above, why)))
 }
 
 /// The transaction `reference` names: a createAction reference, or a txid.

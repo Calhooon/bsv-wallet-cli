@@ -1127,7 +1127,7 @@ impl ServedPassReport {
             None => String::new(),
         };
         format!(
-            "served pass: {} sse event(s); {feed}{}; {} poison retirement(s), {} kept (a broadcaster took it); locked inputs: {} due, {} restored, {} spent, {} unknown; spend guard: {} held, {} released{}",
+            "served pass: {} sse event(s); {feed}{}; {} poison retirement(s), {} kept (may still be mined); locked inputs: {} due, {} restored, {} spent, {} unknown; spend guard: {} held, {} released{}",
             self.sse_events,
             self.tracker.summary(),
             self.sweep.poison.len(),

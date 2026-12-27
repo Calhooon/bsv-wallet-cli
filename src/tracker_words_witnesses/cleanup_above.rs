@@ -139,6 +139,34 @@ async fn cleanup_ends_a_parent_once_nothing_above_it_may_be_mined() {
     }
 }
 
+/// The parent is judged first, and then the network is asked of the child: a
+/// take of either written in that moment is seen right before the write.
+#[tokio::test]
+async fn cleanup_asks_again_right_before_it_writes() {
+    for taken in [PARENT, CHILD] {
+        let set = Set::new(Word::Refused, true).await;
+        let storage = &set.storage;
+        let report = reconcile_with(
+            storage,
+            CLEANUP_RELEASE,
+            0,
+            30,
+            true,
+            |txid: String| async move {
+                if txid == PARENT {
+                    return absent_everywhere();
+                }
+                answered_on_record(storage, taken, "ArcadeV2", "success", false).await;
+                PresenceReport::from_verification(BroadcastVerification::Inconclusive)
+            },
+            |_src, _vout| async { InputSpend::Unspent },
+        )
+        .await
+        .unwrap();
+        assert!(set.parent_stands(&report).await, "{taken}");
+    }
+}
+
 /// One a broadcaster keeps for want of that very parent keeps no parent. It goes
 /// with the sweep that follows (`cleanup_beaten/every_road.rs`).
 #[tokio::test]

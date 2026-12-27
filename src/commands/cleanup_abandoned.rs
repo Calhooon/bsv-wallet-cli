@@ -786,6 +786,24 @@ where
         return Ok(report);
     }
 
+    // Asked again right before the write: the pass has asked the network of
+    // every other payment since.
+    for txid in std::mem::take(&mut report.abandoned) {
+        if crate::retire_guard::broadcaster_took(pool, &txid).await? {
+            report.absent_announced.push(txid);
+        } else if crate::retire_guard::root_stands(storage, &txid)
+            .await?
+            .is_some()
+        {
+            report.inconclusive.push(txid);
+        } else if let Some((above, _)) = crate::retire_guard::kept_above(storage, &txid).await? {
+            report.kept_below.push((txid, above));
+        } else {
+            report.abandoned.push(txid);
+        }
+    }
+    dead.retain(|(_, txid, _)| report.abandoned.contains(txid) || report.conflicted.contains(txid));
+
     if !dead.is_empty() {
         let mut tx = storage.write_tx().await?;
         for (tx_id, our_txid, answers) in &dead {

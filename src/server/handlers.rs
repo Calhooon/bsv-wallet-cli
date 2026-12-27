@@ -1365,7 +1365,7 @@ pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
                     .map(|(_, road, _)| road)
             }
             crate::retire_guard::AbortRefusal::Taken(_)
-            | crate::retire_guard::AbortRefusal::KeptAbove(_) => None,
+            | crate::retire_guard::AbortRefusal::KeptAbove(..) => None,
         };
         return Err(AppError::new(
             Kind::Conflict,
@@ -1412,12 +1412,19 @@ const MAY_STILL_BE_HELD: &str = "a broadcaster may still hold this transaction, 
 /// hold's.
 fn abort_refusal_text(refused: &crate::retire_guard::AbortRefusal, road: Option<&str>) -> String {
     use crate::refusal_hold::Road;
+    use crate::retire_guard::MayBeMined;
     match refused {
         crate::retire_guard::AbortRefusal::Taken(txid) => format!(
             "Invalid operation: a broadcaster took transaction {txid}; it is not aborted. It stays, \
              re-asked, until a proof, a node verdict or a competitor's checked proof decides it"
         ),
-        crate::retire_guard::AbortRefusal::KeptAbove(txid) => format!(
+        crate::retire_guard::AbortRefusal::KeptAbove(txid, MayBeMined::Held) => format!(
+            "Invalid operation: transaction {txid}, which is built on this one, is held and may \
+             still be mined, and an abort would end both; this one is not aborted. \
+             bsv-wallet release-held {txid} --execute ends that one first, once it may no longer \
+             be mined"
+        ),
+        crate::retire_guard::AbortRefusal::KeptAbove(txid, _) => format!(
             "Invalid operation: a broadcaster took, or may still hold, transaction {txid}, which is \
              built on this one, and an abort would end both; this one is not aborted"
         ),

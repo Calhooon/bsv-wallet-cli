@@ -1137,7 +1137,11 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
    the same way, from the moment its hold opened. A payment already failed is
    never offered again, and is not waited for. A payment with a newer one
    built on it that is held, or that a broadcaster may still hold, is refused
-   `post_unanswered` too, naming the newer: release the newest first;
+   `post_unanswered` too, naming the newer: release the newest first. That is
+   so of a newer one that is failed already and still held, and of a payment
+   another transaction beat. A newer one that every broadcaster which has it
+   keeps only until this one comes does not count: it is mined with this one or
+   not at all;
 4. the definitive absence is asked again, and anything short of it is
    refused (`seen`, `not_absent`). A broadcaster whose status for the payment
    is that another transaction spends the same coin still keeps it beside that

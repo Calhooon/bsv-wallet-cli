@@ -3,6 +3,7 @@
 
 use super::tests::{insert_output, insert_tx, output_state, tx_status, wallet_storage};
 use super::*;
+use crate::retire_guard::AbortRefusal;
 use crate::test_support::posts::{self, contends_on_record, Said};
 use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::services::{GetStatusForTxidsResult, TxStatusDetail};
@@ -420,14 +421,16 @@ async fn a_payment_with_a_kept_one_built_on_it_is_ended_by_no_road() {
                 Road::Sweep => "failed",
                 _ => "sending",
             };
-            let refused = match road {
-                Road::Abort => Err(crate::retire_guard::AbortRefusal::KeptAbove(member.clone())),
-                _ => Ok(()),
+            let refused = match (&answered, road) {
+                (Err(AbortRefusal::KeptAbove(kept, why)), Road::Abort) => {
+                    *kept == member && (*why == MayBeMined::Held) == (word == Word::Held)
+                }
+                (answered, _) => road != Road::Abort && answered.is_ok(),
             };
             let kept = tx_status(&storage, &member).await == stands
                 && tx_status(&storage, &root).await == roots
                 && output_state(&storage, coin).await.0 == 0
-                && answered == refused;
+                && refused;
             if !kept {
                 ended.push((road, word));
             }

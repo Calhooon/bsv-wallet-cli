@@ -824,3 +824,26 @@ fn a_lenient_key_form_is_refused_at_the_doors() {
     }
     assert!(matches!(parse_counterparty(G).unwrap(), Counterparty::Other(k) if k == canonical));
 }
+
+/// The abort refused under a newer payment: one that is held is ended by
+/// `release-held`, which its 409 names; any other's says who may have it.
+#[test]
+fn the_409_under_a_held_payment_names_its_release() {
+    use crate::retire_guard::{AbortRefusal, MayBeMined};
+    let newer = "7e".repeat(32);
+    let command = format!("bsv-wallet release-held {newer} --execute");
+    for why in [
+        MayBeMined::Taken,
+        MayBeMined::Contended,
+        MayBeMined::Held,
+        MayBeMined::MayBeHeld,
+    ] {
+        let text = abort_refusal_text(&AbortRefusal::KeptAbove(newer.clone(), why), None);
+        assert_eq!(text.contains(&command), why == MayBeMined::Held, "{text}");
+        assert_eq!(
+            text.contains("a broadcaster took"),
+            why != MayBeMined::Held,
+            "{text}"
+        );
+    }
+}
