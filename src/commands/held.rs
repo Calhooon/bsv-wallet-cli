@@ -4,38 +4,72 @@
 //! before. The record is [`crate::refusal_hold`]'s; an open hold ends by
 //! its proof, a competitor's checked proof or `bsv-wallet release-held`.
 
+use anyhow::Result;
+use bsv_wallet_toolbox::StorageSqlx;
 use serde_json::{json, Value};
 
 use super::prepared::{age_seconds, age_words};
+use crate::refusal_hold::release::{may_hold_now, who_may_hold, MayHold, Why};
 use crate::refusal_hold::{OpenHold, Road};
 
-/// Why the hold stands, as the mark says it: the absence, or for a row of
-/// road `upgrade` the upgrade pass's label, or that it was beaten, or that a
-/// broadcaster contends it.
-fn why(hold: &OpenHold) -> &str {
+/// An open hold with what is on record of it, in words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marked {
+    /// The hold.
+    pub hold: OpenHold,
+    /// Why it stands, as the mark says it.
+    pub why: String,
+}
+
+/// `holds`, each with what the wallet's record says of its payment.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn on_record(storage: &StorageSqlx, holds: Vec<OpenHold>) -> Result<Vec<Marked>> {
+    let mut marked = Vec::with_capacity(holds.len());
+    for hold in holds {
+        let waiting = may_hold_now(storage, &hold.txid, Some(&hold)).await?;
+        let why = why(&hold, &waiting);
+        marked.push(Marked { hold, why });
+    }
+    Ok(marked)
+}
+
+/// Why the hold stands: that its payment was beaten, the upgrade pass's label
+/// for a row of road `upgrade`, or what the broadcasters answered, `waiting`
+/// those that may still hold it. Refused is said only of a payment every one
+/// of them refused.
+fn why(hold: &OpenHold, waiting: &[MayHold]) -> String {
+    let contended = waiting.iter().any(|one| one.why == Why::Contending);
     if hold.road == Road::Beaten.as_str() && hold.held_inputs == 0 {
         "another transaction beat it and is not SPEND_DEPTH blocks deep yet; it spent no coin of \
          this wallet, and what it made is not offered"
+            .to_string()
     } else if hold.road == Road::Beaten.as_str() {
-        "another transaction beat it and is not SPEND_DEPTH blocks deep yet"
+        "another transaction beat it and is not SPEND_DEPTH blocks deep yet".to_string()
     } else if hold.road == Road::Upgrade.as_str() {
-        crate::refusal_hold::UPGRADE_REASON
+        crate::refusal_hold::UPGRADE_REASON.to_string()
+    } else if contended {
+        let said = who_may_hold(waiting, "it");
+        format!("{said}; one of the two will be mined, and it may be this one")
     } else if hold.reason == crate::refusal_hold::CONTENDED_REASON {
-        crate::refusal_hold::CONTENDED_REASON
+        hold.reason.clone()
+    } else if waiting.is_empty() {
+        "refused by every broadcaster that received it, and absent everywhere".to_string()
     } else {
-        "refused and absent everywhere"
+        format!("not settled: {}", who_may_hold(waiting, "it"))
     }
 }
 
 /// A held action's line under its listing.
 #[must_use]
-pub fn mark(hold: &OpenHold, now: i64) -> String {
+pub fn mark(Marked { hold, why }: &Marked, now: i64) -> String {
     format!(
-        "      held: {} sats in {} input(s) since {}: {}; bsv-wallet release-held {}",
+        "      held: {} sats in {} input(s) since {}: {why}; bsv-wallet release-held {}",
         hold.held_satoshis,
         hold.held_inputs,
         age_words(age_seconds(hold.opened_at, now)),
-        why(hold),
         hold.txid
     )
 }
@@ -44,18 +78,20 @@ pub fn mark(hold: &OpenHold, now: i64) -> String {
 /// the open holds' sum with a coin two of them list counted once
 /// ([`crate::store::refusal_hold::open_sum`]).
 #[must_use]
-pub fn total(holds: &[OpenHold], sats: u64) -> Option<String> {
+pub fn total(holds: &[Marked], sats: u64) -> Option<String> {
     (!holds.is_empty()).then(|| format!("held: {} payment(s), {sats} sats", holds.len()))
 }
 
-/// A hold's `--json` object.
-fn object(hold: &OpenHold, now: i64) -> Value {
+/// A hold's `--json` object: `reason` the words recorded when it was opened,
+/// `onRecord` the mark's.
+fn object(Marked { hold, why }: &Marked, now: i64) -> Value {
     json!({
         "txid": hold.txid,
         "since": hold.opened_at,
         "ageSeconds": age_seconds(hold.opened_at, now),
         "road": hold.road,
         "reason": hold.reason,
+        "onRecord": why,
         "heldInputs": hold.held_inputs,
         "heldSatoshis": hold.held_satoshis,
     })
@@ -63,7 +99,7 @@ fn object(hold: &OpenHold, now: i64) -> Value {
 
 /// `actions --json`'s two ADDED keys, only when a hold is open: `held` on
 /// a held action's object and `heldTotal` beside `actions`.
-pub fn add_to_listing(shown: &mut Value, holds: &[OpenHold], sats: u64, now: i64) {
+pub fn add_to_listing(shown: &mut Value, holds: &[Marked], sats: u64, now: i64) {
     if holds.is_empty() {
         return;
     }
@@ -71,7 +107,7 @@ pub fn add_to_listing(shown: &mut Value, holds: &[OpenHold], sats: u64, now: i64
         for h in holds {
             let found = actions
                 .iter_mut()
-                .find(|a| a["txid"].as_str() == Some(h.txid.as_str()));
+                .find(|a| a["txid"].as_str() == Some(h.hold.txid.as_str()));
             if let Some(Value::Object(action)) = found {
                 action.insert("held".to_string(), object(h, now));
             }
@@ -85,7 +121,7 @@ pub fn add_to_listing(shown: &mut Value, holds: &[OpenHold], sats: u64, now: i64
 
 /// `actions --held`: every open hold from the oldest, then the total.
 #[must_use]
-pub fn list(holds: &[OpenHold], sats: u64, now: i64, json_output: bool) -> String {
+pub fn list(holds: &[Marked], sats: u64, now: i64, json_output: bool) -> String {
     if json_output {
         let rows: Vec<Value> = holds.iter().map(|h| object(h, now)).collect();
         let total = json!({"payments": holds.len(), "heldSatoshis": sats});
@@ -96,7 +132,7 @@ pub fn list(holds: &[OpenHold], sats: u64, now: i64, json_output: bool) -> Strin
     };
     let mut lines: Vec<String> = holds
         .iter()
-        .flat_map(|h| [format!("  {}", h.txid), mark(h, now)])
+        .flat_map(|h| [format!("  {}", h.hold.txid), mark(h, now)])
         .collect();
     lines.push(total);
     lines.join("\n")

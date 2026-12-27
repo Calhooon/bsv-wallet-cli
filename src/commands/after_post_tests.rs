@@ -254,3 +254,19 @@ async fn a_refused_payment_the_wallet_could_not_look_for_is_not_settled() {
 async fn a_payment_taken_and_then_found_nowhere_is_not_settled() {
     each_command_tells(Post::Taken, Network::Absent, Hold, Told::NotSettled).await;
 }
+
+/// The mark in `actions` and `actions --held` of the held payment, over the
+/// record the library wrote: the broadcaster that did not answer by its name,
+/// and never that the payment was refused.
+#[tokio::test]
+async fn the_mark_of_a_held_payment_names_who_did_not_answer() {
+    let ctx = paying(Post::OneSilent, Network::Absent, Hold).await;
+    assert_eq!(ended(run(&ctx, "send").await).0, 3);
+    let storage = ctx.wallet.storage();
+    let holds = crate::refusal_hold::open_holds(storage.pool()).await;
+    let marked = super::held::on_record(storage, holds.unwrap()).await;
+    let line = super::held::mark(&marked.unwrap()[0], 0);
+    println!("{line}");
+    assert!(line.contains("Bitails received it and never answered"));
+    assert!(!line.contains("ArcadeV2") && !line.contains("refused"));
+}

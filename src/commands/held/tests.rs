@@ -6,9 +6,11 @@
 use bsv_wallet_toolbox::WriteOne;
 use serde_json::json;
 
-use super::{add_to_listing, list, mark, total};
+use super::{add_to_listing, list, mark, total, why, Marked};
 use crate::commands::balance::answer;
+use crate::refusal_hold::release::{MayHold, Why};
 use crate::refusal_hold::{OpenHold, Road, UPGRADE_REASON};
+use crate::server::post_word::answers::Unanswered;
 use crate::store::refusal_hold::beaten::Sums;
 
 const NOW: i64 = 1_800_000_000;
@@ -24,6 +26,22 @@ fn hold(txid: &str, road: Road, reason: &str, sats: i64) -> OpenHold {
         tx_status: Some("sending".to_string()),
         req_status: Some("unsent".to_string()),
     }
+}
+
+/// `hold` as the listing marks it, `waiting` still to answer.
+fn marked(hold: OpenHold, waiting: &[MayHold]) -> Marked {
+    let why = why(&hold, waiting);
+    Marked { hold, why }
+}
+
+/// `who` may still hold a payment, for the reason `why`.
+fn may(who: &str, why: Why) -> MayHold {
+    let wait = Unanswered {
+        broadcaster: who.to_string(),
+        since: Some(NOW - 3_900),
+        asked_again: None,
+    };
+    MayHold { wait, why }
 }
 
 /// T36: with no hold, `balance` and `actions` (text and `--json`) are the
@@ -53,17 +71,13 @@ fn balance_and_actions_show_the_hold_only_when_open() {
     assert_eq!(total(&[], 0), None);
     assert_eq!(list(&[], 0, NOW, false), "No refused payment is held.");
 
-    let a = hold(
-        "aa",
-        Road::Daemon,
-        "refused by the broadcaster, absent from every chain index",
-        4_000,
-    );
-    let b = hold("bb", Road::Upgrade, UPGRADE_REASON, 5_000);
+    let reason = "refused by the broadcaster, absent from every chain index";
+    let a = marked(hold("aa", Road::Daemon, reason, 4_000), &[]);
+    let b = marked(hold("bb", Road::Upgrade, UPGRADE_REASON, 5_000), &[]);
     assert_eq!(
         mark(&a, NOW),
-        "      held: 4000 sats in 2 input(s) since 1h 5m: refused and absent everywhere; \
-         bsv-wallet release-held aa"
+        "      held: 4000 sats in 2 input(s) since 1h 5m: refused by every broadcaster that \
+         received it, and absent everywhere; bsv-wallet release-held aa"
     );
     assert_eq!(
         mark(&b, NOW),
@@ -127,7 +141,7 @@ fn balance_names_the_beaten_payments_on_their_own_line() {
     );
     let c = hold("cc", Road::Beaten, "the reason", 4_000);
     assert_eq!(
-        mark(&c, NOW),
+        mark(&marked(c.clone(), &[]), NOW),
         "      held: 4000 sats in 2 input(s) since 1h 5m: another transaction beat it and is not \
          SPEND_DEPTH blocks deep yet; bsv-wallet release-held cc"
     );
@@ -138,7 +152,7 @@ fn balance_names_the_beaten_payments_on_their_own_line() {
         ..c
     };
     assert_eq!(
-        list(&[bare], 0, NOW, false),
+        list(&[marked(bare, &[])], 0, NOW, false),
         "  cc\n      held: 0 sats in 0 input(s) since 1h 5m: another transaction beat it and is \
          not SPEND_DEPTH blocks deep yet; it spent no coin of this wallet, and what it made is \
          not offered; bsv-wallet release-held cc\nheld: 1 payment(s), 0 sats"
@@ -209,7 +223,35 @@ fn the_dry_run_of_a_beaten_hold_says_what_may_still_be_mined() {
 #[test]
 fn a_contended_payments_mark_says_that_it_may_still_be_mined() {
     let reason = crate::refusal_hold::CONTENDED_REASON;
-    let line = mark(&hold("cc", Road::CreateAction, reason, 4_000), NOW);
-    assert!(line.contains("one of the two will be mined"), "{line}");
-    assert!(!line.contains("refused and absent"), "{line}");
+    let held = hold("cc", Road::CreateAction, reason, 4_000);
+    for waiting in [vec![], vec![may("ArcadeV2", Why::Contending)]] {
+        let line = mark(&marked(held.clone(), &waiting), NOW);
+        assert!(line.contains("one of the two will be mined"), "{line}");
+        assert!(!line.contains("refused"), "{line}");
+        assert_eq!(line.contains("ArcadeV2"), !waiting.is_empty(), "{line}");
+    }
+}
+
+/// A payment a broadcaster never answered about was not refused by it: the
+/// mark names who did not answer, whichever road held it, in the listing and
+/// under `--json` (#746).
+#[test]
+fn a_payment_a_broadcaster_did_not_answer_about_is_not_marked_refused() {
+    for road in [Road::CreateAction, Road::Daemon, Road::ReconcileBroadcasts] {
+        let held = hold("dd", road, road.reason(), 4_000);
+        let silent = [
+            may("Bitails", Why::Silent),
+            may("WhatsOnChain", Why::Silent),
+        ];
+        let held = marked(held, &silent);
+        let line = mark(&held, NOW);
+        let said = "not settled: Bitails, WhatsOnChain received it and never answered, and may \
+                    still hold it";
+        assert!(line.contains(said), "{line}");
+        assert!(!line.contains("refused"), "{line}");
+        let shown = list(&[held], 4_000, NOW, true);
+        let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+        assert_eq!(shown["held"][0]["onRecord"], said);
+        assert_eq!(shown["held"][0]["reason"], road.reason());
+    }
 }

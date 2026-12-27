@@ -44,6 +44,7 @@ pub async fn run(ctx: &WalletContext, label: Option<&str>, only: Only) -> Result
     let pool = ctx.wallet.storage().pool();
     let now = super::prepared::now();
     let holds = crate::store::refusal_hold::beside::listed_holds(pool, now).await?;
+    let holds = super::held::on_record(ctx.wallet.storage(), holds).await?;
     let (_, sats) = crate::store::refusal_hold::open_sum(pool).await?;
     let alone = match only {
         Only::Prepared => Some(super::prepared::list(&prepared, now, ctx.json_output)),
@@ -94,7 +95,7 @@ fn print_text(
     result: &bsv_sdk::wallet::ListActionsResult,
     rules: &crate::spend_gate::ActionRules,
     prepared: &[crate::store::HeldBy],
-    (holds, sats): (&[crate::refusal_hold::OpenHold], u64),
+    (holds, sats): (&[super::held::Marked], u64),
     now: i64,
 ) -> Result<()> {
     println!(
@@ -108,7 +109,7 @@ fn print_text(
         if let Some(p) = prepared.iter().find(|p| p.txid == txid) {
             println!("{}", super::prepared::mark(p, now));
         }
-        if let Some(h) = holds.iter().find(|h| h.txid == txid) {
+        if let Some(h) = holds.iter().find(|h| h.hold.txid == txid) {
             println!("{}", super::held::mark(h, now));
         }
     }
