@@ -240,6 +240,11 @@ fn tenant_config(ctx: &WalletContext) -> Result<ServerConfig> {
 
 pub async fn run(specs: &[String], testnet: bool, daemon: bool) -> Result<()> {
     let entries = parse_fleet(specs)?;
+    // The fleet's connections, sized by the process's open files before a
+    // store is opened: over TLS where every tenant's server is
+    // (`tenant_config`).
+    let tls = std::env::var("TLS_CERT_PATH").is_ok() && std::env::var("TLS_KEY_PATH").is_ok();
+    server::connections::ready(tls);
     let n = entries.len();
     let chain = if testnet {
         bsv_wallet_toolbox::Chain::Test

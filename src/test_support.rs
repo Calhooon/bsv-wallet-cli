@@ -19,6 +19,13 @@ mod no_tracker;
 // The binary's tests read it; the library's do not.
 #[allow(unused_imports)]
 pub use no_tracker::NoTracker;
+#[cfg(feature = "tls")]
+pub(crate) mod tls;
+
+/// The serving loop's scenes (#753) run one at a time in a test binary, each
+/// test of their files holding this first: they time an answer to a second,
+/// and side by side they take the processor from one another.
+pub(crate) static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 type Routes = Arc<HashMap<String, (u16, String, Vec<(String, String)>)>>;
 type Hits = Arc<Mutex<Vec<String>>>;

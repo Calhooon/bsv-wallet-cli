@@ -11,6 +11,8 @@ use sqlx::{sqlite::SqlitePool, Column, Row, TypeInfo};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
+use crate::server::connections;
+
 const HTML: &str = include_str!("../ui/index.html");
 
 struct AppState {
@@ -30,8 +32,12 @@ pub async fn run(db_path: &str, port: u16) -> Result<()> {
 
     let addr = format!("127.0.0.1:{port}");
     println!("Wallet Inspector running at http://{addr}");
+    // The served wallet's loop (#753): a head's size and time, an idle
+    // connection's time and how many are open at once are bounded here as
+    // there.
     let listener = TcpListener::bind(&addr).await?;
-    axum::serve(listener, app).await?;
+    connections::ready(false);
+    connections::serve(listener, app, std::future::pending()).await;
     Ok(())
 }
 
@@ -57,6 +63,9 @@ fn router(state: Arc<AppState>) -> Router {
 async fn host_rule(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
     use crate::server::browser_gate::{hosts_shown, request_host_allowed, AllowedOrigins};
     if request_host_allowed(request.headers(), request.uri(), &AllowedOrigins::default()).is_ok() {
+        // What the inspector answers: said to its connection, so that the
+        // answer is written to its end whoever else connects.
+        connections::vouch(&request);
         return next.run(request).await;
     }
     tracing::warn!(
@@ -594,5 +603,41 @@ mod host_rule_tests {
             assert_eq!(status, StatusCode::OK, "{host}: {body}");
             assert!(body.contains("\"n\""), "{body}");
         }
+    }
+
+    /// The inspector is served by the served wallet's loop (#753): a request
+    /// head past that loop's bound is refused as it is there, and the
+    /// inspector's own page is answered as before.
+    #[tokio::test]
+    async fn the_inspector_is_served_by_the_wallets_loop() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("inspector.db");
+        // An empty file is a store with no table.
+        std::fs::File::create(&path).unwrap();
+        let path = path.to_str().unwrap().to_string();
+        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        tokio::spawn(async move { run(&path, port).await });
+        let asked = |extra: String| async move {
+            let mut stream = loop {
+                match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+                    Ok(stream) => break stream,
+                    Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+                }
+            };
+            let head = format!(
+                "GET / HTTP/1.1\r\nhost: localhost:{port}\r\nconnection: close\r\n{extra}\r\n"
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            let mut answer = [0; 12];
+            stream.read_exact(&mut answer).await.unwrap();
+            String::from_utf8_lossy(&answer).into_owned()
+        };
+        assert_eq!(asked(String::new()).await, "HTTP/1.1 200");
+        // Past the bound by more than one read of the loop's.
+        let long = format!("x: {}\r\n", "x".repeat(40_000));
+        assert_eq!(asked(long).await, "HTTP/1.1 431");
     }
 }
