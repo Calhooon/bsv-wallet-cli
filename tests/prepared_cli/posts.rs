@@ -37,6 +37,10 @@ enum Post {
     /// Arcade's double-spend word, no competitor named: it keeps the payment
     /// beside another transaction of the same coin. The other refuses it.
     Contending,
+    /// Arcade alone receives it, and answers the same double-spend word.
+    ContendingAlone,
+    /// Arcade's double-spend word, and the other answers a fault of its own.
+    ContendingBesideAFault,
     /// Arcade answers with a fault of its own; the other refuses it.
     Arcadeless,
     /// One of the two takes it.
@@ -87,20 +91,29 @@ forward_to_the_mock!(Broadcasters, {
         let second = match self.1 {
             Post::Failed => return Err(Error::ServiceError("no answer".to_string())),
             Post::Silent => answer("Bitails", &other, "465", Holding::DoesNotHold),
-            Post::Fault => answer("Bitails", txid, "error", Holding::NotKnown),
+            Post::Fault | Post::ContendingBesideAFault => {
+                answer("Bitails", txid, "error", Holding::NotKnown)
+            }
             Post::Taken => answer("Bitails", txid, "success", Holding::Holds),
-            Post::Refused | Post::Contending | Post::Arcadeless => {
+            Post::Refused | Post::Contending | Post::ContendingAlone | Post::Arcadeless => {
                 answer("Bitails", txid, "error", Holding::DoesNotHold)
             }
         };
         let mut first = answer("ArcadeV2", txid, "465", Holding::DoesNotHold);
-        if self.1 == Post::Contending {
+        let contending = matches!(
+            self.1,
+            Post::Contending | Post::ContendingAlone | Post::ContendingBesideAFault
+        );
+        if contending {
             // As the library's Arcade provider reads `DOUBLE_SPEND_ATTEMPTED`.
             first = answer("ArcadeV2", txid, "rejected", Holding::Holds);
             first.txid_results[0].double_spend = true;
         } else if self.1 == Post::Arcadeless {
             first = answer("ArcadeV2", txid, "error", Holding::NotKnown);
             first.txid_results[0].service_error = true;
+        }
+        if self.1 == Post::ContendingAlone {
+            return Ok(vec![first]);
         }
         Ok(vec![first, second])
     }
@@ -178,6 +191,22 @@ async fn served_abort(
     root: &PrivateKey,
     reference: &str,
 ) -> (StatusCode, Value) {
+    served(
+        storage,
+        root,
+        "/abortAction",
+        json!({ "reference": reference }),
+    )
+    .await
+}
+
+/// `body` posted to `path` on the served router over `storage`.
+async fn served(
+    storage: &StorageSqlx,
+    root: &PrivateKey,
+    path: &str,
+    body: Value,
+) -> (StatusCode, Value) {
     let mut options = ServicesOptions::mainnet().without_bananablocks();
     options.arc_url = CLOSED.to_string();
     options.arc_gorillapool_url = None;
@@ -189,12 +218,10 @@ async fn served_abort(
     let router = server::make_router(server::make_wallet_state(wallet), config);
     let request = Request::builder()
         .method("POST")
-        .uri("/abortAction")
+        .uri(path)
         .header("Content-Type", "application/json")
         .header("Origin", "http://app.example")
-        .body(axum::body::Body::from(
-            json!({ "reference": reference }).to_string(),
-        ))
+        .body(axum::body::Body::from(body.to_string()))
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
     let status = response.status();
@@ -365,9 +392,11 @@ fn an_abort_of_a_payment_never_posted_or_refused_by_all_goes_through() {
 mod released {
     use super::*;
     use axum::{routing::get, Router};
-    use bsv_wallet_cli::broadcast_verify::BroadcastVerifier;
-    use bsv_wallet_cli::refusal_hold::release::{Refusal, Releaser, Verdict};
+    use bsv_wallet_cli::broadcast_verify::{BroadcastVerification, BroadcastVerifier};
+    use bsv_wallet_cli::refusal_hold::release::{open_hold, Refusal, Releaser, Verdict};
     use bsv_wallet_cli::refusal_hold::{open, Road};
+    use bsv_wallet_cli::server::broadcast_follow_up::apply_presence_report;
+    use bsv_wallet_cli::server::post_word::post_word;
     use bsv_wallet_cli::tracker_host::TickOptions;
     use bsv_wallet_toolbox::{MonitorStorage, WalletStorageProvider, WriteOne};
     use std::time::Duration;
@@ -381,7 +410,8 @@ mod released {
 
     /// A local server that answers every lookup `status` and `body`.
     async fn answering(status: StatusCode, body: &'static str) -> String {
-        let handler = move || async move { (status, body) };
+        let json = [("content-type", "application/json")];
+        let handler = move || async move { (status, json, body) };
         let app = Router::new()
             .route("/tx/{txid}", get(handler))
             .route("/v1/tx/{txid}", get(handler))
@@ -392,11 +422,32 @@ mod released {
         format!("http://{at}")
     }
 
+    /// What Arcade says of the payment when its status is asked.
+    const REJECTED: &str = r#"{"txid":"x","txStatus":"REJECTED"}"#;
+    const CONTENDS: &str = r#"{"txid":"x","txStatus":"DOUBLE_SPEND_ATTEMPTED"}"#;
+
+    /// The verifier whose Arcade answers `status` and `body`, every chain
+    /// index a clean 404.
+    async fn arcade_says(status: StatusCode, body: &'static str) -> BroadcastVerifier {
+        let arcade = answering(status, body).await;
+        let nowhere = answering(StatusCode::NOT_FOUND, "{}").await;
+        BroadcastVerifier::explicit(true, &arcade, Some(&nowhere))
+    }
+
     /// `release-held --execute` of `txid`, the payment absent everywhere.
     async fn release(storage: &StorageSqlx, txid: &str, age_threshold: u64) -> Verdict {
-        let refused = answering(StatusCode::OK, r#"{"txid":"x","txStatus":"REJECTED"}"#).await;
-        let nowhere = answering(StatusCode::NOT_FOUND, "{}").await;
-        let verifier = BroadcastVerifier::explicit(true, &refused, Some(&nowhere));
+        release_while(storage, txid, age_threshold, REJECTED).await
+    }
+
+    /// `release-held --execute` of `txid`, no chain index knowing it and
+    /// Arcade's status of it `word`.
+    async fn release_while(
+        storage: &StorageSqlx,
+        txid: &str,
+        age_threshold: u64,
+        word: &'static str,
+    ) -> Verdict {
+        let verifier = arcade_says(StatusCode::OK, word).await;
         let tick = TickOptions {
             age_threshold,
             ..Default::default()
@@ -666,6 +717,206 @@ mod released {
                 let words = waits(&storage, &p.txid, SHORT_AGE).await;
                 assert!(words.contains("ArcadeV2 answered at "), "{words}");
             }
+        });
+    }
+
+    /// The first read's sequence whole: Arcade keeps the payment beside
+    /// another and the other broadcaster never says. Both are waited for,
+    /// each in its own words, and one offer an age on that neither answers
+    /// ends both waits.
+    #[test]
+    fn a_contending_broadcaster_beside_a_silent_one_is_let_go_one_age_on() {
+        on_runtime(|| async {
+            let (p, storage) = held_after(Post::ContendingBesideAFault).await;
+            an_age_passes().await;
+            let words = waits(&storage, &p.txid, SHORT_AGE).await;
+            for said in ["ArcadeV2 answered at ", "Bitails received"] {
+                assert!(words.contains(said), "{said}: {words}");
+            }
+            offered_again(&storage, &p.txid, Post::Arcadeless).await;
+            // Bitails refused that offer, and Arcade left it unanswered.
+            assert_released(&p, &storage, SHORT_AGE).await;
+        });
+    }
+
+    /// The second read's two sequences whole: a post, the same answers to an
+    /// offer an age on (the wait is over by then), and at once an offer whose
+    /// call failed. No silence from before that offer counts: every
+    /// broadcaster is waited for, from it. (1) one refused and one faulted;
+    /// (2) every broadcaster refused.
+    #[test]
+    fn a_wait_that_was_over_starts_again_at_a_post_with_no_report() {
+        on_runtime(|| async {
+            for first in [Post::Fault, Post::Refused] {
+                let (p, storage) = held_after(first).await;
+                an_age_passes().await;
+                offered_again(&storage, &p.txid, first).await;
+                offered_again(&storage, &p.txid, Post::Failed).await;
+                let words = waits(&storage, &p.txid, SHORT_AGE).await;
+                for who in ["ArcadeV2", "Bitails"] {
+                    assert!(words.contains(who), "{first:?}: {who}: {words}");
+                }
+                assert!(words.contains("has no report"), "{first:?}: {words}");
+            }
+        });
+    }
+
+    /// The release is refused `code` while Arcade's status of the payment is
+    /// `word`, nothing moved, whatever the record says of its posts.
+    async fn kept_while(storage: &StorageSqlx, txid: &str, word: &'static str, code: &str) {
+        let before = standing(storage).await;
+        let verdict = release_while(storage, txid, SHORT_AGE, word).await;
+        let Verdict::Refused(refusal) = &verdict else {
+            panic!("{word}: {verdict:?}");
+        };
+        eprintln!("{word}: {}", refusal.message(txid));
+        assert_eq!(refusal.code(), code, "{word}");
+        assert_eq!(standing(storage).await, before, "{word}");
+        if word == CONTENDS {
+            let words = refusal.message(txid);
+            assert!(!words.contains("refused it"), "{words}");
+            assert!(
+                words.contains("may still hold this one beside it"),
+                "{words}"
+            );
+        }
+    }
+
+    /// The two waits that end earlier than on beta free nothing a broadcaster
+    /// still keeps: the last step asks it again. (i) Every broadcaster
+    /// refused a later offer, which the record alone can read, and the wait
+    /// is over at once. (ii) Arcade had said that it keeps the payment, and
+    /// left one offer an age on unanswered. In both, while Arcade's status of
+    /// the payment is that it contends, or waits as an orphan, or was
+    /// received, the release is refused; once it is its refusal, it goes.
+    #[test]
+    fn a_wait_that_is_over_frees_nothing_a_broadcaster_still_keeps() {
+        on_runtime(|| async {
+            for last in [Post::Refused, Post::Arcadeless] {
+                let (p, storage) = held_after(Post::Contending).await;
+                if last == Post::Arcadeless {
+                    an_age_passes().await;
+                }
+                offered_again(&storage, &p.txid, last).await;
+                kept_while(&storage, &p.txid, CONTENDS, "not_absent").await;
+                for held in [
+                    r#"{"txid":"x","txStatus":"SEEN_IN_ORPHAN_MEMPOOL"}"#,
+                    r#"{"txid":"x","txStatus":"RECEIVED"}"#,
+                ] {
+                    kept_while(&storage, &p.txid, held, "seen").await;
+                }
+                assert_released(&p, &storage, SHORT_AGE).await;
+            }
+        });
+    }
+
+    /// The served `createAction`'s follow-up over the payment, its probe
+    /// finding it absent (Arcade answers `status` and `body`), then the pass
+    /// that offers a retired payment's coins again.
+    async fn followed_up(
+        p: &Prepared,
+        storage: &StorageSqlx,
+        status: StatusCode,
+        body: &'static str,
+    ) {
+        let report = arcade_says(status, body).await.verify_report(&p.txid).await;
+        assert_eq!(report.verification, BroadcastVerification::Rejected);
+        let services = MockWalletServices::new();
+        let opts = TickOptions::default();
+        apply_presence_report(storage, &services, &opts, &p.txid, &[], &report).await;
+        // The daemon's re-check of a retired payment's coins, which offers
+        // them again: its schedule alone is brought due.
+        storage.adopt_locked_inputs().await.unwrap();
+        sqlx::query("UPDATE locked_input_checks SET next_check_at = datetime('now', '-1 hour')")
+            .write_on(storage)
+            .await
+            .unwrap();
+        let recheck = storage.recheck_locked_inputs(&services, 10, true).await;
+        recheck.unwrap();
+    }
+
+    /// One broadcaster alone received the payment and answered that another
+    /// transaction spends the same coin: it keeps ours beside that one and
+    /// may still mine it. The probe finds it absent. It is held, the caller
+    /// told so, and its coin is not offered: the next payment is refused 402
+    /// naming it. Retired here, the caller would pay again and pay twice.
+    #[test]
+    fn the_follow_up_holds_a_payment_its_one_broadcaster_keeps_contending() {
+        on_runtime(|| async {
+            for (status, body) in [(StatusCode::NOT_FOUND, "{}"), (StatusCode::OK, CONTENDS)] {
+                let p = posted_to(Post::ContendingAlone).await;
+                let storage = p.store().await;
+                followed_up(&p, &storage, status, body).await;
+                let (word, _, coins) = standing(&storage).await;
+                let coin = coins.iter().find(|(txid, _, _)| *txid == p.coin).unwrap();
+                eprintln!("{body}: transaction {word}, coin spendable {}", coin.1);
+                assert_eq!((word.as_str(), coin.1), ("sending", false), "{body}");
+                assert!(coin.2.is_some(), "its coin is spent by it");
+
+                let identity = p.root.public_key().to_hex();
+                let told = post_word(&storage, &identity, &p.txid).await.unwrap();
+                let held = serde_json::to_value(&told).unwrap()["held"].clone();
+                assert_eq!(held["road"], "createAction", "{held}");
+                let reason = held["reason"].as_str().unwrap();
+                assert!(reason.contains("may still hold it"), "{reason}");
+
+                let next = json!({"description": "the same payment again", "outputs": [
+                    {"lockingScript": "51", "satoshis": PAYMENT, "outputDescription": "again"}]});
+                let (status, body) = served(&storage, &p.root, "/createAction", next).await;
+                eprintln!("the next payment: {status} {body}");
+                assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
+                assert!(body.to_string().contains(&p.txid), "{body}");
+            }
+        });
+    }
+
+    /// Every broadcaster answered that it keeps nothing, an explorer among
+    /// them, whose answer the notes read as none: retired at once, its coin
+    /// free, no hold. One that only faulted is held.
+    #[test]
+    fn the_follow_up_retires_at_once_only_what_nobody_may_hold() {
+        on_runtime(|| async {
+            for (does, retired) in [
+                (Post::Refused, true),
+                (Post::Fault, false),
+                (Post::Silent, false),
+                (Post::Contending, false),
+                (Post::Failed, false),
+            ] {
+                let p = posted_to(does).await;
+                let storage = p.store().await;
+                followed_up(&p, &storage, StatusCode::NOT_FOUND, "{}").await;
+                let (word, _, coins) = standing(&storage).await;
+                let coin = coins.iter().find(|(txid, _, _)| *txid == p.coin).unwrap();
+                let expected = if retired { "failed" } else { "sending" };
+                assert_eq!((word.as_str(), coin.1), (expected, retired), "{does:?}");
+                let hold = open_hold(&storage, &p.txid).await.unwrap();
+                assert_eq!(hold.is_none(), retired, "{does:?}");
+            }
+        });
+    }
+
+    /// What the library's record cannot say: a post cut off (its mark set, no
+    /// answer, no note) beside a stored silence reads as the silence alone
+    /// did. The release goes by the silence and the absence asked again.
+    #[test]
+    fn a_cut_off_post_beside_a_stored_silence_reads_the_same_on_the_record() {
+        on_runtime(|| async {
+            let (p, storage) = held_after(Post::Silent).await;
+            let read = || async {
+                let record = bsv_wallet_cli::retire_guard::post_record(&storage, &p.txid);
+                record.await.unwrap().unwrap()
+            };
+            let before = read().await;
+            sqlx::query(
+                "UPDATE proven_tx_reqs SET \
+                 history = json_set(history, '$.posts.dirty', json('true')) WHERE txid = ?",
+            )
+            .bind(&p.txid)
+            .write_on(&storage)
+            .await
+            .unwrap();
+            assert_eq!(read().await, before);
         });
     }
 }
