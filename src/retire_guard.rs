@@ -536,6 +536,27 @@ pub async fn coins_kept_by(
     }
 }
 
+/// [`coins_kept_by`] of the coins that the failed payment `txid` keeps locked: an
+/// earlier failed one that spends one of them keeps it too.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn locked_coins_kept_by(
+    storage: &StorageSqlx,
+    txid: &str,
+) -> Result<Option<(String, MayBeMined)>> {
+    if let Some(kept) = coins_kept_by(storage, txid).await? {
+        return Ok(Some(kept));
+    }
+    for beside in crate::store::locked::failed_beside(storage.pool(), txid).await? {
+        if let Some(kept) = coins_kept_by(storage, &beside).await? {
+            return Ok(Some(kept));
+        }
+    }
+    Ok(None)
+}
+
 /// The failed payments that the next re-check of locked coins would hold, for a
 /// dry run: each keeps a coin that is due from being freed, where a chain index
 /// calls that coin unspent. No index is asked here.
@@ -550,7 +571,7 @@ pub async fn would_hold_next(
     let mut held = Vec::new();
     let judged = ended_by_the_setting(storage, coins).await?;
     for payment in crate::store::locked::due_soon(storage.pool()).await? {
-        let Some((keeper, _)) = coins_kept_by(storage, &payment).await? else {
+        let Some((keeper, _)) = locked_coins_kept_by(storage, &payment).await? else {
             continue;
         };
         if !held.contains(&keeper)

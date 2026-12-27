@@ -64,6 +64,26 @@ pub async fn failed_by_notes(reader: &SqlitePool) -> Result<Vec<(String, String)
     .await?)
 }
 
+/// The other failed payments whose bytes spend a coin that the failed payment
+/// `txid` keeps locked, by the index of what each one's bytes spend.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn failed_beside(reader: &SqlitePool, txid: &str) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT f.txid FROM transactions t \
+           CROSS JOIN outputs o ON o.spent_by = t.transaction_id AND o.spendable = 0 \
+           CROSS JOIN transactions s ON s.transaction_id = o.transaction_id \
+           CROSS JOIN tx_inputs i ON i.source_txid = s.txid AND i.source_vout = o.vout \
+           CROSS JOIN transactions f ON f.txid = i.txid AND f.status = 'failed' \
+         WHERE t.txid = ?1 AND f.txid <> ?1 ORDER BY f.txid",
+    )
+    .bind(txid)
+    .fetch_all(reader)
+    .await?)
+}
+
 /// Whether the failed payment `txid` can never be mined by what this store alone
 /// records: a mined payment of it spends one of the same coins, by the index of
 /// what each one's bytes spend.

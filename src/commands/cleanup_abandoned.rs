@@ -776,6 +776,14 @@ where
             for (input, answer) in answers {
                 match release_of(our_txid, answer) {
                     Release::Restore if standing_spend(pool, *tx_id, input).await? => {}
+                    Release::Restore
+                        if failed_spend(
+                            storage,
+                            &mut *pool.acquire().await?,
+                            input,
+                            &mut Vec::new(),
+                        )
+                        .await? => {}
                     Release::Restore if !input.spendable => {
                         tally(&mut report.turned_on, &input.basket, input.satoshis)
                     }
@@ -820,6 +828,7 @@ where
     dead.retain(|(_, txid, _)| report.abandoned.contains(txid) || report.conflicted.contains(txid));
 
     if !dead.is_empty() {
+        let mut keepers: Vec<String> = Vec::new();
         let mut tx = storage.write_tx().await?;
         for (tx_id, our_txid, answers) in &dead {
             for (input, answer) in answers {
@@ -828,6 +837,11 @@ where
                     // payment of this store spends stays locked, whatever a
                     // chain index lists.
                     Release::Restore if standing_spend(&mut *tx, *tx_id, input).await? => {
+                        report.kept_locked_count += 1;
+                    }
+                    Release::Restore
+                        if failed_spend(storage, &mut tx, input, &mut keepers).await? =>
+                    {
                         report.kept_locked_count += 1;
                     }
                     Release::Restore => {
@@ -896,6 +910,9 @@ where
             }
         }
         tx.commit().await.context("commit per-input release")?;
+        for keeper in &keepers {
+            crate::retire_guard::hold_the_keeper(storage, keeper, now).await?;
+        }
         let ids: Vec<i64> = dead.iter().map(|(id, _, _)| *id).collect();
         let phantoms = remove_phantom_outputs(storage, &ids, &mut report.turned_off).await?;
         let targets: Vec<(i64, String)> = dead
@@ -1385,6 +1402,29 @@ async fn remove_phantom_outputs(
     }
     tx.commit().await?;
     Ok((count, sats))
+}
+
+/// Whether an earlier `failed` payment that spends the coin of `input` by its
+/// bytes, or one built on that, may still be mined
+/// ([`crate::store::back_on::failed_but_not_over`]): the coin stays locked, and
+/// what keeps it joins `keepers`.
+async fn failed_spend(
+    storage: &StorageSqlx,
+    db: &mut sqlx::SqliteConnection,
+    input: &TrackedInput,
+    keepers: &mut Vec<String>,
+) -> Result<bool> {
+    let coin = crate::store::back_on::Coin {
+        output_id: input.output_id,
+        satoshis: input.satoshis,
+        basket: input.basket.clone(),
+        source_txid: input.source_txid.clone(),
+        vout: input.vout,
+    };
+    let keeper = crate::store::back_on::failed_but_not_over(storage, db, &coin).await?;
+    let kept = keeper.is_some();
+    keepers.extend(keeper);
+    Ok(kept)
 }
 
 /// Fail the transactions and retire their proof requests: `(transactions

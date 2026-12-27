@@ -674,7 +674,7 @@ pub async fn run_sweep(
 /// The library's re-check of the coins failed payments keep locked, the one
 /// place it is run. It frees a coin a chain index calls unspent, and asks
 /// nothing of the payment that spends it nor of what is built on it: where one
-/// of those may still be mined ([`coins_kept_by`](crate::retire_guard::coins_kept_by)),
+/// of those may still be mined ([`locked_coins_kept_by`](crate::retire_guard::locked_coins_kept_by)),
 /// its coins are not due yet, and one that nothing else would end is held where
 /// an index calls such a coin unspent, for there it keeps it from its owner.
 /// Put off for longer than passes are apart, so the library's own re-check,
@@ -691,7 +691,7 @@ async fn recheck_locked(
         crate::retire_guard::judge_by_the_setting(storage, coins).await?;
         let (now, mut unheld) = (Utc::now().timestamp(), Vec::new());
         for payment in crate::store::locked::due_soon(storage.pool()).await? {
-            let kept = crate::retire_guard::coins_kept_by(storage, &payment).await?;
+            let kept = crate::retire_guard::locked_coins_kept_by(storage, &payment).await?;
             if let Some((by, why)) = kept {
                 tracing::info!(txid = %payment, kept = %by, "its coins stay locked: {}", why.why());
                 if crate::retire_guard::needs_a_hold(storage, &by).await? {

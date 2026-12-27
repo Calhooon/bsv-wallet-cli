@@ -865,20 +865,29 @@ pub fn judged_mark(history: &str) -> bool {
     at["retired"] == true
 }
 
-/// The coins a hold of `?1` lists where no other hold can be opened for it: what
-/// its columns name it the spender of, and by its bytes each other coin of ours
-/// that reads off and names no spender. Never one that is on offer: what was
-/// given back stays given back.
-const BY_BYTES: &str = "SELECT s.txid, o.vout, o.satoshis FROM transactions p \
-       JOIN outputs o ON o.spent_by = p.transaction_id AND o.spendable = 0 \
-       JOIN transactions s ON s.transaction_id = o.transaction_id AND s.txid IS NOT NULL \
-       WHERE p.txid = ?1 \
-     UNION \
-     SELECT s.txid, o.vout, o.satoshis FROM tx_inputs i \
-       JOIN transactions s ON s.txid = i.source_txid \
-       JOIN outputs o ON o.transaction_id = s.transaction_id AND o.vout = i.source_vout \
-         AND o.spendable = 0 AND o.spent_by IS NULL AND o.basket_id IS NOT NULL \
-       WHERE i.txid = ?1";
+/// The coins a hold of `?1` lists where no other hold can be opened for it: each
+/// coin of ours that its bytes spend, or that its columns name it the spender of.
+/// One that will not come back by its end is listed at 0 satoshis, withheld and in
+/// no sum: another payment that stands spends it, or a failed one made it. Listed all the
+/// same, so that it is not offered when that other payment ends. Never one that is on offer:
+/// what was given back stays given back.
+const BY_BYTES: &str = "WITH its(output_id) AS ( \
+       SELECT o.output_id FROM transactions p \
+         JOIN outputs o ON o.spent_by = p.transaction_id AND o.spendable = 0 \
+         WHERE p.txid = ?1 \
+       UNION \
+       SELECT o.output_id FROM tx_inputs i \
+         JOIN transactions s ON s.txid = i.source_txid \
+         JOIN outputs o ON o.transaction_id = s.transaction_id AND o.vout = i.source_vout \
+         WHERE i.txid = ?1 AND (o.basket_id IS NOT NULL OR o.spent_by IS NOT NULL) \
+           AND NOT (o.spendable = 1 AND o.spent_by IS NULL AND s.status <> 'failed')) \
+     SELECT s.txid, o.vout, MAX(CASE \
+         WHEN s.status = 'failed' OR (q.status <> 'failed' AND q.txid IS NOT ?1) THEN 0 \
+         ELSE o.satoshis END) \
+       FROM its JOIN outputs o ON o.output_id = its.output_id \
+         JOIN transactions s ON s.transaction_id = o.transaction_id AND s.txid IS NOT NULL \
+         LEFT JOIN transactions q ON q.transaction_id = o.spent_by \
+       GROUP BY s.txid, o.vout";
 
 /// What [`open_by_bytes`] would hold of `txid`, read on the reader alone.
 ///
@@ -904,7 +913,8 @@ fn sum_of(inputs: &[(String, i64, i64)]) -> Opened {
 /// Hold `txid` whatever its coins' columns say: a payment that may still be
 /// mined, and that no other hold can be opened for. It lists the coins of
 /// [`BY_BYTES`]; a payment that spends no coin of ours is held with none, so that
-/// `release-held` can end it. A hold that ended is opened again on its row.
+/// `release-held` can end it. A hold that ended is opened again on its row, on
+/// the road that opens it now.
 /// Answers whether this call opened it.
 ///
 /// # Errors
@@ -927,7 +937,7 @@ pub async fn open_by_bytes(
         "INSERT INTO refusal_holds \
            (txid, opened_at, road, reason, held_inputs, held_satoshis) VALUES (?, ?, ?, ?, ?, ?) \
          ON CONFLICT(txid) DO UPDATE SET opened_at = excluded.opened_at, \
-           reason = excluded.reason, held_inputs = excluded.held_inputs, \
+           road = excluded.road, reason = excluded.reason, held_inputs = excluded.held_inputs, \
            held_satoshis = excluded.held_satoshis, ended_at = NULL, ended_by = NULL \
          WHERE ended_at IS NOT NULL",
     )
