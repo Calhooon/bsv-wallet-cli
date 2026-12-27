@@ -11,7 +11,9 @@
  * The stub's broadcaster then answers its status `REJECTED`, and both voting
  * chain indexes (WhatsOnChain's and Bitails' shapes) a clean 404: the
  * definitive absence.
- *   1. `reconcile-broadcasts --execute` opens the hold: the coin is not
+ *   0. `send` says it is not settled, exit 3 and `NOT_SETTLED`, not to be
+ *      paid again, and opens the hold itself (#746);
+ *   1. `reconcile-broadcasts --execute` leaves that hold: the coin is not
  *      returned; `balance` names the held line and leaves its sum out of
  *      `satoshis`; `actions --held` lists it; a `createAction` over the
  *      offered sum is the 402 with the held clause;
@@ -121,6 +123,9 @@ module.exports = {
       const funding = { txid: minted.txid };
       const coin = `${funding.txid}.0`;
 
+      const health0 = await walletC.client.get('health');
+      assert(health0.refusalHolds && health0.refusalHolds.open === 0, `no hold before: ${JSON.stringify(health0)}`);
+
       // The refused payment: the stub's broadcaster refuses the next post.
       await stub('/reject', { count: 1 });
       const sent = run(walletC, ['--json', 'send', '--allow-pending', 'received', walletA.address, String(PAY)]);
@@ -129,6 +134,14 @@ module.exports = {
       assert(after.rejected.length === 1, `the stub refused one post, refused ${JSON.stringify(after)}`);
       const txid = after.rejected[0];
       console.log(`       refused ${txid.slice(0, 16)}... (send exit ${sent.status})`);
+      // Two broadcasters never answered: not settled, never "NOT sent", and held by the send itself.
+      assert(sent.status === 3, `send exits 3, not settled: ${sent.status} ${sent.stdout} ${sent.stderr}`);
+      const told = parseCliJson(sent.stdout);
+      assert(told.code === 'NOT_SETTLED' && told.txid === txid, `send --json says NOT_SETTLED: ${sent.stdout}`);
+      assert(told.message.includes('Bitails, WoC received it and never answered') && told.message.includes('DO NOT PAY AGAIN'),
+        `send says who never answered, and not to pay again: ${told.message}`);
+      const healthSent = await walletC.client.get('health');
+      assert(healthSent.refusalHolds.open === 1 && healthSent.refusalHolds.holds[0].txid === txid, `the send opened the hold: ${JSON.stringify(healthSent)}`);
       const word = sql(walletC, `SELECT t.status || '/' || r.status FROM transactions t JOIN proven_tx_reqs r ON r.txid = t.txid WHERE t.txid = '${txid}'`);
       assert(word === 'sending/unsent', `the refused payment stays sending, its request unsent: ${word}`);
       const spent = sql(walletC, `SELECT o.spendable FROM outputs o JOIN transactions s ON s.transaction_id = o.transaction_id JOIN transactions p ON p.transaction_id = o.spent_by WHERE s.txid = '${funding.txid}' AND p.txid = '${txid}'`);
@@ -136,10 +149,7 @@ module.exports = {
       // Past `reconcile-broadcasts`' ten-minute line for a `sending` row.
       sql(walletC, `UPDATE transactions SET created_at = datetime(created_at, '-1 hour') WHERE txid = '${txid}'`);
 
-      const health0 = await walletC.client.get('health');
-      assert(health0.refusalHolds && health0.refusalHolds.open === 0, `no hold before: ${JSON.stringify(health0)}`);
-
-      // 1. The hold opens: nothing returned.
+      // 1. The hold stands: nothing returned.
       const balanceBefore = parseCliJson(run(walletC, ['--json', 'balance']).stdout);
       const reconciled = run(walletC, ['reconcile-broadcasts', '--execute']);
       console.log(`       reconcile-broadcasts --execute: ${reconciled.stdout.split('\n').slice(-1)[0]}`);
@@ -147,8 +157,8 @@ module.exports = {
       const holds = parseCliJson(run(walletC, ['--json', 'actions', '--held']).stdout);
       const held = (holds.held || []).find(h => h.txid === txid);
       assert(held, `actions --held lists ${txid}: ${JSON.stringify(holds)}`);
-      assert(held.heldSatoshis === COIN && held.heldInputs === 1 && held.road === 'reconcile-broadcasts',
-        `the hold holds C's coin, ${COIN} sats in 1 input, by reconcile-broadcasts: ${JSON.stringify(held)}`);
+      assert(held.heldSatoshis === COIN && held.heldInputs === 1 && held.road === 'createAction',
+        `the hold holds C's coin, ${COIN} sats in 1 input, opened by the send's own follow-up: ${JSON.stringify(held)}`);
       assert(holds.heldTotal && holds.heldTotal.payments === 1 && holds.heldTotal.heldSatoshis === COIN,
         `the total names one hold: ${JSON.stringify(holds.heldTotal)}`);
       const balance = parseCliJson(run(walletC, ['--json', 'balance']).stdout);
