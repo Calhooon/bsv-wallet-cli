@@ -780,6 +780,38 @@ mod released {
         });
     }
 
+    /// A held payment offered again and taken: its hold is open until the
+    /// proof, and every place that says why says that it was taken, by whom,
+    /// never that the taker was silent.
+    #[test]
+    fn a_held_payment_taken_since_is_shown_as_taken() {
+        on_runtime(|| async {
+            let (p, storage) = held_after(Post::Refused).await;
+            offered_again(&storage, &p.txid, Post::Taken).await;
+            assert!(open_hold(&storage, &p.txid).await.unwrap().is_some());
+            let took = "Bitails took it, and it may be mined";
+            for args in [&["actions"][..], &["actions", "--held"]] {
+                let shown = super::said(&p, args);
+                assert!(shown.contains(took), "{args:?}: {shown}");
+                assert!(!shown.contains("never answered"), "{args:?}: {shown}");
+            }
+            let json =
+                |args: &[&str]| -> Value { serde_json::from_str(&super::said(&p, args)).unwrap() };
+            let held = json(&["--json", "actions", "--held"]);
+            assert_eq!(
+                held["held"][0]["onRecord"],
+                format!("{took}; its hold stays until its proof"),
+                "{held}"
+            );
+            let dry = json(&["--json", "release-held", &p.txid]);
+            let dry = &dry["holds"][0];
+            assert!(dry.get("neverAnswered").is_none(), "{dry}");
+            assert_eq!(dry["mayStillHold"], json!(["Bitails"]), "{dry}");
+            let warning = dry["mayStillHoldWarning"].as_str().unwrap();
+            assert!(warning.starts_with("Bitails took this payment"), "{dry}");
+        });
+    }
+
     /// The first read's sequence whole: Arcade keeps the payment beside
     /// another and the other broadcaster never says. Both are waited for,
     /// each in its own words, and one offer an age on that neither answers

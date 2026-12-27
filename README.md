@@ -1180,7 +1180,8 @@ the release the wallet takes it back, and a payment made meanwhile with a freed
 coin is beaten; and that if you pay the same person again with other coins and
 this one is mined too, they have been paid twice (`--json`: `neverAnswered`,
 `neverAnsweredWarning`). One that may hold it for another reason is named with
-that reason (`mayStillHold`, `mayStillHoldWarning`). For every hold it says who asks afterwards (`asking`).
+that reason (`mayStillHold`, `mayStillHoldWarning`): it took the payment, or
+keeps it beside another of the same coin. For every hold it says who asks afterwards (`asking`).
 While a daemon runs on the same store, a post it had already taken up can
 still go out after a release; this host re-reads the payment after the
 retire and at every pass (with `BROADCAST_RECONCILE=0`, at the pass's

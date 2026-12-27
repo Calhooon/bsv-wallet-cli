@@ -57,6 +57,9 @@ fn why(hold: &OpenHold, waiting: &[MayHold]) -> String {
         hold.reason.clone()
     } else if waiting.is_empty() {
         "refused by every broadcaster that received it, and absent everywhere".to_string()
+    } else if waiting.iter().any(|one| one.why == Why::Took) {
+        let said = who_may_hold(waiting, "it");
+        format!("{said}; its hold stays until its proof")
     } else {
         format!("not settled: {}", who_may_hold(waiting, "it"))
     }

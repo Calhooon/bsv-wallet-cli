@@ -80,6 +80,8 @@ pub const RELEASE_ASKING: &str = "After a release the wallet goes on asking for 
 /// Why a broadcaster may still hold a payment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
+    /// It took the payment.
+    Took,
     /// It received the payment and gave no answer about it.
     Silent,
     /// It answered that another transaction spends the same coin, and did not
@@ -145,6 +147,7 @@ impl Waits {
             );
         }
         match self.why {
+            Why::Took => format!("{who} took {payment}{at}, and it may be mined"),
             Why::Silent => {
                 format!("{who} received {payment}{at} and never answered, and may still hold it")
             }
@@ -353,7 +356,11 @@ fn may_hold(record: &PostRecord, noted: &[answers::Post]) -> Vec<MayHold> {
                 since: None,
                 asked_again: None,
             }),
-            why: word_kept(one).unwrap_or(Why::Silent),
+            why: if took(one) {
+                Why::Took
+            } else {
+                word_kept(one).unwrap_or(Why::Silent)
+            },
         })
         .collect();
     // Reported since, but not by these: their last answer is older than a
@@ -860,13 +867,17 @@ impl Releaser<'_> {
     }
 }
 
+/// Whether the post record's `answer` is a take.
+fn took(answer: &PostAnswer) -> bool {
+    answer.answer.as_deref() == Some("success")
+}
+
 /// The broadcaster whose word kept on the post record is a take.
 fn taker(posts: &PostRecord) -> Option<&str> {
-    let took = |one: &&PostAnswer| one.answer.as_deref() == Some("success");
     posts
         .answers
         .iter()
-        .find(took)
+        .find(|one| took(one))
         .map(|one| one.broadcaster.as_str())
 }
 
@@ -1314,7 +1325,15 @@ mod tests {
             ("WoC", Some("success"), false),
         ];
         assert_eq!(taker(&record(false, &took)), Some("WoC"));
+        let held = may_hold(&record(false, &took), &[]);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].why, Why::Took);
+        assert_eq!(
+            who_may_hold(&held, "it"),
+            "WoC took it, and it may be mined"
+        );
         let fault = [("Arcade", Some("465"), true), ("WoC", Some("error"), false)];
         assert_eq!(taker(&record(false, &fault)), None);
+        assert_eq!(may_hold(&record(false, &fault), &[])[0].why, Why::Silent);
     }
 }
