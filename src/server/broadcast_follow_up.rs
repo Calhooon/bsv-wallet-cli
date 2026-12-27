@@ -657,9 +657,9 @@ mod tests {
 
     #[tokio::test]
     async fn ambiguous_broadcast_is_read_from_the_record_on_confirmed_or_inconclusive() {
-        for verdict in [
-            BroadcastVerification::Confirmed,
-            BroadcastVerification::Inconclusive,
+        for (verdict, asked) in [
+            (BroadcastVerification::Confirmed, Asked::Held),
+            (BroadcastVerification::Inconclusive, Asked::Nothing),
         ] {
             let outcome = follow_up(
                 BroadcastDisposition::Ambiguous,
@@ -668,7 +668,7 @@ mod tests {
                 move |_txid, _report| async move {},
             )
             .await;
-            assert_eq!(outcome, FollowUp::Asked(Asked::Nothing));
+            assert_eq!(outcome, FollowUp::Asked(asked));
         }
     }
 

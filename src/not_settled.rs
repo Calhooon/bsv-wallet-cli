@@ -36,9 +36,12 @@ pub const CODE: &str = "NOT_SETTLED";
 /// post: the one thing the record does not keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Asked {
-    /// Not asked, not answered, or that somebody has it: the record alone
-    /// decides.
+    /// Not asked, or no answer that decides: the record alone does.
     Nothing,
+    /// A broadcaster or a chain index has it. The record can say otherwise:
+    /// another road (the daemon's pass, `cleanup-abandoned`) read it absent
+    /// and retired it while this question was out.
+    Held,
     /// The broadcaster asked and every chain index have no such transaction.
     Absent,
     /// The broadcaster asked keeps it beside another transaction that spends
@@ -51,7 +54,8 @@ impl From<BroadcastVerification> for Asked {
         match verification {
             BroadcastVerification::Rejected => Self::Absent,
             BroadcastVerification::Contended => Self::Contended,
-            BroadcastVerification::Confirmed | BroadcastVerification::Inconclusive => Self::Nothing,
+            BroadcastVerification::Confirmed => Self::Held,
+            BroadcastVerification::Inconclusive => Self::Nothing,
         }
     }
 }
@@ -94,11 +98,12 @@ pub fn judge(recorded: Recorded<'_>, asked: Asked) -> State {
     // A request being looked at again reads as taken to the retire guard,
     // which keeps what it cannot rule out: no take is on record by it.
     let taken = recorded.taken && live && recorded.request != Some("unfail");
-    if mined || (taken && asked == Asked::Nothing) {
+    if mined || (taken && matches!(asked, Asked::Nothing | Asked::Held)) {
         return State::Taken;
     }
     let failed = recorded.transaction == Some("failed") && recorded.request == Some("invalid");
-    let somebody = recorded.taken || recorded.may_be_held || asked == Asked::Contended;
+    let has_it = matches!(asked, Asked::Held | Asked::Contended);
+    let somebody = recorded.taken || recorded.may_be_held || has_it;
     if failed && !somebody && !recorded.held {
         return State::NotSent;
     }
@@ -163,6 +168,8 @@ async fn read_record(storage: &StorageSqlx, txid: &str, asked: Asked) -> anyhow:
         "a broadcaster took it, but nobody asked since has it: it may still be mined".to_string()
     } else if !waiting.is_empty() {
         format!("{}: it may still be mined", who_may_hold(&waiting, "it"))
+    } else if asked == Asked::Held {
+        "a broadcaster or a chain index has it: it may still be mined".to_string()
     } else {
         "every broadcaster refused it, but the wallet could not make sure that it is gone: it \
          may still be mined"

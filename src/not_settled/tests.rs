@@ -69,7 +69,7 @@ const REQUESTS: [Option<&str>; 14] = [
     Some("doubleSpend"),
 ];
 
-const ASKED: [Asked; 3] = [Asked::Nothing, Asked::Absent, Asked::Contended];
+const ASKED: [Asked; 4] = [Asked::Nothing, Asked::Held, Asked::Absent, Asked::Contended];
 
 /// The table: every combination of the transaction's status, its request's,
 /// its hold, who may hold it, a take on record and the network's answer. The
@@ -96,14 +96,16 @@ fn every_combination_is_one_state_and_none_says_pay_again_of_a_payment_that_may_
                             sent += 1;
                             let mined = transaction == Some("completed");
                             assert!(mined || taken, "sent with no take on record: {row}");
-                            assert!(mined || asked == Asked::Nothing, "{row}");
+                            let against = matches!(asked, Asked::Absent | Asked::Contended);
+                            assert!(mined || !against, "{row}");
                         }
                         State::NotSent => {
                             not_sent += 1;
                             let ended = (transaction, request) == (Some("failed"), Some("invalid"));
                             assert!(ended && !held, "its coins are still spent by it: {row}");
                             assert!(!may_be_held && !taken, "somebody may hold it: {row}");
-                            assert_ne!(asked, Asked::Contended, "{row}");
+                            let has_it = matches!(asked, Asked::Held | Asked::Contended);
+                            assert!(!has_it, "somebody has it: {row}");
                         }
                         State::NotSettled => {}
                     }
@@ -112,10 +114,11 @@ fn every_combination_is_one_state_and_none_says_pay_again_of_a_payment_that_may_
         }
     }
     println!("{rows} rows: {sent} sent, {not_sent} not sent");
-    assert_eq!((rows, not_sent), (3_360, 2));
-    // `completed`: 14 requests, 8 flags, 3 answers. Taken and live: 2
-    // transactions, every request but `unfail`, 4 flags, not asked against.
-    assert_eq!(sent, 14 * 8 * 3 + 2 * 13 * 4);
+    assert_eq!((rows, not_sent), (4_480, 2));
+    // `completed`: 14 requests, 8 flags, 4 answers. Taken and live: 2
+    // transactions, every request but `unfail`, 4 flags, the 2 answers that
+    // say nothing against it.
+    assert_eq!(sent, 14 * 8 * 4 + 2 * 13 * 4 * 2);
 }
 
 /// The rows a payment is left in, by name.
@@ -159,6 +162,12 @@ fn the_rows_a_posted_payment_is_left_in() {
             of("failed", "invalid", false, false, false),
             A::Absent,
             S::NotSent,
+        ),
+        (
+            "retired by another road while a store holds it",
+            of("failed", "invalid", false, false, false),
+            BroadcastVerification::Confirmed.into(),
+            S::NotSettled,
         ),
         (
             "retired, one silent",
