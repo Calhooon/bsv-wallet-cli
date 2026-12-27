@@ -251,3 +251,32 @@ async fn a_root_that_is_seen_is_raised_as_the_librarys_real_run_raises_it() {
         }
     }
 }
+
+/// A payment built on a member between the two runs is retired with the set:
+/// the log names it, and only it. The library's own reports of each moment.
+#[tokio::test]
+async fn a_payment_that_joined_after_the_judgment_is_named_in_the_log() {
+    let (storage, user, basket) = wallet_storage().await;
+    let txid = crate::test_support::fixture_txid;
+    let [root, member, joined] = [txid(0xd1), txid(0xd2), txid(0xd3)];
+    let r = insert_tx(&storage, user, &root, "failed", LONG_AGO).await;
+    let m = insert_tx(&storage, user, &member, "sending", LONG_AGO).await;
+    insert_output(&storage, user, basket, r, &root, false, Some(m)).await;
+    let services = status_source(vec![answers(None)]);
+    let run = |execute| storage.retire_poisoned_chain(&services, &root, "invalid", execute);
+    let dry = run(false).await.unwrap();
+    let j = insert_tx(&storage, user, &joined, "sending", LONG_AGO).await;
+    insert_output(&storage, user, basket, m, &member, false, Some(j)).await;
+
+    let (markers, _guard) = crate::test_support::Markers::capture();
+    let would = run(false).await.unwrap();
+    log_unjudged(&dry, &would);
+    assert!(markers.named("retired_without_judgment").is_empty());
+    let ran = run(true).await.unwrap();
+    assert_eq!(tx_status(&storage, &joined).await, "failed");
+    log_unjudged(&dry, &ran);
+    log_unjudged(&would, &ran);
+    let lines = markers.named("retired_without_judgment");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(format!("{lines:?}").contains(&joined), "{lines:?}");
+}

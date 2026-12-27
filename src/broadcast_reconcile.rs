@@ -857,9 +857,33 @@ async fn guarded_retire(
     let mut ran = storage
         .retire_poisoned_chain(services, &dry.root, "invalid", true)
         .await?;
+    log_unjudged(&dry, &ran);
     ran.origin = dry.origin;
     ran.climbed = dry.climbed;
     Ok(parted(ended, Guarded::Ran(ran)))
+}
+
+/// The real run derives its set again, so a payment built on a member since the
+/// dry run goes with it unjudged: each is an error in the log, by name.
+fn log_unjudged(dry: &PoisonReport, ran: &PoisonReport) {
+    if !ran.executed {
+        return;
+    }
+    let judged: HashSet<(i64, &str)> = dry
+        .chain
+        .iter()
+        .map(|tx| (tx.transaction_id, tx.txid.as_str()))
+        .collect();
+    let retired = ran.chain.iter().filter(|tx| tx.is_retirable());
+    for tx in retired.filter(|tx| !judged.contains(&(tx.transaction_id, tx.txid.as_str()))) {
+        tracing::error!(
+            marker = "retired_without_judgment",
+            txid = %tx.txid,
+            transaction_id = tx.transaction_id,
+            root = %ran.root,
+            "retired with a set it joined after the guard had judged it: a broadcaster may have taken it"
+        );
+    }
 }
 
 /// What the library's real run writes of a root the status source holds, and

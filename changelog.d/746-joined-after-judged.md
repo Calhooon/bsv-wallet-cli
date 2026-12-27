@@ -1,0 +1,1 @@
+- **A payment that joins a failed set in the moment before it is retired is named in the log (#746).** The wallet library works out the set again when it writes it, so a payment built on one of its members after the wallet had checked them is written failed too. The log now carries an error naming each such payment (marker `retired_without_judgment`).
