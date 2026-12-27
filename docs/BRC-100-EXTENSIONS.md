@@ -127,7 +127,7 @@ Fields the server's types can serve that no fixture shows. Each is an extension 
 | endpoint | side | field | why no fixture serves it | added |
 |---|---|---|---|---|
 | `createAction` | response | `broadcast` | The doors' word when the immediate post drew no accepting word (`src/server/post_word.rs`); the `funded` world's ARC stub takes every post. | 43376b8 (#66, 2026-10-10) |
-| `createAction` | response | `broadcast.word` | `built`. | 43376b8 (#66) |
+| `createAction` | response | `broadcast.word` | `built`; `announced` where a broadcaster took the payment and nobody asked since has it. | 43376b8 (#66) |
 | `createAction` | response | `broadcast.request` | The proof request's status. | 43376b8 (#66) |
 | `createAction` | response | `broadcast.hint` | The toolbox's last immediate-post hint, an open value: the note the toolbox (=0.12.1) appends to the proof request's history (`record_immediate_broadcast_hint`), served whole by `last_note` (`src/server/post_word.rs`); its sub-keys are the next six rows. | 43376b8 (#66) |
 | `createAction` | response | `broadcast.hint.when` | The note's time, RFC 3339. | 43376b8 (#66) |
@@ -137,11 +137,11 @@ Fields the server's types can serve that no fixture shows. Each is an extension 
 | `createAction` | response | `broadcast.hint.words` | The broadcasters' words, a list of strings. | 43376b8 (#66) |
 | `createAction` | response | `broadcast.hint.nextReaskMinutes` | Minutes to the re-ask on the cadence. | 43376b8 (#66) |
 | `createAction` | response | `broadcast.inputs` | `locked`. | 43376b8 (#66) |
-| `createAction` | response | `broadcast.held` | The payment's open hold, when it has one: its post drew no accepting word, it was found absent, and a broadcaster that received it did not answer that it keeps nothing (no answer, or that another transaction spends the same coin), so under `REFUSED_PAYMENT_COINS=hold` it is held and not retired (`src/server/broadcast_follow_up.rs`); the hermetic stub's one broadcaster always answers. | 0.19.0 (#746) |
+| `createAction` | response | `broadcast.held` | The payment's open hold, when it has one (`broadcast.notSettled` is then present too): its post drew no accepting word, it was found absent, and a broadcaster that received it did not answer that it keeps nothing (no answer, or that another transaction spends the same coin), so under `REFUSED_PAYMENT_COINS=hold` it is held and not retired (`src/server/broadcast_follow_up.rs`); the hermetic stub's one broadcaster always answers. | 0.19.0 (#746) |
 | `createAction` | response | `broadcast.held.since` | When the hold was opened, unix seconds. | 0.19.0 (#746) |
 | `createAction` | response | `broadcast.held.road` | The road that opened it (`createAction`). | 0.19.0 (#746) |
 | `createAction` | response | `broadcast.held.reason` | Why it is held, in words. | 0.19.0 (#746) |
-| `createAction` | response | `broadcast.notSettled` | Present when a broadcaster keeps the payment beside another transaction that spends the same coin: one sentence for a person, that it was handed over, that one of the two will be mined, that it must not be paid again and where to look (`src/not_settled.rs`). Under either value of `REFUSED_PAYMENT_COINS`. | 0.19.0 (#746) |
+| `createAction` | response | `broadcast.notSettled` | The word to branch on after a post no broadcaster is known to have taken: present whenever the payment is not settled, held or not, for whatever reason (a broadcaster keeps it beside another transaction that spends the same coin, or never answered, or the wallet could not look). One sentence for a person: why, that it must not be paid again and where to look (`src/not_settled.rs`). Under either value of `REFUSED_PAYMENT_COINS`; absent where the payment is only queued for a later send. | 0.19.0 (#746) |
 | `signAction` | response | `broadcast` | The same word on the signed template's post, with `createAction`'s sub-keys. | 43376b8 (#66) |
 | `internalizeAction` | response | `broadcast` | The same word on the payment's post, with `createAction`'s sub-keys but `notSettled`. | 43376b8 (#66) |
 | `internalizeAction` | response | `broadcast.hint.words.error` | When the post itself errs (`internalize_action.rs`'s `serviceError` on a services fault), the toolbox writes the words as `[{"error": ...}]`, the fault's text. | 43376b8 (#66) |

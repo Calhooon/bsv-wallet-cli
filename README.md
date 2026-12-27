@@ -836,19 +836,34 @@ no 4xx body. Under
 exit 1. CORS: `Access-Control-Expose-Headers` carries `Retry-After`, so a
 browser caller can read it.
 
-### Not settled: exit code 3
+### After a payment: sent, not sent, not settled
 
-A broadcaster may answer that another transaction spends the same coin
-(`DOUBLE_SPEND_ATTEMPTED`). It has not refused the payment: it keeps it beside
-the other one, one of the two will be mined, and it may be yours. `send`,
-`split`, `drain`, `gift-send` and `gift-claim` then say `not settled` on stderr
-and exit 3, which is neither done (0) nor failed (1). **Do not pay again**, or
-you may pay twice. `bsv-wallet actions --held` and `GET /tx/<txid>` show what
-became of it. Under `--json` they print one object:
-`{"code": "NOT_SETTLED", "status": "not settled", "txid", "message"}`.
-`createAction` and `signAction` answer 200 with the same sentence in
-`broadcast.notSettled`. No command and no pass retires such a payment or offers
-its coins again, whatever `REFUSED_PAYMENT_COINS` says.
+After `send`, `split`, `drain` or `gift-send` the payment is in one of three
+states, read from what the wallet recorded, and nothing else is ever said:
+
+| state | when | exit | under `--json` |
+|---|---|---|---|
+| sent | a broadcaster took it, or a node holds it, or it is mined | 0 | the command's own object |
+| NOT sent | every broadcaster that received it refused it, it was found nowhere, and the wallet has failed it: **it is safe to pay again** | 1 | nothing on stdout; the reason on stderr |
+| not settled | anything else: a broadcaster keeps it beside another transaction of the same coin, or never answered, or took it and nobody has it since, or the wallet could not look | 3 | `{"code": "NOT_SETTLED", "status": "not settled", "txid", "message"}` |
+
+A payment that is not settled may still be mined. **Do not pay again**, or you
+may pay twice. The message says why it is not settled, and
+`bsv-wallet actions --held` and `GET /tx/<txid>` show what became of it.
+`gift-claim` ends the same way when a broadcaster contends the claim.
+
+The coins of a payment that was not sent come back once the wallet has checked
+each again, a minute or more later (`daemon` and `serve` do it by themselves);
+the message says so. Under `REFUSED_PAYMENT_COINS=release` a payment that is
+not settled may be failed, and its coins offered again, all the same: it is
+still told as not settled, because it may still be mined.
+
+`createAction` and `signAction` answer the same three: `sendWithResults`
+`unproven` for sent, 502 `BROADCAST_REJECTED` for not sent, and 200 with the
+sentence in `broadcast.notSettled` for not settled. That member is the one to
+branch on; `broadcast.held` beside it says only that a hold is open. No command
+and no pass retires a payment a broadcaster contends or offers its coins again,
+whatever `REFUSED_PAYMENT_COINS` says.
 
 ## One transaction's word
 
@@ -999,7 +1014,7 @@ timed out or said nothing of the payment may still hold it, and so may one that
 answered that another transaction spends the same coin: it can keep both, and
 yours may still be mined. `release-held` waits by the same rule. Under `hold` that payment is held (road `createAction`), no coin is freed,
 and the call answers 200 with the payment `sending` and the hold under
-`broadcast.held` (`since`, `road`, `reason`): held, not failed. Under `release`
+`broadcast.held` (`since`, `road`, `reason`) beside `broadcast.notSettled`: held, not failed. Under `release`
 it is retired as before.
 
 **What `release` trades.** Under `REFUSED_PAYMENT_COINS=release` a refused
