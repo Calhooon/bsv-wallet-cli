@@ -6,15 +6,14 @@ use anyhow::Result;
 use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
 use sqlx::SqlitePool;
 
-/// The failed payments that keep a coin locked and that something is built on,
-/// by the outputs of theirs that name a spender or by the index of what each
-/// transaction's bytes spend. Not one whose hold a competitor's proof at the
-/// depth ended: neither it nor anything built on it can be mined.
+/// The failed payments that keep a coin locked. Not one whose hold a
+/// competitor's proof at the depth ended: neither it nor anything built on it
+/// can be mined.
 ///
 /// # Errors
 ///
 /// A failed read.
-pub async fn built_on(reader: &SqlitePool) -> Result<Vec<String>> {
+pub async fn keeping_a_coin(reader: &SqlitePool) -> Result<Vec<String>> {
     let beaten = if crate::store::refusal_hold::readable(reader).await? {
         let proven = crate::store::refusal_hold::beaten::proven_end("h");
         format!("AND NOT EXISTS (SELECT 1 FROM refusal_holds h WHERE h.txid = t.txid AND {proven})")
@@ -25,11 +24,7 @@ pub async fn built_on(reader: &SqlitePool) -> Result<Vec<String>> {
         "SELECT DISTINCT t.txid FROM locked_input_checks c \
            JOIN outputs o ON o.output_id = c.output_id \
            JOIN transactions t ON t.transaction_id = o.spent_by \
-         WHERE t.status = 'failed' AND t.txid IS NOT NULL \
-           AND (EXISTS (SELECT 1 FROM tx_inputs i WHERE i.source_txid = t.txid) \
-             OR EXISTS (SELECT 1 FROM outputs m \
-                WHERE m.transaction_id = t.transaction_id AND m.spent_by IS NOT NULL)) {beaten} \
-         ORDER BY t.txid"
+         WHERE t.status = 'failed' AND t.txid IS NOT NULL {beaten} ORDER BY t.txid"
     )))
     .fetch_all(reader)
     .await?)

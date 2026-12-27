@@ -669,25 +669,30 @@ pub async fn run_sweep(
 
 /// The library's re-check of the coins failed payments keep locked, the one
 /// place it is run. It frees a coin a chain index calls unspent, and asks
-/// nothing of what is built on the payment that spends it: where one of those
-/// may still be mined ([`kept_above`](crate::retire_guard::kept_above)), and
-/// the payment with it, its coins are not due yet. Put off for longer than
-/// passes are apart, so the library's own re-check, which its un-fail pass
-/// ends with, finds none of them due either.
+/// nothing of the payment that spends it nor of what is built on it: where one
+/// of those may still be mined ([`root_kept`],
+/// [`kept_above`](crate::retire_guard::kept_above)), its coins are not due yet.
+/// Put off for longer than passes are apart, so the library's own re-check,
+/// which its un-fail pass ends with, finds none of them due either. A dry run
+/// puts nothing off: what is due is reported, and freed by no one.
 async fn recheck_locked(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
     limit: usize,
     execute: bool,
 ) -> Result<LockedInputReport> {
-    storage.adopt_locked_inputs().await?;
     if execute {
+        storage.adopt_locked_inputs().await?;
         crate::retire_guard::hold_the_unjudged(storage, Utc::now().timestamp()).await?;
-    }
-    for payment in crate::store::locked::built_on(storage.pool()).await? {
-        if let Some((above, why)) = crate::retire_guard::kept_above(storage, &payment).await? {
-            tracing::info!(txid = %payment, above = %above, "its coins stay locked: {}", why.why());
-            crate::store::locked::put_off(storage, &payment).await?;
+        for payment in crate::store::locked::keeping_a_coin(storage.pool()).await? {
+            let kept = match root_kept(storage, &payment, false).await? {
+                Some(why) => Some((payment.clone(), why)),
+                None => crate::retire_guard::kept_above(storage, &payment).await?,
+            };
+            if let Some((by, why)) = kept {
+                tracing::info!(txid = %payment, kept = %by, "its coins stay locked: {}", why.why());
+                crate::store::locked::put_off(storage, &payment).await?;
+            }
         }
     }
     let checked = storage.recheck_locked_inputs(services, limit, execute);
