@@ -34,6 +34,11 @@ enum Post {
     /// One refuses and the other, an explorer, answers a fault of its own:
     /// whether its node holds the payment is not known.
     Fault,
+    /// Arcade's double-spend word, no competitor named: it keeps the payment
+    /// beside another transaction of the same coin. The other refuses it.
+    Contending,
+    /// Arcade answers with a fault of its own; the other refuses it.
+    Arcadeless,
     /// One of the two takes it.
     Taken,
     /// Both refuse it: ARC's 465, and an explorer relaying its node's
@@ -84,9 +89,19 @@ forward_to_the_mock!(Broadcasters, {
             Post::Silent => answer("Bitails", &other, "465", Holding::DoesNotHold),
             Post::Fault => answer("Bitails", txid, "error", Holding::NotKnown),
             Post::Taken => answer("Bitails", txid, "success", Holding::Holds),
-            Post::Refused => answer("Bitails", txid, "error", Holding::DoesNotHold),
+            Post::Refused | Post::Contending | Post::Arcadeless => {
+                answer("Bitails", txid, "error", Holding::DoesNotHold)
+            }
         };
-        let first = answer("ArcadeV2", txid, "465", Holding::DoesNotHold);
+        let mut first = answer("ArcadeV2", txid, "465", Holding::DoesNotHold);
+        if self.1 == Post::Contending {
+            // As the library's Arcade provider reads `DOUBLE_SPEND_ATTEMPTED`.
+            first = answer("ArcadeV2", txid, "rejected", Holding::Holds);
+            first.txid_results[0].double_spend = true;
+        } else if self.1 == Post::Arcadeless {
+            first = answer("ArcadeV2", txid, "error", Holding::NotKnown);
+            first.txid_results[0].service_error = true;
+        }
         Ok(vec![first, second])
     }
 
@@ -505,6 +520,146 @@ mod released {
             assert_eq!(standing(&storage).await, before);
             drop(out);
             assert_released(&p, &storage, DEFAULT_AGE).await;
+        });
+    }
+
+    /// Refused `post_unanswered`, nothing moved: the refusal's words.
+    async fn waits(storage: &StorageSqlx, txid: &str, age: u64) -> String {
+        let before = standing(storage).await;
+        let verdict = release(storage, txid, age).await;
+        let Verdict::Refused(refusal) = &verdict else {
+            panic!("{verdict:?}");
+        };
+        assert_eq!(refusal.code(), "post_unanswered");
+        assert_eq!(standing(storage).await, before);
+        refusal.message(txid)
+    }
+
+    /// The age these tests wait, and a sleep past it.
+    const SHORT_AGE: u64 = 3;
+
+    async fn an_age_passes() {
+        tokio::time::sleep(Duration::from_millis(SHORT_AGE * 1_000 + 1_100)).await;
+    }
+
+    /// The payment posted to broadcasters that do `first`, then an age later
+    /// offered in a call that failed whole: that offer may have reached any
+    /// broadcaster, whatever each said before. All are waited for from it on,
+    /// the time before it counts for nothing, and the release comes with an
+    /// offer that reported one age after it.
+    async fn starts_again_at_a_post_with_no_report(first: Post) {
+        let (p, storage) = held_after(first).await;
+        an_age_passes().await;
+        offered_again(&storage, &p.txid, Post::Failed).await;
+        let words = waits(&storage, &p.txid, SHORT_AGE).await;
+        eprintln!("{first:?}, then no report: {words}");
+        for who in ["ArcadeV2", "Bitails"] {
+            assert!(words.contains(who), "{who}: {words}");
+        }
+        assert!(!words.contains("never answered"), "{words}");
+
+        // An offer that reports at once: Arcade refuses it, and Bitails'
+        // silence is no older than the offer that failed.
+        offered_again(&storage, &p.txid, Post::Fault).await;
+        let words = waits(&storage, &p.txid, SHORT_AGE).await;
+        assert!(words.contains("Bitails received"), "{words}");
+        assert!(!words.contains("ArcadeV2"), "{words}");
+
+        an_age_passes().await;
+        offered_again(&storage, &p.txid, Post::Fault).await;
+        assert_released(&p, &storage, SHORT_AGE).await;
+    }
+
+    /// F1, one refused and the other's answer was a fault.
+    #[test]
+    fn a_post_with_no_report_after_a_fault_starts_the_wait_again_for_every_broadcaster() {
+        on_runtime(|| starts_again_at_a_post_with_no_report(Post::Fault));
+    }
+
+    /// F1, one refused and the other never named the payment: the record
+    /// reads the same before the failed offer and after it.
+    #[test]
+    fn a_post_with_no_report_after_a_silence_starts_the_wait_again_for_every_broadcaster() {
+        on_runtime(|| starts_again_at_a_post_with_no_report(Post::Silent));
+    }
+
+    /// F1, every broadcaster had refused.
+    #[test]
+    fn a_post_with_no_report_after_every_refusal_starts_a_wait_for_every_broadcaster() {
+        on_runtime(|| starts_again_at_a_post_with_no_report(Post::Refused));
+    }
+
+    /// F3, a broadcaster had answered that it holds the payment.
+    #[test]
+    fn a_post_with_no_report_beside_a_broadcaster_that_holds_waits_for_the_others_too() {
+        on_runtime(|| starts_again_at_a_post_with_no_report(Post::Contending));
+    }
+
+    /// F1's other way in, by the record's own mark written here: a post that
+    /// left no note (cut off, or the payment carried in another's bundle)
+    /// has no time. Every broadcaster is waited for, and an offer that
+    /// reports, the payment out alone, settles it.
+    #[test]
+    fn a_post_that_left_the_records_mark_alone_waits_for_an_offer_that_reports() {
+        on_runtime(|| async {
+            for first in [Post::Fault, Post::Refused] {
+                let (p, storage) = held_after(first).await;
+                an_age_passes().await;
+                offered_again(&storage, &p.txid, first).await;
+                sqlx::query(
+                    "UPDATE proven_tx_reqs SET \
+                     history = json_set(history, '$.posts.dirty', json('true')) WHERE txid = ?",
+                )
+                .bind(&p.txid)
+                .write_on(&storage)
+                .await
+                .unwrap();
+                let words = waits(&storage, &p.txid, SHORT_AGE).await;
+                for who in ["ArcadeV2", "Bitails"] {
+                    assert!(words.contains(who), "{first:?}: {who}: {words}");
+                }
+                offered_again(&storage, &p.txid, Post::Refused).await;
+                assert_released(&p, &storage, SHORT_AGE).await;
+            }
+        });
+    }
+
+    /// F2: a broadcaster that answered that it keeps the payment beside
+    /// another transaction is waited for one age, and the wallet's timed last
+    /// step ends it: an offer it leaves unanswered an age on.
+    #[test]
+    fn a_contending_broadcaster_is_let_go_by_an_unanswered_offer_one_age_on() {
+        on_runtime(|| async {
+            let (p, storage) = held_after(Post::Contending).await;
+            waits(&storage, &p.txid, SHORT_AGE).await;
+            an_age_passes().await;
+            waits(&storage, &p.txid, SHORT_AGE).await;
+            offered_again(&storage, &p.txid, Post::Arcadeless).await;
+            waits(&storage, &p.txid, DEFAULT_AGE).await;
+            assert_released(&p, &storage, SHORT_AGE).await;
+        });
+    }
+
+    /// F2, the words: what the broadcaster answered, never that it did not.
+    /// The same answer to a later offer starts its age again.
+    #[test]
+    fn a_contending_broadcaster_is_waited_for_in_its_own_words() {
+        on_runtime(|| async {
+            let (p, storage) = held_after(Post::Contending).await;
+            let words = waits(&storage, &p.txid, SHORT_AGE).await;
+            eprintln!("contending: {words}");
+            assert!(!words.contains("never answered"), "{words}");
+            for said in ["ArcadeV2 answered at ", "spends the same coin"] {
+                assert!(words.contains(said), "{said}: {words}");
+            }
+            assert!(!words.contains("Bitails"), "it refused: {words}");
+
+            for _ in 0..2 {
+                an_age_passes().await;
+                offered_again(&storage, &p.txid, Post::Contending).await;
+                let words = waits(&storage, &p.txid, SHORT_AGE).await;
+                assert!(words.contains("ArcadeV2 answered at "), "{words}");
+            }
         });
     }
 }
