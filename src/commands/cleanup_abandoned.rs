@@ -794,6 +794,9 @@ where
         } else if crate::retire_guard::root_stands(storage, &txid)
             .await?
             .is_some()
+            || crate::retire_guard::root_kept(storage, &txid, !holding.holds())
+                .await?
+                .is_some()
         {
             report.inconclusive.push(txid);
         } else if let Some((above, _)) = crate::retire_guard::kept_above(storage, &txid).await? {

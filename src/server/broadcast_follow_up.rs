@@ -415,7 +415,12 @@ pub async fn retire_rejected_broadcast(
         );
         return None;
     }
-    match crate::retire_guard::root_stands(storage, txid).await {
+    let stands = match crate::retire_guard::root_stands(storage, txid).await {
+        // Its silence was judged by this road's caller.
+        Ok(None) => crate::retire_guard::root_kept(storage, txid, true).await,
+        stands => stands,
+    };
+    match stands {
         Ok(None) => {}
         Ok(Some(why)) => {
             tracing::warn!(txid = %txid, "absent broadcast not retired: {}", why.why());

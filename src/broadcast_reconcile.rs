@@ -103,7 +103,7 @@ use crate::broadcast_verify::{
     BroadcastVerification, BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
 use crate::config::RefusedPaymentCoins;
-use crate::retire_guard::{ended_kept_above, MayBeMined};
+use crate::retire_guard::{ended_kept_above, root_kept, MayBeMined};
 use crate::tracker_host::{SystemClock, TickOptions, TickReport};
 
 /// Default minutes an unproven transaction must be old before a chain-index
@@ -512,10 +512,15 @@ pub async fn run_pass(
             roots.push((root, "failed transaction with unproven descendants"));
         }
     }
+    // The pass's own setting is what its retires are judged by.
+    let tick = TickOptions {
+        refused_coins: opts.refused_coins,
+        ..opts.tick.clone()
+    };
     let act = RetireAct {
         execute: opts.execute,
         absence_minutes: opts.absence_minutes,
-        tick: &opts.tick,
+        tick: &tick,
     };
     let mut covered: HashSet<String> = HashSet::new();
     for (root, reason) in roots {
@@ -861,7 +866,36 @@ async fn guarded_retire(
     let mut held = ended_kept_above(storage, &dry.root).await?;
     let retired = dry.outcome == PoisonOutcome::Retired;
     let mut ended = Vec::new();
+    // Each root is asked for itself: the origin, whose silence a road under
+    // `release` judged (`release-held`, on a trial run, has asked all of it),
+    // and the one that the climb found, which nothing has judged.
+    let named = |root: &str| {
+        let root = root.to_string();
+        move |why| (root, why)
+    };
+    let own_word = match execute {
+        true => root_kept(storage, origin, live && under_release(act.tick)).await?,
+        false => None,
+    };
+    let own_word = own_word.map(named(origin));
+    let climbed_to = match dry.root == origin {
+        true => None,
+        false => root_kept(storage, &dry.root, false).await?,
+    };
+    let mut climbed_to = climbed_to.map(named(&dry.root));
+    if execute && climbed_to.is_none() && dry.root != origin {
+        // The origin, held as beaten, is retired under its hold and may be
+        // mined all the same: what it is built on is not ended for it.
+        let held = crate::refusal_hold::is_held(storage.pool(), origin).await?;
+        let why = match held {
+            true => crate::retire_guard::may_be_mined(storage, origin).await?,
+            false => None,
+        };
+        climbed_to = why.map(named(origin));
+    }
     if !retired
+        || own_word.is_some()
+        || climbed_to.is_some()
         || crate::retire_guard::objection(storage, origin, &[&members[..], &held].concat())
             .await?
             .is_some()
@@ -881,7 +915,10 @@ async fn guarded_retire(
         }
         members.extend(held);
         let mut kept = match retired {
-            true => crate::retire_guard::objection(storage, origin, &members).await?,
+            true => {
+                let above = crate::retire_guard::objection(storage, origin, &members).await?;
+                above.or_else(|| own_word.clone()).or(climbed_to)
+            }
             false => None,
         };
         if kept.is_some() || !retired {
@@ -899,7 +936,8 @@ async fn guarded_retire(
                 PoisonOutcome::Retired => {
                     let mut asked = own.retirable_txids();
                     asked.extend(ended_kept_above(storage, &own.root).await?);
-                    crate::retire_guard::objection(storage, origin, &asked).await?
+                    let above = crate::retire_guard::objection(storage, origin, &asked).await?;
+                    own_word.or(above)
                 }
                 _ => None,
             };

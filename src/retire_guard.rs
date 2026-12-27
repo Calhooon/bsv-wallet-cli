@@ -621,6 +621,31 @@ pub async fn root_stands(storage: &StorageSqlx, txid: &str) -> Result<Option<May
     Ok((held && live().await?.as_deref() != Some("failed")).then_some(MayBeMined::Held))
 }
 
+/// Whether `root`, the payment a road ends or frees the coins of, may itself
+/// still be mined by its last words: the question asked of what is built on it,
+/// asked of it. An orphan's word keeps it here, for a broadcaster has it. A road
+/// that `judged_silence` (`release`'s, over a payment found absent) asks no more
+/// of a post nobody answered. One held as beaten goes on being kept by its hold.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn root_kept(
+    storage: &StorageSqlx,
+    root: &str,
+    judged_silence: bool,
+) -> Result<Option<MayBeMined>> {
+    use crate::store::refusal_hold::{beaten::BEATEN, open_hold_of};
+    let hold = open_hold_of(storage.pool(), root).await?;
+    if hold.is_some_and(|(_, road, _)| road == BEATEN) {
+        return Ok(None);
+    }
+    match judged_silence {
+        true => by_a_word(storage, root).await,
+        false => by_its_words(storage, root).await,
+    }
+}
+
 /// What the wallet library records of the posts of our transaction `txid`:
 /// whether its bytes were written as leaving, and what each broadcaster said
 /// of them. [`PostRecord::left`] is the one judgment of whether a broadcaster
