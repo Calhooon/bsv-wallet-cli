@@ -4,3 +4,4 @@
   - `split` asks the network what became of its payment, as the others do.
   - `broadcast.notSettled` is present in every answer of `createAction` and `signAction` whose payment is not settled, beside `broadcast.held` where it is held: the one member to branch on. Under `REFUSED_PAYMENT_COINS=release`, a payment the wallet failed while a broadcaster had not answered is answered 200 with that member, no longer 502 `BROADCAST_REJECTED`.
   - `actions` and `actions --held` say of a held payment what each broadcaster answered, by name (`--json`: `onRecord`), and "refused" only where every one refused it.
+  - `gift-claim` ends "not settled" (exit code 3, "do not claim it again") too when a broadcaster that received the claim timed out, failed or said nothing of it, and the wallet follows the claim and takes its coin in once it is mined. Before, it said that every broadcaster had rejected the claim, with exit code 1, and nothing followed it.

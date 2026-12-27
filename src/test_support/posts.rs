@@ -51,6 +51,13 @@ pub(crate) fn result(name: &str, txid: &str, said: Said) -> PostBeefResult {
     }
 }
 
+/// `name`'s definitive refusal of `txid`, in the words `said`.
+pub(crate) fn refused(name: &str, txid: &str, said: &str) -> PostBeefResult {
+    let mut refused = result(name, txid, Said::Refused);
+    refused.txid_results[0].data = Some(said.to_string());
+    refused
+}
+
 /// Append `note` to `txid`'s request history, as the library appends one.
 async fn append(storage: &StorageSqlx, txid: &str, note: Value) {
     let history: String = sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")

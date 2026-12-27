@@ -288,6 +288,20 @@ impl NotSettled {
         }
     }
 
+    /// The gift's claim `txid`, which a broadcaster received and did not say
+    /// it let go: `said` is what came back, by name.
+    #[must_use]
+    pub fn claim_unanswered(txid: &str, said: &str) -> Self {
+        let why = format!(
+            "a broadcaster that received it did not say that it let it go ({said}), so it may \
+             still be mined"
+        );
+        Self {
+            act: Act::Claim,
+            ..Self::of(txid, false, why)
+        }
+    }
+
     /// Whether the wallet has failed the payment all the same, and gives its
     /// coins back: then nothing more of it is to be recorded.
     #[must_use]

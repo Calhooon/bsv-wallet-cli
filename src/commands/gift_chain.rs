@@ -12,6 +12,7 @@ use bsv_sdk::transaction::{Beef, MerklePath, Transaction};
 use bsv_sdk::wallet::{InternalizeActionArgs, InternalizeOutput, WalletPayment};
 use bsv_tracker::{Clock, Hint, HintStatus};
 use bsv_wallet_cli::not_settled::NotSettled;
+use bsv_wallet_toolbox::services::{Holding, PostBeefResult};
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
 use crate::atomic_beef;
@@ -52,12 +53,38 @@ pub(crate) struct ClaimPost {
     pub claim_txid: String,
     pub beef: Vec<u8>,
     pub answer: PostAnswer,
+    /// What came back from each broadcaster that may still hold it though it
+    /// did not say so ([`unanswered`]); `None` where every one let it go.
+    pub unanswered: Option<String>,
+}
+
+/// What the broadcasters that received `txid` and did not say that they keep
+/// nothing of it answered in `results`, by name; `None` where every one that
+/// received it refused it. "Not final" is a refusal: nothing is kept.
+fn unanswered(results: &[PostBeefResult], txid: &str) -> Option<String> {
+    if results.is_empty() {
+        return Some("none answered".to_string());
+    }
+    let let_go = |result: &PostBeefResult| {
+        let mut own = result.txid_results.iter().filter(|one| one.txid == txid);
+        let first = own.next();
+        first.is_some_and(|one| one.holding == Holding::DoesNotHold)
+            && own.all(|one| one.holding == Holding::DoesNotHold)
+            || tracker_host::says_not_final(&tracker_host::words_of(result))
+    };
+    let may_hold: Vec<String> = results
+        .iter()
+        .filter(|result| !result.sent_nothing() && !let_go(result))
+        .map(|result| format!("{}: {}", result.name, tracker_host::words_of(result)))
+        .collect();
+    (!may_hold.is_empty()).then(|| may_hold.join("; "))
 }
 
 /// Post the claim through the wallet's broadcasters (`post_beef`: the
 /// ladder the wallet's own sends use, with its broadcast memory), never a
-/// post of our own to an explorer. An error is "could not post"; a refusal
-/// is an answer.
+/// post of our own to an explorer. An error is "nothing was posted"; a
+/// refusal is an answer, and a post whose whole call failed is one nobody
+/// answered: its bytes may have arrived.
 ///
 /// The BEEF is the deposit and the claim. The deposit carries its merkle
 /// proof when the header service checks one for it (`get_merkle_path`
@@ -108,14 +135,27 @@ pub(crate) async fn broadcast_claim<V: WalletServices>(
         return Err(anyhow!(refusal));
     }
 
-    let results = services
+    let posted = services
         .post_beef(&beef, std::slice::from_ref(&claim_txid))
-        .await
-        .map_err(|e| anyhow!("broadcast failed: {e}"))?;
+        .await;
+    let (answer, unanswered) = match posted {
+        Ok(results) => (
+            tracker_host::read_post(&results),
+            unanswered(&results, &claim_txid),
+        ),
+        Err(e @ bsv_wallet_toolbox::Error::NoServicesAvailable) => {
+            return Err(anyhow!("broadcast failed: {e}"));
+        }
+        Err(e) => {
+            let said = e.to_string();
+            (PostAnswer::Refused { said: said.clone() }, Some(said))
+        }
+    };
     Ok(ClaimPost {
         claim_txid,
         beef,
-        answer: tracker_host::read_post(&results),
+        answer,
+        unanswered,
     })
 }
 
@@ -214,7 +254,9 @@ pub(crate) struct ClaimOutcome {
 /// - Contended (a broadcaster keeps it beside another transaction that spends
 ///   the gift's coin, #746): it may still be mined. The tracker holds it with
 ///   the wallet's record, and the error is [`NotSettled`], never a refusal.
-/// - Any other refusal: an error that says what they said.
+/// - Not taken, and one that received it did not say that it let it go (a
+///   timeout, a 503, silence): the same, for it may still be mined too.
+/// - Refused by every one that received it: an error that says what they said.
 ///
 /// `pay_script` is the wallet's deposit script: the claim's outputs paying
 /// it are what the wallet records (see [`claim_record`]).
@@ -298,6 +340,16 @@ pub(crate) async fn announce_claim<V: WalletServices, C: Clock>(
             tracker_host::heard(storage, clock, opts, txid, hint, held_until, keep).await?;
             Err(NotSettled::claim(txid).into())
         }
+        PostAnswer::NotFinal { .. } | PostAnswer::Refused { .. } if post.unanswered.is_some() => {
+            let said = post.unanswered.unwrap_or_default();
+            let unheard = HintStatus::Rejected {
+                reason: said.clone(),
+            };
+            let hint = Hint::new("post|unanswered".to_string(), unheard, now);
+            let (txid, keep) = (&post.claim_txid, Keep::Record(record));
+            tracker_host::heard(storage, clock, opts, txid, hint, held_until, keep).await?;
+            Err(NotSettled::claim_unanswered(txid, &said).into())
+        }
         PostAnswer::NotFinal { provider, said } => Err(anyhow!(
             "broadcast rejected by every broadcaster ({provider}: {said})"
         )),
@@ -319,6 +371,7 @@ mod unmined_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::posts::refused;
     use crate::test_support::{p2pkh, raw_tx, txid_of};
     use bsv_wallet_toolbox::services::mock::{
         error_post_beef_result, MockErrorKind, MockResponse, MockWalletServices,
@@ -761,8 +814,9 @@ mod tests {
     async fn a_refused_claim_is_an_error_naming_the_refusal() {
         let (deposit, claim) = deposit_and_claim();
         let services = MockWalletServices::builder()
-            .post_beef_response(MockResponse::Success(vec![error_post_beef_result(
+            .post_beef_response(MockResponse::Success(vec![refused(
                 "Arcade",
+                &txid_of(&claim),
                 "fee too low",
             )]))
             .build();

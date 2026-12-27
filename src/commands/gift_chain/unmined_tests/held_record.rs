@@ -3,6 +3,7 @@
 //! pass makes it once the claim is mined, through the door, once.
 
 use super::*;
+use crate::test_support::posts::refused;
 use bsv_wallet_toolbox::services::mock::{error_post_beef_result, success_post_beef_result};
 use bsv_wallet_toolbox::WriteOne;
 
@@ -240,7 +241,7 @@ async fn a_record_handed_to_the_door_again_counts_the_coin_once() {
 #[tokio::test]
 async fn a_claim_every_broadcaster_refuses_leaves_no_coin_and_nothing_owed() {
     let gift = Claim::new();
-    let refused = vec![error_post_beef_result("Arcade", "fee too low")];
+    let refused = vec![refused("Arcade", &txid_of(&gift.claim), "fee too low")];
     let services = unmined_then_mined(&gift)
         .post_beef_response(MockResponse::Success(refused))
         .build();

@@ -1396,6 +1396,14 @@ pub fn says_not_final(text: &str) -> bool {
             .any(|token| token == "476")
 }
 
+/// What a broadcaster said in `result`, in its own words.
+pub fn words_of(result: &PostBeefResult) -> String {
+    let error = result.error.clone();
+    error
+        .or_else(|| result.txid_results.iter().find_map(|t| t.data.clone()))
+        .unwrap_or_else(|| result.status.clone())
+}
+
 /// Read the results of one `post_beef`.
 pub fn read_post(results: &[PostBeefResult]) -> PostAnswer {
     if let Some(accepted) = results.iter().find(|r| r.is_success()) {
@@ -1405,14 +1413,7 @@ pub fn read_post(results: &[PostBeefResult]) -> PostAnswer {
     }
     let said: Vec<(String, String)> = results
         .iter()
-        .map(|r| {
-            let detail = r
-                .error
-                .clone()
-                .or_else(|| r.txid_results.iter().find_map(|t| t.data.clone()))
-                .unwrap_or_else(|| r.status.clone());
-            (r.name.clone(), detail)
-        })
+        .map(|r| (r.name.clone(), words_of(r)))
         .collect();
     let contended = results
         .iter()

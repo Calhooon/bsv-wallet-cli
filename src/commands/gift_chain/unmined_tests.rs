@@ -475,3 +475,86 @@ async fn a_contended_claim_is_not_settled_and_is_followed() {
             .unwrap();
     assert!(kept.is_some(), "the wallet's record is kept");
 }
+
+/// A claim some broadcaster received and did not say it let go (a fault, a
+/// timeout, silence, a post whose whole call failed) may still be mined: the
+/// command says that it is not settled, never that it was rejected, and the
+/// tracker follows the claim with the wallet's record, so its coin is taken
+/// in once it is mined.
+#[tokio::test]
+async fn a_claim_a_broadcaster_never_answered_is_not_settled_and_is_followed() {
+    use crate::test_support::posts::{result, Said};
+
+    for said in [
+        Some(vec![Said::Faulted]),
+        Some(vec![Said::Refused, Said::Faulted]),
+        Some(vec![Said::Silent, Said::Refused]),
+        Some(Vec::new()),
+        None,
+    ] {
+        let gift = Claim::new();
+        let txid = gift.plan.claim_txid.clone();
+        let builder = unmined_then_mined(&gift);
+        let builder = match &said {
+            Some(said) => {
+                let results = said.iter().zip(["ArcadeV2", "Bitails"]);
+                let results = results.map(|(said, name)| result(name, &txid, *said));
+                builder.post_beef_response(MockResponse::Success(results.collect()))
+            }
+            None => builder.post_beef_network_error("timed out"),
+        };
+        let ctx = context(&gift.root, storage().await, builder.build(), Chain::Main).await;
+        let fault = match claim_gift(&ctx, &gift).await {
+            Ok(report) => panic!("{said:?}: told as claimed: {}", report.text()),
+            Err(fault) => fault,
+        };
+        let told = format!("{fault:#}");
+        println!("gift-claim: {told}");
+        for words in ["not settled", "was handed over", "DO NOT CLAIM IT AGAIN"] {
+            assert!(told.contains(words), "{said:?}: no '{words}': {told}");
+        }
+        assert!(!told.contains("rejected by every"), "{said:?}: {told}");
+        assert_eq!(
+            bsv_wallet_cli::not_settled::exit_code(fault, false).unwrap(),
+            3
+        );
+
+        mine_the_claim(ctx.wallet.services(), &txid);
+        let report = pass(&ctx, now() + 601).await;
+        assert_eq!(report.mined, vec![txid], "{said:?}");
+        assert_eq!(
+            spendable(ctx.wallet.storage()).await.cast_unsigned(),
+            gift.plan.covenant.amount + gift.plan.change,
+            "{said:?}: the claim's coin"
+        );
+    }
+}
+
+/// A claim that reached nobody (no broadcaster is configured, or each was
+/// left alone) was not handed over: an ordinary error, nothing followed.
+#[tokio::test]
+async fn a_claim_that_reached_nobody_is_an_error_and_not_followed() {
+    use crate::test_support::posts::{result, Said};
+    use bsv_wallet_toolbox::services::mock::MockErrorKind;
+
+    for alone in [true, false] {
+        let gift = Claim::new();
+        let txid = gift.plan.claim_txid.clone();
+        let builder = unmined_then_mined(&gift);
+        let builder = if alone {
+            let mut left_alone = result("ArcadeV2", &txid, Said::Faulted);
+            left_alone.status = "nothingSent".to_string();
+            builder.post_beef_response(MockResponse::Success(vec![left_alone]))
+        } else {
+            let (kind, said) = (MockErrorKind::NoServicesAvailable, "none".to_string());
+            builder.post_beef_response(MockResponse::Error(kind, said))
+        };
+        let ctx = context(&gift.root, storage().await, builder.build(), Chain::Main).await;
+        let Err(fault) = claim_gift(&ctx, &gift).await else {
+            panic!("told as claimed");
+        };
+        assert!(!format!("{fault:#}").contains("not settled"), "{fault:#}");
+        assert!(bsv_wallet_cli::not_settled::exit_code(fault, false).is_err());
+        assert!(held(&ctx, &txid).await.starts_with("row: None"));
+    }
+}
