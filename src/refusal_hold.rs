@@ -72,6 +72,12 @@ pub const ABSENCE_REASON: &str = "refused by the broadcaster, absent from every 
 pub const UNANSWERED_REASON: &str =
     "a broadcaster that received it may still hold it; absent from the broadcaster asked and every chain index";
 
+/// The reason any road records for a payment a broadcaster contends: it is
+/// neither refused nor absent.
+pub const CONTENDED_REASON: &str =
+    "a broadcaster says that another transaction spends the same coin, and may still hold it \
+     beside that one; one of the two will be mined";
+
 /// What a place does with a refused payment on the definitive absence: the
 /// setting it runs under and the road it opens a hold by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +114,10 @@ pub enum AtAbsence {
     /// Retired as before (`release`, a payment that holds no input of
     /// ours, or a row whose hold ended).
     Retire,
+    /// Neither held nor retired, under either value: a broadcaster keeps it
+    /// and may still get it mined, and no hold is opened (`release`, a
+    /// payment that holds no input of ours, or a row whose hold ended).
+    Kept,
 }
 
 /// A place's step on the definitive absence of `txid`, a payment no
@@ -117,6 +127,10 @@ pub enum AtAbsence {
 /// never a retire. A payment that holds no input of ours has nothing to
 /// hold, and the place retires it as under `release`. A dry run
 /// (`execute` false) reads what the execute would find and writes nothing.
+///
+/// Never [`AtAbsence::Retire`] where a broadcaster's last word on record is
+/// that it keeps the payment ([`release::kept_on_record`]): the absence was
+/// answered by the one broadcaster asked, and that word may be another's.
 ///
 /// # Errors
 ///
@@ -129,11 +143,58 @@ pub async fn hold_on_absence(
     now: i64,
     proof: ProofReading<'_>,
 ) -> Result<AtAbsence> {
+    let kept = release::kept_on_record(storage, txid).await?;
+    let reason = match kept {
+        Some(release::Why::Contending) => CONTENDED_REASON,
+        _ => holding.road.reason(),
+    };
+    let at = hold_for(storage, txid, (holding, reason), (execute, now), proof).await?;
+    Ok(unless_kept(at, kept.is_some()))
+}
+
+/// A place's step on a payment the broadcaster asked says it contends
+/// ([`crate::broadcast_verify::BroadcastVerification::Contended`]): held under
+/// `hold`, and never retired under either value.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn hold_contended(
+    storage: &StorageSqlx,
+    txid: &str,
+    holding: Holding,
+    execute: bool,
+    now: i64,
+    proof: ProofReading<'_>,
+) -> Result<AtAbsence> {
+    let why = (holding, CONTENDED_REASON);
+    let at = hold_for(storage, txid, why, (execute, now), proof).await?;
+    Ok(unless_kept(at, true))
+}
+
+/// `at`, a retire turned into [`AtAbsence::Kept`] for a payment a broadcaster
+/// `kept`.
+const fn unless_kept(at: AtAbsence, kept: bool) -> AtAbsence {
+    match at {
+        AtAbsence::Retire if kept => AtAbsence::Kept,
+        at => at,
+    }
+}
+
+/// The hold of `txid` opened with `reason` where `holding` holds, and what
+/// was found.
+async fn hold_for(
+    storage: &StorageSqlx,
+    txid: &str,
+    (holding, reason): (Holding, &str),
+    (execute, now): (bool, i64),
+    proof: ProofReading<'_>,
+) -> Result<AtAbsence> {
     if !holding.holds() {
         return Ok(AtAbsence::Retire);
     }
     let opening = if execute {
-        open_or_say(storage, txid, holding.road, holding.road.reason(), now).await?
+        open_or_say(storage, txid, holding.road, reason, now).await?
     } else {
         crate::store::refusal_hold::would_open(storage.pool(), txid).await?
     };

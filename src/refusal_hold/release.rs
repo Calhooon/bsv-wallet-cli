@@ -25,8 +25,8 @@
 //! 4. The definitive absence asked again now
 //!    ([`BroadcastVerifier::verify_report`], read as place 1 reads it):
 //!    anything but the broadcaster's own negative beside every voting chain
-//!    index's clean 404 is refused. Its word that another transaction spends
-//!    the same coin is no negative: it keeps the payment beside that one.
+//!    index's clean 404 is refused, its word that it contends the payment
+//!    with another among them (the verdict's own reading).
 //! 5. On the definitive absence: a live payment is retired by the retire
 //!    `release` would have run ([`crate::broadcast_reconcile`]'s guarded
 //!    poisoned-chain retire), and nothing wider, its request claimed just
@@ -60,7 +60,7 @@ use crate::broadcast_reconcile::{
     classify, retire_never_announced, unanswered, Guarded, Probe, RetireAct,
 };
 use crate::broadcast_verify::{
-    BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
+    BroadcastVerification, BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
 use crate::server::post_word::answers::{self, Unanswered, NOBODY};
 use crate::store::refusal_hold::Claim;
@@ -246,6 +246,44 @@ pub async fn may_hold_now(
         .collect())
 }
 
+/// Whether a broadcaster keeps `txid` by its own last word on this wallet's
+/// record, and which word: that another transaction spends the same coin
+/// ([`Why::Contending`]) or that a parent is missing ([`Why::Orphaned`]).
+/// Such a word stands until that broadcaster refuses a later post, whatever
+/// a post nobody reported or another broadcaster says since. Silence is no
+/// such word: [`may_hold_now`] judges it. A payment from before the library's
+/// post record has its notes alone, which do not keep the two words apart
+/// ([`Why::Silent`] then). Reads only, and creates no table.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn kept_on_record(storage: &StorageSqlx, txid: &str) -> Result<Option<Why>> {
+    let record = crate::retire_guard::post_record(storage, txid).await?;
+    if let Some(record) = record.filter(|record| record.written_as_leaving) {
+        let kept = record.answers.iter().filter(|one| !one.keeps_nothing);
+        let words: Vec<Why> = kept.filter_map(word_kept).collect();
+        let contending = words.iter().find(|why| **why == Why::Contending);
+        return Ok(contending.or_else(|| words.first()).copied());
+    }
+    let found = crate::store::request_history(storage.pool(), txid).await?;
+    let history = found.map(|(history, _)| history).unwrap_or_default();
+    let last = answers::posts(&history, txid).pop();
+    Ok(last
+        .filter(|post| !post.holds.is_empty())
+        .map(|_| Why::Silent))
+}
+
+/// The word by which a broadcaster says that it keeps a payment, on the post
+/// record's `answer`: `None` for any other.
+fn word_kept(answer: &PostAnswer) -> Option<Why> {
+    match answer.answer.as_deref() {
+        Some("doubleSpend") => Some(Why::Contending),
+        Some("orphanMempool") => Some(Why::Orphaned),
+        _ => None,
+    }
+}
+
 /// Who may still hold a payment, and since when: the one rule a release waits
 /// by. `record` is the wallet library's post record, `noted` the posts on the
 /// request's notes, which alone carry times.
@@ -302,11 +340,7 @@ fn may_hold(record: &PostRecord, noted: &[answers::Post]) -> Vec<MayHold> {
                 since: None,
                 asked_again: None,
             }),
-            why: match one.answer.as_deref() {
-                Some("doubleSpend") => Why::Contending,
-                Some("orphanMempool") => Why::Orphaned,
-                _ => Why::Silent,
-            },
+            why: word_kept(one).unwrap_or(Why::Silent),
         })
         .collect();
     // Reported since, but not by these: their last answer is older than a
@@ -660,11 +694,11 @@ impl Releaser<'_> {
         let presence = self.verifier.verify_report(txid).await;
         let words = presence_words(&presence);
         Ok(match classify(&presence) {
-            // Its word is that it keeps the payment beside another: no negative.
-            Probe::Fatal if presence.broadcaster_contends => Some(Refusal::NotAbsent(words)),
             Probe::Fatal => None,
             Probe::Chain(_) | Probe::Absent | Probe::Held => Some(Refusal::Seen(words)),
-            Probe::Refused | Probe::Inconclusive => Some(Refusal::NotAbsent(words)),
+            Probe::Contended | Probe::Refused | Probe::Inconclusive => {
+                Some(Refusal::NotAbsent(words))
+            }
         })
     }
 
@@ -882,7 +916,7 @@ pub fn closed_by(report: &super::CloseReport, txid: &str) -> Option<EndedBy> {
 /// The retire's guard refused: a broadcaster took `taken`, of its set.
 fn taken_in_the_set(taken: &str) -> Refusal {
     Refusal::Taken(format!(
-        "the retire's set holds {taken}, which a broadcaster took"
+        "the retire's set holds {taken}, which a broadcaster took or still keeps"
     ))
 }
 
@@ -905,7 +939,7 @@ fn not_retired(outcome: &PoisonOutcome) -> Refusal {
 /// chain indexes'.
 #[must_use]
 pub fn presence_words(report: &PresenceReport) -> String {
-    let broadcaster = if report.broadcaster_contends {
+    let broadcaster = if report.verification == BroadcastVerification::Contended {
         "the broadcaster says that another transaction spends the same coin, and may still hold \
          this one beside it"
             .to_string()

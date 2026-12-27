@@ -106,6 +106,9 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Resul
                 "checks": locked,
             },
         });
+        if !report.contended.is_empty() {
+            answer["contended"] = serde_json::json!(report.contended);
+        }
         // The holds' keys, only when a hold was opened or found open.
         if !report.refusal_held.is_empty() || !report.held_open.is_empty() {
             answer["refusalHeld"] = serde_json::json!(report.refusal_held);
@@ -165,6 +168,9 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Resul
     }
     for txid in &report.fatal {
         println!("    REJECTED by the broadcaster and absent from every chain index: {txid}");
+    }
+    for txid in &report.contended {
+        println!("    {}: {txid}", super::cleanup_abandoned::CONTENDED_NOTE);
     }
     for txid in &report.refusal_held {
         println!(

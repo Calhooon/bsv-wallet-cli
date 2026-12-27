@@ -59,7 +59,9 @@
 //! from an ARC-style store, any 200 from the chain index), *held* (the store
 //! has the bytes, the network has not vouched: pre-gate statuses, an
 //! orphan-pool hit), a *fatal* verdict from the broadcaster we submitted
-//! through (`REJECTED` / `DOUBLE_SPEND_ATTEMPTED`), absence, or unknown.
+//! through (`REJECTED`), its word that it keeps ours *contending* with
+//! another spend of the same coin (`DOUBLE_SPEND_ATTEMPTED`), absence, or
+//! unknown.
 //! [`BroadcastVerifier::verify_report`] surfaces all of it in a
 //! [`PresenceReport`]; the served follow-up credits the wallet's broadcast
 //! memory (`seen` for the tx AND its unproven ancestors: presence of the
@@ -151,6 +153,12 @@ pub enum BroadcastVerification {
     /// the broadcast was silently dropped (classic ARC 465 fee-too-low on a
     /// deep unconfirmed BEEF, an Arcade `REJECTED`). The funds were NOT sent.
     Rejected,
+    /// The broadcaster we submitted through says that another transaction
+    /// spends the same coin (`DOUBLE_SPEND_ATTEMPTED`): it keeps ours beside
+    /// that one, and one of the two will be mined. Neither sent nor absent:
+    /// no caller retires, releases or pays again on it, whatever the chain
+    /// indexes say ([`broadcaster_word`]).
+    Contended,
     /// No source could give an answer that clears the evidence bar. Callers must
     /// NOT treat this as a failure (avoids false negatives when the confirmation
     /// service is unreachable, or when only the *wrong* plane reports absence).
@@ -171,6 +179,7 @@ impl BroadcastVerification {
                  Fetch merkle proofs for the confirmed ancestors (run `bsv-wallet tick` with \
                  CHAINTRACKS_URL set) or fund from a confirmed UTXO, then retry."
             )),
+            BroadcastVerification::Contended => Err(anyhow::anyhow!("not settled: {txid}")),
             BroadcastVerification::Confirmed | BroadcastVerification::Inconclusive => Ok(()),
         }
     }
@@ -243,20 +252,16 @@ pub struct PresenceReport {
     /// evidence; `chain_index` is then not `Present`).
     pub chain_index_by: Option<&'static str>,
     /// The broadcaster we submitted through reports a fatal status
-    /// (`REJECTED` / `DOUBLE_SPEND_ATTEMPTED`). Its word alone: the
+    /// (`REJECTED`). Its word alone: the
     /// reconciler retires on it only with the clean absence of every voting
     /// chain index (`verification` `Rejected`), never beside a chain index
     /// that could not look.
     pub broadcaster_fatal: bool,
-    /// That fatal status is `DOUBLE_SPEND_ATTEMPTED`: the broadcaster keeps
-    /// the transaction beside another that spends the same coin, and may
-    /// still get it mined. It refuses nothing by it, so
-    /// `bsv-wallet release-held` frees nothing on it.
-    pub broadcaster_contends: bool,
     /// In the last probe round the chain index answered absent, the
     /// broadcaster answered (held, seen, absent or fatal) and no third-party
     /// node vouched for the transaction: it is not on the network right
-    /// now, whatever the broadcaster says. The reconciler's absence rule
+    /// now, whatever the broadcaster says. Never beside a broadcaster that
+    /// contends the transaction. The reconciler's absence rule
     /// acts on it; it is NOT a verdict by itself.
     pub network_absent: bool,
 }
@@ -271,7 +276,6 @@ impl PresenceReport {
             chain_index: ChainIndexAnswer::Unknown,
             chain_index_by: None,
             broadcaster_fatal: false,
-            broadcaster_contends: false,
             network_absent: false,
         }
     }
@@ -286,11 +290,13 @@ enum Presence {
     Held,
     /// The source saw the tx on the network (or mined).
     Present(NetworkEvidence),
-    /// The broadcaster we submitted through reports `REJECTED` /
-    /// `DOUBLE_SPEND_ATTEMPTED`: a definitive negative from the scope that
-    /// holds our submission. Counts as its absence vote. `contends` for the
-    /// second ([`PresenceReport::broadcaster_contends`]).
-    Fatal { contends: bool },
+    /// The broadcaster we submitted through reports `REJECTED`: a definitive
+    /// negative from the scope that holds our submission. Counts as its
+    /// absence vote.
+    Fatal,
+    /// It reports `DOUBLE_SPEND_ATTEMPTED`: it keeps the transaction beside
+    /// another that spends the same coin. Never an absence vote.
+    Contends,
     /// Source definitively does not have the tx (HTTP 404 from a real handler).
     Absent,
     /// Source could not give a definitive answer (auth error, 5xx, network
@@ -844,9 +850,12 @@ impl BroadcastVerifier {
                             round.broadcaster_answered = true;
                         }
                     }
-                    Presence::Fatal { contends } => {
+                    Presence::Contends => {
+                        round.contends = true;
+                        round.broadcaster_answered = true;
+                    }
+                    Presence::Fatal => {
                         round.fatal = true;
-                        round.contends = contends;
                         round.broadcaster_answered = true;
                         round.votes.record(src.absence);
                     }
@@ -884,7 +893,6 @@ impl BroadcastVerifier {
 
         if let Some(round) = last {
             report.broadcaster_fatal = round.fatal;
-            report.broadcaster_contends = round.contends;
             report.chain_index = if round.votes.chain_index {
                 ChainIndexAnswer::Absent
             } else {
@@ -909,6 +917,7 @@ impl BroadcastVerifier {
             // stand against the two voting indexes' clean 404s.
             report.network_absent = round.votes.chain_index
                 && round.broadcaster_answered
+                && !round.contends
                 && round.third_party_evidence.is_none();
             let held = round.held
                 || round.broadcaster_evidence.is_some()
@@ -916,6 +925,8 @@ impl BroadcastVerifier {
                 || round.index_word.is_some();
             report.verification = if held {
                 BroadcastVerification::Confirmed
+            } else if round.contends {
+                BroadcastVerification::Contended
             } else if round.votes.is_definitive() {
                 BroadcastVerification::Rejected
             } else {
@@ -1033,7 +1044,11 @@ impl BroadcastVerifier {
                     return reply;
                 }
                 Presence::Absent if votes => absent += 1,
-                Presence::Absent | Presence::Held | Presence::Fatal { .. } | Presence::Unknown => {
+                Presence::Absent
+                | Presence::Held
+                | Presence::Fatal
+                | Presence::Contends
+                | Presence::Unknown => {
                     if votes {
                         could_not_look = true;
                     }
@@ -1090,12 +1105,12 @@ struct RoundResult {
     votes: AbsenceVotes,
     /// Some source holds the tx (no network evidence).
     held: bool,
-    /// The broadcaster we submitted through answered (held, seen, absent or
-    /// fatal).
+    /// The broadcaster we submitted through answered (held, seen, absent,
+    /// contending or fatal).
     broadcaster_answered: bool,
     /// The broadcaster reported a fatal verdict.
     fatal: bool,
-    /// That verdict was a double spend, which it keeps contending.
+    /// The broadcaster keeps the transaction contending with another.
     contends: bool,
     /// The broadcaster reported network-level presence (its plane's word,
     /// with the provider to credit).
@@ -1117,6 +1132,43 @@ struct ChainIndexReply {
     /// When `answer` is not chain evidence: the index that answered with a
     /// presence word only (BananaBlocks' `known`).
     known_by: Option<&'static str>,
+}
+
+/// What `txStatus`, the word of the broadcaster we submitted through (Arcade,
+/// or a classic ARC), says of our transaction. The ONE judgment of which of
+/// its words are a negative: the verdict is built on it, and every road that
+/// retires, holds, releases or tells a person anything reads the verdict.
+///
+/// A negative, the broadcaster's own absence vote:
+/// - `REJECTED`: it refused the transaction and will never relay it, so it
+///   holds nothing. (Its JSON 404, "no such transaction", is the other
+///   negative, read in [`probe`].)
+///
+/// Not a negative:
+/// - `DOUBLE_SPEND_ATTEMPTED`: another transaction spends the same coin. It
+///   refuses nothing by it: it keeps ours beside the other one until one of
+///   the two is mined, and that may be ours.
+/// - `SEEN_IN_ORPHAN_MEMPOOL`: a parent is missing. It keeps ours until the
+///   parent comes.
+/// - `RECEIVED`, `STORED`, `ANNOUNCED_TO_NETWORK`, `SENT_TO_NETWORK`,
+///   `ACCEPTED_BY_NETWORK` and any word not known here: it has the bytes, and
+///   no node has vouched for them yet.
+/// - `SEEN_ON_NETWORK`, `SEEN_MULTIPLE_NODES`, `MINED`, `IMMUTABLE`,
+///   `CONFIRMED`: a node has it, or a block does.
+fn broadcaster_word(kind: SourceKind, tx_status: &str) -> Presence {
+    if tx_status == "DOUBLE_SPEND_ATTEMPTED" {
+        return Presence::Contends;
+    }
+    let status = match kind {
+        SourceKind::Arcade => BroadcastStatus::from_arcade_status(tx_status),
+        _ => BroadcastStatus::from_arc_status(tx_status),
+    };
+    match status {
+        BroadcastStatus::Seen => Presence::Present(NetworkEvidence::Seen),
+        BroadcastStatus::Mined => Presence::Present(NetworkEvidence::Mined),
+        BroadcastStatus::Rejected => Presence::Fatal,
+        BroadcastStatus::Accepted | BroadcastStatus::Unknown => Presence::Held,
+    }
 }
 
 /// Read a 200 body according to the source kind.
@@ -1156,24 +1208,15 @@ fn presence_of_body(src: &StatusSource, body: &str) -> Presence {
             else {
                 return Presence::Held;
             };
-            let status = match src.kind {
-                SourceKind::Arcade => BroadcastStatus::from_arcade_status(tx_status),
-                _ => BroadcastStatus::from_arc_status(tx_status),
-            };
-            match status {
-                BroadcastStatus::Seen => Presence::Present(NetworkEvidence::Seen),
-                BroadcastStatus::Mined => Presence::Present(NetworkEvidence::Mined),
-                BroadcastStatus::Rejected => {
-                    if src.absence == AbsenceAuthority::Broadcaster {
-                        let contends = tx_status == "DOUBLE_SPEND_ATTEMPTED";
-                        Presence::Fatal { contends }
-                    } else {
-                        // A store we did not submit to rejecting a copy it
-                        // was handed by someone says nothing about ours.
-                        Presence::Unknown
-                    }
+            match broadcaster_word(src.kind, tx_status) {
+                // A store we did not submit to refusing a copy it was handed
+                // by someone says nothing about ours.
+                Presence::Fatal | Presence::Contends
+                    if src.absence != AbsenceAuthority::Broadcaster =>
+                {
+                    Presence::Unknown
                 }
-                BroadcastStatus::Accepted | BroadcastStatus::Unknown => Presence::Held,
+                word => word,
             }
         }
     }
@@ -1566,11 +1609,11 @@ mod tests {
         );
         assert_eq!(
             presence_of_body(&arcade, r#"{"txid":"x","txStatus":"REJECTED"}"#),
-            Presence::Fatal { contends: false }
+            Presence::Fatal
         );
         assert_eq!(
             presence_of_body(&arcade, r#"{"txStatus":"DOUBLE_SPEND_ATTEMPTED"}"#),
-            Presence::Fatal { contends: true }
+            Presence::Contends
         );
         assert_eq!(
             presence_of_body(&arcade, "{}"),
@@ -2035,6 +2078,40 @@ mod tests {
         assert_eq!(report.verification, BroadcastVerification::Inconclusive);
         assert!(report.broadcaster_fatal);
         assert!(!report.network_absent);
+    }
+
+    /// The broadcaster keeps ours beside another transaction that spends the
+    /// same coin: with the index's clean 404 the verdict is its own word,
+    /// never the definitive absence nor a vote for the network's. A chain
+    /// index that holds ours says more than the contention.
+    #[tokio::test]
+    async fn a_broadcaster_that_contends_the_payment_is_not_its_absence() {
+        let word = r#"{"txid":"x","txStatus":"DOUBLE_SPEND_ATTEMPTED"}"#;
+        let contends = mock_status_server_body(word).await;
+        let absent = mock_status_server(StatusCode::NOT_FOUND).await;
+        let present = mock_status_server(StatusCode::OK).await;
+        for (index, expected) in [
+            (&absent, BroadcastVerification::Contended),
+            (&present, BroadcastVerification::Confirmed),
+        ] {
+            let verifier = verifier_with(vec![
+                source_kind(
+                    "broadcaster",
+                    &contends,
+                    AbsenceAuthority::Broadcaster,
+                    SourceKind::Arcade,
+                ),
+                source_kind(
+                    "chain-index",
+                    index,
+                    AbsenceAuthority::ChainIndex,
+                    SourceKind::ChainIndex,
+                ),
+            ]);
+            let report = verifier.verify_report(TXID).await;
+            assert_eq!(report.verification, expected);
+            assert!(!report.broadcaster_fatal && !report.network_absent);
+        }
     }
 
     #[tokio::test]

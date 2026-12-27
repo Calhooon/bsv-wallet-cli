@@ -33,7 +33,8 @@
 //!   still hold the payment: under `REFUSED_PAYMENT_COINS=hold` (the
 //!   default) the payment is held instead ([`crate::refusal_hold`], road
 //!   `createAction`) and the caller is answered that it is held, not failed;
-//!   under `release` it is retired as before ([`absent_untaken`]).
+//!   under `release` it is retired as before, unless a broadcaster says that
+//!   it keeps it: then it stays as it is ([`absent_untaken`]).
 //!
 //! # The broadcast memory (0.3.58)
 //!
@@ -157,6 +158,12 @@ where
                             "post-broadcast verification: inconclusive (kept; the reconcile sweeps decide later)"
                         );
                     }
+                    BroadcastVerification::Contended => {
+                        tracing::warn!(
+                            txid = %txid,
+                            "post-broadcast verification: the broadcaster keeps it beside another transaction that spends the same coin (kept)"
+                        );
+                    }
                     BroadcastVerification::Rejected => {
                         tracing::warn!(
                             txid = %txid,
@@ -180,9 +187,9 @@ where
             on_report(txid, report).await;
             match verification {
                 BroadcastVerification::Rejected => FollowUp::Rejected,
-                BroadcastVerification::Confirmed | BroadcastVerification::Inconclusive => {
-                    FollowUp::Proceed
-                }
+                BroadcastVerification::Confirmed
+                | BroadcastVerification::Contended
+                | BroadcastVerification::Inconclusive => FollowUp::Proceed,
             }
         }
     }
@@ -199,6 +206,8 @@ where
 ///   [`absent_untaken`] (retired, or held under `opts`' setting where a
 ///   broadcaster did not answer its post); on one a broadcaster took →
 ///   nothing (kept, re-asked; [`crate::retire_guard::broadcaster_took`]).
+/// * a `Contended` verdict on one no broadcaster took → the same, never
+///   retired.
 /// * anything else → nothing.
 ///
 /// `opts` are the tracker's parameters the door runs under: its
@@ -263,9 +272,10 @@ pub async fn apply_presence_report(
             "network presence recorded: the package's ancestors connected"
         );
     }
-    if report.verification == BroadcastVerification::Rejected {
+    let contends = report.verification == BroadcastVerification::Contended;
+    if contends || report.verification == BroadcastVerification::Rejected {
         match crate::retire_guard::broadcaster_took(storage.pool(), txid).await {
-            Ok(false) => absent_untaken(storage, services, opts, txid).await,
+            Ok(false) => absent_untaken(storage, services, opts, txid, contends).await,
             Ok(true) => tracing::warn!(
                 txid = %txid,
                 "absent per the probe, but a broadcaster took it: kept, re-asked until a proof, a node verdict or a competitor's checked proof"
@@ -304,7 +314,9 @@ async fn somebody_may_hold(storage: &StorageSqlx, txid: &str) -> bool {
 /// same coin keeps both): under
 /// `hold` its hold is opened by the reconciler's own step
 /// ([`crate::refusal_hold::hold_on_absence`]) and nothing is freed; under
-/// `release` it is retired as before. A payment that holds no input of ours
+/// `release` it is retired as before. Under either value it is never retired
+/// where a broadcaster says that it keeps it: the one asked just now
+/// (`contends`), or any by its last word on record. A payment that holds no input of ours
 /// has nothing to hold and is retired. A hold that could not be written
 /// leaves the payment as it is, its inputs locked.
 pub async fn absent_untaken(
@@ -312,16 +324,31 @@ pub async fn absent_untaken(
     services: &dyn WalletServices,
     opts: &TickOptions,
     txid: &str,
+    contends: bool,
 ) {
     let holding = Holding::new(opts.refused_coins, Road::CreateAction);
     // A payment another road retired while the probe ran is ended already:
     // a hold of it would keep nothing a retire has not judged.
     let live = tx_status(storage, txid).await.as_deref() != Some("failed");
-    if holding.holds() && live && somebody_may_hold(storage, txid).await {
+    if contends && !live {
+        return;
+    }
+    if contends || (live && (!holding.holds() || somebody_may_hold(storage, txid).await)) {
         let now = chrono::Utc::now().timestamp();
         let proof = Some((services, opts));
-        let at = crate::refusal_hold::hold_on_absence(storage, txid, holding, true, now, proof);
-        match at.await {
+        let at = if contends {
+            crate::refusal_hold::hold_contended(storage, txid, holding, true, now, proof).await
+        } else {
+            crate::refusal_hold::hold_on_absence(storage, txid, holding, true, now, proof).await
+        };
+        match at {
+            Ok(AtAbsence::Kept) => {
+                tracing::warn!(
+                    txid = %txid,
+                    "absent broadcast kept, not retired: a broadcaster says that it keeps it and may still get it mined"
+                );
+                return;
+            }
             Ok(AtAbsence::Held | AtAbsence::Open) => {
                 tracing::warn!(
                     txid = %txid,

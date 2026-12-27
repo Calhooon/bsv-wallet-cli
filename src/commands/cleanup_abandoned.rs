@@ -104,6 +104,10 @@ pub struct ReconcileReport {
     /// kept, never abandoned (bsv-stack-lean #66; #24). They stay, re-asked,
     /// until a proof, a node verdict or a competitor's checked proof.
     pub absent_announced: Vec<String>,
+    /// txids a broadcaster keeps beside another transaction that spends the
+    /// same coin, by its status now or its last word on record: they may still
+    /// be mined, so they are never abandoned, under either value.
+    pub contended: Vec<String>,
     /// txids absent from the chain index PAST the threshold while the
     /// broadcaster still holds or has seen them: `(txid, age in minutes)`.
     /// A broadcaster's SEEN is not chain evidence, and the broadcaster
@@ -483,6 +487,9 @@ pub enum Verdict {
     /// still holds or has seen it: a broadcaster took it, so it is named and
     /// kept (until 0.7.2 abandoned).
     AbsentPastThreshold,
+    /// A broadcaster keeps it beside another transaction that spends the same
+    /// coin: it may still be mined, so it is kept whatever the indexes say.
+    Contended,
     /// An input is chain-spent by a DIFFERENT tx whose checked proof is at the
     /// spend depth.
     DeadConflict,
@@ -517,6 +524,7 @@ pub fn presence_verdict(
     }
     match presence.verification {
         BroadcastVerification::Rejected => Verdict::DeadAbsent,
+        BroadcastVerification::Contended => Verdict::Contended,
         _ if presence.network_absent => {
             if age_minutes >= absence_minutes {
                 Verdict::AbsentPastThreshold
@@ -658,10 +666,25 @@ where
             report.absent_announced.push(txid.clone());
             continue;
         }
-        if verdict == Verdict::DeadAbsent {
-            let at =
-                crate::refusal_hold::hold_on_absence(storage, &txid, holding, execute, now, proof);
-            match at.await? {
+        let contends = verdict == Verdict::Contended;
+        // A contended payment a broadcaster took is kept with no hold, as one
+        // found absent is above.
+        if contends && crate::retire_guard::broadcaster_took(pool, &txid).await? {
+            report.contended.push(txid);
+            continue;
+        }
+        if contends || verdict == Verdict::DeadAbsent {
+            use crate::refusal_hold::{hold_contended, hold_on_absence};
+            let at = if contends {
+                hold_contended(storage, &txid, holding, execute, now, proof).await
+            } else {
+                hold_on_absence(storage, &txid, holding, execute, now, proof).await
+            };
+            match at? {
+                crate::refusal_hold::AtAbsence::Kept => {
+                    report.contended.push(txid.clone());
+                    continue;
+                }
                 crate::refusal_hold::AtAbsence::Held => {
                     report.held.push(txid.clone());
                     continue;
@@ -676,6 +699,7 @@ where
         match verdict {
             Verdict::Kept => report.kept.push(txid.clone()),
             Verdict::Inconclusive => report.inconclusive.push(txid.clone()),
+            Verdict::Contended => report.contended.push(txid.clone()),
             Verdict::AbsentOnClock => report.absent_on_clock.push((txid.clone(), age_minutes)),
             Verdict::DeadAbsent => report.abandoned.push(txid.clone()),
             Verdict::AbsentPastThreshold => report
@@ -699,7 +723,10 @@ where
         let req_status: String = row.get("req_status");
         let age_minutes: i64 = row.get("age_minutes");
         let presence = probe(txid.clone()).await;
+        let kept = crate::refusal_hold::release::kept_on_record(storage, &txid).await?;
         match presence_verdict(&presence, age_minutes, absence_minutes) {
+            // One a broadcaster keeps may still be mined: its proof is asked.
+            Verdict::DeadAbsent if kept.is_some() => report.stale_reqs_kept.push(txid),
             Verdict::DeadAbsent | Verdict::AbsentPastThreshold => {
                 report.stale_reqs_retired.push(txid);
                 retire_reqs.push((req_id, req_status));
@@ -868,6 +895,10 @@ pub(crate) fn held_lines(report: &ReconcileReport) -> Vec<String> {
     }
     lines
 }
+
+/// Said of each payment a broadcaster contends.
+pub(crate) const CONTENDED_NOTE: &str = "keep (a broadcaster holds it beside another transaction \
+     that spends the same coin, and one of the two will be mined: do not pay again)";
 
 /// Said once a run beside an open hold, under either value of
 /// `REFUSED_PAYMENT_COINS`.
@@ -1063,6 +1094,9 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
             txid
         );
     }
+    for txid in &report.contended {
+        println!("    {CONTENDED_NOTE}: {txid}");
+    }
     for (txid, age) in &report.absent_past_threshold {
         println!(
             "    keep (absent from the chain index for {} min, past the {}-min threshold, while the broadcaster holds it: a broadcaster took it): {}",
@@ -1136,7 +1170,7 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
             crate::broadcast_reconcile::Guarded::Ran(poison) => poison,
             crate::broadcast_reconcile::Guarded::Kept { taken, .. } => {
                 println!(
-                    "    the unproven descendants of {} are kept: a broadcaster took {}",
+                    "    the unproven descendants of {} are kept: a broadcaster took or still keeps {}",
                     txid, taken
                 );
                 continue;
@@ -1451,7 +1485,6 @@ mod tests {
             chain_index: ChainIndexAnswer::Present(NetworkEvidence::Mined),
             chain_index_by: None,
             broadcaster_fatal: false,
-            broadcaster_contends: false,
             network_absent: false,
         }
     }
@@ -1466,7 +1499,6 @@ mod tests {
             chain_index: ChainIndexAnswer::Absent,
             chain_index_by: None,
             broadcaster_fatal: false,
-            broadcaster_contends: false,
             network_absent: true,
         }
     }
@@ -1480,7 +1512,6 @@ mod tests {
             chain_index: ChainIndexAnswer::Absent,
             chain_index_by: None,
             broadcaster_fatal: false,
-            broadcaster_contends: false,
             network_absent: true,
         }
     }

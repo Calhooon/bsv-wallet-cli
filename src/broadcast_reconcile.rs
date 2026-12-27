@@ -259,6 +259,10 @@ pub struct ReconcileBroadcastsReport {
     /// The broadcaster's refusal with no clean absence at the chain indexes
     /// (one could not look, or none is configured): a hint, kept (txids).
     pub refusal_hints: Vec<String>,
+    /// A broadcaster keeps it beside another transaction that spends the same
+    /// coin, by its status now or its last word on record: never a root,
+    /// under either value (txids).
+    pub contended: Vec<String>,
     /// The definitive absence under `hold` of a payment no broadcaster
     /// took: a hold opened (on a dry run, one would be), no root (txids).
     pub refusal_held: Vec<String>,
@@ -267,8 +271,8 @@ pub struct ReconcileBroadcastsReport {
     pub held_open: Vec<String>,
     /// The poison retirements run (or, on a dry run, simulated), in order.
     pub retired: Vec<PoisonReport>,
-    /// Retires refused because a broadcaster took a transaction of the set:
-    /// `(origin, the transaction a broadcaster took)` (rule 5).
+    /// Retires refused because a broadcaster took a transaction of the set, or
+    /// contends it: `(origin, that transaction)` (rule 5).
     pub kept_announced: Vec<(String, String)>,
     /// The locked-input re-checks of this pass.
     pub locked: LockedInputReport,
@@ -470,12 +474,22 @@ pub async fn run_pass(
             }
             Probe::Fatal => {
                 report.fatal.push(txid.clone());
-                match at_the_absence(storage, services, txid, opts).await? {
+                match at_the_absence(storage, services, txid, opts, false).await? {
                     Absence::Open => report.held_open.push(txid.clone()),
                     Absence::Held => report.refusal_held.push(txid.clone()),
+                    Absence::Kept => report.contended.push(txid.clone()),
                     Absence::Retire => {
                         roots.push((txid.clone(), crate::refusal_hold::ABSENCE_REASON));
                     }
+                }
+            }
+            Probe::Contended => {
+                report.contended.push(txid.clone());
+                match at_the_absence(storage, services, txid, opts, true).await? {
+                    Absence::Open => report.held_open.push(txid.clone()),
+                    Absence::Held => report.refusal_held.push(txid.clone()),
+                    // A broadcaster took it, or no hold is opened: kept.
+                    Absence::Kept | Absence::Retire => {}
                 }
             }
             Probe::Refused => report.refusal_hints.push(txid.clone()),
@@ -541,15 +555,19 @@ enum Absence {
     /// A retire root, as before the hold (`release`, or a payment a
     /// broadcaster took, whose retire the guard refuses).
     Retire,
+    /// A broadcaster keeps it beside another: never a root.
+    Kept,
 }
 
 /// Place 1's read before a root is pushed: an open hold is never retired,
-/// under either value; under `hold` a payment no broadcaster took is held.
+/// under either value; under `hold` a payment no broadcaster took is held;
+/// one the broadcaster asked `contends` is never a root.
 async fn at_the_absence(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
     txid: &str,
     opts: &ReconcileOptions,
+    contends: bool,
 ) -> Result<Absence> {
     if crate::refusal_hold::is_held(storage.pool(), txid).await? {
         return Ok(Absence::Open);
@@ -558,13 +576,18 @@ async fn at_the_absence(
         opts.refused_coins,
         crate::refusal_hold::Road::ReconcileBroadcasts,
     );
-    if !holding.holds() || crate::retire_guard::broadcaster_took(storage.pool(), txid).await? {
+    if crate::retire_guard::broadcaster_took(storage.pool(), txid).await? {
         return Ok(Absence::Retire);
     }
     let now = Utc::now().timestamp();
     let proof = Some((services, &opts.tick));
-    let at = crate::refusal_hold::hold_on_absence(storage, txid, holding, opts.execute, now, proof);
-    Ok(match at.await? {
+    let at = if contends {
+        crate::refusal_hold::hold_contended(storage, txid, holding, opts.execute, now, proof).await
+    } else {
+        crate::refusal_hold::hold_on_absence(storage, txid, holding, opts.execute, now, proof).await
+    };
+    Ok(match at? {
+        crate::refusal_hold::AtAbsence::Kept => Absence::Kept,
         crate::refusal_hold::AtAbsence::Held => Absence::Held,
         crate::refusal_hold::AtAbsence::Open => Absence::Open,
         crate::refusal_hold::AtAbsence::Retire => Absence::Retire,
@@ -643,7 +666,7 @@ pub async fn run_sweep(
 pub(crate) enum Guarded {
     /// The toolbox's retire ran (a dry run when not executing); its report.
     Ran(PoisonReport),
-    /// Nothing written: a broadcaster took `taken`, one of `members` (the
+    /// Nothing written: a broadcaster took or contends `taken`, one of `members` (the
     /// transactions the retire would have written `failed`).
     Kept { members: Vec<String>, taken: String },
     /// Nothing written: a status source did not answer for a transaction of
@@ -761,6 +784,23 @@ async fn guarded_retire(
                 root = %dry.root,
                 taken = %taken,
                 "retire refused: a broadcaster took a transaction of the set; it stays, re-asked, until a proof, a node verdict or a competitor's checked proof"
+            );
+            members.push(origin.to_string());
+            return Ok(Guarded::Kept { members, taken });
+        }
+        // The origin was judged on its own road, `release-held`'s wait among
+        // them; nothing has judged the others.
+        for member in members.iter().filter(|member| *member != origin) {
+            let kept = crate::refusal_hold::release::kept_on_record(storage, member).await?;
+            if kept != Some(crate::refusal_hold::release::Why::Contending) {
+                continue;
+            }
+            let taken = member.clone();
+            tracing::warn!(
+                origin = %origin,
+                root = %dry.root,
+                contended = %taken,
+                "retire refused: a broadcaster keeps a transaction of the set beside another that spends the same coin; it may still be mined"
             );
             members.push(origin.to_string());
             return Ok(Guarded::Kept { members, taken });
@@ -1152,6 +1192,9 @@ pub(crate) enum Probe {
     /// refusal: a chain index could not look (a fault, a 429, a timeout) or
     /// none is configured. A hint, never a retire root.
     Refused,
+    /// The broadcaster keeps it beside another transaction that spends the
+    /// same coin: neither refused nor absent, never a retire root.
+    Contended,
     /// The chain index answered 404 while the broadcaster holds or has seen
     /// it, and no peer node vouches for it.
     Absent,
@@ -1164,6 +1207,9 @@ pub(crate) enum Probe {
 pub(crate) fn classify(report: &PresenceReport) -> Probe {
     if let ChainIndexAnswer::Present(evidence) = report.chain_index {
         return Probe::Chain(evidence);
+    }
+    if report.verification == BroadcastVerification::Contended {
+        return Probe::Contended;
     }
     if report.broadcaster_fatal {
         // A chain index that could not be read is not an answer, so only
