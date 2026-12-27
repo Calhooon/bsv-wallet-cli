@@ -10,7 +10,7 @@ use super::tests::wallet_storage;
 use super::*;
 use crate::test_support::{p2pkh, raw_tx, txid_of};
 use bsv_wallet_toolbox::services::mock::success_post_beef_result;
-use bsv_wallet_toolbox::services::PostTxResultForTxid;
+use bsv_wallet_toolbox::services::{Holding, PostTxResultForTxid};
 use chrono::Utc;
 
 /// One broadcaster's answer on `txid` that did not take it: its status
@@ -27,6 +27,7 @@ fn refused(txid: &str, data: &str, service_error: bool, orphan_mempool: bool) ->
             data: Some(data.to_string()),
             orphan_mempool,
             service_error,
+            holding: Holding::NotKnown,
             block_hash: None,
             block_height: None,
             notes: vec![],

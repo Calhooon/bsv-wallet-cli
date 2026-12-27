@@ -749,7 +749,12 @@ fn abort_action_refuses_a_payment_a_broadcaster_took() {
 /// The post of `txid` as the wallet library recorded one before it kept a
 /// post record: the note of its words alone, one definitive refusal.
 async fn posted(storage: &StorageSqlx, txid: &str) {
-    let refusal = posts::answer("ArcadeV2", txid, "465");
+    let refusal = posts::answer(
+        "ArcadeV2",
+        txid,
+        "465",
+        bsv_wallet_toolbox::services::Holding::DoesNotHold,
+    );
     let history = json!({"notes": [{"what": "processActionPost",
         "when": "2026-12-25T10:00:00+00:00", "reqStatus": "sending", "attempts": 0,
         "words": [refusal]}]});

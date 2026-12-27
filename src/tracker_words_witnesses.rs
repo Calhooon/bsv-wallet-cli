@@ -1029,6 +1029,7 @@ fn refused_465() -> bsv_wallet_toolbox::PostBeefResult {
             competing_txs: None,
             data: Some("ARC answered 465".to_string()),
             service_error: false,
+            holding: bsv_wallet_toolbox::services::Holding::DoesNotHold,
             block_hash: None,
             block_height: None,
             notes: vec![],
