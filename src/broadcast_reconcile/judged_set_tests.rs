@@ -486,13 +486,16 @@ async fn a_set_nobody_answered_about_is_ended_the_newest_first() {
     assert_eq!(words, [word("sending", "failed"), word("failed", "failed")]);
 }
 
-/// Why this wallet writes a seen root's words itself ([`raise_seen_root`]): no
-/// other pass does within a tick. Beside a status source that holds the root,
-/// the tracker's pass and another dry run leave its words as they are, and
-/// they are all that runs under `serve`; the library's monitor, which `daemon`
-/// runs too, looks at a failed payment again an hour after its last write.
+/// Why this wallet writes a seen root's words itself ([`raise_seen_root`]).
+/// Beside a status source that holds the root, these passes leave its words as
+/// they are, each run here once: the tracker's tick and another dry run of the
+/// retire, for either root; and, for a failed one, three of the library's
+/// monitor's: `synchronize_transaction_statuses`, `review_status` and
+/// `un_fail` (which looks at a failed payment again an hour after its last
+/// write). Not run here, and so not shown: the monitor's other tasks, its send
+/// loop among them, and all of it for a root that is not failed.
 #[tokio::test]
-async fn no_other_pass_raises_a_seen_root_within_a_tick() {
+async fn the_tick_a_dry_run_and_three_monitor_passes_raise_no_seen_root() {
     use bsv_wallet_toolbox::{MonitorStorage, WalletStorageProvider};
     let root = crate::test_support::fixture_txid(0xc2);
     for (tx, req, raised) in [

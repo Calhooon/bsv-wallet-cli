@@ -946,10 +946,9 @@ fn log_unjudged(dry: &PoisonReport, ran: &PoisonReport) {
 /// alive branch of its `retire_poisoned_chain` (`poisoned_chain.rs`), and a
 /// test holds them to it word by word.
 ///
-/// No other pass writes this within a tick (a test holds it): the tracker
-/// keeps its word on its own rows, under `serve` nothing else runs, and the
-/// monitor's un-fail pass looks at a failed payment again an hour after its
-/// last write.
+/// The tracker's tick does not write this (it keeps its word on its own rows),
+/// nor do the monitor's status, review and un-fail passes for a failed root (the
+/// last looks at one again an hour after its last write): a test runs each.
 async fn raise_seen_root(storage: &StorageSqlx, root: &str) -> Result<()> {
     let now = Utc::now();
     let mut write = storage.write_tx().await?;
