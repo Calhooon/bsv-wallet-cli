@@ -131,6 +131,55 @@ async fn an_abort_that_arrives_while_a_re_offer_is_in_flight_is_refused() {
     }
 }
 
+/// Each post's answer is on its row, and its guard gone, before the pass's
+/// next post leaves.
+#[tokio::test]
+async fn a_post_is_in_flight_no_longer_than_its_own_answer_takes() {
+    let dir = tempfile::tempdir().unwrap();
+    let identity = PrivateKey::random().public_key().to_hex();
+    let (storage, user, _) = storage_at(&dir.path().join("wallet.db"), &identity).await;
+    let txids = [fixture_txid(0xe4), fixture_txid(0xe5)];
+    for (txid, reference) in txids.iter().zip(["ref-first", "ref-second"]) {
+        refused_payment(&storage, user, txid, reference).await;
+        held_not_final(&storage, txid, LOCK).await;
+    }
+    let answer = success_post_beef_result("Arcade", &[&txids[0], &txids[1]]);
+    let services = Parked::new(
+        MockWalletServices::builder()
+            .post_beef_response(MockResponse::Success(vec![answer]))
+            .build(),
+    );
+    // Of each payment: is its post in flight, and is its row still owed one.
+    let standing = || async {
+        let mut both = Vec::new();
+        for txid in &txids {
+            let posts = crate::retire_guard::post_record(&storage, txid).await;
+            let owed: bool = sqlx::query_scalar(
+                "SELECT reannounce_at IS NOT NULL FROM tracker_states WHERE txid = ?",
+            )
+            .bind(txid)
+            .fetch_one(storage.pool())
+            .await
+            .unwrap();
+            both.push((posts.unwrap().expect("our payment").in_flight, owed));
+        }
+        both.sort_unstable();
+        both
+    };
+    let (clock, opts) = (FixedClock(LOCK), opts());
+    let looking = async {
+        services.posted().await;
+        assert_eq!(standing().await, [(false, true), (true, true)]);
+        services.answer();
+        services.posted().await;
+        assert_eq!(standing().await, [(false, false), (true, true)]);
+        services.answer();
+    };
+    let (report, ()) = tokio::join!(tick(&storage, &services, &clock, &opts), looking);
+    assert_eq!(report.unwrap().reannounced.len(), 2);
+    assert_eq!(standing().await, [(false, false), (false, false)]);
+}
+
 /// The announce of a stale transaction holds the same door. Its word is an
 /// accepting one, so the abort is refused without it too: the library's own
 /// record says the post is out, and no longer once the answer is written.

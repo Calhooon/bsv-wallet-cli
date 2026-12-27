@@ -2197,10 +2197,6 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     // and the report names it in `faults`.
     let mut tracker_present: Option<bool> = None;
     let mut held: Vec<TxId> = Vec::new();
-    // A post of this pass's own is in flight until its answer is on its row:
-    // the wallet library's `abortAction` refuses the payment, and its post
-    // record reads unanswered, while the guard lives (#746).
-    let mut in_flight: Vec<PostInFlight> = Vec::new();
     for row in rows.iter_mut() {
         let (Some(beef), Some(at)) = (row.reannounce_beef.clone(), row.reannounce_at) else {
             continue;
@@ -2225,7 +2221,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
             }
         }
         let pause = Some(now.saturating_add(opts.age_threshold));
-        in_flight.push(post_in_flight(storage, &row.txid).await);
+        let in_flight = post_in_flight(storage, &row.txid).await;
         let answer = services
             .post_beef(&beef, std::slice::from_ref(&row.txid))
             .await
@@ -2276,12 +2272,14 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
                     .push(format!("{}: could not announce again: {e}", row.txid));
             }
         }
+        store_row(storage, row, state, now).await?;
+        drop(in_flight);
     }
     rows.retain(|row| !held.contains(&row.txid));
     for txid in &held {
         states.remove(txid);
     }
-    let announced = follow_up_stale(
+    follow_up_stale(
         storage,
         services,
         opts.monitor_runs,
@@ -2290,8 +2288,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
         &mut states,
         &mut report,
     )
-    .await;
-    in_flight.extend(announced);
+    .await?;
     for state in states.values_mut() {
         let _ = state.step(&params, &snapshot, Input::Host(HostAction::Tick(now)));
     }
@@ -2394,8 +2391,6 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
             });
         }
     }
-    // Every post's answer is written: none is in flight.
-    drop(in_flight);
     adopt_proven(storage, services, &mut snapshot, &params, now, &mut report).await?;
     look.keep(storage).await?;
     // Last, so the pass's own work is stored whatever this step meets, and
@@ -2430,8 +2425,9 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
 /// once, and nothing is read or announced here, so the daemon makes one
 /// status read and at most one announce per episode, not two.
 ///
-/// The posts it made, still in flight: the caller drops them once their rows
-/// are written.
+/// # Errors
+///
+/// A row whose announce was answered and could not be written.
 async fn follow_up_stale<V: WalletServices + ?Sized, H: Headers>(
     storage: &StorageSqlx,
     services: &V,
@@ -2440,8 +2436,7 @@ async fn follow_up_stale<V: WalletServices + ?Sized, H: Headers>(
     rows: &mut [TrackedRow],
     states: &mut HashMap<TxId, State>,
     report: &mut TickReport,
-) -> Vec<PostInFlight> {
-    let mut in_flight = Vec::new();
+) -> Result<()> {
     let mut followed = 0;
     for row in rows.iter_mut() {
         if followed >= REORG_ASKS_PER_PASS {
@@ -2515,55 +2510,71 @@ async fn follow_up_stale<V: WalletServices + ?Sized, H: Headers>(
                 continue;
             }
         };
-        in_flight.push(post_in_flight(storage, &row.txid).await);
-        let results = match services
+        let in_flight = post_in_flight(storage, &row.txid).await;
+        let answer = services
             .post_beef(&beef, std::slice::from_ref(&row.txid))
-            .await
-        {
-            Ok(results) => results,
-            Err(e) => {
-                report
-                    .faults
-                    .push(format!("{}: could not announce: {e}", row.txid));
-                continue;
-            }
-        };
-        if let Some((provider, status)) = refusal_hint(&results, &row.txid) {
-            let label = status.label();
-            let source = format!("{provider}|{label}");
-            if !row.hints.iter().any(|h| h.source == source) {
-                let hint = Hint::new(source, status, observed);
-                row.hints.push(StoredHint::of(&hint));
-                let _ = state.step(params, headers, Input::Hint(hint));
-            }
-            report.stale_refused.push(format!("{}: {label}", row.txid));
-            continue;
+            .await;
+        hear_announce(answer, (params, headers, observed), row, state, report);
+        store_row(storage, row, state, observed).await?;
+        drop(in_flight);
+    }
+    Ok(())
+}
+
+/// The answer to the one announce of a stale row, `answer`, put on the row:
+/// a take or a refusal as a hint, anything else as a fault of the report.
+fn hear_announce<H: Headers>(
+    answer: bsv_wallet_toolbox::Result<Vec<PostBeefResult>>,
+    (params, headers, observed): (&Params, &H, Timestamp),
+    row: &mut TrackedRow,
+    state: &mut State,
+    report: &mut TickReport,
+) {
+    let results = match answer {
+        Ok(results) => results,
+        Err(e) => {
+            report
+                .faults
+                .push(format!("{}: could not announce: {e}", row.txid));
+            return;
         }
-        match read_post(&results) {
-            PostAnswer::Accepted { provider } => {
-                let source = format!("{provider}|accepted");
-                if !row.hints.iter().any(|h| h.source == source) {
-                    row.hints.push(StoredHint::of(&Hint::new(
-                        source,
-                        HintStatus::Accepted,
-                        observed,
-                    )));
-                }
-                report.stale_announced.push(row.txid.clone());
+    };
+    if let Some((provider, status)) = refusal_hint(&results, &row.txid) {
+        let label = status.label();
+        let source = format!("{provider}|{label}");
+        if !row.hints.iter().any(|h| h.source == source) {
+            let hint = Hint::new(source, status, observed);
+            row.hints.push(StoredHint::of(&hint));
+            let _ = state.step(params, headers, Input::Hint(hint));
+        }
+        report.stale_refused.push(format!("{}: {label}", row.txid));
+        return;
+    }
+    match read_post(&results) {
+        PostAnswer::Accepted { provider } => {
+            let source = format!("{provider}|accepted");
+            if !row.hints.iter().any(|h| h.source == source) {
+                row.hints.push(StoredHint::of(&Hint::new(
+                    source,
+                    HintStatus::Accepted,
+                    observed,
+                )));
             }
-            PostAnswer::NotFinal { said, .. } | PostAnswer::Refused { said } => {
-                report.faults.push(format!(
-                    "{}: announced once, not taken and no node verdict: {said}",
-                    row.txid
-                ));
-            }
+            report.stale_announced.push(row.txid.clone());
+        }
+        PostAnswer::NotFinal { said, .. } | PostAnswer::Refused { said } => {
+            report.faults.push(format!(
+                "{}: announced once, not taken and no node verdict: {said}",
+                row.txid
+            ));
         }
     }
-    in_flight
 }
 
 /// The guard of a post of `txid` this wallet is about to make itself, taken
-/// before its bytes leave.
+/// before its bytes leave and dropped once its answer is on its row: until
+/// then the wallet library's `abortAction` refuses the payment, and its post
+/// record reads unanswered (#746).
 async fn post_in_flight(storage: &StorageSqlx, txid: &str) -> PostInFlight {
     WalletStorageProvider::post_in_flight(storage, &[txid.to_string()]).await
 }
