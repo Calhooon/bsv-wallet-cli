@@ -43,7 +43,8 @@ pub fn log(opened: &[crate::store::refusal_hold::beaten::Beaten]) {
 /// The close step for the holds of beaten payments: each ends `competitor`
 /// once its competitor's checked proof is at the spend depth. Where no proof
 /// was found and the asking is over, it stays open for the operator, or under
-/// `REFUSED_PAYMENT_COINS=release` it ends.
+/// `REFUSED_PAYMENT_COINS=release` it ends where neither the payment nor what
+/// is built on it may still be mined ([`end_judged`]).
 pub(super) async fn close<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
@@ -71,43 +72,73 @@ pub(super) async fn close<V: WalletServices + ?Sized>(
         }
     }
     for hold in proven.into_iter().chain(asked) {
-        let Some((judged, why)) = lets_go(judge.stands(&hold.txid).await, opts) else {
-            continue;
-        };
-        let by = EndedBy::Competitor;
-        let on = (hold.txid.as_str(), &judged);
-        if crate::store::refusal_hold::end_by_competitor(storage, &hold.txid, on, now).await? {
-            tracing::warn!(
-                marker = "refusal_hold_ended",
-                txid = %hold.txid,
-                road = Road::Beaten.as_str(),
-                ended_by = by.as_str(),
-                "beaten payment's hold ended: {why}"
-            );
-            report.ended(&hold, by);
-        }
+        let on = hold.txid.clone();
+        end_judged(
+            storage,
+            judge.stands(&on).await,
+            opts,
+            (&hold, &on),
+            now,
+            report,
+        )
+        .await?;
     }
     Ok(())
 }
 
-/// Why a beaten payment's coins are let go where its competitor `stands`, with
-/// what its row kept when that was judged; `None` while they are not.
-pub(super) fn lets_go(
+/// End `hold` where the competitor of the beaten payment `beaten` (its own, or
+/// the one it is built on) `stands` as lets it go. A checked proof at the depth
+/// ends it `competitor`. Where none was found and the asking is over, the
+/// setting may end it (`REFUSED_PAYMENT_COINS=release`), and no proof says that
+/// the payment cannot be mined: the question of every road is asked of it and
+/// of what is built on it first, and it ends `operator`, whose word the setting
+/// is. Answers whether it ended.
+pub(super) async fn end_judged(
+    storage: &StorageSqlx,
     stands: crate::competitor_depth::Stands,
     opts: &TickOptions,
-) -> Option<(crate::tracker_host::beaten::Beaten, &'static str)> {
+    (hold, beaten): (&OpenHold, &str),
+    now: i64,
+    report: &mut CloseReport,
+) -> Result<bool> {
     use crate::competitor_depth::Stands;
-    match stands {
-        Stands::AtDepth(judged) => Some((
-            judged,
-            "the transaction that beat it is SPEND_DEPTH blocks deep",
-        )),
-        Stands::NeverFound(judged) if opts.refused_coins == RefusedPaymentCoins::Release => Some((
-            judged,
-            "its proof was not found again (REFUSED_PAYMENT_COINS=release)",
-        )),
-        Stands::NeverFound(_) | Stands::Short | Stands::Unproven => None,
-    }
+    use crate::store::refusal_hold::{end_by_competitor, end_by_setting};
+    let txid = hold.txid.as_str();
+    let (by, why) = match &stands {
+        Stands::AtDepth(judged) => {
+            if !end_by_competitor(storage, txid, (beaten, judged), now).await? {
+                return Ok(false);
+            }
+            let why = "the transaction that beat it is SPEND_DEPTH blocks deep";
+            (EndedBy::Competitor, why)
+        }
+        Stands::NeverFound(judged) if opts.refused_coins == RefusedPaymentCoins::Release => {
+            let kept = match crate::retire_guard::by_a_word(storage, txid).await? {
+                Some(why) => Some((txid.to_string(), why)),
+                None => crate::retire_guard::kept_above(storage, txid).await?,
+            };
+            if let Some((kept, why)) = kept {
+                tracing::info!(txid = %txid, kept = %kept, "beaten payment's hold stays: {}", why.why());
+                return Ok(false);
+            }
+            if !end_by_setting(storage, txid, (beaten, judged), now).await? {
+                return Ok(false);
+            }
+            let why = "its proof was not found again (REFUSED_PAYMENT_COINS=release)";
+            (EndedBy::Operator, why)
+        }
+        Stands::NeverFound(_) | Stands::Short | Stands::Unproven => return Ok(false),
+    };
+    tracing::warn!(
+        marker = "refusal_hold_ended",
+        txid,
+        road = %hold.road,
+        ended_by = by.as_str(),
+        root = beaten,
+        "beaten payment's hold ended: {why}"
+    );
+    report.ended(hold, by);
+    Ok(true)
 }
 
 /// The open holds a spending command's round looks at.

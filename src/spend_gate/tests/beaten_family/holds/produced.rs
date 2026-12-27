@@ -117,6 +117,9 @@ impl Family {
     /// which every ask for the competitor is answered with no proof: the
     /// asking is over at the sixteenth.
     pub(super) async fn asked_in_vain(&self, coins: RefusedPaymentCoins) {
+        // One a broadcaster took may still be mined: no setting ends its hold.
+        let took = crate::retire_guard::broadcaster_took(self.storage.pool(), &self.parent);
+        let kept = took.await.unwrap() || coins == RefusedPaymentCoins::Hold;
         let nothing = empty_handed(self, BEATEN_AT + 60);
         let tick = crate::tracker_host::TickOptions {
             refused_coins: coins,
@@ -127,7 +130,7 @@ impl Family {
         for ask in 1..=20 {
             let close = crate::refusal_hold::close_ended(&self.storage, &nothing, &tick, now);
             close.await.unwrap();
-            let open = ask < 16 || coins == RefusedPaymentCoins::Hold;
+            let open = ask < 16 || kept;
             assert_eq!(
                 self.left().await == Left::Open,
                 open,
@@ -233,19 +236,20 @@ async fn the_change_is_held_again_once_the_competitors_block_is_replaced() {
     assert!(!proof_kept(&family).await);
 }
 
-/// Sixteen asks for the competitor found no proof: under `hold` the change
-/// stays held, under `release` the hold ends and it is offered again.
+/// Sixteen asks for the competitor found no proof of it: the change stays held
+/// under either value while a broadcaster's take of the payment stands, for the
+/// payment may still be mined.
 #[tokio::test]
-async fn the_change_is_offered_again_under_release_once_the_asking_is_over() {
+async fn the_change_of_a_taken_payment_stays_held_once_the_asking_is_over() {
     for coins in [RefusedPaymentCoins::Hold, RefusedPaymentCoins::Release] {
         let (_dir, family, change) = named_alone().await;
         family.asked_in_vain(coins).await;
-        let released = coins == RefusedPaymentCoins::Release;
+        assert_eq!(family.left().await, Left::Open, "{coins:?}");
         let short = family.services(BEATEN_AT, false);
         let offered = family.offered_at(&short, 2).await;
-        assert_eq!(offered.contains(&change), released, "{coins:?}");
+        assert!(!offered.contains(&change), "{coins:?}");
         let counted = sums(family.storage.pool()).await.unwrap().change;
-        assert_eq!(counted, if released { 0 } else { CHANGE });
+        assert_eq!(counted, CHANGE);
     }
 }
 

@@ -537,6 +537,43 @@ pub async fn end_by_competitor(
     Ok(ended)
 }
 
+/// End `txid`'s open hold where no proof of a competitor was found and the
+/// asking is over, by the operator's standing word
+/// (`REFUSED_PAYMENT_COINS=release`): `operator`, its reason
+/// [`beaten::LET_GO_BY_SETTING`], since no proof says that it cannot be mined.
+/// Written only where the row of `of` (itself, or the one it is built on) keeps what was `judged`, as
+/// [`end_by_competitor`]. Answers whether an open hold was ended.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn end_by_setting(
+    storage: &StorageSqlx,
+    txid: &str,
+    (of, judged): (&str, &crate::tracker_host::beaten::Beaten),
+    now: i64,
+) -> Result<bool> {
+    ensure_schema(storage).await?;
+    let mut tx = storage.write_tx().await?;
+    if crate::tracker_host::beaten::read_on(&mut tx, of).await? != *judged {
+        return Ok(false);
+    }
+    let ended = end_in(&mut tx, txid, "operator", now).await?;
+    if ended {
+        // A beaten one is of the road from now on, whatever road held it first:
+        // none opens another hold of it for the competitor just let go.
+        let own = (txid == of).then_some(beaten::BEATEN);
+        sqlx::query("UPDATE refusal_holds SET road = COALESCE(?, road), reason = ? WHERE txid = ?")
+            .bind(own)
+            .bind(beaten::LET_GO_BY_SETTING)
+            .bind(txid)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(ended)
+}
+
 /// The store's word for the transaction `txid`, `None` with no row.
 ///
 /// # Errors
@@ -710,19 +747,26 @@ pub async fn open_hold_of(
 ///
 /// A failed read.
 pub async fn failed_above(reader: &SqlitePool, txid: &str) -> Result<Vec<String>> {
+    let proven = beaten::proven_end("h");
     // A store no writer of the holds has opened has no hold to read.
     let (listed, beaten, ended) = match readable(reader).await? {
         true => (
-            "UNION SELECT h.txid FROM above a \
+            format!(
+                "UNION SELECT h.txid FROM above a \
                CROSS JOIN refusal_hold_inputs i ON i.source_txid = a.txid \
                CROSS JOIN refusal_holds h ON h.txid = i.txid AND h.road <> 'beaten' \
-                 AND h.ended_by IS NOT 'competitor'",
-            "AND NOT EXISTS (SELECT 1 FROM refusal_holds h \
-               WHERE h.txid = c.txid AND h.ended_by = 'competitor')",
-            "AND NOT EXISTS (SELECT 1 FROM refusal_holds h \
-               WHERE h.txid = a.txid AND h.ended_by = 'competitor')",
+                 AND NOT ({proven})"
+            ),
+            format!(
+                "AND NOT EXISTS (SELECT 1 FROM refusal_holds h \
+               WHERE h.txid = c.txid AND {proven})"
+            ),
+            format!(
+                "AND NOT EXISTS (SELECT 1 FROM refusal_holds h \
+               WHERE h.txid = a.txid AND {proven})"
+            ),
         ),
-        false => ("", "", ""),
+        false => Default::default(),
     };
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH RECURSIVE above(txid) AS ( \
@@ -752,6 +796,17 @@ pub struct End {
     pub by: String,
     /// The hold's road.
     pub road: String,
+    /// The words the row keeps.
+    pub reason: String,
+}
+
+impl End {
+    /// Whether a competitor's checked proof at the depth ended it: such a
+    /// payment can never be mined ([`beaten::proven_end`]).
+    #[must_use]
+    pub fn proven(&self) -> bool {
+        self.by == "competitor" && !beaten::UNPROVEN.contains(&self.reason.as_str())
+    }
 }
 
 /// How the hold of `txid` ended; `None` where it has none, or an open one.
@@ -764,7 +819,7 @@ pub async fn end_of(reader: &SqlitePool, txid: &str) -> Result<Option<End>> {
         return Ok(None);
     }
     Ok(sqlx::query_as(
-        "SELECT ended_by AS by, road FROM refusal_holds WHERE txid = ? AND ended_at IS NOT NULL",
+        "SELECT ended_by AS by, road, reason FROM refusal_holds WHERE txid = ? AND ended_at IS NOT NULL",
     )
     .bind(txid)
     .fetch_optional(reader)

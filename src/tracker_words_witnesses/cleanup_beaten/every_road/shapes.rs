@@ -215,7 +215,7 @@ async fn a_failed_child_keeps_the_payment_with_its_coins_locked_too() {
 async fn a_hold_ended_without_a_proof_is_not_taken_for_one() {
     for reason in [
         "beaten under an earlier version: left as it was",
-        "beaten, and neither it nor what is built on it spent a coin of ours: nothing to keep",
+        "beaten, and neither it nor what is built on it spent a coin of this wallet or left it unspent change",
     ] {
         let mut bench = Bench::new().await;
         let pair = (FAILED, Some(TAKEN));

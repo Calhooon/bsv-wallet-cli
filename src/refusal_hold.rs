@@ -605,7 +605,9 @@ async fn reopen_posted_after_release(
 ) -> Result<Vec<OpenHold>> {
     let mut reopened = Vec::new();
     for (hold, earlier_end) in released {
-        if !alive_again(&hold) {
+        // The setting's end of a hold retired nothing: no post is later than it.
+        let by_setting = hold.reason == crate::store::refusal_hold::beaten::LET_GO_BY_SETTING;
+        if by_setting || !alive_again(&hold) {
             continue;
         }
         if !crate::store::refusal_hold::reopen_released(storage, &hold.txid, now).await? {
@@ -805,7 +807,7 @@ async fn close_breached<V: WalletServices + ?Sized>(
 }
 
 /// End `hold` by the competitor of the beaten payment `beaten` (its own, or
-/// the one it is built on) where that one lets it go ([`beaten::lets_go`]).
+/// the one it is built on) where that one lets it go ([`beaten::end_judged`]).
 /// Answers whether it did.
 async fn close_by<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
@@ -817,14 +819,8 @@ async fn close_by<V: WalletServices + ?Sized>(
 ) -> Result<bool> {
     let at = u64::try_from(now).unwrap_or(0);
     let mut judge = crate::competitor_depth::Judge::begin(storage, services, opts, at).await?;
-    let Some((judged, _)) = beaten::lets_go(judge.stands(beaten).await, opts) else {
-        return Ok(false);
-    };
-    let ended = end_under_root(storage, &hold.txid, (beaten, &judged), now).await?;
-    if ended {
-        report.ended(hold, EndedBy::Competitor);
-    }
-    Ok(ended)
+    let stands = judge.stands(beaten).await;
+    beaten::end_judged(storage, stands, opts, (hold, beaten), now, report).await
 }
 
 /// The share of the default basket at which the served pass logs the open

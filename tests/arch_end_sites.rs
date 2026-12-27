@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 /// The wallet library's calls that end a payment or free a coin of one,
 /// and this wallet's own functions that do on what they are handed: a new
 /// caller of one is a new place.
-const DOORS: [&str; 14] = [
+const DOORS: [&str; 15] = [
     "abort_action",
     "abort_abandoned",
     "retire_poisoned_chain",
@@ -33,6 +33,7 @@ const DOORS: [&str; 14] = [
     "turn_on",
     "end_by_operator",
     "end_by_competitor",
+    "end_by_setting",
     "end_under_root",
     "claim_request",
     "retire_never_announced",
@@ -62,9 +63,8 @@ const SITES: &[(&str, &str, usize, Is)] = &[
     ("src/commands/cleanup_abandoned.rs", "retire_stale_reqs", 1, No("the request of a payment that is failed already, so its proof is asked for no more: no coin")),
     ("src/commands/cleanup_abandoned.rs", "run", 1, Roads(&["CleanupSet", "Climb"])),
     ("src/commands/reconcile_outputs.rs", "phase_c", 1, Roads(&["BackOn"])),
-    ("src/refusal_hold.rs", "close_by", 1, Roads(&["CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
     ("src/refusal_hold.rs", "end_under_root", 1, Roads(&["CleanupHold", "CleanupRelease", "CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
-    ("src/refusal_hold/beaten.rs", "close", 1, Roads(&["CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
+    ("src/refusal_hold/beaten.rs", "end_judged", 2, Roads(&["CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
     ("src/refusal_hold/release.rs", "claim", 1, Roads(&["ReleaseHeld"])),
     ("src/refusal_hold/release.rs", "library_retire", 1, Roads(&["ReleaseHeld"])),
     ("src/refusal_hold/release.rs", "release_open", 1, Roads(&["ReleaseHeld"])),

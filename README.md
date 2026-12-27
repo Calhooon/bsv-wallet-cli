@@ -1114,7 +1114,10 @@ block, and never an ask about a payment that is not beaten.
 
 When all 16 asks find no proof, the wallet logs `beaten_competitor_never_found`
 once at warn and asks no more. Under `REFUSED_PAYMENT_COINS=hold` the hold stays
-open, and `release-held` is the way out; under `release` it ends there.
+open, and `release-held` is the way out; under `release` it ends there, unless a
+broadcaster's word on record is that it took the payment or keeps it, or one
+built on it may still be mined: the hold then stays for the network's word or
+`release-held`.
 
 `bsv-wallet release-held <txid>` (or `--all`) prints the hold and what
 releasing it means, and writes nothing. `--execute` releases at that moment:

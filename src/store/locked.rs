@@ -16,10 +16,10 @@ use sqlx::SqlitePool;
 /// A failed read.
 pub async fn built_on(reader: &SqlitePool) -> Result<Vec<String>> {
     let beaten = if crate::store::refusal_hold::readable(reader).await? {
-        "AND NOT EXISTS (SELECT 1 FROM refusal_holds h \
-           WHERE h.txid = t.txid AND h.ended_by = 'competitor')"
+        let proven = crate::store::refusal_hold::beaten::proven_end("h");
+        format!("AND NOT EXISTS (SELECT 1 FROM refusal_holds h WHERE h.txid = t.txid AND {proven})")
     } else {
-        ""
+        String::new()
     };
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT DISTINCT t.txid FROM locked_input_checks c \

@@ -288,7 +288,7 @@ pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
     }
     let hold = crate::store::refusal_hold::open_hold_of(pool, txid).await?;
     let held = hold.is_some();
-    if !held && judged(pool, txid).await? && !post_in_flight(storage, txid).await? {
+    if !held && judged(storage, txid).await? && !post_in_flight(storage, txid).await? {
         return Ok(None);
     }
     let beaten = hold.is_some_and(|(_, road, _)| road == BEATEN)
@@ -332,7 +332,8 @@ pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
 /// # Errors
 ///
 /// A failed read.
-pub async fn judged(pool: &SqlitePool, txid: &str) -> Result<bool> {
+pub async fn judged(storage: &StorageSqlx, txid: &str) -> Result<bool> {
+    let pool = storage.pool();
     if crate::store::refusal_hold::tx_status(pool, txid)
         .await?
         .as_deref()
@@ -340,9 +341,15 @@ pub async fn judged(pool: &SqlitePool, txid: &str) -> Result<bool> {
     {
         return Ok(false);
     }
-    let end = crate::store::refusal_hold::end_of(pool, txid).await?;
-    if end.is_some_and(|end| end.by == "operator") {
-        return Ok(true);
+    match crate::store::refusal_hold::end_of(pool, txid).await? {
+        Some(end) if end.by == "operator" => return Ok(true),
+        // One beaten before its hold was kept is left as it was, but where a
+        // broadcaster keeps it beside the other.
+        Some(end) if end.by == "competitor" => {
+            let kept = crate::refusal_hold::release::kept_on_record(storage, txid).await?;
+            return Ok(kept != Some(crate::refusal_hold::release::Why::Contending));
+        }
+        _ => {}
     }
     let history = crate::store::history_of(pool, txid).await?;
     let history = history.and_then(|one| serde_json::from_str::<serde_json::Value>(&one).ok());
@@ -435,7 +442,7 @@ pub async fn by_its_words(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
         return Ok(Some(why));
     }
     let pool = storage.pool();
-    if judged(pool, txid).await? || beaten_at_the_depth(pool, txid).await? {
+    if judged(storage, txid).await? || beaten_at_the_depth(pool, txid).await? {
         return Ok(None);
     }
     let history = crate::store::history_of(pool, txid).await?;
@@ -465,7 +472,7 @@ pub async fn by_a_word(storage: &StorageSqlx, txid: &str) -> Result<Option<MayBe
     if beaten_at_the_depth(pool, txid).await? {
         return Ok(None);
     }
-    let judged = judged(pool, txid).await?;
+    let judged = judged(storage, txid).await?;
     if broadcaster_took(pool, txid).await? {
         // The operator let a beaten one go, told that it may be mined.
         let end = crate::store::refusal_hold::end_of(pool, txid).await?;
@@ -486,7 +493,7 @@ pub async fn by_a_word(storage: &StorageSqlx, txid: &str) -> Result<Option<MayBe
 /// depth: it can never be mined, whatever a broadcaster says of it.
 async fn beaten_at_the_depth(pool: &SqlitePool, txid: &str) -> Result<bool> {
     let end = crate::store::refusal_hold::end_of(pool, txid).await?;
-    Ok(end.is_some_and(|end| end.by == "competitor"))
+    Ok(end.is_some_and(|end| end.proven()))
 }
 
 /// The first of `members` that may still be mined by a broadcaster's doing

@@ -411,7 +411,8 @@ async fn comes_to_rest(
 
 /// D is built on two beaten payments, and the block of one's competitor is
 /// replaced for good. The other still says that D cannot be mined: D's hold
-/// comes to rest ended, whichever parent is replaced, whichever is nearer, and
+/// comes to rest ended (by the setting, where no proof of that one was found),
+/// whichever parent is replaced, whichever is nearer, and
 /// whether the replaced one's own hold is open again or the operator released
 /// it. D's coin is then offered, unless that open hold lists it too: it keeps
 /// every coin spent by what is built on its payment.
@@ -423,7 +424,12 @@ async fn a_hold_under_two_beaten_payments_comes_to_rest() {
         for replaced in [0, 1] {
             for (coins, released) in [(Hold, false), (Hold, true), (Release, false)] {
                 let rests = comes_to_rest((farther, replaced), coins, released).await;
-                if rests != (ended_by("competitor"), released) {
+                // Of the other's competitor no proof was found: the setting's end.
+                let by = match coins {
+                    Hold => "competitor",
+                    Release => "operator",
+                };
+                if rests != (ended_by(by), released) {
                     wrong.push(format!(
                         "farther {farther:?}, replaced {replaced}, {coins:?}, \
                          released {released}: {rests:?}"

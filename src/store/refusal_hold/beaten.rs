@@ -50,6 +50,27 @@ const BEATEN_BEFORE: &str = "beaten under an earlier version: left as it was";
 const NOTHING_TO_KEEP: &str = "beaten, and neither it nor what is built on it spent a coin of \
      this wallet or left it unspent change";
 
+/// The reasons of the rows that read `competitor` and that no proof ended: a
+/// broadcaster that took such a payment may still get it mined.
+pub(super) const UNPROVEN: [&str; 2] = [BEATEN_BEFORE, NOTHING_TO_KEEP];
+
+/// The reason of a hold that ended under `REFUSED_PAYMENT_COINS=release`
+/// because no proof of the competitor was found.
+pub const LET_GO_BY_SETTING: &str =
+    "the proof of the transaction that beat it was not found again (REFUSED_PAYMENT_COINS=release)";
+
+/// The SQL condition that the hold row `hold` (its table's alias) ended on a
+/// competitor's checked proof at the depth: neither its payment nor anything
+/// built on it can be mined. A row written with no proof ([`UNPROVEN`]) is none.
+#[must_use]
+pub fn proven_end(hold: &str) -> String {
+    let [before, nothing] = UNPROVEN;
+    format!(
+        "{hold}.ended_by IS 'competitor' AND {hold}.reason IS NOT '{before}' \
+         AND {hold}.reason IS NOT '{nothing}'"
+    )
+}
+
 /// The payments that need a hold of the road and have none: `doubleSpend`,
 /// a competitor named (or a hold of another road open), and no row of the
 /// road that is open, that a competitor ended or that the operator released.
@@ -115,12 +136,14 @@ pub async fn mark_first_open(storage: &StorageSqlx, now: i64) -> Result<bool> {
         .execute(&mut *tx)
         .await?;
         sqlx::query(
-            "UPDATE refusal_holds SET road = 'beaten', reason = ?1, \
+            "UPDATE refusal_holds SET road = 'beaten', \
+               reason = CASE ended_by WHEN 'proof' THEN ?2 ELSE ?1 END, \
                ended_by = CASE ended_by WHEN 'proof' THEN 'competitor' ELSE ended_by END \
              WHERE ended_at IS NOT NULL AND ended_by <> 'competitor' \
                AND txid IN (SELECT txid FROM proven_tx_reqs WHERE status = 'doubleSpend')",
         )
         .bind(BEATEN_REASON)
+        .bind(BEATEN_BEFORE)
         .execute(&mut *tx)
         .await?;
         sqlx::query(

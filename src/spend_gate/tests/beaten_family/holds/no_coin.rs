@@ -139,19 +139,14 @@ async fn the_competitor_ends_a_hold_that_lists_no_coin_until_its_block_is_replac
     family.change_held("the proof let go").await;
 }
 
-/// Sixteen asks with no proof: under `hold` the hold stays, under `release` it
-/// ends and the change is offered again.
+/// Sixteen asks with no proof: a payment a broadcaster took stays held under
+/// either value.
 #[tokio::test]
-async fn sixteen_asks_in_vain_end_a_hold_that_lists_no_coin_under_release_alone() {
+async fn sixteen_asks_in_vain_end_no_hold_of_a_taken_payment_that_lists_no_coin() {
     for coins in [RefusedPaymentCoins::Hold, RefusedPaymentCoins::Release] {
-        let (_dir, family, change) = named().await;
+        let (_dir, family, _) = named().await;
         family.asked_in_vain(coins).await;
-        if coins == RefusedPaymentCoins::Hold {
-            family.change_held("asked in vain").await;
-        } else {
-            let short = family.services(BEATEN_AT, false);
-            family.offers_the_change(&short, change).await;
-        }
+        family.change_held("asked in vain").await;
     }
 }
 
