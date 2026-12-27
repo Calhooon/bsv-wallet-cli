@@ -1025,7 +1025,7 @@ guards at the top of its own file.
 | `tests/arch_no_error_words.rs` (A8) | an error classified by its words (`e.to_string().contains(..)`), in any shipped file |
 | `tests/arch_tracker_doors.rs` (A9) | the tracker's switch that lets an ended transaction come back, which this host does not yet support |
 | `tests/arch_raw_writer.rs` (A10) | the store's raw writer, in shipped code or in a test: a write goes through `write_tx` or `WriteOne::write_on` |
-| `tests/arch_abort_sites.rs` (A11) | a call of the wallet library that ends a payment, outside the functions that ask this wallet's guard first (#746) |
+| `tests/arch_abort_sites.rs` (A11) | a call of the wallet library that ends a payment, outside the functions that ask this wallet's guard first, or a real retire that is not behind a dry run and from the root it named (#746) |
 | `tests/arch_sql_sites.rs` | a list of the tracker's stored words that misses one (a missing word misreads a coin) |
 | `tests/coin_table_writers.rs` | a new file that writes a coin table (`outputs`, `transactions`, `proven_tx_reqs`, `proven_txs`) |
 | `tests/http_client_holders.rs` | a new file that holds an HTTP client |

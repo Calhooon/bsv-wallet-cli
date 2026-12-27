@@ -812,7 +812,11 @@ async fn guarded_retire(
     let mut members = dry.retirable_txids();
     let retired = dry.outcome == PoisonOutcome::Retired;
     let mut ended = Vec::new();
-    if !retired || objection(storage, origin, &members).await?.is_some() {
+    if !retired
+        || crate::retire_guard::objection(storage, origin, &members)
+            .await?
+            .is_some()
+    {
         // The whole set does not go. What is built on a payment beaten at the
         // depth can never be mined, whatever a broadcaster says of it: it goes
         // alone, and the guard is asked of the others.
@@ -824,7 +828,7 @@ async fn guarded_retire(
             }
         }
         let kept = match retired {
-            true => objection(storage, origin, &members).await?,
+            true => crate::retire_guard::objection(storage, origin, &members).await?,
             false => None,
         };
         if kept.is_some() || !retired {
@@ -852,15 +856,30 @@ async fn guarded_retire(
         }
         return Ok(parted(ended, Guarded::Ran(dry)));
     }
-    // From the root that was judged, with no second climb: a parent gone
-    // absent since would bring in a set nobody judged.
+    let ran = retire_judged(storage, services, dry).await?;
+    Ok(parted(ended, Guarded::Ran(ran)))
+}
+
+/// The library's real retire of the set the dry run `dry` named and the guard
+/// judged in this pass, the one place it is made: only when `dry` says that
+/// the set goes (else `dry` is the answer), and from the root that was judged,
+/// with no second climb: a parent gone absent since would bring in a set
+/// nobody judged.
+pub(crate) async fn retire_judged(
+    storage: &StorageSqlx,
+    services: &dyn WalletServices,
+    dry: PoisonReport,
+) -> Result<PoisonReport> {
+    if dry.outcome != PoisonOutcome::Retired {
+        return Ok(dry);
+    }
     let mut ran = storage
         .retire_poisoned_chain(services, &dry.root, "invalid", true)
         .await?;
     log_unjudged(&dry, &ran);
     ran.origin = dry.origin;
     ran.climbed = dry.climbed;
-    Ok(parted(ended, Guarded::Ran(ran)))
+    Ok(ran)
 }
 
 /// The real run derives its set again, so a payment built on a member since the
@@ -928,36 +947,6 @@ fn parted(ended: Vec<PoisonReport>, rest: Guarded) -> Guarded {
         ended,
         rest: Box::new(rest),
     }
-}
-
-/// The first of `members` that may still be mined by a broadcaster's word, and
-/// why its set is kept: one a broadcaster took; else one a broadcaster
-/// contends, but for `origin`, which was judged on its own road
-/// (`release-held`'s wait among them) where nothing has judged the others.
-async fn objection(
-    storage: &StorageSqlx,
-    origin: &str,
-    members: &[String],
-) -> Result<Option<(String, &'static str)>> {
-    let of_the_set = members.iter().map(String::as_str);
-    if let Some(taken) = crate::retire_guard::first_taken(storage.pool(), of_the_set).await? {
-        return Ok(Some((
-            taken,
-            "a broadcaster took a transaction of the set; it stays, re-asked, until a proof, a \
-             node verdict or a competitor's checked proof",
-        )));
-    }
-    for member in members.iter().filter(|member| *member != origin) {
-        let kept = crate::refusal_hold::release::kept_on_record(storage, member).await?;
-        if kept == Some(crate::refusal_hold::release::Why::Contending) {
-            return Ok(Some((
-                member.clone(),
-                "a broadcaster keeps a transaction of the set beside another that spends the \
-                 same coin; it may still be mined",
-            )));
-        }
-    }
-    Ok(None)
 }
 
 /// Those of `members` built, at any distance, on a failed payment of ours

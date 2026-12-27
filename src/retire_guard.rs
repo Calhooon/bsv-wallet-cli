@@ -211,6 +211,57 @@ pub async fn first_taken<'a>(
     Ok(None)
 }
 
+/// [`objection`] over what is built on `root`, for a road that has judged
+/// `root` itself and ends it through a door of the library's that ends what is
+/// built on it too: the follow-up of a post, the aborts. Reads the store alone.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn kept_above(
+    storage: &StorageSqlx,
+    root: &str,
+) -> Result<Option<(String, &'static str)>> {
+    let above = storage.poisoned_descendants(root).await?;
+    let ends = above.into_iter().filter(|tx| tx.is_retirable());
+    let members: Vec<String> = ends.map(|tx| tx.txid).filter(|t| !t.is_empty()).collect();
+    objection(storage, root, &members).await
+}
+
+/// The first of `members` that may still be mined by a broadcaster's word, and
+/// why its set is kept: one a broadcaster took; else one a broadcaster
+/// contends, but for `origin`, which was judged on its own road
+/// (`release-held`'s wait among them) where nothing has judged the others.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn objection(
+    storage: &StorageSqlx,
+    origin: &str,
+    members: &[String],
+) -> Result<Option<(String, &'static str)>> {
+    let of_the_set = members.iter().map(String::as_str);
+    if let Some(taken) = first_taken(storage.pool(), of_the_set).await? {
+        return Ok(Some((
+            taken,
+            "a broadcaster took a transaction of the set; it stays, re-asked, until a proof, a \
+             node verdict or a competitor's checked proof",
+        )));
+    }
+    for member in members.iter().filter(|member| *member != origin) {
+        let kept = crate::refusal_hold::release::kept_on_record(storage, member).await?;
+        if kept == Some(crate::refusal_hold::release::Why::Contending) {
+            return Ok(Some((
+                member.clone(),
+                "a broadcaster keeps a transaction of the set beside another that spends the \
+                 same coin; it may still be mined",
+            )));
+        }
+    }
+    Ok(None)
+}
+
 /// Why the host refuses an abort, and of which transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AbortRefusal {
@@ -219,6 +270,43 @@ pub enum AbortRefusal {
     /// The transaction is a held refused payment: its hold is open
     /// ([`crate::refusal_hold`], place 3).
     Held(String),
+    /// A broadcaster took or contends this transaction, which is built on the
+    /// one named: the library's abort would end both.
+    KeptAbove(String),
+}
+
+/// [`abort_refused_for`], then the same question of what is built on the
+/// transaction, which the library's abort ends with it.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn abort_refused(storage: &StorageSqlx, reference: &str) -> Result<Option<AbortRefusal>> {
+    let pool = storage.pool();
+    if let Some(refused) = abort_refused_for(pool, reference).await? {
+        return Ok(Some(refused));
+    }
+    let Some(txid) = txid_named(pool, reference).await? else {
+        return Ok(None);
+    };
+    let kept = kept_above(storage, &txid).await?;
+    Ok(kept.map(|(above, _)| AbortRefusal::KeptAbove(above)))
+}
+
+/// The transaction `reference` names: a createAction reference, or a txid.
+async fn txid_named(pool: &SqlitePool, reference: &str) -> Result<Option<String>> {
+    let by_reference: Option<Option<String>> =
+        sqlx::query_scalar("SELECT txid FROM transactions WHERE reference = ? LIMIT 1")
+            .bind(reference)
+            .fetch_optional(pool)
+            .await?;
+    Ok(match by_reference {
+        Some(txid) => txid,
+        None if reference.len() == 64 && reference.chars().all(|c| c.is_ascii_hexdigit()) => {
+            Some(reference.to_ascii_lowercase())
+        }
+        None => None,
+    })
 }
 
 /// The transaction an `abortAction` of `reference` (a createAction
@@ -230,19 +318,7 @@ pub enum AbortRefusal {
 /// A transaction whose refusal hold is open is refused too, whatever the
 /// setting: the hold ends only by its proof or a competitor's checked proof.
 pub async fn abort_refused_for(pool: &SqlitePool, reference: &str) -> Result<Option<AbortRefusal>> {
-    let by_reference: Option<Option<String>> =
-        sqlx::query_scalar("SELECT txid FROM transactions WHERE reference = ? LIMIT 1")
-            .bind(reference)
-            .fetch_optional(pool)
-            .await?;
-    let txid = match by_reference {
-        Some(txid) => txid,
-        None if reference.len() == 64 && reference.chars().all(|c| c.is_ascii_hexdigit()) => {
-            Some(reference.to_ascii_lowercase())
-        }
-        None => None,
-    };
-    let Some(txid) = txid else {
+    let Some(txid) = txid_named(pool, reference).await? else {
         return Ok(None);
     };
     if broadcaster_took(pool, &txid).await? {
@@ -275,7 +351,7 @@ pub async fn post_record(storage: &StorageSqlx, txid: &str) -> Result<Option<Pos
 
 /// The wallet library's abort of `reference` on the store itself, for a pass
 /// that has no wallet at hand, behind the guard the abort doors ask
-/// ([`abort_refused_for`]): `Err` when the guard refused, nothing written.
+/// ([`abort_refused`]): `Err` when the guard refused, nothing written.
 ///
 /// # Errors
 ///
@@ -285,7 +361,7 @@ pub async fn abort_on_store(
     auth: &AuthId,
     reference: String,
 ) -> Result<std::result::Result<(), AbortRefusal>> {
-    if let Some(refused) = abort_refused_for(storage.pool(), &reference).await? {
+    if let Some(refused) = abort_refused(storage, &reference).await? {
         return Ok(Err(refused));
     }
     storage

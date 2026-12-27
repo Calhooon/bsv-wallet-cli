@@ -394,7 +394,9 @@ pub async fn tx_status(storage: &StorageSqlx, txid: &str) -> Option<String> {
 /// tx is alive-checked first, each input is released only on its own chain
 /// verification, the tx's own outputs go unspendable and the tx is `failed`
 /// with its req `invalid` (the unfail canary keeps re-checking it), and every
-/// unproven descendant is retired with it. Every outcome is logged; nothing
+/// unproven descendant is retired with it, so nothing is retired while a
+/// broadcaster took or contends one of them: the reconciler judges the set
+/// again. Every outcome is logged; nothing
 /// here can fail the request that already answered.
 pub async fn retire_rejected_broadcast(
     storage: &StorageSqlx,
@@ -412,6 +414,24 @@ pub async fn retire_rejected_broadcast(
             "absent broadcast not retired: the holds of beaten payments could not be read"
         );
         return None;
+    }
+    // The library ends what is built on it too, and reads the take of the
+    // payment alone.
+    match crate::retire_guard::kept_above(storage, txid).await {
+        Ok(None) => {}
+        Ok(Some((kept, why))) => {
+            tracing::warn!(txid = %txid, kept = %kept, "absent broadcast not retired: {why}");
+            return None;
+        }
+        Err(e) => {
+            tracing::error!(
+                marker = "post_broadcast_follow_up_write_failed",
+                txid = %txid,
+                error = %e,
+                "absent broadcast not retired: what is built on it could not be read"
+            );
+            return None;
+        }
     }
     match storage
         .retire_undeliverable_txid(services, txid, "invalid")

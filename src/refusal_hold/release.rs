@@ -52,13 +52,13 @@
 //! Every refusal leaves the hold row and every coin as they were. A dry
 //! run reads and writes nothing.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bsv_wallet_toolbox::storage::{PostAnswer, PostRecord};
-use bsv_wallet_toolbox::{PoisonOutcome, StorageSqlx, WalletServices};
+use bsv_wallet_toolbox::{PoisonOutcome, PoisonReport, StorageSqlx, WalletServices};
 
 use super::{EndedBy, OpenHold, Road};
 use crate::broadcast_reconcile::{
-    classify, retire_never_announced, unanswered, Guarded, Probe, RetireAct,
+    classify, retire_judged, retire_never_announced, unanswered, Guarded, Probe, RetireAct,
 };
 use crate::broadcast_verify::{
     BroadcastVerification, BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
@@ -789,7 +789,7 @@ impl Releaser<'_> {
             tick: self.tick,
         };
         let guarded = retire_never_announced(storage, services, txid, &dry).await?;
-        let mut judged = txid.to_string();
+        let mut judged = None;
         for part in guarded.parts() {
             match part {
                 Guarded::Kept { taken, .. } => return Ok(Some(taken_in_the_set(&taken))),
@@ -798,12 +798,13 @@ impl Releaser<'_> {
                     return Ok(Some(not_retired(&poison.outcome)));
                 }
                 // The last one is the set's own.
-                Guarded::Ran(poison) => judged = poison.root,
+                Guarded::Ran(poison) => judged = Some(poison),
                 Guarded::Parted { .. } => {}
             }
         }
+        let judged = judged.context("release-held: the guard named no set to retire")?;
         match claim(storage, txid).await? {
-            Ok(prior) => self.retire_claimed(txid, &judged, prior).await,
+            Ok(prior) => self.retire_claimed(txid, judged, prior).await,
             Err(refusal) => Ok(Some(refusal)),
         }
     }
@@ -821,8 +822,7 @@ impl Releaser<'_> {
         still_retired(storage, txid).await
     }
 
-    /// The library's retire from `root`, the root the guard judged, over the
-    /// claimed request (`prior` the word the claim took, `None` when it took
+    /// The library's retire of the set the guard `judged`, over the claimed request (`prior` the word the claim took, `None` when it took
     /// none), then the payment read again in one read: retired only when its
     /// request reads `invalid` (or it has none) and its transaction `failed`.
     /// A post that took it up while the release ran is refused `sending`, its
@@ -831,12 +831,12 @@ impl Releaser<'_> {
     async fn retire_claimed(
         &self,
         txid: &str,
-        root: &str,
+        judged: PoisonReport,
         prior: Option<String>,
     ) -> Result<Option<Refusal>> {
         let storage = self.storage;
         let since = chrono::Utc::now();
-        let poison = match self.library_retire(txid, root).await {
+        let poison = match self.library_retire(judged).await {
             Ok(poison) => poison,
             Err(e) => {
                 let back = prior.as_deref().unwrap_or("as it was");
@@ -861,27 +861,19 @@ impl Releaser<'_> {
         still_retired(storage, txid).await
     }
 
-    /// The library's poisoned-chain retire for `txid`, from the judged `root`
-    /// with no second climb: a parent gone absent since the dry run would
-    /// bring in payments nobody judged (in test builds, the seam's fault in
-    /// its place when one is set).
-    async fn library_retire(
-        &self,
-        txid: &str,
-        root: &str,
-    ) -> Result<bsv_wallet_toolbox::PoisonReport> {
+    /// The library's retire of the set the guard `judged`
+    /// ([`retire_judged`]; in test builds, the seam's fault in its place when
+    /// one is set).
+    async fn library_retire(&self, judged: PoisonReport) -> Result<PoisonReport> {
         #[cfg(test)]
-        if crate::store::refusal_hold::seam::take(txid, |at| {
+        if crate::store::refusal_hold::seam::take(&judged.origin, |at| {
             at == crate::store::refusal_hold::seam::At::RetireFaults
         })
         .is_some()
         {
             anyhow::bail!("the test's retire fault");
         }
-        let (storage, services) = (self.storage, self.services);
-        Ok(storage
-            .retire_poisoned_chain(services, root, "invalid", true)
-            .await?)
+        retire_judged(self.storage, self.services, judged).await
     }
 }
 

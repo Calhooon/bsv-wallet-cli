@@ -21,8 +21,7 @@ const ENDS: [&str; 5] = [
 
 #[rustfmt::skip]
 const ALLOWED: &[(&str, usize, &str)] = &[
-    ("src/broadcast_reconcile.rs", 3, "guarded_retire: the dry run that names the set, the retire of what is built on a payment beaten at the depth, then the set's once no member was taken"),
-    ("src/refusal_hold/release.rs", 1, "library_retire, from the judged root, reached through retire, which asks retire_never_announced"),
+    ("src/broadcast_reconcile.rs", 3, "guarded_retire: the dry run that names the set, and the retire of what is built on a payment beaten at the depth; retire_judged: the set's, once no member was taken"),
     ("src/retire_guard.rs", 1, "abort_on_store: the abort of a pass that has no wallet at hand"),
     ("src/server/broadcast_follow_up.rs", 1, "retire_rejected_broadcast, reached once broadcaster_took said no"),
     ("src/server/handlers.rs", 1, "abort_guarded: the served abortAction and the CLI's abort-action"),
@@ -34,13 +33,13 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
     (
         "src/server/handlers.rs",
         "abort_guarded",
-        "abort_refused_for(",
+        "abort_refused(",
         "abort_action(",
     ),
     (
         "src/retire_guard.rs",
         "abort_on_store",
-        "abort_refused_for(",
+        "abort_refused(",
         "abort_action(",
     ),
     // The dry run ahead of the guard writes nothing.
@@ -48,7 +47,25 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
         "src/broadcast_reconcile.rs",
         "guarded_retire",
         "objection(",
-        "&dry.root, ",
+        "retire_judged(",
+    ),
+    (
+        "src/broadcast_reconcile.rs",
+        "retire_judged",
+        "dry.outcome != PoisonOutcome::Retired",
+        "retire_poisoned_chain(",
+    ),
+    (
+        "src/retire_guard.rs",
+        "abort_refused",
+        "abort_refused_for(",
+        "kept_above(",
+    ),
+    (
+        "src/server/broadcast_follow_up.rs",
+        "retire_rejected_broadcast",
+        "kept_above(",
+        "retire_undeliverable_txid(",
     ),
     (
         "src/broadcast_reconcile.rs",
@@ -57,7 +74,7 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
         "retire_poisoned_chain(",
     ),
     (
-        "src/broadcast_reconcile.rs",
+        "src/retire_guard.rs",
         "objection",
         "first_taken(",
         "kept_on_record(",
@@ -164,6 +181,54 @@ fn the_guard_is_asked_before_each_call() {
     }
 }
 
+/// The arguments of each call of `name` in `bare`.
+fn arguments<'a>(bare: &'a str, name: &str) -> Vec<&'a str> {
+    let opening = format!("{name}(");
+    bare.match_indices(&opening)
+        .filter_map(|(at, _)| bare[at + opening.len()..].split(')').next())
+        .collect()
+}
+
+/// The two halves of the retire's rule: the library's real run is made only
+/// behind a dry run that was judged, and from the root that one named. So the
+/// entry that climbs is only ever a dry run, and the real run of a judged set
+/// is one call, in `retire_judged`, from its report's root.
+///
+/// What the text cannot show: that the report handed to `retire_judged` is
+/// the one the guard judged, in the same pass (the tests of
+/// `judged_set_tests.rs` and `released.rs` do); a payment that joins the set
+/// between the two (the log names it); and the library's own passes under its
+/// monitor, which are not this wallet's calls.
+#[test]
+fn a_set_is_retired_from_its_judged_root_and_never_by_a_climb() {
+    let mut climbs = 0;
+    let mut real = Vec::new();
+    let mut judged = Vec::new();
+    for source in sources() {
+        for asked in arguments(&source.bare, "retire_poisoned_chain_from") {
+            climbs += 1;
+            let words: Vec<&str> = asked.split(',').map(str::trim).collect();
+            assert!(words.contains(&"false"), "A11: {}: {asked}", source.file);
+        }
+        for asked in arguments(&source.bare, "retire_poisoned_chain") {
+            if asked.split(',').any(|word| word.trim() == "true") {
+                real.push((source.file.clone(), asked.contains("&dry.root")));
+            }
+        }
+        let calls = source
+            .bare
+            .lines()
+            .map(|line| calls(line, "retire_judged("));
+        judged.extend(std::iter::repeat_n(source.file.clone(), calls.sum()));
+    }
+    assert_eq!(climbs, 1, "A11: the dry run that names the set");
+    let home = "src/broadcast_reconcile.rs".to_string();
+    assert_eq!(real, [(home.clone(), true)], "A11: from the judged root");
+    judged.sort();
+    let release = "src/refusal_hold/release.rs".to_string();
+    assert_eq!(judged, [home, release], "A11: each behind the guard");
+}
+
 #[test]
 fn the_counter_sees_a_call_and_no_other_word() {
     for line in [
@@ -182,6 +247,6 @@ fn the_counter_sees_a_call_and_no_other_word() {
     ] {
         assert_eq!(ends(&arch_support::views(line).1), 0, "{line}");
     }
-    let late = "{ storage.abort_action(a); abort_refused_for(b); }";
-    assert!(!asked_first(late, "abort_refused_for(", "abort_action("));
+    let late = "{ storage.abort_action(a); abort_refused(b); }";
+    assert!(!asked_first(late, "abort_refused(", "abort_action("));
 }

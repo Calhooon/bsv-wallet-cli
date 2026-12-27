@@ -60,6 +60,14 @@ enum Word {
 /// A failed payment, and the member `C` built on its change that also spends a
 /// coin from outside: `(store, root, member, the outside coin)`.
 async fn failed_with_a_member(word: Word) -> (StorageSqlx, String, String, i64) {
+    root_with_a_member(("failed", "invalid"), word).await
+}
+
+/// The same with the root's own words, `(transaction, request)`.
+async fn root_with_a_member(
+    (root_tx, root_req): (&str, &str),
+    word: Word,
+) -> (StorageSqlx, String, String, i64) {
     let (storage, user, basket) = wallet_storage().await;
     let txid = crate::test_support::fixture_txid;
     let (root, member, outside) = (txid(0xa1), txid(0xa2), txid(0xa3));
@@ -67,12 +75,12 @@ async fn failed_with_a_member(word: Word) -> (StorageSqlx, String, String, i64) 
         Word::Took => "unproven",
         Word::Contends => "sending",
     };
-    let r = insert_tx(&storage, user, &root, "failed", LONG_AGO).await;
+    let r = insert_tx(&storage, user, &root, root_tx, LONG_AGO).await;
     let c = insert_tx(&storage, user, &member, status, LONG_AGO).await;
     let g = insert_tx(&storage, user, &outside, "completed", LONG_AGO).await;
     insert_output(&storage, user, basket, r, &root, false, Some(c)).await;
     let coin = insert_output(&storage, user, basket, g, &outside, false, Some(c)).await;
-    insert_req(&storage, &root, "invalid", "{}").await;
+    insert_req(&storage, &root, root_req, "{}").await;
     match word {
         Word::Took => insert_req(&storage, &member, "unmined", "{}").await,
         Word::Contends => {
@@ -279,4 +287,57 @@ async fn a_payment_that_joined_after_the_judgment_is_named_in_the_log() {
     let lines = markers.named("retired_without_judgment");
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(format!("{lines:?}").contains(&joined), "{lines:?}");
+}
+
+/// The roads that end one payment and, with it, what is built on it.
+#[derive(Debug, Clone, Copy)]
+enum Road {
+    FollowUp,
+    Abort,
+}
+
+/// A payment nobody took, found absent after its post or given up by its user,
+/// with a payment built on it that a broadcaster took or contends: neither is
+/// ended, and no coin moves.
+#[tokio::test]
+async fn a_payment_with_a_kept_one_built_on_it_is_ended_by_no_road() {
+    use crate::broadcast_verify::{BroadcastVerification, PresenceReport};
+    for road in [Road::FollowUp, Road::Abort] {
+        for word in [Word::Took, Word::Contends] {
+            let (storage, root, member, coin) =
+                root_with_a_member(("sending", "unsent"), word).await;
+            let stands = tx_status(&storage, &member).await;
+            match road {
+                Road::FollowUp => {
+                    let opts = TickOptions {
+                        refused_coins: crate::config::RefusedPaymentCoins::Release,
+                        ..TickOptions::default()
+                    };
+                    let absent = PresenceReport::from_verification(BroadcastVerification::Rejected);
+                    crate::server::broadcast_follow_up::apply_presence_report(
+                        &storage,
+                        &status_source(vec![answers(None)]),
+                        &opts,
+                        &root,
+                        &[],
+                        &absent,
+                    )
+                    .await;
+                }
+                Road::Abort => {
+                    let owner = crate::store::owner_of(storage.pool(), &root).await.unwrap();
+                    let (identity, user) = owner.unwrap();
+                    let auth = bsv_wallet_toolbox::AuthId::with_user_id(identity, user);
+                    let done =
+                        crate::retire_guard::abort_on_store(&storage, &auth, root.clone()).await;
+                    let refused = crate::retire_guard::AbortRefusal::KeptAbove(member.clone());
+                    assert_eq!(done.unwrap(), Err(refused), "{word:?}");
+                }
+            }
+            let case = format!("{road:?}, {word:?}");
+            assert_eq!(tx_status(&storage, &member).await, stands, "{case}");
+            assert_eq!(tx_status(&storage, &root).await, "sending", "{case}");
+            assert_eq!(output_state(&storage, coin).await.0, 0, "{case}");
+        }
+    }
 }

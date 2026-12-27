@@ -228,28 +228,12 @@ async fn release_held_keeps_the_hold_while_a_status_source_does_not_answer() {
     released(&storage, &t).await;
 }
 
-/// The status source holds the held payment's parent at the judged dry run and
-/// not a moment later: what goes is what was judged. The parent, and a payment
-/// built on it that a broadcaster took, were judged by nobody and stand.
-#[tokio::test]
-async fn release_held_retires_from_the_judged_root_and_climbs_no_higher() {
+/// A status source that holds each of `known` in turn (`None`, nothing), the
+/// last one ever after.
+fn status_source(known: &[Option<&str>]) -> MockWalletServices {
     use bsv_wallet_toolbox::services::mock::MockResponse;
     use bsv_wallet_toolbox::services::{GetStatusForTxidsResult, TxStatusDetail};
-    use bsv_wallet_toolbox::WriteOne;
-    let (storage, t, _) = a_hold(0x86).await;
-    let (parent, taken) = (fixture_txid(0x87), fixture_txid(0x88));
-    let user = user_of(&storage).await;
-    insert_tx(&storage, user, &parent, "sending").await;
-    insert_tx(&storage, user, &taken, "unproven").await;
-    set_req(&storage, &taken, "unmined").await;
-    locked_input(&storage, &parent, 0, 1_000, &t).await;
-    locked_input(&storage, &parent, 1, 1_000, &taken).await;
-    sqlx::query("UPDATE transactions SET created_at = '2020-01-01T00:00:00+00:00' WHERE txid = ?")
-        .bind(&parent)
-        .write_on(&storage)
-        .await
-        .unwrap();
-    let answer = |known: Option<&str>| {
+    let answer = |known: &Option<&str>| {
         let held = known.map(|txid| TxStatusDetail {
             txid: txid.to_string(),
             status: "known".to_string(),
@@ -265,12 +249,37 @@ async fn release_held_retires_from_the_judged_root_and_climbs_no_higher() {
             results: held.into_iter().collect(),
         })
     };
-    let services = MockWalletServices::builder()
-        .get_status_for_txids_response(MockResponse::Sequence(vec![
-            answer(Some(&parent)),
-            answer(None),
-        ]))
-        .build();
+    MockWalletServices::builder()
+        .get_status_for_txids_response(MockResponse::Sequence(known.iter().map(answer).collect()))
+        .build()
+}
+
+/// A `sending` payment of ours, long past the absence minutes.
+async fn an_old_parent(storage: &StorageSqlx, seed: u8) -> String {
+    use bsv_wallet_toolbox::WriteOne;
+    let parent = fixture_txid(seed);
+    insert_tx(storage, user_of(storage).await, &parent, "sending").await;
+    sqlx::query("UPDATE transactions SET created_at = '2020-01-01T00:00:00+00:00' WHERE txid = ?")
+        .bind(&parent)
+        .write_on(storage)
+        .await
+        .unwrap();
+    parent
+}
+
+/// The status source holds the held payment's parent at the judged dry run and
+/// not a moment later: what goes is what was judged. The parent, and a payment
+/// built on it that a broadcaster took, were judged by nobody and stand.
+#[tokio::test]
+async fn release_held_retires_from_the_judged_root_and_climbs_no_higher() {
+    let (storage, t, _) = a_hold(0x86).await;
+    let (parent, taken) = (an_old_parent(&storage, 0x87).await, fixture_txid(0x88));
+    let user = user_of(&storage).await;
+    insert_tx(&storage, user, &taken, "unproven").await;
+    set_req(&storage, &taken, "unmined").await;
+    locked_input(&storage, &parent, 0, 1_000, &t).await;
+    locked_input(&storage, &parent, 1, 1_000, &taken).await;
+    let services = status_source(&[Some(&parent), None]);
     let verdict = release_over(&storage, &services, &t).await.unwrap();
     assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
     let word = |txid: String| {

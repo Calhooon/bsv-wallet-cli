@@ -1343,7 +1343,8 @@ pub async fn abort_action(
 ///
 /// # Errors
 ///
-/// 409 `CONFLICT` for a transaction a broadcaster took or may still hold, or
+/// 409 `CONFLICT` for a transaction a broadcaster took or may still hold, one
+/// with such a transaction built on it, or
 /// a held refused payment (its refusal hold open, whatever the setting); the store busy
 /// (503 `STORE_BUSY`) at the guard's read; the wallet's own refusal (an
 /// unknown reference, a status it does not abort) by its class.
@@ -1352,10 +1353,9 @@ pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
     args: AbortActionArgs,
     originator: &str,
 ) -> Result<AbortActionResult, AppError> {
-    if let Some(refused) =
-        crate::retire_guard::abort_refused_for(wallet.storage().pool(), &args.reference)
-            .await
-            .map_err(abort_pre_check_fault)?
+    if let Some(refused) = crate::retire_guard::abort_refused(wallet.storage(), &args.reference)
+        .await
+        .map_err(abort_pre_check_fault)?
     {
         let road = match &refused {
             crate::retire_guard::AbortRefusal::Held(txid) => {
@@ -1364,7 +1364,8 @@ pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
                     .map_err(abort_pre_check_fault)?
                     .map(|(_, road, _)| road)
             }
-            crate::retire_guard::AbortRefusal::Taken(_) => None,
+            crate::retire_guard::AbortRefusal::Taken(_)
+            | crate::retire_guard::AbortRefusal::KeptAbove(_) => None,
         };
         return Err(AppError::new(
             Kind::Conflict,
@@ -1415,6 +1416,10 @@ fn abort_refusal_text(refused: &crate::retire_guard::AbortRefusal, road: Option<
         crate::retire_guard::AbortRefusal::Taken(txid) => format!(
             "Invalid operation: a broadcaster took transaction {txid}; it is not aborted. It stays, \
              re-asked, until a proof, a node verdict or a competitor's checked proof decides it"
+        ),
+        crate::retire_guard::AbortRefusal::KeptAbove(txid) => format!(
+            "Invalid operation: a broadcaster took or still keeps transaction {txid}, which is \
+             built on this one, and an abort would end both; this one is not aborted"
         ),
         crate::retire_guard::AbortRefusal::Held(txid) if road == Some(Road::Beaten.as_str()) => {
             format!(
