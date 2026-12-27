@@ -103,7 +103,7 @@ use crate::broadcast_verify::{
     BroadcastVerification, BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
 use crate::config::RefusedPaymentCoins;
-use crate::retire_guard::{failed_kept_above, MayBeMined};
+use crate::retire_guard::{ended_kept_above, MayBeMined};
 use crate::tracker_host::{SystemClock, TickOptions, TickReport};
 
 /// Default minutes an unproven transaction must be old before a chain-index
@@ -858,7 +858,7 @@ async fn guarded_retire(
     let mut members = dry.retirable_txids();
     // Failed already and may still be mined: nothing to retire, and it keeps
     // what it is built on.
-    let mut held = failed_kept_above(storage, &dry.root).await?;
+    let mut held = ended_kept_above(storage, &dry.root).await?;
     let retired = dry.outcome == PoisonOutcome::Retired;
     let mut ended = Vec::new();
     if !retired
@@ -898,7 +898,7 @@ async fn guarded_retire(
             kept = match own.outcome {
                 PoisonOutcome::Retired => {
                     let mut asked = own.retirable_txids();
-                    asked.extend(failed_kept_above(storage, &own.root).await?);
+                    asked.extend(ended_kept_above(storage, &own.root).await?);
                     crate::retire_guard::objection(storage, origin, &asked).await?
                 }
                 _ => None,

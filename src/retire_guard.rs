@@ -360,7 +360,7 @@ pub async fn judged(storage: &StorageSqlx, txid: &str) -> Result<bool> {
 /// `root` itself and ends it through a door that ends what is built on it too,
 /// or frees its coins: the follow-up of a post, the aborts, the release of a
 /// hold whose payment is failed already, `cleanup-abandoned`'s own verdict. A
-/// `failed` one that may still be mined is asked too ([`failed_kept_above`]).
+/// `failed` or mined one that keeps it is asked too ([`ended_kept_above`]).
 /// Reads the store alone.
 ///
 /// # Errors
@@ -370,21 +370,22 @@ pub async fn kept_above(storage: &StorageSqlx, root: &str) -> Result<Option<(Str
     let above = storage.poisoned_descendants(root).await?;
     let ends = above.into_iter().filter(|tx| tx.is_retirable());
     let mut members: Vec<String> = ends.map(|tx| tx.txid).filter(|t| !t.is_empty()).collect();
-    members.extend(failed_kept_above(storage, root).await?);
+    members.extend(ended_kept_above(storage, root).await?);
     objection(storage, root, &members).await
 }
 
-/// The `failed` payments built on `root` that may still be mined all the same
-/// ([`may_be_mined`]), whatever failed them: a road of the wallet library's
+/// The payments built on `root` that no road ends any more and that keep it all
+/// the same: one mined already, which says that `root` is or will be, and a
+/// `failed` one that may still be mined ([`may_be_mined`]), whatever failed it: a road of the wallet library's
 /// fails a payment and asks none of this. One that waits for no word of the
 /// network is held by the sweep ([`hold_the_unjudged`]), and ends there.
 ///
 /// # Errors
 ///
 /// A failed read.
-pub async fn failed_kept_above(storage: &StorageSqlx, root: &str) -> Result<Vec<String>> {
+pub async fn ended_kept_above(storage: &StorageSqlx, root: &str) -> Result<Vec<String>> {
     let mut kept = Vec::new();
-    for txid in crate::store::refusal_hold::failed_above(storage.pool(), root).await? {
+    for txid in crate::store::refusal_hold::ended_above(storage.pool(), root).await? {
         if may_be_mined(storage, &txid).await?.is_some() {
             kept.push(txid);
         }

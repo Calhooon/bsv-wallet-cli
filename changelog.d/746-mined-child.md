@@ -1,0 +1,1 @@
+- **A payment that a mined one is built on is never ended (#746).** The question every road asks of what is built on a payment left out the ones already mined, so an older payment still waiting for its own proof could be retired, and its coin offered again, although the newer one's block says that it was mined too. The mined one now keeps it.

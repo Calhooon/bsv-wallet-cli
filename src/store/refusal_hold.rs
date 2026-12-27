@@ -735,7 +735,7 @@ pub async fn open_hold_of(
     .await?)
 }
 
-/// The `failed` payments built on `txid`, at any distance: by the outputs that
+/// The `failed` and the mined payments built on `txid`, at any distance: by the outputs that
 /// name one their spender, by the index of what each transaction's bytes
 /// spend, and by the coins its own hold lists (one of the `beaten` road lists
 /// its whole family's, so it says nothing of what it is itself built on). The
@@ -746,7 +746,7 @@ pub async fn open_hold_of(
 /// # Errors
 ///
 /// A failed read.
-pub async fn failed_above(reader: &SqlitePool, txid: &str) -> Result<Vec<String>> {
+pub async fn ended_above(reader: &SqlitePool, txid: &str) -> Result<Vec<String>> {
     let proven = beaten::proven_end("h");
     // A store no writer of the holds has opened has no hold to read.
     let (listed, beaten, ended) = match readable(reader).await? {
@@ -781,7 +781,7 @@ pub async fn failed_above(reader: &SqlitePool, txid: &str) -> Result<Vec<String>
              CROSS JOIN transactions c ON c.txid = i.txid WHERE true {beaten} \
            {listed}) \
          SELECT DISTINCT a.txid FROM above a \
-           CROSS JOIN transactions t ON t.txid = a.txid AND t.status = 'failed' \
+           CROSS JOIN transactions t ON t.txid = a.txid AND t.status IN ('failed', 'completed') \
          WHERE a.txid <> lower(?1) {ended} ORDER BY a.txid"
     )))
     .bind(txid)

@@ -13,7 +13,7 @@
 //! ONE REDUCTION. The whole product is kept for the payment asked about, over
 //! [`CHILD_KINDS`]; every state of the child is driven over [`PARENT_KINDS`].
 //! No answer can differ between the two: the guard asks each payment built on
-//! the parent by its txid alone (`may_be_mined`, `failed_kept_above`), and is
+//! the parent by its txid alone (`may_be_mined`, `ended_kept_above`), and is
 //! told nothing of the parent, so a child has two answers, it keeps or it does
 //! not, and both stand in [`CHILD_KINDS`]; the kinds of parent are one for each
 //! way a road reaches the question (a live one, a failed one's coin, a held
