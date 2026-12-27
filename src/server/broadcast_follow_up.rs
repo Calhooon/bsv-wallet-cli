@@ -394,9 +394,9 @@ pub async fn tx_status(storage: &StorageSqlx, txid: &str) -> Option<String> {
 /// tx is alive-checked first, each input is released only on its own chain
 /// verification, the tx's own outputs go unspendable and the tx is `failed`
 /// with its req `invalid` (the unfail canary keeps re-checking it), and every
-/// unproven descendant is retired with it, so nothing is retired while a
-/// broadcaster took or contends one of them: the reconciler judges the set
-/// again. Every outcome is logged; nothing
+/// unproven descendant is retired with it, so nothing is retired while one of
+/// them may still be mined ([`crate::retire_guard::may_be_mined`]): the
+/// reconciler judges the set again. Every outcome is logged; nothing
 /// here can fail the request that already answered.
 pub async fn retire_rejected_broadcast(
     storage: &StorageSqlx,
@@ -420,7 +420,7 @@ pub async fn retire_rejected_broadcast(
     match crate::retire_guard::kept_above(storage, txid).await {
         Ok(None) => {}
         Ok(Some((kept, why))) => {
-            tracing::warn!(txid = %txid, kept = %kept, "absent broadcast not retired: {why}");
+            tracing::warn!(txid = %txid, kept = %kept, "absent broadcast not retired: {}", why.why());
             return None;
         }
         Err(e) => {

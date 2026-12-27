@@ -94,8 +94,34 @@ pub(crate) async fn posted(storage: &StorageSqlx, txid: &str, at: i64, said: &[(
 /// answered its last post that another transaction spends the same coin, and
 /// keeps it beside that one.
 pub(crate) async fn contends_on_record(storage: &StorageSqlx, txid: &str, name: &str) {
-    let word = json!({"answer": "doubleSpend", "keepsNothing": false});
-    let posts = json!({"dirty": false, "words": {name: word}});
+    answered_on_record(storage, txid, name, "doubleSpend", false).await;
+}
+
+/// The library's post record of `txid`: `name` answered its last post with
+/// `answer`, and `keeps_nothing` of it.
+pub(crate) async fn answered_on_record(
+    storage: &StorageSqlx,
+    txid: &str,
+    name: &str,
+    answer: &str,
+    keeps_nothing: bool,
+) {
+    let word = json!({"answer": answer, "keepsNothing": keeps_nothing});
+    record_posts(
+        storage,
+        txid,
+        json!({"dirty": false, "words": {name: word}}),
+    )
+    .await;
+}
+
+/// The library's post record of `txid`: its bytes were written as leaving, and
+/// no answer has been reported since.
+pub(crate) async fn unanswered_on_record(storage: &StorageSqlx, txid: &str) {
+    record_posts(storage, txid, json!({"dirty": true, "words": {}})).await;
+}
+
+async fn record_posts(storage: &StorageSqlx, txid: &str, posts: Value) {
     sqlx::query(
         "UPDATE proven_tx_reqs SET history = json_set(history, '$.posts', json(?)) WHERE txid = ?",
     )

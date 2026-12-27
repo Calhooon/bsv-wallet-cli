@@ -103,6 +103,7 @@ use crate::broadcast_verify::{
     BroadcastVerification, BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
 use crate::config::RefusedPaymentCoins;
+use crate::retire_guard::MayBeMined;
 use crate::tracker_host::{SystemClock, TickOptions, TickReport};
 
 /// Default minutes an unproven transaction must be old before a chain-index
@@ -271,8 +272,8 @@ pub struct ReconcileBroadcastsReport {
     pub held_open: Vec<String>,
     /// The poison retirements run (or, on a dry run, simulated), in order.
     pub retired: Vec<PoisonReport>,
-    /// Retires refused because a broadcaster took a transaction of the set, or
-    /// contends it: `(origin, that transaction)` (rule 5).
+    /// Retires refused because a transaction of the set may still be mined by
+    /// a broadcaster's doing: `(origin, that transaction)` (rule 5).
     pub kept_announced: Vec<(String, String)>,
     /// The locked-input re-checks of this pass.
     pub locked: LockedInputReport,
@@ -529,7 +530,7 @@ pub async fn run_pass(
                     cover(&mut covered, &poison);
                     report.retired.push(poison);
                 }
-                Guarded::Kept { members, taken } => {
+                Guarded::Kept { members, taken, .. } => {
                     covered.extend(members);
                     report.kept_announced.push((root.clone(), taken));
                 }
@@ -601,8 +602,8 @@ async fn at_the_absence(
 pub struct SweepReport {
     /// The poison retirements run.
     pub poison: Vec<PoisonReport>,
-    /// Retires refused because a broadcaster took a transaction of the set:
-    /// `(origin, the transaction a broadcaster took)` (rule 5).
+    /// Retires refused because a transaction of the set may still be mined by
+    /// a broadcaster's doing: `(origin, that transaction)` (rule 5).
     pub kept_announced: Vec<(String, String)>,
     /// The locked-input re-checks.
     pub locked: LockedInputReport,
@@ -646,7 +647,7 @@ pub async fn run_sweep(
                     cover(&mut covered, &report);
                     poison.push(report);
                 }
-                Guarded::Kept { members, taken } => {
+                Guarded::Kept { members, taken, .. } => {
                     covered.extend(members);
                     kept_announced.push((root.clone(), taken));
                 }
@@ -669,9 +670,15 @@ pub async fn run_sweep(
 pub(crate) enum Guarded {
     /// The toolbox's retire ran (a dry run when not executing); its report.
     Ran(PoisonReport),
-    /// Nothing written: a broadcaster took or contends `taken`, one of `members` (the
-    /// transactions the retire would have written `failed`).
-    Kept { members: Vec<String>, taken: String },
+    /// Nothing written: `taken`, of the set, may still be mined by a
+    /// broadcaster's doing, and `why`. `members` are no roots of this pass any
+    /// more: the set, where only the network's word ends `taken`; the origin
+    /// alone, where `taken` ends on its own and each is asked for itself.
+    Kept {
+        members: Vec<String>,
+        taken: String,
+        why: MayBeMined,
+    },
     /// Nothing written: a status source did not answer for a transaction of
     /// the set, or holds one as an orphan. Which, in words. Asked again at
     /// the next pass.
@@ -804,7 +811,7 @@ async fn guarded_retire(
         absence_minutes,
         ..
     } = act;
-    let dry = storage
+    let mut dry = storage
         .retire_poisoned_chain_from(services, origin, "invalid", false, absence_minutes)
         .await?;
     // The root, the climb (each a descendant of the root) and the
@@ -827,7 +834,7 @@ async fn guarded_retire(
                 roots.push(root);
             }
         }
-        let kept = match retired {
+        let mut kept = match retired {
             true => crate::retire_guard::objection(storage, origin, &members).await?,
             false => None,
         };
@@ -837,18 +844,44 @@ async fn guarded_retire(
                 ended.push(went.await?);
             }
         }
+        if kept.as_ref().is_some_and(|(_, why)| why.ends_on_its_own()) && !dry.climbed.is_empty() {
+            // The climb brought in payments that wait for their own end: the
+            // newest goes first, by what is built on it alone.
+            let own = storage.retire_poisoned_chain(services, origin, "invalid", false);
+            let own = own.await?;
+            kept = match own.outcome {
+                PoisonOutcome::Retired => {
+                    crate::retire_guard::objection(storage, origin, &own.retirable_txids()).await?
+                }
+                _ => None,
+            };
+            if kept.is_none() {
+                dry = own;
+            }
+        }
         if let Some((taken, why)) = kept {
             tracing::warn!(
                 origin = %origin,
                 root = %dry.root,
                 taken = %taken,
-                "retire refused: {why}"
+                "retire refused: {}",
+                why.why()
             );
+            if why.ends_on_its_own() {
+                members.clear();
+            }
             members.push(origin.to_string());
-            return Ok(parted(ended, Guarded::Kept { members, taken }));
+            return Ok(parted(
+                ended,
+                Guarded::Kept {
+                    members,
+                    taken,
+                    why,
+                },
+            ));
         }
     }
-    if !execute || !retired {
+    if !execute || dry.outcome != PoisonOutcome::Retired {
         // Anything but "the set goes" ends this pass here: the real run asks
         // again, and a changed answer would retire a set nobody judged.
         if execute && dry.outcome == PoisonOutcome::Alive {

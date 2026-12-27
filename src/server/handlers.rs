@@ -1418,7 +1418,7 @@ fn abort_refusal_text(refused: &crate::retire_guard::AbortRefusal, road: Option<
              re-asked, until a proof, a node verdict or a competitor's checked proof decides it"
         ),
         crate::retire_guard::AbortRefusal::KeptAbove(txid) => format!(
-            "Invalid operation: a broadcaster took or still keeps transaction {txid}, which is \
+            "Invalid operation: a broadcaster took, or may still hold, transaction {txid}, which is \
              built on this one, and an abort would end both; this one is not aborted"
         ),
         crate::retire_guard::AbortRefusal::Held(txid) if road == Some(Road::Beaten.as_str()) => {

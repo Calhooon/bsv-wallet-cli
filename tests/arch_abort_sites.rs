@@ -21,7 +21,7 @@ const ENDS: [&str; 5] = [
 
 #[rustfmt::skip]
 const ALLOWED: &[(&str, usize, &str)] = &[
-    ("src/broadcast_reconcile.rs", 3, "guarded_retire: the dry run that names the set, and the retire of what is built on a payment beaten at the depth; retire_judged: the set's, once no member was taken"),
+    ("src/broadcast_reconcile.rs", 4, "guarded_retire: the dry runs that name the set and what is built on its origin alone, and the retire of what is built on a payment beaten at the depth; retire_judged: the set's, once no member was taken"),
     ("src/retire_guard.rs", 1, "abort_on_store: the abort of a pass that has no wallet at hand"),
     ("src/server/broadcast_follow_up.rs", 1, "retire_rejected_broadcast, reached once broadcaster_took said no"),
     ("src/server/handlers.rs", 1, "abort_guarded: the served abortAction and the CLI's abort-action"),
@@ -77,7 +77,32 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
         "src/retire_guard.rs",
         "objection",
         "first_taken(",
-        "kept_on_record(",
+        "may_be_mined(",
+    ),
+    // The one question: a take, an open hold, or who may still hold it.
+    (
+        "src/retire_guard.rs",
+        "may_be_mined",
+        "broadcaster_took(",
+        "is_held(",
+    ),
+    (
+        "src/retire_guard.rs",
+        "may_be_mined",
+        "is_held(",
+        "may_hold_now(",
+    ),
+    (
+        "src/retire_guard.rs",
+        "kept_above",
+        "poisoned_descendants(",
+        "objection(",
+    ),
+    (
+        "src/refusal_hold/release.rs",
+        "claim_failed",
+        "kept_above(",
+        "claim(",
     ),
     (
         "src/refusal_hold/release.rs",

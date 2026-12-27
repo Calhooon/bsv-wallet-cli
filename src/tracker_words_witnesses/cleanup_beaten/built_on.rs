@@ -341,7 +341,7 @@ async fn a_dry_run_names_what_would_go_and_writes_nothing() {
         ended[0].retirable_txids(),
         std::slice::from_ref(&set.b.child)
     );
-    let Guarded::Kept { members, taken } = *rest else {
+    let Guarded::Kept { members, taken, .. } = *rest else {
         panic!("the sibling is not kept");
     };
     assert_eq!(taken, set.sibling);

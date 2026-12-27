@@ -380,7 +380,7 @@ async fn a_contended_child_keeps_a_payment_no_competitor_ended_at_the_depth() {
                 tick: &tick(),
             };
             let guarded = retire_never_announced(&b.storage, &services, &b.parent, &act).await;
-            let Guarded::Kept { members, taken } = guarded.unwrap() else {
+            let Guarded::Kept { members, taken, .. } = guarded.unwrap() else {
                 panic!("{road}: the guard let the set go");
             };
             assert_eq!(taken, b.child, "{road}");

@@ -184,9 +184,10 @@ async fn a_held_payment_below_a_failed_root() -> (StorageSqlx, PrivateKey, Strin
 /// R10: the wallet library's own chain retire, not a hand-written flip. A
 /// failed root of ours (its request `invalid`) has a held payment below it,
 /// which spends one of the root's outputs and a mined coin from outside the
-/// chain. The sweep's retire from the root asks the coin of the services,
-/// which answer it unspent, so the library restores it (its column reads
-/// spendable, no spender). A spend that needs the coin is then the 402 with
+/// chain. The sweep leaves the set as it is: the held payment may still be
+/// mined. A retire from the root behind this wallet's guard (the library's own
+/// review makes one) asks the coin of the services, which answer it unspent, so
+/// the library restores it (its column reads spendable, no spender). A spend that needs the coin is then the 402 with
 /// the coin in `held` (place 4's reason), nothing built, the hold open.
 #[tokio::test]
 async fn the_librarys_chain_retire_restores_a_held_input_and_the_gate_still_holds_it() {
@@ -208,9 +209,15 @@ async fn the_librarys_chain_retire_restores_a_held_input_and_the_gate_still_hold
     )
     .await
     .unwrap();
-    let restored: u32 = sweep.poison.iter().map(|p| p.restored).sum();
+    assert!(sweep.poison.is_empty(), "the guard keeps the set");
+    let [(root, kept)] = &sweep.kept_announced[..] else {
+        panic!("{:?}", sweep.kept_announced);
+    };
+    assert_eq!(kept, &held_payment);
+    let retired = storage.retire_poisoned_chain(&services, root, "invalid", true);
     assert_eq!(
-        restored, 1,
+        retired.await.unwrap().restored,
+        1,
         "the library restored the held payment's outside input"
     );
     let (spendable, spent_by): (i64, Option<i64>) =

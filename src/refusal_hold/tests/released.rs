@@ -633,3 +633,58 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Lines {
         self.0.lock().unwrap().push(line);
     }
 }
+
+/// Two held payments, one built on the other: a release of the older is
+/// refused, naming the newer, which may still be mined with the older's bytes.
+/// The newer is released first, alone, and then the older. Nothing is left
+/// that nobody can end.
+#[tokio::test]
+async fn release_held_ends_the_newest_first_and_never_under_one_still_held() {
+    let (storage, newer, coin) = a_hold(0x8c).await;
+    let older = payment(&storage, 0x8d, "sending", "unsent", 1_000).await;
+    use bsv_wallet_toolbox::WriteOne;
+    sqlx::query("UPDATE transactions SET created_at = '2020-01-01T00:00:00+00:00' WHERE txid = ?")
+        .bind(&older)
+        .write_on(&storage)
+        .await
+        .unwrap();
+    locked_input(&storage, &older, 0, 1_000, &newer).await;
+    let refused = [("ArcadeV2", crate::test_support::posts::Said::Refused)];
+    crate::test_support::posts::posted(&storage, &older, NOW - 1_200, &refused).await;
+    held(&storage, &older).await;
+
+    let verdict = release(&storage, &older).await.unwrap();
+    let Verdict::Refused(refusal) = verdict else {
+        panic!("released: {verdict:?}");
+    };
+    assert_eq!(refusal.code(), "post_unanswered");
+    assert!(refusal.message(&older).contains(&newer));
+    let row = row_of(&storage, &newer).await;
+    assert_eq!(column(&storage, &coin).await, (0, Some(row)));
+    assert_eq!(ended(&storage, &newer).await.1, None, "the newer is held");
+
+    released(&storage, &newer).await;
+    assert_eq!(ended(&storage, &older).await.1, None, "the older is held");
+    released(&storage, &older).await;
+}
+
+/// A held payment that is failed already frees its coins with no retire: not
+/// while one built on it may still be mined.
+#[tokio::test]
+async fn release_held_keeps_a_failed_payment_with_a_taken_one_built_on_it() {
+    let (storage, t, coin) = a_hold(0x8e).await;
+    let taken = fixture_txid(0x8f);
+    insert_tx(&storage, user_of(&storage).await, &taken, "unproven").await;
+    set_req(&storage, &taken, "unmined").await;
+    locked_input(&storage, &t, 0, 1_000, &taken).await;
+    set_tx(&storage, &t, "failed").await;
+    set_req(&storage, &t, "invalid").await;
+    let verdict = release(&storage, &t).await.unwrap();
+    let Verdict::Refused(refusal) = verdict else {
+        panic!("released: {verdict:?}");
+    };
+    assert_eq!(refusal.code(), "taken");
+    assert!(refusal.message(&t).contains(&taken));
+    assert_eq!(ended(&storage, &t).await.1, None, "the hold stands");
+    assert!(the_gate_holds(&storage, &coin).await);
+}

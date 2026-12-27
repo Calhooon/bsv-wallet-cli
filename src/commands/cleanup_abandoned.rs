@@ -1211,9 +1211,9 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
                 crate::broadcast_reconcile::Guarded::Ran(poison) => {
                     descendants_retired += print_descendants(&poison, execute);
                 }
-                crate::broadcast_reconcile::Guarded::Kept { taken, .. } => println!(
-                    "    the unproven descendants of {} are kept: a broadcaster took or still keeps {}",
-                    txid, taken
+                crate::broadcast_reconcile::Guarded::Kept { taken, why, .. } => println!(
+                    "    the unproven descendants of {txid} are kept for {taken}: {}",
+                    why.why()
                 ),
                 crate::broadcast_reconcile::Guarded::Unanswered(why) => println!(
                     "    the unproven descendants of {} are kept, asked again next time: {}",

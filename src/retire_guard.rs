@@ -211,27 +211,109 @@ pub async fn first_taken<'a>(
     Ok(None)
 }
 
-/// [`objection`] over what is built on `root`, for a road that has judged
-/// `root` itself and ends it through a door of the library's that ends what is
-/// built on it too: the follow-up of a post, the aborts. Reads the store alone.
+/// Why a payment may still be mined by a broadcaster's doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MayBeMined {
+    /// A broadcaster took it.
+    Taken,
+    /// A broadcaster keeps it beside another that spends the same coin.
+    Contended,
+    /// Its refusal hold is open.
+    Held,
+    /// It was posted, and not every broadcaster is known to keep nothing of
+    /// it: a post in flight, or one with no answer, among them.
+    MayBeHeld,
+}
+
+impl MayBeMined {
+    /// The reason, as a log line gives it.
+    #[must_use]
+    pub const fn why(self) -> &'static str {
+        match self {
+            Self::Taken => {
+                "a broadcaster took a transaction of the set; it stays, re-asked, until a proof, \
+                 a node verdict or a competitor's checked proof"
+            }
+            Self::Contended => {
+                "a broadcaster keeps a transaction of the set beside another that spends the \
+                 same coin; it may still be mined"
+            }
+            Self::Held => "the hold of a transaction of the set is open; it may still be mined",
+            Self::MayBeHeld => {
+                "a broadcaster may still hold a transaction of the set; it may still be mined"
+            }
+        }
+    }
+
+    /// Whether the payment has an end of its own short of the network's word:
+    /// its refusal by every broadcaster, or, found absent, the hold's release
+    /// or (`release`) its own retire. It is ended first, and then what it is
+    /// built on.
+    #[must_use]
+    pub const fn ends_on_its_own(self) -> bool {
+        matches!(self, Self::Held | Self::MayBeHeld)
+    }
+}
+
+/// THE ONE QUESTION of every road that ends a payment, asked of each payment
+/// built on it (a broadcaster that was sent one was sent its unproven parents
+/// with it): may `txid` still be mined by a broadcaster's doing. A broadcaster
+/// took it, its hold is open, or it was posted and one may still hold it
+/// ([`may_hold_now`](crate::refusal_hold::release::may_hold_now), the rule a
+/// release waits by). One with no post on record was never sent by this
+/// wallet. Reads the store alone.
 ///
 /// # Errors
 ///
 /// A failed read.
-pub async fn kept_above(
-    storage: &StorageSqlx,
-    root: &str,
-) -> Result<Option<(String, &'static str)>> {
+pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<MayBeMined>> {
+    use crate::refusal_hold::release::{may_hold_now, Why};
+    use crate::server::post_word::answers;
+    let pool = storage.pool();
+    if broadcaster_took(pool, txid).await? {
+        return Ok(Some(MayBeMined::Taken));
+    }
+    let held = crate::store::refusal_hold::is_held(pool, txid).await?;
+    // The library's record, or the notes of a version from before it.
+    let history = crate::store::history_of(pool, txid).await?;
+    let noted = history.is_some_and(|history| !answers::posts(&history, txid).is_empty());
+    let record = post_record(storage, txid).await?;
+    let posted = noted || record.as_ref().is_some_and(|one| one.written_as_leaving);
+    let holding = match posted {
+        true => may_hold_now(storage, txid, None).await?,
+        false => Vec::new(),
+    };
+    // A post of the tracker's own is in flight before the library writes a mark.
+    let left = record.is_some_and(|record| record.may_have_left());
+    Ok(if holding.iter().any(|one| one.why == Why::Contending) {
+        Some(MayBeMined::Contended)
+    } else if held {
+        Some(MayBeMined::Held)
+    } else {
+        (left || !holding.is_empty()).then_some(MayBeMined::MayBeHeld)
+    })
+}
+
+/// [`objection`] over what is built on `root`, for a road that has judged
+/// `root` itself and ends it through a door that ends what is built on it too,
+/// or frees its coins: the follow-up of a post, the aborts, the release of a
+/// hold whose payment is failed already. Reads the store alone.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn kept_above(storage: &StorageSqlx, root: &str) -> Result<Option<(String, MayBeMined)>> {
     let above = storage.poisoned_descendants(root).await?;
     let ends = above.into_iter().filter(|tx| tx.is_retirable());
     let members: Vec<String> = ends.map(|tx| tx.txid).filter(|t| !t.is_empty()).collect();
     objection(storage, root, &members).await
 }
 
-/// The first of `members` that may still be mined by a broadcaster's word, and
-/// why its set is kept: one a broadcaster took; else one a broadcaster
-/// contends, but for `origin`, which was judged on its own road
-/// (`release-held`'s wait among them) where nothing has judged the others.
+/// The first of `members` that may still be mined by a broadcaster's doing
+/// ([`may_be_mined`]), and why its set is kept: one a broadcaster took ahead of
+/// the others. Of `origin`, which was judged on its own road (`release-held`'s
+/// wait among them) where nothing has judged the others, the take alone is
+/// asked.
 ///
 /// # Errors
 ///
@@ -240,23 +322,14 @@ pub async fn objection(
     storage: &StorageSqlx,
     origin: &str,
     members: &[String],
-) -> Result<Option<(String, &'static str)>> {
+) -> Result<Option<(String, MayBeMined)>> {
     let of_the_set = members.iter().map(String::as_str);
     if let Some(taken) = first_taken(storage.pool(), of_the_set).await? {
-        return Ok(Some((
-            taken,
-            "a broadcaster took a transaction of the set; it stays, re-asked, until a proof, a \
-             node verdict or a competitor's checked proof",
-        )));
+        return Ok(Some((taken, MayBeMined::Taken)));
     }
     for member in members.iter().filter(|member| *member != origin) {
-        let kept = crate::refusal_hold::release::kept_on_record(storage, member).await?;
-        if kept == Some(crate::refusal_hold::release::Why::Contending) {
-            return Ok(Some((
-                member.clone(),
-                "a broadcaster keeps a transaction of the set beside another that spends the \
-                 same coin; it may still be mined",
-            )));
+        if let Some(why) = may_be_mined(storage, member).await? {
+            return Ok(Some((member.clone(), why)));
         }
     }
     Ok(None)
@@ -270,8 +343,9 @@ pub enum AbortRefusal {
     /// The transaction is a held refused payment: its hold is open
     /// ([`crate::refusal_hold`], place 3).
     Held(String),
-    /// A broadcaster took or contends this transaction, which is built on the
-    /// one named: the library's abort would end both.
+    /// This transaction, which is built on the one named, may still be mined
+    /// by a broadcaster's doing ([`may_be_mined`]): the library's abort would
+    /// end both.
     KeptAbove(String),
 }
 

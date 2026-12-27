@@ -63,6 +63,7 @@ use crate::broadcast_reconcile::{
 use crate::broadcast_verify::{
     BroadcastVerification, BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
+use crate::retire_guard::MayBeMined;
 use crate::server::post_word::answers::{self, Unanswered, NOBODY};
 use crate::store::refusal_hold::Claim;
 use crate::tracker_host::TickOptions;
@@ -210,6 +211,12 @@ pub fn may_hold_warning(waiting: &[MayHold]) -> String {
 /// competitor. The wallet never offers such a payment again.
 fn already_failed(hold: &OpenHold) -> bool {
     hold.tx_status.as_deref() == Some("failed")
+}
+
+/// Whether another transaction beat the held payment: by its hold's road, or,
+/// beaten before this version first opened the store, by its request's word.
+fn by_a_competitor(hold: &OpenHold) -> bool {
+    hold.road == Road::Beaten.as_str() || hold.req_status.as_deref() == Some("doubleSpend")
 }
 
 /// The broadcasters that may still hold the payment `txid`, by [`may_hold`]:
@@ -438,6 +445,9 @@ pub enum Refusal {
     /// threshold after its bytes last reached it has been refused or left
     /// unanswered: who and why, and the age threshold in seconds.
     PostUnanswered(Vec<Waits>, u64),
+    /// This payment, which is built on it, may still be mined with it, and has
+    /// an end of its own that comes first.
+    MayBeMinedAbove(String),
 }
 
 impl Refusal {
@@ -452,7 +462,7 @@ impl Refusal {
             Self::NotAbsent(_) => "not_absent",
             Self::BelowDepth(_) => "below_depth",
             Self::Unanswered(_) | Self::NotAsked => "not_answered",
-            Self::PostUnanswered(..) => "post_unanswered",
+            Self::PostUnanswered(..) | Self::MayBeMinedAbove(_) => "post_unanswered",
         }
     }
 
@@ -515,6 +525,12 @@ impl Refusal {
                  each one answers"
             ),
             Self::PostUnanswered(waits, age) => post_unanswered_words(txid, waits, *age),
+            Self::MayBeMinedAbove(newer) => format!(
+                "release-held refused: {newer}, which is built on {txid}, is held or may still be \
+                 held by a broadcaster, and {txid} would be mined with it. Nothing is released and \
+                 its hold stays; end {newer} first (bsv-wallet release-held {newer} --execute, \
+                 once it is held), then run release-held again"
+            ),
         }
     }
 }
@@ -647,7 +663,7 @@ impl Releaser<'_> {
         // the fresh definitive absence.
         let already = already_failed(&hold);
         let refusal = if already {
-            self.claim_failed(&txid).await?
+            self.claim_failed(&hold).await?
         } else {
             self.retire(&txid).await?
         };
@@ -682,10 +698,7 @@ impl Releaser<'_> {
     /// anything short of the definitive absence asked again now.
     async fn before_the_retire(&self, hold: &OpenHold) -> Result<Option<Refusal>> {
         let txid = hold.txid.as_str();
-        // Or beaten before this version first opened the store, its hold still
-        // the refused payment's.
-        let beaten =
-            hold.road == Road::Beaten.as_str() || hold.req_status.as_deref() == Some("doubleSpend");
+        let beaten = by_a_competitor(hold);
         if let Some(refusal) = self.short_of_the_depth(txid, beaten).await? {
             return Ok(Some(refusal));
         }
@@ -800,7 +813,7 @@ impl Releaser<'_> {
         let mut judged = None;
         for part in guarded.parts() {
             match part {
-                Guarded::Kept { taken, .. } => return Ok(Some(taken_in_the_set(&taken))),
+                Guarded::Kept { taken, why, .. } => return Ok(Some(kept_in_the_set(&taken, why))),
                 Guarded::Unanswered(why) => return Ok(Some(Refusal::Unanswered(why))),
                 Guarded::Ran(poison) if poison.outcome != PoisonOutcome::Retired => {
                     return Ok(Some(not_retired(txid, &poison)));
@@ -821,9 +834,17 @@ impl Releaser<'_> {
     /// its request ([`claim`]: a request reading `sending` is refused
     /// `sending`), then the payment read again ([`still_retired`]), so what
     /// is released reads `invalid` (or has no request) and `failed`
-    /// afterwards. `Some` refusal when it releases nothing.
-    async fn claim_failed(&self, txid: &str) -> Result<Option<Refusal>> {
-        let storage = self.storage;
+    /// afterwards. The guard is asked of what is built on it here, for no
+    /// retire asks it; not where a competitor beat it, whose release is the
+    /// operator's once no proof of that one stands ([`BEATEN_WARNING`]). `Some`
+    /// refusal when it releases nothing.
+    async fn claim_failed(&self, hold: &OpenHold) -> Result<Option<Refusal>> {
+        let (storage, txid) = (self.storage, hold.txid.as_str());
+        if !by_a_competitor(hold) {
+            if let Some((above, why)) = crate::retire_guard::kept_above(storage, txid).await? {
+                return Ok(Some(kept_in_the_set(&above, why)));
+            }
+        }
         if let Err(refusal) = claim(storage, txid).await? {
             return Ok(Some(refusal));
         }
@@ -956,8 +977,11 @@ pub fn closed_by(report: &super::CloseReport, txid: &str) -> Option<EndedBy> {
         .map(|(_, by)| *by)
 }
 
-/// The retire's guard refused: a broadcaster took `taken`, of its set.
-fn taken_in_the_set(taken: &str) -> Refusal {
+/// The guard refused: `taken`, of the set, may still be mined, and `why`.
+fn kept_in_the_set(taken: &str, why: MayBeMined) -> Refusal {
+    if why.ends_on_its_own() {
+        return Refusal::MayBeMinedAbove(taken.to_string());
+    }
     Refusal::Taken(format!(
         "the retire's set holds {taken}, which a broadcaster took or still keeps"
     ))

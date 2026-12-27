@@ -3,7 +3,7 @@
 
 use super::tests::{insert_output, insert_tx, output_state, tx_status, wallet_storage};
 use super::*;
-use crate::test_support::posts::contends_on_record;
+use crate::test_support::posts::{self, contends_on_record, Said};
 use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::services::{GetStatusForTxidsResult, TxStatusDetail};
 use bsv_wallet_toolbox::WriteOne;
@@ -50,12 +50,37 @@ async fn insert_req(storage: &StorageSqlx, txid: &str, status: &str, history: &s
     .unwrap();
 }
 
-/// What a broadcaster says of the member.
-#[derive(Debug, Clone, Copy)]
+/// What this wallet knows of the member's posts.
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Word {
     Took,
     Contends,
+    /// A post of it is in flight in this process.
+    InFlight,
+    /// Its bytes left, and no answer was reported.
+    Unanswered,
+    /// A broadcaster keeps it until a parent it misses comes.
+    Orphaned,
+    /// A broadcaster was silent, by an earlier version's note alone.
+    NotedSilent,
+    /// Its refusal hold is open.
+    Held,
+    /// Every broadcaster it was posted to refused it.
+    Refused,
+    /// It was never posted.
+    NeverPosted,
 }
+
+/// A payment of which one of these is known may still be mined.
+const MAY_BE_MINED: [Word; 7] = [
+    Word::Took,
+    Word::Contends,
+    Word::InFlight,
+    Word::Unanswered,
+    Word::Orphaned,
+    Word::NotedSilent,
+    Word::Held,
+];
 
 /// A failed payment, and the member `C` built on its change that also spends a
 /// coin from outside: `(store, root, member, the outside coin)`.
@@ -73,7 +98,7 @@ async fn root_with_a_member(
     let (root, member, outside) = (txid(0xa1), txid(0xa2), txid(0xa3));
     let status = match word {
         Word::Took => "unproven",
-        Word::Contends => "sending",
+        _ => "sending",
     };
     let r = insert_tx(&storage, user, &root, root_tx, LONG_AGO).await;
     let c = insert_tx(&storage, user, &member, status, LONG_AGO).await;
@@ -81,14 +106,37 @@ async fn root_with_a_member(
     insert_output(&storage, user, basket, r, &root, false, Some(c)).await;
     let coin = insert_output(&storage, user, basket, g, &outside, false, Some(c)).await;
     insert_req(&storage, &root, root_req, "{}").await;
+    let request = match word {
+        Word::Took => "unmined",
+        _ => "unsent",
+    };
+    insert_req(&storage, &member, request, "{}").await;
+    said(&storage, &member, word).await;
+    (storage, root, member, coin)
+}
+
+/// `word` of `txid`, written on its rows.
+async fn said(storage: &StorageSqlx, txid: &str, word: Word) {
     match word {
-        Word::Took => insert_req(&storage, &member, "unmined", "{}").await,
-        Word::Contends => {
-            insert_req(&storage, &member, "unsent", "{}").await;
-            contends_on_record(&storage, &member, "ArcadeV2").await;
+        Word::Took | Word::NeverPosted => {}
+        Word::Contends => contends_on_record(storage, txid, "ArcadeV2").await,
+        Word::InFlight => {
+            use bsv_wallet_toolbox::WalletStorageProvider;
+            let post = WalletStorageProvider::post_in_flight(storage, &[txid.to_string()]).await;
+            std::mem::forget(post);
+        }
+        Word::Unanswered => posts::unanswered_on_record(storage, txid).await,
+        Word::Orphaned => {
+            posts::answered_on_record(storage, txid, "ArcadeV2", "orphanMempool", false).await;
+        }
+        Word::NotedSilent => {
+            posts::posted(storage, txid, 1_600_000_000, &[("ArcadeV2", Said::Silent)]).await;
+        }
+        Word::Held => crate::test_support::holds::hold_open(storage, txid).await,
+        Word::Refused => {
+            posts::answered_on_record(storage, txid, "ArcadeV2", "465", true).await;
         }
     }
-    (storage, root, member, coin)
 }
 
 /// The status source holds the set's root at the first ask and no longer at
@@ -290,56 +338,152 @@ async fn a_payment_that_joined_after_the_judgment_is_named_in_the_log() {
 }
 
 /// The roads that end one payment and, with it, what is built on it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Road {
     FollowUp,
     Abort,
+    /// The set that `reconcile-broadcasts`, `cleanup-abandoned` and
+    /// `release-held` judge.
+    Set,
+    /// The served pass's, from a root that is failed already.
+    Sweep,
 }
 
-/// A payment nobody took, found absent after its post or given up by its user,
-/// with a payment built on it that a broadcaster took or contends: neither is
-/// ended, and no coin moves.
-#[tokio::test]
-async fn a_payment_with_a_kept_one_built_on_it_is_ended_by_no_road() {
+const ROADS: [Road; 4] = [Road::FollowUp, Road::Abort, Road::Set, Road::Sweep];
+
+/// `road` taken from the root of a set whose member `word` is said of. The
+/// store, the root, the member, the coin of the member's from outside, and
+/// what the abort answered.
+async fn taken_from_the_root(
+    road: Road,
+    word: Word,
+) -> (
+    (StorageSqlx, String, String, i64),
+    std::result::Result<(), crate::retire_guard::AbortRefusal>,
+) {
     use crate::broadcast_verify::{BroadcastVerification, PresenceReport};
-    for road in [Road::FollowUp, Road::Abort] {
-        for word in [Word::Took, Word::Contends] {
-            let (storage, root, member, coin) =
-                root_with_a_member(("sending", "unsent"), word).await;
-            let stands = tx_status(&storage, &member).await;
-            match road {
-                Road::FollowUp => {
-                    let opts = TickOptions {
-                        refused_coins: crate::config::RefusedPaymentCoins::Release,
-                        ..TickOptions::default()
-                    };
-                    let absent = PresenceReport::from_verification(BroadcastVerification::Rejected);
-                    crate::server::broadcast_follow_up::apply_presence_report(
-                        &storage,
-                        &status_source(vec![answers(None)]),
-                        &opts,
-                        &root,
-                        &[],
-                        &absent,
-                    )
-                    .await;
-                }
-                Road::Abort => {
-                    let owner = crate::store::owner_of(storage.pool(), &root).await.unwrap();
-                    let (identity, user) = owner.unwrap();
-                    let auth = bsv_wallet_toolbox::AuthId::with_user_id(identity, user);
-                    let done =
-                        crate::retire_guard::abort_on_store(&storage, &auth, root.clone()).await;
-                    let refused = crate::retire_guard::AbortRefusal::KeptAbove(member.clone());
-                    assert_eq!(done.unwrap(), Err(refused), "{word:?}");
-                }
-            }
-            let case = format!("{road:?}, {word:?}");
-            assert_eq!(tx_status(&storage, &member).await, stands, "{case}");
-            assert_eq!(tx_status(&storage, &root).await, "sending", "{case}");
-            assert_eq!(output_state(&storage, coin).await.0, 0, "{case}");
+    let words = match road {
+        Road::Sweep => ("failed", "invalid"),
+        _ => ("sending", "unsent"),
+    };
+    let set = root_with_a_member(words, word).await;
+    let (storage, root) = (&set.0, &set.1);
+    let services = status_source(vec![answers(None)]);
+    let opts = TickOptions {
+        refused_coins: crate::config::RefusedPaymentCoins::Release,
+        ..TickOptions::default()
+    };
+    let mut answered = Ok(());
+    match road {
+        Road::FollowUp => {
+            let absent = PresenceReport::from_verification(BroadcastVerification::Rejected);
+            crate::server::broadcast_follow_up::apply_presence_report(
+                storage,
+                &services,
+                &opts,
+                root,
+                &[],
+                &absent,
+            )
+            .await;
+        }
+        Road::Abort => {
+            let owner = crate::store::owner_of(storage.pool(), root).await.unwrap();
+            let (identity, user) = owner.unwrap();
+            let auth = bsv_wallet_toolbox::AuthId::with_user_id(identity, user);
+            let done = crate::retire_guard::abort_on_store(storage, &auth, root.clone()).await;
+            answered = done.unwrap();
+        }
+        Road::Set => retired_from(storage, &services, root).await,
+        Road::Sweep => {
+            run_sweep(storage, &services, true, (30, &opts))
+                .await
+                .unwrap();
         }
     }
+    (set, answered)
+}
+
+/// A payment nobody took, ended by any road, with a payment built on it that
+/// may still be mined by a broadcaster's doing: neither is ended, and no coin
+/// moves.
+#[tokio::test]
+async fn a_payment_with_a_kept_one_built_on_it_is_ended_by_no_road() {
+    let mut ended = Vec::new();
+    for road in ROADS {
+        for word in MAY_BE_MINED {
+            let ((storage, root, member, coin), answered) = taken_from_the_root(road, word).await;
+            let stands = match word {
+                Word::Took => "unproven",
+                _ => "sending",
+            };
+            let roots = match road {
+                Road::Sweep => "failed",
+                _ => "sending",
+            };
+            let refused = match road {
+                Road::Abort => Err(crate::retire_guard::AbortRefusal::KeptAbove(member.clone())),
+                _ => Ok(()),
+            };
+            let kept = tx_status(&storage, &member).await == stands
+                && tx_status(&storage, &root).await == roots
+                && output_state(&storage, coin).await.0 == 0
+                && answered == refused;
+            if !kept {
+                ended.push((road, word));
+            }
+        }
+    }
+    assert_eq!(ended, [], "ended, or a coin freed");
+}
+
+/// One that nobody may hold goes with the payment it is built on, as before.
+#[tokio::test]
+async fn a_payment_with_one_nobody_may_hold_built_on_it_is_ended_by_every_road() {
+    for road in ROADS {
+        for word in [Word::Refused, Word::NeverPosted] {
+            let ((storage, root, member, _), answered) = taken_from_the_root(road, word).await;
+            let case = format!("{road:?}, {word:?}");
+            assert_eq!(answered, Ok(()), "{case}");
+            assert_eq!(tx_status(&storage, &member).await, "failed", "{case}");
+            assert_eq!(tx_status(&storage, &root).await, "failed", "{case}");
+        }
+    }
+}
+
+/// How such a set ends where nobody ever answers: under `release` each
+/// payment is judged on its own absence, so the newest goes first, alone,
+/// though the parent it is built on may be held by a broadcaster too, and the
+/// parent at the next pass.
+#[tokio::test]
+async fn a_set_nobody_answered_about_is_ended_the_newest_first() {
+    let (storage, root, member, _) =
+        root_with_a_member(("sending", "unsent"), Word::Unanswered).await;
+    said(&storage, &root, Word::Unanswered).await;
+    let paths: Vec<String> = [&root, &member]
+        .iter()
+        .flat_map(|t| [format!("/tx/{t}"), format!("/v1/tx/{t}")])
+        .collect();
+    let rejected = r#"{"txid":"x","txStatus":"REJECTED"}"#;
+    let routes: Vec<(&str, u16, &str)> = paths.iter().map(|p| (&p[..], 200, rejected)).collect();
+    let broadcaster = crate::test_support::Fixture::start(&routes, 404).await;
+    let index = crate::test_support::Fixture::start(&[], 404).await;
+    let verifier = BroadcastVerifier::explicit(true, &broadcaster.base, Some(&index.base));
+    let release = RefusedPaymentCoins::Release;
+    let opts = ReconcileOptions::for_command(true, 20, 30, None, release);
+    let mut words = Vec::new();
+    for _ in 0..2 {
+        let services = status_source(vec![answers(None)]);
+        run_pass(&storage, &services, &verifier, &opts)
+            .await
+            .unwrap();
+        words.push((
+            tx_status(&storage, &root).await,
+            tx_status(&storage, &member).await,
+        ));
+    }
+    let word = |root: &str, member: &str| (root.to_string(), member.to_string());
+    assert_eq!(words, [word("sending", "failed"), word("failed", "failed")]);
 }
 
 /// Why this wallet writes a seen root's words itself ([`raise_seen_root`]): no
