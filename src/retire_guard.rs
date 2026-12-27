@@ -107,7 +107,8 @@ pub async fn broadcaster_took(pool: &SqlitePool, txid: &str) -> Result<bool> {
     let req = proof_request(pool, txid).await?;
     if req.as_ref().is_some_and(|(s, _, history)| {
         TAKEN_REQ_STATUSES.contains(&s.as_str())
-            || serde_json::from_str(history).is_ok_and(|value| history_has_acceptance(&value, txid))
+            || serde_json::from_str(history)
+                .is_ok_and(|value| history_has_acceptance(&value, txid) || a_post_took(&value))
     }) || proof_present_with_request(pool, txid, req.as_ref()).await?
     {
         return Ok(true);
@@ -145,6 +146,13 @@ pub async fn broadcaster_took(pool: &SqlitePool, txid: &str) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Whether a broadcaster's last word in the library's post record is a take: the
+/// one record of a payment it took as a parent that a newer one's post carried.
+fn a_post_took(history: &serde_json::Value) -> bool {
+    let words = history.pointer("/posts/words").and_then(|w| w.as_object());
+    words.is_some_and(|words| words.values().any(|word| word["answer"] == "success"))
 }
 
 /// The structured post-result paths read by toolbox beta.1's accepting-word
@@ -405,6 +413,17 @@ pub async fn abort_refused_for(pool: &SqlitePool, reference: &str) -> Result<Opt
     } else {
         Ok(None)
     }
+}
+
+/// Whether a post of `txid` is in flight now: nothing of it is judged until it
+/// is answered. The library's abort asks this itself, its retire does not.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn post_in_flight(storage: &StorageSqlx, txid: &str) -> Result<bool> {
+    let record = post_record(storage, txid).await?;
+    Ok(record.is_some_and(|record| record.in_flight))
 }
 
 /// What the wallet library records of the posts of our transaction `txid`:

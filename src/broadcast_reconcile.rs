@@ -812,6 +812,16 @@ async fn guarded_retire(
         absence_minutes,
         ..
     } = act;
+    // `release-held` refuses this in words of its own ahead of its trial run.
+    if execute && crate::retire_guard::post_in_flight(storage, origin).await? {
+        let why = MayBeMined::MayBeHeld;
+        tracing::warn!(origin = %origin, "retire refused, a post of it is in flight: {}", why.why());
+        return Ok(Guarded::Kept {
+            members: vec![origin.to_string()],
+            taken: origin.to_string(),
+            why,
+        });
+    }
     let mut dry = storage
         .retire_poisoned_chain_from(services, origin, "invalid", false, absence_minutes)
         .await?;

@@ -415,6 +415,22 @@ pub async fn retire_rejected_broadcast(
         );
         return None;
     }
+    match crate::retire_guard::post_in_flight(storage, txid).await {
+        Ok(false) => {}
+        Ok(true) => {
+            tracing::warn!(txid = %txid, "absent broadcast not retired: another post of it is in flight");
+            return None;
+        }
+        Err(e) => {
+            tracing::error!(
+                marker = "post_broadcast_follow_up_write_failed",
+                txid = %txid,
+                error = %e,
+                "absent broadcast not retired: whether a post of it is in flight could not be read"
+            );
+            return None;
+        }
+    }
     // The library ends what is built on it too, and reads the take of the
     // payment alone.
     match crate::retire_guard::kept_above(storage, txid).await {

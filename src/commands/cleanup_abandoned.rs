@@ -671,6 +671,13 @@ where
             report.absent_announced.push(txid.clone());
             continue;
         }
+        // Nothing is said of it while a post of it is in flight.
+        if verdict == Verdict::DeadAbsent
+            && crate::retire_guard::post_in_flight(storage, &txid).await?
+        {
+            report.inconclusive.push(txid);
+            continue;
+        }
         let contends = verdict == Verdict::Contended;
         // A contended payment a broadcaster took is kept with no hold, as one
         // found absent is above.
@@ -1461,6 +1468,7 @@ mod tests {
                 merkle_root TEXT, checked_at TEXT);
              CREATE TABLE action_relations (transaction_id INTEGER, other_txid TEXT, kind TEXT,
                 holds INTEGER, caller_word TEXT);
+             CREATE TABLE users (user_id INTEGER PRIMARY KEY, identity_key TEXT);
              CREATE TABLE monitor_events (event TEXT, details TEXT)",
         )
         .write_on(&store)
