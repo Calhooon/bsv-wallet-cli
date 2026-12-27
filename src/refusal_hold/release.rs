@@ -419,6 +419,9 @@ pub enum Refusal {
     Taken(String),
     /// It is known now: the verifier's words.
     Seen(String),
+    /// A status source has this older payment, which it is built on: the
+    /// library retires nothing of their set.
+    OlderSeen(String),
     /// Not absent everywhere at this moment: the verifier's words.
     NotAbsent(String),
     /// This payment (it, or one whose hold keeps a coin of it too) was
@@ -445,7 +448,7 @@ impl Refusal {
             Self::NoHold => "no_hold",
             Self::Sending | Self::InFlight | Self::PostedWhileReleasing(..) => "sending",
             Self::Taken(_) => "taken",
-            Self::Seen(_) => "seen",
+            Self::Seen(_) | Self::OlderSeen(_) => "seen",
             Self::NotAbsent(_) => "not_absent",
             Self::BelowDepth(_) => "below_depth",
             Self::Unanswered(_) | Self::NotAsked => "not_answered",
@@ -480,6 +483,11 @@ impl Refusal {
             Self::Seen(words) => format!(
                 "release-held refused: {txid} is known now ({words}). Its hold stays until its \
                  proof or a competitor's checked proof"
+            ),
+            Self::OlderSeen(older) => format!(
+                "release-held refused: a status source has {older}, an older payment that {txid} \
+                 is built on, in a mempool or on chain. Nothing is released and its hold stays; \
+                 run release-held again: it judges {txid} anew"
             ),
             Self::NotAbsent(words) => format!(
                 "release-held refused: {txid} is not absent everywhere at this moment ({words}). \
@@ -795,7 +803,7 @@ impl Releaser<'_> {
                 Guarded::Kept { taken, .. } => return Ok(Some(taken_in_the_set(&taken))),
                 Guarded::Unanswered(why) => return Ok(Some(Refusal::Unanswered(why))),
                 Guarded::Ran(poison) if poison.outcome != PoisonOutcome::Retired => {
-                    return Ok(Some(not_retired(&poison.outcome)));
+                    return Ok(Some(not_retired(txid, &poison)));
                 }
                 // The last one is the set's own.
                 Guarded::Ran(poison) => judged = Some(poison),
@@ -856,7 +864,7 @@ impl Releaser<'_> {
             if let Some(prior) = prior {
                 crate::store::refusal_hold::unclaim_request(storage, txid, &prior).await?;
             }
-            return Ok(Some(not_retired(&poison.outcome)));
+            return Ok(Some(not_retired(txid, &poison)));
         }
         still_retired(storage, txid).await
     }
@@ -955,9 +963,12 @@ fn taken_in_the_set(taken: &str) -> Refusal {
     ))
 }
 
-/// The library's retire did not retire: why, as a refusal.
-fn not_retired(outcome: &PoisonOutcome) -> Refusal {
-    match outcome {
+/// The library's retire for `txid` did not retire: why, as a refusal.
+fn not_retired(txid: &str, poison: &PoisonReport) -> Refusal {
+    match &poison.outcome {
+        PoisonOutcome::Alive if !poison.root.eq_ignore_ascii_case(txid) => {
+            Refusal::OlderSeen(poison.root.clone())
+        }
         PoisonOutcome::Alive | PoisonOutcome::Retired => {
             Refusal::Seen("the status service knows it: it is in a mempool or on chain".to_string())
         }

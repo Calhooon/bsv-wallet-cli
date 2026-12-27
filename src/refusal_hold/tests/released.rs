@@ -295,6 +295,52 @@ async fn release_held_retires_from_the_judged_root_and_climbs_no_higher() {
     assert_eq!(word(parent).await.as_deref(), Some("sending"), "not judged");
 }
 
+/// The judged dry run finds an older payment, which the held one is built on,
+/// at a status source: refused `seen`, naming the older one, nothing retired
+/// and nothing freed. The next run judges again, and releases the held one
+/// alone. Of the held payment itself the answer stays that it is known, and
+/// the next run reads that word on record.
+#[tokio::test]
+async fn release_held_names_the_older_payment_the_network_has_and_judges_again() {
+    let (storage, t, coin) = a_hold(0x89).await;
+    let older = an_old_parent(&storage, 0x8a).await;
+    locked_input(&storage, &older, 0, 1_000, &t).await;
+    let seen = Some(older.as_str());
+    let services = status_source(&[None, seen, seen, None]);
+    let verdict = release_over(&storage, &services, &t).await.unwrap();
+    let refusal = Refusal::OlderSeen(older.clone());
+    assert_eq!(verdict, Verdict::Refused(refusal.clone()));
+    assert_eq!(refusal.code(), "seen");
+    assert_eq!(
+        refusal.message(&t),
+        format!(
+            "release-held refused: a status source has {older}, an older payment that {t} is \
+             built on, in a mempool or on chain. Nothing is released and its hold stays; run \
+             release-held again: it judges {t} anew"
+        )
+    );
+    assert_eq!(request(&storage, &t).await.0, "unsent");
+    assert_eq!(ended(&storage, &t).await.1, None, "the hold stands");
+    let row = row_of(&storage, &t).await;
+    assert_eq!(column(&storage, &coin).await, (0, Some(row)));
+    let again = release_over(&storage, &services, &t).await.unwrap();
+    assert!(matches!(again, Verdict::Released(_)), "{again:?}");
+
+    let (storage, t, _) = a_hold(0x8b).await;
+    let services = status_source(&[Some(&t), None]);
+    for code in ["seen", "taken"] {
+        let verdict = release_over(&storage, &services, &t).await.unwrap();
+        let Verdict::Refused(refusal) = verdict else {
+            panic!("released: {verdict:?}");
+        };
+        assert_eq!(refusal.code(), code);
+        let message = refusal.message(&t);
+        let ends = "Its hold stays until its proof or a competitor's checked proof";
+        assert!(message.ends_with(ends), "{message}");
+        assert_eq!(ended(&storage, &t).await.1, None, "the hold stands");
+    }
+}
+
 /// A held payment built on one a competitor beat, at `SPEND_DEPTH` 2: while
 /// the competitor's block is the tip the release is refused `below_depth`,
 /// naming the beaten payment, and the hold, the payment and its coin are as
