@@ -150,7 +150,20 @@ impl<S: WalletServices + Send + Sync + 'static> WalletContext<S> {
         match after_post(storage, services, &opts, txid, &report).await {
             Outcome::Taken => Ok(()),
             Outcome::NotSent(told) => Err(told.into()),
-            Outcome::NotSettled(told) => Err(told.into()),
+            Outcome::NotSettled(told) => {
+                self.hide_unsettled().await;
+                Err(told.into())
+            }
+        }
+    }
+
+    /// Hide what a payment that is not settled made for this wallet
+    /// ([`crate::spend_guard::run`]), so that `balance` is right as soon as
+    /// the payment is told. A fault is logged alone: the next spend or pass
+    /// hides it, and what is told of the payment must be told.
+    pub async fn hide_unsettled(&self) {
+        if let Err(fault) = crate::spend_guard::run(self.wallet.storage()).await {
+            tracing::warn!(marker = "unsettled_outputs_not_hidden", "{fault:#}");
         }
     }
 }

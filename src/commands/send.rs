@@ -188,7 +188,11 @@ pub async fn run<S: WalletServices + Send + Sync + 'static>(
             tracing::warn!(marker = "own_payment_not_kept", txid = %txid_hex, "{fault:#}");
         }
         let (vout, taken) = match (not_settled, vout) {
-            (Some(told), _) => return Err(told),
+            (Some(told), _) => {
+                // The output just kept is one more that may never be mined.
+                ctx.hide_unsettled().await;
+                return Err(told);
+            }
             (None, vout) => vout?,
         };
         if let Some(words) = taken.held_words() {

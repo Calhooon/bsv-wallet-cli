@@ -6,3 +6,4 @@
   - `actions` and `actions --held` say of a held payment what each broadcaster answered, by name (`--json`: `onRecord`), and "refused" only where every one refused it.
   - `gift-claim` ends "not settled" (exit code 3, "do not claim it again") too when a broadcaster that received the claim timed out, failed or said nothing of it, and the wallet follows the claim and takes its coin in once it is mined. Before, it said that every broadcaster had rejected the claim, with exit code 1, and nothing followed it.
   - A payment that another command or the daemon failed while the network was being asked, and that a broadcaster or a chain index turns out to have, is told as "not settled", no longer as "NOT sent".
+  - `balance` leaves out what a payment that is not settled made for this wallet (its change, the outputs of a `split`) as soon as the command has told of it. Before, it counted them until the next spend or pass.

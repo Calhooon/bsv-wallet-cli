@@ -923,7 +923,14 @@ mod released {
         body: &'static str,
     ) {
         let report = arcade_says(status, body).await.verify_report(&p.txid).await;
-        assert_ne!(report.verification, BroadcastVerification::Confirmed);
+        let verdict = report.verification;
+        assert!(
+            matches!(
+                verdict,
+                BroadcastVerification::Rejected | BroadcastVerification::Contended
+            ),
+            "{verdict:?}"
+        );
         let services = MockWalletServices::new();
         let opts = TickOptions {
             refused_coins,

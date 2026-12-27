@@ -270,3 +270,40 @@ async fn the_mark_of_a_held_payment_names_who_did_not_answer() {
     assert!(line.contains("Bitails received it and never answered"));
     assert!(!line.contains("ArcadeV2") && !line.contains("refused"));
 }
+
+/// What `balance` answers.
+async fn balance(ctx: &Ctx) -> u64 {
+    let pool = ctx.wallet.storage().pool();
+    let kept = crate::store::refusal_hold::beside::Beside::read(pool).await;
+    let listed = super::balance::unheld(ctx, &kept.unwrap()).await.unwrap();
+    listed.iter().map(|output| output.satoshis).sum()
+}
+
+/// A payment told as not settled made outputs of this wallet's that may never
+/// be mined, and `balance` counts none of them from that moment, not only
+/// from the next spend or pass on: beside the coin the hold keeps they would
+/// be counted twice.
+#[tokio::test]
+async fn balance_is_right_as_soon_as_a_payment_is_told_as_not_settled() {
+    let mut wrong = Vec::new();
+    for post in [Post::OneSilent, Post::Fault] {
+        for command in ["send", "drain", "gift-send", "split", "send to itself"] {
+            let ctx = paying(post, Network::Absent, Hold).await;
+            let answer = if command == "send to itself" {
+                let own = crate::brc29::deposit_address(&ctx.root_key, Chain::Main).unwrap();
+                super::send::run(&ctx, &own, 1_000, AllowPending::Off, &[]).await
+            } else {
+                run(&ctx, command).await
+            };
+            assert_eq!(ended(answer).0, 3, "{command}, {post:?}");
+            let told = balance(&ctx).await;
+            crate::spend_guard::run(ctx.wallet.storage()).await.unwrap();
+            let later = balance(&ctx).await;
+            println!("{command}, {post:?}: {told} sats, then {later}");
+            if (told, later) != (0, 0) {
+                wrong.push(format!("{command}, {post:?}: {told} sats, then {later}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
