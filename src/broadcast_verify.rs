@@ -59,9 +59,9 @@
 //! from an ARC-style store, any 200 from the chain index), *held* (the store
 //! has the bytes, the network has not vouched: pre-gate statuses, an
 //! orphan-pool hit), a *fatal* verdict from the broadcaster we submitted
-//! through (`REJECTED`), its word that it keeps ours *contending* with
-//! another spend of the same coin (`DOUBLE_SPEND_ATTEMPTED`), absence, or
-//! unknown.
+//! through (`REJECTED`), any broadcaster's word that it keeps ours
+//! *contending* with another spend of the same coin
+//! (`DOUBLE_SPEND_ATTEMPTED`), absence, or unknown.
 //! [`BroadcastVerifier::verify_report`] surfaces all of it in a
 //! [`PresenceReport`]; the served follow-up credits the wallet's broadcast
 //! memory (`seen` for the tx AND its unproven ancestors: presence of the
@@ -153,7 +153,7 @@ pub enum BroadcastVerification {
     /// the broadcast was silently dropped (classic ARC 465 fee-too-low on a
     /// deep unconfirmed BEEF, an Arcade `REJECTED`). The funds were NOT sent.
     Rejected,
-    /// The broadcaster we submitted through says that another transaction
+    /// A broadcaster, ours or another, says that another transaction
     /// spends the same coin (`DOUBLE_SPEND_ATTEMPTED`): it keeps ours beside
     /// that one, and one of the two will be mined. Neither sent nor absent:
     /// no caller retires, releases or pays again on it, whatever the chain
@@ -243,7 +243,7 @@ pub struct PresenceReport {
     /// In the last probe round the chain index answered absent, the
     /// broadcaster answered (held, seen, absent or fatal) and no third-party
     /// node vouched for the transaction: it is not on the network right
-    /// now, whatever the broadcaster says. Never beside a broadcaster that
+    /// now, whatever the broadcaster says. Never beside a store that
     /// contends the transaction. The reconciler's absence rule
     /// acts on it; it is NOT a verdict by itself.
     pub network_absent: bool,
@@ -278,8 +278,9 @@ enum Presence {
     /// negative from the scope that holds our submission. Counts as its
     /// absence vote.
     Fatal,
-    /// It reports `DOUBLE_SPEND_ATTEMPTED`: it keeps the transaction beside
-    /// another that spends the same coin. Never an absence vote.
+    /// The source, whichever it is, reports `DOUBLE_SPEND_ATTEMPTED`: it
+    /// keeps the transaction beside another that spends the same coin. Never
+    /// an absence vote, and no absence stands beside it.
     Contends,
     /// Source definitively does not have the tx (HTTP 404 from a real handler).
     Absent,
@@ -836,7 +837,9 @@ impl BroadcastVerifier {
                     }
                     Presence::Contends => {
                         round.contends = true;
-                        round.broadcaster_answered = true;
+                        if src.absence == AbsenceAuthority::Broadcaster {
+                            round.broadcaster_answered = true;
+                        }
                     }
                     Presence::Fatal => {
                         round.fatal = true;
@@ -1198,10 +1201,9 @@ fn presence_of_body(src: &StatusSource, body: &str) -> Presence {
             };
             match broadcaster_word(src.kind, tx_status) {
                 // A store we did not submit to refusing a copy it was handed
-                // by someone says nothing about ours.
-                Presence::Fatal | Presence::Contends
-                    if src.absence != AbsenceAuthority::Broadcaster =>
-                {
+                // by someone says nothing about ours. Any other word of it
+                // says that it holds a copy, which may be mined.
+                Presence::Fatal if src.absence != AbsenceAuthority::Broadcaster => {
                     Presence::Unknown
                 }
                 word => word,
@@ -2122,6 +2124,68 @@ mod tests {
             ChainIndexAnswer::Present(NetworkEvidence::Mined)
         );
         assert!(!report.network_absent);
+    }
+
+    /// A store we did not submit to that keeps ours beside another
+    /// transaction of the same coin holds it all the same: our broadcaster's
+    /// refusal, its 404 and the index's 404 are no absence beside that word.
+    /// It is that store's word, never our broadcaster's answer.
+    #[tokio::test]
+    async fn a_third_partys_contending_word_stands_against_every_negative() {
+        let word = r#"{"txid":"x","txStatus":"DOUBLE_SPEND_ATTEMPTED"}"#;
+        let contends = mock_status_server_body(word).await;
+        let refused = mock_status_server_body(r#"{"txid":"x","txStatus":"REJECTED"}"#).await;
+        let absent = mock_status_server(StatusCode::NOT_FOUND).await;
+        for (ours, fatal, not_known) in [
+            (refused.as_str(), true, false),
+            (absent.as_str(), false, true),
+            ("http://127.0.0.1:1", false, false),
+        ] {
+            let verifier = verifier_with(vec![
+                source_kind(
+                    "broadcaster",
+                    ours,
+                    AbsenceAuthority::Broadcaster,
+                    SourceKind::Arcade,
+                ),
+                source_kind(
+                    "arc-third-party",
+                    &contends,
+                    AbsenceAuthority::None,
+                    SourceKind::ClassicArc,
+                ),
+                source_kind(
+                    "chain-index",
+                    &absent,
+                    AbsenceAuthority::ChainIndex,
+                    SourceKind::ChainIndex,
+                ),
+            ]);
+            let report = verifier.verify_report(TXID).await;
+            assert_eq!(report.verification, BroadcastVerification::Contended);
+            assert_eq!(report.broadcaster_fatal, fatal);
+            assert_eq!(report.broadcaster_absent, not_known);
+            assert!(!report.network_absent);
+        }
+    }
+
+    /// Of a store we did not submit to, only a refusal becomes unknown.
+    #[test]
+    fn only_a_third_partys_refusal_says_nothing_about_ours() {
+        let third = source_kind(
+            "arc-third-party",
+            "http://127.0.0.1:1",
+            AbsenceAuthority::None,
+            SourceKind::ClassicArc,
+        );
+        for (word, expected) in [
+            ("REJECTED", Presence::Unknown),
+            ("DOUBLE_SPEND_ATTEMPTED", Presence::Contends),
+            ("SEEN_IN_ORPHAN_MEMPOOL", Presence::Held),
+        ] {
+            let body = format!(r#"{{"txStatus":"{word}"}}"#);
+            assert_eq!(presence_of_body(&third, &body), expected, "{word}");
+        }
     }
 
     #[tokio::test]

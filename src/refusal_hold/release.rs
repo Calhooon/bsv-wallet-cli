@@ -953,7 +953,7 @@ fn not_retired(outcome: &PoisonOutcome) -> Refusal {
 #[must_use]
 pub fn presence_words(report: &PresenceReport) -> String {
     let broadcaster = if report.verification == BroadcastVerification::Contended {
-        "the broadcaster says that another transaction spends the same coin, and may still hold \
+        "a broadcaster says that another transaction spends the same coin, and may still hold \
          this one beside it"
             .to_string()
     } else if report.broadcaster_fatal {

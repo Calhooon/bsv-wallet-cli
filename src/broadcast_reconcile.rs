@@ -1193,7 +1193,7 @@ pub(crate) enum Probe {
     /// refusal: a chain index could not look (a fault, a 429, a timeout) or
     /// none is configured. A hint, never a retire root.
     Refused,
-    /// The broadcaster keeps it beside another transaction that spends the
+    /// A broadcaster keeps it beside another transaction that spends the
     /// same coin: neither refused nor absent, never a retire root.
     Contended,
     /// The chain index answered 404 while the broadcaster holds or has seen
