@@ -2,33 +2,72 @@
 //! by the exit the table names for it, so no payment is kept for ever and no
 //! two wait on each other.
 
+use super::bench::refused;
 use super::*;
+use crate::refusal_hold::release::Verdict;
+use crate::test_support::posts::{offered_again, posted, Said};
 
 /// The time of a pass long after every wait a hold or an ask begins.
 const LATER: i64 = 20_000;
 
-impl Cell {
-    /// The network's word: a competitor of the parent, its proof at the depth.
-    /// What is built on the parent goes with it.
+/// How the wait of a cell ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum By {
+    /// The network's word: a competitor of the parent, its proof at the depth;
+    /// or, that competitor sought and not found, the parent's own proof.
+    Network,
+    /// Each post is answered: every broadcaster refuses the payment.
+    Refusal,
+    /// No post is answered, one offered an age later neither: under `hold` it
+    /// is held, and released.
+    Timeout,
+}
+
+/// The exits a kept cell of `pair` is walked by.
+pub(super) fn ways_of((parent, child): Pair) -> Vec<By> {
+    let mined = |state: State| state.status == Status::Completed;
+    if mined(parent) || child.is_some_and(mined) {
+        // Over already: nothing of it waits.
+        return Vec::new();
+    }
+    let network = matches!(parent.rival, Rival::Short | Rival::Deep)
+        || parent.waits_for() == Some(Exit::Network) && !released(parent)
+        || child.and_then(State::keeps) == Some(Exit::Network);
+    if network {
+        return vec![By::Network];
+    }
+    // A sendWith makes a noSend payment `sending`, whose own cells have the rest.
+    let offered = |state: State| {
+        let unsent = matches!(
+            state.status,
+            Status::Unsigned | Status::Unprocessed | Status::NoSend
+        );
+        !unsent
+    };
+    if offered(parent) && child.is_none_or(offered) {
+        vec![By::Refusal, By::Timeout]
+    } else {
+        vec![By::Refusal]
+    }
+}
+
+/// A failed one whose competitor was not found again: the operator may release
+/// it whatever a broadcaster said of it.
+fn released(parent: State) -> bool {
+    parent.status == Status::Failed && parent.rival == Rival::LetGo
+}
+
+impl Cell<'_> {
+    /// The network's word. What is built on the parent goes with it.
     async fn beaten_at_the_depth(&self) {
-        let (s, p) = (&self.b.storage, self.b.parent.as_str());
-        let deep = self.b.services(BEATEN_AT + 1, false);
+        let (s, p) = (self.storage(), self.bench.b.parent.as_str());
+        let deep = self.bench.deep(self.pair);
         if self.seen().await.parent != "failed" {
-            self.b.cleanup(&deep, true).await;
+            self.bench.found_beaten(p, self.pair, &deep).await;
         }
         // One failed already, or one with no coin row to ask a chain index of.
-        if self.seen().await.parent != "failed" || !self.parents_hold_ended("competitor").await {
-            failed(s, p).await;
-            // As the library leaves one that a competitor beat.
-            sqlx::query(
-                "UPDATE proven_tx_reqs SET status = 'doubleSpend', \
-                   history = json_set(history, '$.competitorsQueued', json(?)) WHERE txid = ?",
-            )
-            .bind(serde_json::json!([self.b.competitor]).to_string())
-            .bind(p)
-            .write_on(s)
-            .await
-            .unwrap();
+        if self.seen().await.parent != "failed" || !self.hold_ended("competitor").await {
+            self.bench.recorded_beaten(p).await;
         }
         let now = chrono::Utc::now().timestamp();
         crate::refusal_hold::beaten::open(s, now).await.unwrap();
@@ -40,38 +79,30 @@ impl Cell {
         run_sweep(s, &deep, true, (30, &tick())).await.unwrap();
     }
 
-    async fn parents_hold_ended(&self, by: &str) -> bool {
+    /// The parent's own proof, as the library writes it.
+    async fn mined(&self) {
+        for sql in [
+            "UPDATE transactions SET status = 'completed' WHERE txid = ?",
+            "UPDATE proven_tx_reqs SET status = 'completed' WHERE txid = ?",
+        ] {
+            write(self.storage(), sql, &self.bench.b.parent).await;
+        }
+        let now = chrono::Utc::now().timestamp() + LATER;
+        crate::refusal_hold::close_ended(self.storage(), &self.services, &tick(), now)
+            .await
+            .unwrap();
+    }
+
+    async fn hold_ended(&self, by: &str) -> bool {
         let found: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM refusal_holds WHERE txid = ? AND ended_at IS NOT NULL AND ended_by = ?",
         )
-        .bind(&self.b.parent)
+        .bind(&self.bench.b.parent)
         .bind(by)
-        .fetch_optional(self.b.storage.pool())
+        .fetch_optional(self.storage().pool())
         .await
         .unwrap();
         found.is_some()
-    }
-
-    /// Every post is answered: the parent is refused, and the child where it
-    /// is the one waited for.
-    async fn all_refused(&self, child: Child) {
-        self.posts.lock().unwrap().clear();
-        refused(&self.b.storage, &self.b.parent).await;
-        if child.may_be_mined() == Some(Exit::Refusal) {
-            refused(&self.b.storage, &self.b.child).await;
-        }
-    }
-
-    /// The road that ends the parent as it stands now.
-    async fn its_own_road(&self) -> Way {
-        let now = self.seen().await;
-        if now.parents_hold_open {
-            Way::ReleaseHeld
-        } else if now.parent == "failed" {
-            Way::Recheck
-        } else {
-            Way::AbortServed
-        }
     }
 
     /// Whether nothing of the parent waits any more: it is failed, no hold of
@@ -80,126 +111,148 @@ impl Cell {
     async fn over(&self, beaten: bool) -> bool {
         let now = self.seen().await;
         let coin: Option<i64> = sqlx::query_scalar("SELECT 1 FROM outputs WHERE output_id = ?")
-            .bind(self.b.coins[1].1)
-            .fetch_optional(self.b.storage.pool())
+            .bind(self.bench.b.coins[1].1)
+            .fetch_optional(self.storage().pool())
             .await
             .unwrap();
         now.parent == "failed"
             && !now.parents_hold_open
             && (beaten || coin.is_none() || now.parents_coin)
     }
-}
 
-/// Walk the kept cell from where `road` left it; what is wrong, in words.
-async fn walk(cell: &Cell, (road, child): (Way, Child), nets: &(Net, Net)) -> Option<String> {
-    // What the child waits for, then what the parent does.
-    let mut exits = vec![match rule(road, cell.parent, child) {
-        Answer::Kept(exit) => exit,
-        Answer::Ended(_) => return None,
-    }];
-    if exits == [Exit::OtherRoad] {
-        exits = match cell.parent {
-            // Over already.
-            Parent::BeatenAtDepth => return None,
-            Parent::TookAsAncestor | Parent::InFlight => vec![Exit::Refusal],
-            _ => Vec::new(),
+    /// The last word of `txid`, which stands: a refusal, or silence at two
+    /// offers an age apart.
+    async fn answered(&self, txid: &str, by: By) {
+        let s = self.storage();
+        if by == By::Refusal {
+            refused(s, txid).await;
+            return;
+        }
+        let now = chrono::Utc::now().timestamp();
+        let silent = [(ARCADE, Said::Silent)];
+        // The library's record of a call that erred: silent.
+        let silence = serde_json::json!({"dirty": false,
+            "words": {ARCADE: {"answer": null, "keepsNothing": false}}});
+        sqlx::query(
+            "UPDATE proven_tx_reqs SET history = json_set(history, '$.posts', json(?)) \
+             WHERE txid = ?",
+        )
+        .bind(silence.to_string())
+        .bind(txid)
+        .write_on(s)
+        .await
+        .unwrap();
+        posted(s, txid, now - 7_200, &silent).await;
+        offered_again(s, txid, now - 60, &silent).await;
+    }
+
+    async fn held(&self, txid: &str) -> bool {
+        crate::refusal_hold::is_held(self.storage().pool(), txid)
+            .await
+            .unwrap()
+    }
+
+    /// End `txid`, which waits for no word of the network, by its own roads: a
+    /// live one is held where it is found absent and released, or aborted
+    /// where every broadcaster refused it; a failed one that nobody ended is
+    /// held by the sweep, and released. What stands in the way, in words.
+    async fn end(&self, txid: &str, state: State, (by, net): (By, &Net)) -> Option<String> {
+        let word = |txid: String| async move {
+            let pool = self.storage().pool();
+            let word = crate::store::refusal_hold::tx_status(pool, &txid).await;
+            word.unwrap()
         };
-        exits.extend(child.may_be_mined());
-        exits.push(Exit::OtherRoad);
-    } else if exits == [Exit::Refusal] && child.may_be_mined() != Some(Exit::Refusal) {
-        exits.extend(child.may_be_mined());
-    }
-    for exit in &exits {
-        match exit {
-            Exit::Network => {
-                cell.beaten_at_the_depth().await;
-                let now = cell.seen().await;
-                let gone = now.child.as_deref().is_none_or(|word| word == "failed");
-                return (!gone || !cell.over(true).await)
-                    .then(|| format!("{exits:?} does not end it: {now:?}"));
+        let stands = word(txid.to_string()).await.as_deref() != Some("failed");
+        let posted = matches!(state.status, Status::Sending | Status::Unproven)
+            || state.status == Status::NoSend && state.word != Word::None;
+        if stands && (posted || self.held(txid).await) {
+            self.answered(txid, by).await;
+            if by == By::Timeout && !self.held(txid).await {
+                let holding = Holding::new(RefusedPaymentCoins::Hold, Road::CleanupAbandoned);
+                self.cleanup_absent(txid, holding).await;
             }
-            Exit::Refusal => cell.all_refused(child).await,
-            Exit::ReleaseChild => {
-                let said = cell.release(&cell.b.child, &nets.1).await;
-                if !matches!(said, crate::refusal_hold::release::Verdict::Released { .. }) {
-                    return Some(format!("the child is not released: {said:?}"));
-                }
-            }
-            Exit::OtherRoad => {}
         }
+        if !stands {
+            if state.word == Word::InFlight {
+                self.answered(txid, by).await;
+            }
+            self.checks_at("+1 day").await;
+            self.sweep().await;
+        }
+        if self.held(txid).await {
+            let said = self.release(txid, net).await;
+            if !matches!(said, Verdict::Released(_) | Verdict::Closed(_)) {
+                return Some(format!("not released: {said:?}"));
+            }
+        }
+        None
     }
-    let way = cell.its_own_road().await;
-    cell.drive(way, &nets.0).await;
-    let now = cell.seen().await;
-    // A coin the retire left to its re-check.
-    if now.parent == "failed" && !now.parents_hold_open && !now.parents_coin {
-        cell.drive(Way::Recheck, &nets.0).await;
-    }
-    let ended = cell.over(false).await;
-    (!ended).then(|| format!("{exits:?} then {way:?} does not end it: {now:?}"))
 }
 
-async fn walk_all(
-    pair: (Parent, Child),
-    dir: std::path::PathBuf,
-    nets: &(Net, Net),
-) -> Vec<String> {
+/// Walk the kept cell from where its road left it; what is wrong, in words.
+pub(super) async fn walk(bench: &Bench, pair: Pair, by: By, nets: &Nets) -> Option<String> {
     let (parent, child) = pair;
-    let planted = plant(parent, child, &dir).await;
-    let mut stuck = Vec::new();
-    for road in ROADS {
-        if matches!(rule(road, parent, child), Answer::Ended(_)) {
-            continue;
+    let cell = Cell::of(bench, pair).await;
+    cell.posts.lock().unwrap().clear();
+    let (p, c) = (bench.b.parent.as_str(), bench.b.child.as_str());
+    if by == By::Network {
+        if matches!(parent.rival, Rival::LetGo | Rival::LetGoHeldBefore) {
+            cell.mined().await;
+            let now = cell.seen().await;
+            let over = now.parent == "completed" && !now.parents_hold_open;
+            return (!over).then(|| format!("its own proof does not end it: {now:?}"));
         }
-        let copy = dir.join(format!("{parent:?}-{child:?}-{road:?}.db"));
-        let cell = Cell::of(&planted, pair, &copy).await;
-        cell.drive(road, &nets.0).await;
-        if let Some(why) = walk(&cell, (road, child), nets).await {
-            stuck.push(format!("{road:?} | {parent:?} | {child:?}: {why}"));
-        }
-        drop(cell);
-        let _ = std::fs::remove_file(&copy);
+        cell.beaten_at_the_depth().await;
+        let now = cell.seen().await;
+        let gone = now.child.as_deref().is_none_or(|word| word == "failed");
+        return (!gone || !cell.over(true).await).then(|| format!("not ended: {now:?}"));
     }
-    stuck
-}
-
-/// The kept cells of `parent`'s part of the table that their exit does not end.
-async fn stuck_cells(parent: Parent) -> Vec<String> {
-    let asked = Beaten::owned_by(&key().public_key().to_hex(), false, 1).await;
-    let nets = (Net::new(Some(asked.parent)).await, Net::new(None).await);
-    let nets = std::rc::Rc::new(nets);
-    each_child(|child, dir| {
-        let nets = nets.clone();
-        async move { walk_all((parent, child), dir, &nets).await }
-    })
-    .await
-}
-
-macro_rules! exits {
-    ($($name:ident: $parent:ident),* $(,)?) => {
-        const WALKED: &[Parent] = &[$(Parent::$parent),*];
-        $(#[tokio::test]
-        async fn $name() {
-            let stuck = stuck_cells(Parent::$parent).await;
-            assert!(stuck.is_empty(), "{} stuck cells:\n{}", stuck.len(), stuck.join("\n"));
-        })*
-    };
-}
-
-exits! {
-    a_live_payment_ends: Live,
-    one_taken_as_an_ancestor_ends: TookAsAncestor,
-    one_whose_post_is_in_flight_ends: InFlight,
-    a_held_payment_ends: LiveHeld,
-    a_failed_held_payment_ends: FailedHeld,
-    the_coin_of_a_failed_payment_comes_back: Failed,
-    one_beaten_at_the_depth_is_over: BeatenAtDepth,
-    one_beaten_short_of_the_depth_ends: BeatenShort,
-    one_whose_competitor_was_let_go_ends: BeatenLetGo,
-    a_refused_one_whose_competitor_was_let_go_ends: DoubleSpendLetGo,
-}
-
-#[test]
-fn every_state_of_the_payment_is_walked() {
-    assert_eq!(WALKED, PARENTS);
+    if let Some(child) = child {
+        // The close step opens again the hold of one that is live after its
+        // release, and that hold ends first.
+        let now = chrono::Utc::now().timestamp();
+        crate::refusal_hold::close_ended(&bench.b.storage, &cell.services, &tick(), now)
+            .await
+            .unwrap();
+        if child.rival == Rival::Deep {
+            // The pass that finds it beaten, and the close of its hold.
+            if cell.seen().await.child.as_deref() != Some("failed") {
+                bench.found_beaten(c, pair, &cell.services).await;
+            }
+            let now = chrono::Utc::now().timestamp() + LATER;
+            crate::refusal_hold::close_ended(&bench.b.storage, &cell.services, &tick(), now)
+                .await
+                .unwrap();
+        } else if child.keeps().is_some() || cell.held(c).await {
+            if let Some(why) = cell.end(c, child, (by, &nets.all)).await {
+                return Some(format!("the child: {why}"));
+            }
+        }
+        if cell.seen().await.child.as_deref() != Some("failed") {
+            // Never held: its owner's abort. One not signed yet has no txid.
+            let named: Option<String> =
+                sqlx::query_scalar("SELECT reference FROM transactions WHERE transaction_id = ?")
+                    .bind(bench.child_row)
+                    .fetch_optional(bench.b.storage.pool())
+                    .await
+                    .unwrap();
+            cell.abort(named.unwrap()).await;
+        }
+    }
+    if let Some(why) = cell.end(p, parent, (by, &nets.parent)).await {
+        return Some(why);
+    }
+    if cell.seen().await.parent != "failed" {
+        cell.drive(Way::AbortServed, &nets.parent).await;
+    }
+    // A coin the retire left to its re-check.
+    if !cell.seen().await.parents_coin {
+        cell.drive(Way::Recheck, &nets.parent).await;
+    }
+    // One that no row names the spender of.
+    if !cell.seen().await.parents_coin {
+        cell.drive(Way::BackOn, &nets.parent).await;
+    }
+    let now = cell.seen().await;
+    (!cell.over(false).await).then(|| format!("not ended: {now:?}"))
 }

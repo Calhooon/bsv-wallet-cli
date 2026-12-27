@@ -1026,6 +1026,7 @@ guards at the top of its own file.
 | `tests/arch_tracker_doors.rs` (A9) | the tracker's switch that lets an ended transaction come back, which this host does not yet support |
 | `tests/arch_raw_writer.rs` (A10) | the store's raw writer, in shipped code or in a test: a write goes through `write_tx` or `WriteOne::write_on` |
 | `tests/arch_abort_sites.rs` (A11) | a call of the wallet library that ends a payment, outside the functions that ask this wallet's guard first, or a real retire that is not behind a dry run and from the root it named, or a second place that runs the library's re-check of locked coins (#746). What the guard answers for each road, by the state of a payment and of what is built on it, is the table of `src/tracker_words_witnesses/cleanup_beaten/every_road.rs` |
+| `tests/arch_end_sites.rs` (A12) | a place that writes a payment `failed` or `invalid`, turns a coin on, clears its spender, frees a locked input or ends a hold, and is neither a road of that table nor listed with the reason that it is none (#746) |
 | `tests/arch_sql_sites.rs` | a list of the tracker's stored words that misses one (a missing word misreads a coin) |
 | `tests/coin_table_writers.rs` | a new file that writes a coin table (`outputs`, `transactions`, `proven_tx_reqs`, `proven_txs`) |
 | `tests/http_client_holders.rs` | a new file that holds an HTTP client |

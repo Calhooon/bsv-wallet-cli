@@ -1,0 +1,625 @@
+//! The store of the table: one a worker, each pair of states planted in it by
+//! the writers that make such a state, kept beside it, and put back before each
+//! road. A copy of the file and an open for each cell cost three times the road.
+
+use super::state::{Hold, Place, Rival, State, Status, Word};
+use super::*;
+use crate::store::refusal_hold::beaten::BEATEN;
+
+use sqlx::{ConnectOptions, SqliteConnection};
+
+/// `tracker_host::MAX_ASKS_PER_TX`, which the library keeps to itself: a row
+/// asked fewer times reads as asked for still, and its cells go red.
+const ASKED_OUT: i64 = 16;
+
+/// The block of a child's competitor that stands at the depth or was replaced.
+const CHILDS_RIVAL_AT: u32 = 940;
+
+/// A transaction that takes a coin of a payment, and its block.
+struct Taker {
+    txid: String,
+    raw: Vec<u8>,
+    height: u32,
+    replaced: bool,
+}
+
+/// A pair of states: the payment asked about, and what is built on it.
+pub(super) type Pair = (State, Option<State>);
+
+pub(super) struct Bench {
+    pub(super) b: Beaten,
+    /// The rows of the payment and of what is built on it.
+    pub(super) parent_row: i64,
+    pub(super) child_row: i64,
+    /// A connection of its own, which keeps the snapshots.
+    keeper: SqliteConnection,
+    /// The snapshot the store was last put back to or kept as, and SQLite's
+    /// count of what other connections have written since the keeper opened.
+    stands: Option<(Kept, i64)>,
+}
+
+/// Which snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kept {
+    /// The two payments signed and posted to nobody.
+    Bare,
+    /// The pair planted.
+    Pair,
+    /// The same, after a road that kept it.
+    Driven,
+}
+
+pub(super) async fn write(storage: &StorageSqlx, sql: &'static str, txid: &str) {
+    sqlx::query(sql).bind(txid).write_on(storage).await.unwrap();
+}
+
+/// `txid` failed, its request `invalid`.
+pub(super) async fn failed(storage: &StorageSqlx, txid: &str) {
+    for sql in [
+        "UPDATE transactions SET status = 'failed' WHERE txid = ?",
+        "UPDATE proven_tx_reqs SET status = 'invalid' WHERE txid = ? AND status <> 'doubleSpend'",
+    ] {
+        write(storage, sql, txid).await;
+    }
+}
+
+/// The coins `txid` spends given back in their columns.
+pub(super) async fn flipped(storage: &StorageSqlx, txid: &str) {
+    write(
+        storage,
+        "UPDATE outputs SET spendable = 1, spent_by = NULL WHERE spent_by = \
+           (SELECT transaction_id FROM transactions WHERE txid = ?)",
+        txid,
+    )
+    .await;
+}
+
+pub(super) async fn refused(storage: &StorageSqlx, txid: &str) {
+    answered_on_record(storage, txid, ARCADE, "465", true).await;
+}
+
+/// The post record of `txid`: `answer` of the broadcaster, and a post since
+/// that nobody reported.
+async fn masked(storage: &StorageSqlx, txid: &str, answer: &str) {
+    answered_on_record(storage, txid, ARCADE, answer, false).await;
+    write(
+        storage,
+        "UPDATE proven_tx_reqs SET history = json_set(history, '$.posts.dirty', json('true')) \
+         WHERE txid = ?",
+        txid,
+    )
+    .await;
+}
+
+/// As a retire of this wallet's under `release` leaves the record.
+async fn marked_retired(storage: &StorageSqlx, txid: &str) {
+    write(
+        storage,
+        "UPDATE proven_tx_reqs SET history = json_set(history, '$.posts.retired', json('true')) \
+         WHERE txid = ?",
+        txid,
+    )
+    .await;
+}
+
+impl Bench {
+    pub(super) async fn new() -> Self {
+        let b = Beaten::owned_by(&key().public_key().to_hex(), false, 1).await;
+        b.storage.index_inputs_again().await.unwrap();
+        // The tables the roads make as they need them.
+        b.storage.adopt_locked_inputs().await.unwrap();
+        crate::tracker_host::feed_cursor(&b.storage).await.unwrap();
+        let row = |txid: String| {
+            let pool = b.storage.pool().clone();
+            async move {
+                let row =
+                    sqlx::query_scalar("SELECT transaction_id FROM transactions WHERE txid = ?");
+                row.bind(txid).fetch_one(&pool).await.unwrap()
+            }
+        };
+        let (parent_row, child_row) = (row(b.parent.clone()).await, row(b.child.clone()).await);
+        let file: String =
+            sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE seq = 0")
+                .fetch_one(b.storage.pool())
+                .await
+                .unwrap();
+        let keeper = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(file)
+            .foreign_keys(false)
+            .pragma("synchronous", "OFF")
+            .pragma("temp_store", "MEMORY");
+        let keeper = keeper.connect().await.unwrap();
+        let mut bench = Self {
+            b,
+            parent_row,
+            child_row,
+            keeper,
+            stands: None,
+        };
+        bench.keep(Kept::Bare).await;
+        bench
+    }
+
+    async fn run(&mut self, sql: String) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut self.keeper)
+            .await
+            .unwrap();
+    }
+
+    async fn tables(&mut self) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT name FROM main.sqlite_master WHERE type = 'table' \
+             AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .fetch_all(&mut self.keeper)
+        .await
+        .unwrap()
+    }
+
+    /// Keep the store as it stands.
+    pub(super) async fn keep(&mut self, kept: Kept) {
+        let mut sql = String::from("BEGIN;");
+        for table in self.tables().await {
+            let copy = format!("temp.\"{kept:?}_{table}\"");
+            sql += &format!(
+                "DROP TABLE IF EXISTS {copy}; CREATE TABLE {copy} AS SELECT * FROM main.\"{table}\";"
+            );
+        }
+        self.run(sql + "COMMIT;").await;
+        self.stands = Some((kept, self.written().await));
+    }
+
+    /// SQLite's count of the writes of every connection but the keeper.
+    async fn written(&mut self) -> i64 {
+        sqlx::query_scalar("PRAGMA main.data_version")
+            .fetch_one(&mut self.keeper)
+            .await
+            .unwrap()
+    }
+
+    /// Put the store back as it was kept; nothing to do where nobody wrote.
+    pub(super) async fn put_back(&mut self, kept: Kept) {
+        let now = Some((kept, self.written().await));
+        if self.stands == now {
+            return;
+        }
+        let copies: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM temp.sqlite_master WHERE type = 'table'")
+                .fetch_all(&mut self.keeper)
+                .await
+                .unwrap();
+        let mut sql = String::from("BEGIN IMMEDIATE;");
+        for table in self.tables().await {
+            sql += &format!("DELETE FROM main.\"{table}\";");
+            let copy = format!("{kept:?}_{table}");
+            if copies.contains(&copy) {
+                sql += &format!("INSERT INTO main.\"{table}\" SELECT * FROM temp.\"{copy}\";");
+            }
+        }
+        self.run(sql + "COMMIT;").await;
+        self.stands = Some((kept, self.written().await));
+    }
+
+    /// What decides a walk from here: the words, holds, coins and post records
+    /// of the store, without its clocks.
+    pub(super) async fn digest(&mut self) -> String {
+        let parts = [
+            "SELECT group_concat(transaction_id || status, ';') FROM transactions",
+            "SELECT group_concat(txid || status || COALESCE(history ->> '$.posts', ''), ';') \
+             FROM proven_tx_reqs",
+            "SELECT group_concat(output_id || ',' || spendable || COALESCE(spent_by, '-'), ';') \
+             FROM outputs",
+            "SELECT group_concat(txid || road || COALESCE(ended_by, '-'), ';') FROM refusal_holds",
+            "SELECT group_concat(txid || word, ';') FROM tracker_states",
+        ];
+        let mut out = String::new();
+        for part in parts {
+            let found: Option<String> = sqlx::query_scalar(part)
+                .fetch_one(&mut self.keeper)
+                .await
+                .unwrap();
+            out += &found.unwrap_or_default();
+            out.push('|');
+        }
+        out
+    }
+
+    /// The store of `pair`, planted and kept.
+    pub(super) async fn plant(&mut self, (parent, child): Pair) {
+        self.put_back(Kept::Bare).await;
+        let (p, c) = (self.b.parent.clone(), self.b.child.clone());
+        if child.is_none() {
+            flipped(&self.b.storage, &c).await;
+            for sql in [
+                "DELETE FROM outputs WHERE txid = ?",
+                "DELETE FROM proven_tx_reqs WHERE txid = ?",
+                "DELETE FROM tx_inputs WHERE txid = ?",
+                "DELETE FROM transactions WHERE txid = ?",
+            ] {
+                write(&self.b.storage, sql, &c).await;
+            }
+        }
+        self.state(&p, self.parent_row, parent, (parent, child))
+            .await;
+        if let Some(child) = child {
+            self.state(&c, self.child_row, child, (parent, Some(child)))
+                .await;
+            if child.status == Status::Failed && child.hold != Hold::EndedCompetitor {
+                // Only its bytes say what it is built on.
+                flipped(&self.b.storage, &c).await;
+            }
+        }
+        self.keep(Kept::Pair).await;
+    }
+
+    /// `txid` in `state`, each fact by the writer that makes it.
+    async fn state(&self, txid: &str, row: i64, state: State, pair: Pair) {
+        let s = &self.b.storage;
+        let now = chrono::Utc::now().timestamp();
+        let words: Option<(&'static str, &'static str)> = match state.status {
+            Status::Unsigned => {
+                for sql in [
+                    "DELETE FROM proven_tx_reqs WHERE txid = ?",
+                    "DELETE FROM tx_inputs WHERE txid = ?",
+                    "UPDATE outputs SET txid = NULL WHERE txid = ?",
+                    "UPDATE transactions SET status = 'unsigned', txid = NULL, raw_tx = NULL \
+                     WHERE txid = ?",
+                ] {
+                    write(s, sql, txid).await;
+                }
+                return;
+            }
+            Status::Unprocessed => Some(("unprocessed", "unprocessed")),
+            Status::NoSend => Some(("nosend", "nosend")),
+            Status::Unproven => Some(("unproven", "unmined")),
+            Status::Completed => Some(("completed", "completed")),
+            Status::Sending | Status::Failed => None,
+        };
+        // A beaten one is found while it stands, and `completed` is written last.
+        let set = |(tx, req): (&'static str, &'static str)| async move {
+            for (sql, word) in [
+                ("UPDATE transactions SET status = ? WHERE txid = ?", tx),
+                ("UPDATE proven_tx_reqs SET status = ? WHERE txid = ?", req),
+            ] {
+                let write = sqlx::query(sql).bind(word).bind(txid);
+                write.write_on(s).await.unwrap();
+            }
+        };
+        let last = state.status == Status::Completed;
+        if let Some(words) = words.filter(|_| !last) {
+            set(words).await;
+        }
+        let held = !matches!(state.hold, Hold::None | Hold::Retired);
+        match state.rival {
+            Rival::None if held => hold_open(s, txid).await,
+            Rival::None => {}
+            Rival::LetGoHeldBefore => {
+                hold_open(s, txid).await;
+                self.beaten_before(txid).await;
+            }
+            _ => self.beaten(txid, state, pair).await,
+        }
+        if state.status == Status::Failed {
+            failed(s, txid).await;
+        }
+        if matches!(state.rival, Rival::LetGo | Rival::LetGoHeldBefore) {
+            self.let_go(txid, pair).await;
+        }
+        self.word(txid, state).await;
+        let ended = match state.hold {
+            Hold::EndedOperator => Some(EndedBy::Operator),
+            Hold::EndedProof => Some(EndedBy::Proof),
+            _ => None,
+        };
+        if let Some(by) = ended {
+            assert!(crate::refusal_hold::end(s, txid, by, now).await.unwrap());
+        }
+        if state.hold == Hold::Retired {
+            marked_retired(s, txid).await;
+        }
+        if let Some(words) = words.filter(|_| last) {
+            set(words).await;
+        }
+        self.as_planned(txid, row, state).await;
+    }
+
+    /// The broadcasters' word of `txid`, where it is known.
+    async fn word(&self, txid: &str, state: State) {
+        let s = &self.b.storage;
+        match (state.word, state.place) {
+            (Word::None, _) | (Word::Took, Place::Request) => {}
+            (Word::Took, Place::Record) => {
+                answered_on_record(s, txid, ARCADE, "success", false).await;
+            }
+            // As the library's `report_carried_on` leaves an ancestor too.
+            (Word::Took, Place::Masked) => masked(s, txid, "success").await,
+            (Word::Took, Place::Tracker) => {
+                let word = match state.hold {
+                    Hold::EndedProof => "stale",
+                    _ => "announced",
+                };
+                sqlx::query(
+                    "INSERT INTO tracker_states (txid, word) VALUES (?, ?) \
+                     ON CONFLICT(txid) DO UPDATE SET word = excluded.word",
+                )
+                .bind(txid)
+                .bind(word)
+                .write_on(s)
+                .await
+                .unwrap();
+                // Beside a post that nobody answered.
+                unanswered_on_record(s, txid).await;
+            }
+            (Word::Took, Place::Seen) => {
+                let took = s.record_broadcast_status(txid, "arcade", "accepted");
+                took.await.unwrap();
+                unanswered_on_record(s, txid).await;
+            }
+            (Word::Contends, Place::Record) => contends_on_record(s, txid, ARCADE).await,
+            (Word::Contends, _) => masked(s, txid, "doubleSpend").await,
+            (Word::Orphan, Place::Record) => {
+                answered_on_record(s, txid, ARCADE, "orphanMempool", false).await;
+            }
+            (Word::Orphan, _) => masked(s, txid, "orphanMempool").await,
+            (Word::InFlight | Word::Unanswered, _) => unanswered_on_record(s, txid).await,
+            (Word::Refused, _) => refused(s, txid).await,
+        }
+    }
+
+    /// That the plantings made the state they are named for.
+    async fn as_planned(&self, txid: &str, row: i64, state: State) {
+        let pool = self.b.storage.pool();
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM transactions WHERE transaction_id = ?")
+                .bind(row)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            status,
+            format!("{:?}", state.status).to_lowercase(),
+            "{state:?}"
+        );
+        let hold: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT road, ended_by FROM refusal_holds WHERE txid = ?")
+                .bind(txid)
+                .fetch_optional(pool)
+                .await
+                .unwrap();
+        let ended = match state.hold {
+            Hold::None | Hold::Retired => {
+                assert_eq!(hold, None, "{state:?}");
+                return;
+            }
+            Hold::Open => None,
+            Hold::EndedOperator => Some("operator"),
+            Hold::EndedCompetitor => Some("competitor"),
+            Hold::EndedProof => Some("proof"),
+        };
+        let (road, by) = hold.unwrap_or_else(|| panic!("{state:?}: no hold"));
+        assert_eq!(by.as_deref(), ended, "{state:?}");
+        let beaten = !matches!(state.rival, Rival::None | Rival::LetGoHeldBefore);
+        assert_eq!(road == BEATEN, beaten, "{state:?}: {road}");
+        let kept: Option<(bool, i64)> = sqlx::query_as(
+            "SELECT verdict ->> '$.proof' IS NOT NULL, COALESCE(verdict ->> '$.asks', 0) \
+             FROM tracker_states WHERE txid = ? AND json_valid(verdict)",
+        )
+        .bind(txid)
+        .fetch_optional(self.b.storage.pool())
+        .await
+        .unwrap();
+        let (proof, asks) = kept.unwrap_or_default();
+        assert_eq!(
+            proof,
+            matches!(state.rival, Rival::Short | Rival::Deep),
+            "{state:?}"
+        );
+        let over = matches!(state.rival, Rival::LetGo | Rival::LetGoHeldBefore);
+        assert_eq!(asks == ASKED_OUT, over, "{state:?}");
+    }
+
+    /// The tip a cell of `parent` is driven at.
+    fn tip(parent: State) -> u32 {
+        match parent.rival {
+            Rival::Short => BEATEN_AT,
+            Rival::LetGo | Rival::LetGoHeldBefore => BEATEN_AT + 60,
+            Rival::None | Rival::Deep => BEATEN_AT + 1,
+        }
+    }
+
+    /// The competitor of the pair's payment `txid`.
+    fn taker(&self, txid: &str, (parent, child): Pair) -> Taker {
+        if txid == self.b.parent {
+            return Taker {
+                txid: self.b.competitor.clone(),
+                raw: self.b.competitor_raw.clone(),
+                height: BEATEN_AT,
+                replaced: matches!(parent.rival, Rival::LetGo | Rival::LetGoHeldBefore),
+            };
+        }
+        let raw = raw_tx(&[(&self.b.coins[2].0, 0)], &[(600, p2pkh([4; 20]))]);
+        let rival = child.map_or(Rival::None, |child| child.rival);
+        Taker {
+            txid: txid_of(&raw),
+            raw,
+            height: match rival {
+                Rival::Short => Self::tip(parent),
+                _ => CHILDS_RIVAL_AT,
+            },
+            replaced: matches!(rival, Rival::LetGo | Rival::LetGoHeldBefore),
+        }
+    }
+
+    /// The chain at `tip` with the competitors of the pair in it, each whose
+    /// block was replaced gone from it (`gone`), and the bytes and proof of the
+    /// one of `asked`.
+    fn chain(&self, tip: u32, pair: Pair, asked: &str, gone: bool) -> MockWalletServices {
+        let of = self.taker(asked, pair);
+        let path = bsv_sdk::transaction::MerklePath::from_coinbase_txid(
+            of.txid.parse().unwrap(),
+            of.height,
+        );
+        let path = bsv_wallet_toolbox::services::mock::MockResponse::Success(
+            bsv_wallet_toolbox::GetMerklePathResult {
+                name: Some("mock".to_string()),
+                merkle_path: Some(path.to_hex().unwrap()),
+                header: None,
+                error: None,
+                notes: vec![],
+            },
+        );
+        let services = competitor_known(&of.txid, &of.raw, path);
+        for ((txid, _), height) in self.b.coins.iter().zip(COINS_AT) {
+            services.set_header_for_height(header(height, txid));
+        }
+        let takers = [
+            self.taker(&self.b.parent, pair),
+            self.taker(&self.b.child, pair),
+        ];
+        let root = |height: u32| {
+            let at = takers.iter().find(|one| one.height == height);
+            match at {
+                Some(one) if !(gone && one.replaced) => one.txid.clone(),
+                Some(_) => "0d".repeat(32),
+                None => "0c".repeat(32),
+            }
+        };
+        for height in (CHILDS_RIVAL_AT..=BEATEN_AT + 1).chain([tip]) {
+            if height <= tip {
+                services.set_header_for_height(header(height, &root(height)));
+            }
+        }
+        services.set_tip_header(header(tip, &root(tip)));
+        services
+    }
+
+    /// The services a cell of `pair` is driven with.
+    pub(super) fn services(&self, pair: Pair) -> MockWalletServices {
+        self.chain(Self::tip(pair.0), pair, &self.b.parent, true)
+    }
+
+    /// The chain once each competitor is deep.
+    pub(super) fn deep(&self, pair: Pair) -> MockWalletServices {
+        let whole = (
+            State {
+                rival: Rival::Deep,
+                ..pair.0
+            },
+            pair.1.map(|child| State {
+                rival: Rival::Deep,
+                ..child
+            }),
+        );
+        self.chain(BEATEN_AT + 1, whole, &self.b.parent, false)
+    }
+
+    /// `txid` found beaten by `cleanup-abandoned`, its competitor's proof kept
+    /// and its hold open; for [`Hold::EndedCompetitor`] ended at the depth.
+    async fn beaten(&self, txid: &str, state: State, pair: Pair) {
+        let height = self.taker(txid, pair).height;
+        let ended = state.hold == Hold::EndedCompetitor;
+        let at_the_depth = ended && state.status == Status::Failed;
+        let tip = height + u32::from(at_the_depth);
+        self.found_beaten(txid, pair, &self.chain(tip, pair, txid, false))
+            .await;
+        if ended && !at_the_depth {
+            let services = self.chain(height + 1, pair, txid, false);
+            let now = chrono::Utc::now().timestamp() + 9_000;
+            crate::refusal_hold::close_ended(&self.b.storage, &services, &tick(), now)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// The command's pass, a chain index naming the competitor of `txid`.
+    pub(super) async fn found_beaten(&self, txid: &str, pair: Pair, services: &MockWalletServices) {
+        let coin = match txid == self.b.parent {
+            true => &self.b.coins[0].0,
+            false => &self.b.coins[2].0,
+        };
+        let taker = self.taker(txid, pair).txid;
+        let tick = tick();
+        let holding = Holding::new(RefusedPaymentCoins::Hold, Road::CleanupAbandoned);
+        reconcile_with(
+            &self.b.storage,
+            HoldingAt(holding, Some((services, &tick))),
+            0,
+            30,
+            true,
+            |_txid| async {
+                PresenceReport::from_verification(BroadcastVerification::Inconclusive)
+            },
+            |source, _vout| {
+                let answer = match &source == coin {
+                    true => InputSpend::SpentBy {
+                        txid: taker.clone(),
+                        confirmed: true,
+                    },
+                    false => InputSpend::Unspent,
+                };
+                async move { answer }
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// A payment held as refused before its competitor was recorded.
+    async fn beaten_before(&self, txid: &str) {
+        let s = &self.b.storage;
+        sqlx::query("INSERT INTO refusal_hold_meta (key, value) VALUES (?, '1')")
+            .bind(format!("beaten_before:{txid}"))
+            .write_on(s)
+            .await
+            .unwrap();
+        self.recorded_beaten(txid).await;
+    }
+
+    /// `txid` recorded beaten, as the library leaves one a competitor beat.
+    pub(super) async fn recorded_beaten(&self, txid: &str) {
+        let s = &self.b.storage;
+        failed(s, txid).await;
+        let named = self.taker(txid, (LIVE, Some(LIVE))).txid;
+        sqlx::query(
+            "UPDATE proven_tx_reqs SET status = 'doubleSpend', \
+               history = json_set(history, '$.competitorsQueued', json(?)) WHERE txid = ?",
+        )
+        .bind(serde_json::json!([named]).to_string())
+        .bind(txid)
+        .write_on(s)
+        .await
+        .unwrap();
+    }
+
+    /// The competitor's block replaced, its proof let go, and the asks since
+    /// answered with none until the asking is over.
+    async fn let_go(&self, txid: &str, pair: Pair) {
+        let s = &self.b.storage;
+        let replaced = self.chain(BEATEN_AT + 60, pair, txid, true);
+        let now = chrono::Utc::now().timestamp();
+        for at in [now, now + 1_300, now + 9_000] {
+            crate::refusal_hold::close_ended(s, &replaced, &tick(), at)
+                .await
+                .unwrap();
+        }
+        let asks: Option<i64> = sqlx::query_scalar(
+            "SELECT verdict ->> '$.asks' FROM tracker_states \
+             WHERE txid = ? AND verdict ->> '$.proof' IS NULL",
+        )
+        .bind(txid)
+        .fetch_optional(s.pool())
+        .await
+        .unwrap();
+        assert!(asks > Some(0), "{txid}: {asks:?}");
+        sqlx::query(
+            "UPDATE tracker_states SET verdict = \
+               json_set(verdict, '$.asks', ?, '$.nextAt', NULL) WHERE txid = ?",
+        )
+        .bind(ASKED_OUT)
+        .bind(txid)
+        .write_on(s)
+        .await
+        .unwrap();
+    }
+}

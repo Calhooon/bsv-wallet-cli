@@ -1,0 +1,415 @@
+//! SHAPES beyond one parent and one child (#746), for the cells where the
+//! rule's answer could differ: a payment two away (a taken one built on an
+//! ended one built on the payment), one with two parents, a root that a road
+//! climbs to over more than one payment, a failed child whose coins are still
+//! locked, and a hold that reads `competitor` with no proof behind it. And what
+//! the wallet library's record keeps of a take that a later refusal follows.
+
+use super::*;
+use crate::retire_guard::{kept_above, MayBeMined};
+use bsv_wallet_toolbox::services::mock::MockResponse;
+use bsv_wallet_toolbox::services::{PostBeefResult, PostTxResultForTxid};
+use bsv_wallet_toolbox::MonitorStorage;
+
+const ENDED: State = State::of(Status::Failed, Hold::EndedOperator, Word::Refused);
+const RETIRED: State = State::of(Status::Failed, Hold::Retired, Word::Refused);
+const ORPHAN: State = State::of(Status::Sending, Hold::None, Word::Orphan);
+
+impl Bench {
+    /// One more payment of ours, built on the outputs `spends`, each a
+    /// transaction's first: its txid and its own output's id.
+    async fn built_on(&self, spends: &[(&str, i64)]) -> (String, i64) {
+        let basket: i64 = sqlx::query_scalar("SELECT basket_id FROM outputs WHERE output_id = ?")
+            .bind(self.b.coins[0].1)
+            .fetch_one(self.b.storage.pool())
+            .await
+            .unwrap();
+        let from: Vec<(&str, u32)> = spends.iter().map(|(txid, _)| (*txid, 0)).collect();
+        let raw = raw_tx(&from, &[(500, p2pkh([9; 20]))]);
+        let ids: Vec<i64> = spends.iter().map(|(_, id)| *id).collect();
+        let output = self.b.unsent(basket, &raw, &ids).await;
+        self.b.storage.index_inputs_again().await.unwrap();
+        (txid_of(&raw), output)
+    }
+
+    async fn output_of(&self, txid: &str) -> i64 {
+        sqlx::query_scalar("SELECT output_id FROM outputs WHERE txid = ? AND vout = 0")
+            .bind(txid)
+            .fetch_one(self.b.storage.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn status(&self, txid: &str) -> String {
+        super::super::super::tx_status(&self.b.storage, txid).await
+    }
+}
+
+/// Every road on the parent of the store `bench` keeps, planted from `pair`:
+/// what ended, by road.
+async fn driven(bench: &mut Bench, pair: Pair) -> Vec<(Way, bool, bool)> {
+    let net = Net::new(Some(bench.b.parent.clone())).await;
+    let mut out = Vec::new();
+    for road in ROADS {
+        bench.put_back(Snapshot::Pair).await;
+        let cell = Cell::of(bench, pair).await;
+        cell.stage(road).await;
+        let before = cell.seen().await;
+        cell.drive(road, &net).await;
+        let after = cell.seen().await;
+        let child = pair.1.is_some_and(|one| child_ended(one, &before, &after));
+        out.push((road, parent_ended(pair.0, &before, &after), child));
+    }
+    out
+}
+
+/// A GRANDCHILD: a broadcaster took a payment built on an ended child. It was
+/// handed the whole chain, so neither the payment nor the child gives a coin
+/// back on any road.
+#[tokio::test]
+async fn a_taken_grandchild_keeps_the_payment_under_an_ended_child() {
+    for parent in PARENT_KINDS {
+        for middle in [ENDED, RETIRED, FAILED] {
+            let mut bench = Bench::new().await;
+            let pair = (parent, Some(middle));
+            bench.plant(pair).await;
+            let c = bench.b.child.clone();
+            let (g, _) = bench.built_on(&[(&c, bench.output_of(&c).await)]).await;
+            answered_on_record(&bench.b.storage, &g, ARCADE, "success", false).await;
+            bench.keep(Snapshot::Pair).await;
+            for (road, ended, child) in driven(&mut bench, pair).await {
+                let kept = matches!(rule(road, parent, Some(TAKEN)), Answer::Kept(_));
+                assert!(kept || !ended, "{road:?} | {parent:?}: no rule keeps it");
+                assert!(!ended, "{road:?} | {parent:?} | {middle:?}: ENDED");
+                assert!(
+                    !child,
+                    "{road:?} | {parent:?} | {middle:?}: the CHILD's coin"
+                );
+            }
+        }
+    }
+}
+
+/// A payment WITH TWO PARENTS keeps both where a broadcaster took it, and
+/// goes with the one that is beaten at the depth, the other judged by itself.
+#[tokio::test]
+async fn a_payment_with_two_parents_keeps_both_or_goes_with_the_beaten_one() {
+    for (word, taken) in [("success", true), ("doubleSpend", true), ("465", false)] {
+        let mut bench = Bench::new().await;
+        // The child of the pair is the second parent: failed, and its other
+        // parent, the pair's own, failed too.
+        let pair = (FAILED, Some(ENDED));
+        bench.plant(pair).await;
+        let (p, c) = (bench.b.parent.clone(), bench.b.child.clone());
+        let coins = [
+            (p.as_str(), bench.output_of(&p).await),
+            (c.as_str(), bench.output_of(&c).await),
+        ];
+        let (x, _) = bench.built_on(&coins).await;
+        answered_on_record(&bench.b.storage, &x, ARCADE, word, !taken).await;
+        bench.keep(Snapshot::Pair).await;
+        for parent in [&p, &c] {
+            let kept = kept_above(&bench.b.storage, parent).await.unwrap();
+            assert_eq!(kept.is_some(), taken, "{word}: {kept:?}");
+        }
+        for (road, ended, _) in driven(&mut bench, pair).await {
+            assert!(!(taken && ended), "{road:?}: {word}: ENDED");
+        }
+    }
+    // The pair's own parent beaten at the depth: what is built on it goes,
+    // though it was taken and has another parent; that one stands or ends by
+    // its own record.
+    let mut bench = Bench::new().await;
+    let beaten = State {
+        rival: Rival::Deep,
+        ..State::of(Status::Failed, Hold::EndedCompetitor, Word::Refused)
+    };
+    bench.plant((beaten, None)).await;
+    let p = bench.b.parent.clone();
+    let coin = bench.b.coins[2].clone();
+    let (other, change) = bench.built_on(&[(coin.0.as_str(), coin.1)]).await;
+    bench::refused(&bench.b.storage, &other).await;
+    let spends = [
+        (p.as_str(), bench.output_of(&p).await),
+        (other.as_str(), change),
+    ];
+    let (x, _) = bench.built_on(&spends).await;
+    answered_on_record(&bench.b.storage, &x, ARCADE, "success", false).await;
+    let cell = Cell::of(&bench, (beaten, None)).await;
+    cell.drive(Way::Sweep, &Net::new(None).await).await;
+    assert_eq!(bench.status(&x).await, "failed", "it can never be mined");
+    assert_eq!(bench.status(&other).await, "sending", "nobody judged it");
+    let kept = kept_above(&bench.b.storage, &other).await.unwrap();
+    assert_eq!(kept, None, "beaten at the depth, it keeps nobody");
+}
+
+/// A ROOT THAT IS CLIMBED TO, two payments down: the road starts at a payment
+/// that it may end, and its root is judged by its own words. An orphan between
+/// the two is mined with that root or not at all, so it keeps no root; as the
+/// root itself it waits for a parent this wallet does not have, and stands.
+#[tokio::test]
+async fn a_root_that_a_road_climbs_to_is_asked_itself() {
+    for (root, middle, goes) in [
+        (LIVE, LIVE, true),
+        (LIVE, ORPHAN, true),
+        (ORPHAN, LIVE, false),
+        (TAKEN, LIVE, false),
+        (TAKEN, ORPHAN, false),
+        (FAILED_HELD, LIVE, false),
+    ] {
+        let mut bench = Bench::new().await;
+        let pair = (root, Some(middle));
+        bench.plant(pair).await;
+        let c = bench.b.child.clone();
+        let (g, _) = bench.built_on(&[(&c, bench.output_of(&c).await)]).await;
+        bench::refused(&bench.b.storage, &g).await;
+        let cell = Cell::of(&bench, pair).await;
+        let before = cell.seen().await;
+        cell.retire_from(&g).await;
+        let after = cell.seen().await;
+        let ended = parent_ended(root, &before, &after);
+        assert_eq!(ended, goes, "{root:?} | {middle:?}: {after:?}");
+        // The orphan goes with the root alone.
+        let orphan = child_ended(middle, &before, &after);
+        assert!(goes || !(orphan && middle == ORPHAN), "{root:?}: {after:?}");
+    }
+}
+
+/// A failed child whose own coins are still locked keeps the payment as one
+/// whose coins came back does: which it is says nothing of who may mine it.
+#[tokio::test]
+async fn a_failed_child_keeps_the_payment_with_its_coins_locked_too() {
+    let words = [Word::Took, Word::Contends, Word::Unanswered];
+    let mut children: Vec<State> = words
+        .map(|w| State::of(Status::Failed, Hold::None, w))
+        .into();
+    children.push(FAILED_HELD);
+    for parent in [LIVE, FAILED, LET_GO] {
+        for child in &children {
+            let mut bench = Bench::new().await;
+            let pair = (parent, Some(*child));
+            bench.plant(pair).await;
+            for id in [bench.output_of(&bench.b.parent).await, bench.b.coins[2].1] {
+                sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
+                    .bind(bench.child_row)
+                    .bind(id)
+                    .write_on(&bench.b.storage)
+                    .await
+                    .unwrap();
+            }
+            bench.keep(Snapshot::Pair).await;
+            for (road, ended, gone) in driven(&mut bench, pair).await {
+                assert!(!ended, "{road:?} | {parent:?} | {child:?}: ENDED");
+                assert!(!gone, "{road:?} | {parent:?} | {child:?}: the CHILD's coin");
+            }
+        }
+    }
+}
+
+/// A hold that reads `competitor` says that nothing built on its payment can be
+/// mined, so only a proof at the depth writes it. The first open of a store by
+/// a version that keeps holds writes it for each payment an earlier version
+/// recorded beaten, and the open of a beaten payment's hold that has no coin to
+/// keep does: neither read a proof, and neither is taken for one.
+#[tokio::test]
+async fn a_hold_ended_without_a_proof_is_not_taken_for_one() {
+    for reason in [
+        "beaten under an earlier version: left as it was",
+        "beaten, and neither it nor what is built on it spent a coin of ours: nothing to keep",
+    ] {
+        let mut bench = Bench::new().await;
+        let pair = (FAILED, Some(TAKEN));
+        bench.plant(pair).await;
+        sqlx::query(
+            "INSERT INTO refusal_holds (txid, opened_at, road, reason, held_inputs, \
+               held_satoshis, ended_at, ended_by) VALUES (?, 1, 'beaten', ?, 0, 0, 1, 'competitor')",
+        )
+        .bind(&bench.b.parent)
+        .bind(reason)
+        .write_on(&bench.b.storage)
+        .await
+        .unwrap();
+        bench.keep(Snapshot::Pair).await;
+        let net = Net::new(Some(bench.b.parent.clone())).await;
+        for road in [Way::Recheck, Way::Sweep, Way::BackOn] {
+            bench.put_back(Snapshot::Pair).await;
+            let cell = Cell::of(&bench, pair).await;
+            cell.stage(road).await;
+            let before = cell.seen().await;
+            cell.drive(road, &net).await;
+            let after = cell.seen().await;
+            assert!(!parent_ended(pair.0, &before, &after), "{road:?}: {reason}");
+            assert!(!child_ended(TAKEN, &before, &after), "{road:?}: {reason}");
+        }
+    }
+}
+
+/// The broadcaster's answer to a post about each of `about`: taken, or refused
+/// and not kept.
+fn answered(about: &[&str], taken: bool) -> PostBeefResult {
+    use crate::test_support::posts::{result, Said};
+    use bsv_wallet_toolbox::services::Holding as Keeps;
+    let of = |txid: &&str| PostTxResultForTxid {
+        status: if taken { "success" } else { "465" }.to_string(),
+        holding: if taken {
+            Keeps::Holds
+        } else {
+            Keeps::DoesNotHold
+        },
+        ..result(ARCADE, txid, Said::Refused).txid_results.remove(0)
+    };
+    PostBeefResult {
+        name: ARCADE.to_string(),
+        status: if taken { "success" } else { "error" }.to_string(),
+        txid_results: about.iter().map(of).collect(),
+        error: None,
+        notes: Vec::new(),
+    }
+}
+
+/// The library's send pass over what is due, its broadcasters answering this.
+async fn posted(bench: &Bench, answers: Vec<PostBeefResult>) {
+    let services = MockWalletServices::builder()
+        .post_beef_response(MockResponse::Success(answers))
+        .build();
+    let storage = &bench.b.storage;
+    storage.set_services(std::sync::Arc::new(services));
+    let pass = MonitorStorage::send_waiting_transactions(storage, std::time::Duration::ZERO);
+    pass.await.unwrap();
+}
+
+/// THE LIBRARY'S RECORD FORGETS A TAKE. A broadcaster takes a payment carried
+/// in the post of its child, and refuses a later post of the payment alone: the
+/// record then says "refused, keeps nothing" and nothing of the take. The
+/// child's own record says it still, and the child keeps the payment: no road
+/// ends it.
+#[tokio::test]
+async fn a_carried_take_that_a_later_refusal_overwrites_is_kept_by_its_child() {
+    let mut bench = Bench::new().await;
+    let (p, c) = (bench.b.parent.clone(), bench.b.child.clone());
+    let s = bench.b.storage.clone();
+    let word = |txid: String| {
+        let s = s.clone();
+        async move {
+            let history = crate::store::history_of(s.pool(), &txid).await.unwrap();
+            let history: serde_json::Value = serde_json::from_str(&history.unwrap()).unwrap();
+            history["posts"].clone()
+        }
+    };
+    // The parent waits for its child's post.
+    write(
+        &s,
+        "UPDATE proven_tx_reqs SET status = 'unprocessed' WHERE txid = ?",
+        &p,
+    )
+    .await;
+    posted(&bench, vec![answered(&[&p, &c], true)]).await;
+    let carried = word(p.clone()).await;
+    let took = serde_json::json!({"answer": "success", "keepsNothing": false});
+    assert_eq!(carried["words"][ARCADE], took);
+    assert_eq!(carried["dirty"], true, "as a take a later post masks");
+
+    // Offered again by itself, once that is due.
+    write(
+        &s,
+        "UPDATE proven_tx_reqs SET status = 'unsent', updated_at = '2026-01-01T00:00:00+00:00' \
+         WHERE txid = ?",
+        &p,
+    )
+    .await;
+    posted(&bench, vec![answered(&[&p], false)]).await;
+    let after = word(p.clone()).await;
+    let refused = serde_json::json!({"answer": "465", "keepsNothing": true});
+    assert_eq!(after["words"], serde_json::json!({ARCADE: refused}));
+    assert_eq!(after["dirty"], false, "nothing of the take is left on it");
+
+    let kept = kept_above(&s, &p).await.unwrap();
+    assert_eq!(kept, Some((c, MayBeMined::Taken)));
+    bench.keep(Snapshot::Pair).await;
+    let pair = (LIVE, Some(TAKEN));
+    for (road, ended, _) in driven(&mut bench, pair).await {
+        assert!(!ended, "{road:?}: ENDED");
+    }
+}
+
+/// WHATSONCHAIN'S "MISSING INPUTS", as its provider answers it and the library
+/// records it. Whatever the status, the entry says `orphan_mempool`; what the
+/// node keeps is by the status (the library's `holding_tests.rs`): under a 400,
+/// the form its node's refusal is recorded in, it does not hold the payment, so
+/// nobody keeps it and it does not read as an orphan; only inside a fault of
+/// the service (a 5xx) is that not known, and it reads as one kept for want of
+/// its parent.
+#[tokio::test]
+async fn whatsonchains_missing_inputs_is_an_orphans_word_only_in_a_fault() {
+    use crate::refusal_hold::release::{kept_on_record, Why};
+    use bsv_wallet_toolbox::services::Holding as Keeps;
+    for (code, holding, kept) in [
+        (400, Keeps::DoesNotHold, None),
+        (502, Keeps::NotKnown, Some(Why::Orphaned)),
+    ] {
+        let bench = Bench::new().await;
+        let (s, c) = (&bench.b.storage, bench.b.child.as_str());
+        let mut answer = answered(&[c], false);
+        answer.name = "WoC".to_string();
+        let entry = &mut answer.txid_results[0];
+        entry.status = "error".to_string();
+        entry.data = Some("Missing inputs".to_string());
+        (entry.orphan_mempool, entry.holding) = (true, holding);
+        let parent = &bench.b.parent;
+        write(
+            s,
+            "UPDATE proven_tx_reqs SET status = 'unprocessed' WHERE txid = ?",
+            parent,
+        )
+        .await;
+        posted(&bench, vec![answer]).await;
+        assert_eq!(kept_on_record(s, c).await.unwrap(), kept, "{code}");
+        // Either way it keeps no parent.
+        assert_eq!(kept_above(s, parent).await.unwrap(), None, "{code}");
+    }
+}
+
+/// `release-held --all` ends a chain of held payments, each built on the one
+/// before it, in ONE run, however they are listed: it goes round until a round
+/// ends nothing, and answers once for each.
+#[tokio::test]
+async fn release_held_all_ends_a_chain_of_four_in_one_run() {
+    use crate::commands::release_held::{answers, Target};
+    for oldest_first in [true, false] {
+        let bench = Bench::new().await;
+        let s = &bench.b.storage;
+        let mut chain = vec![bench.b.parent.clone(), bench.b.child.clone()];
+        for _ in 0..2 {
+            let below = chain.last().unwrap().clone();
+            let output = bench.output_of(&below).await;
+            chain.push(bench.built_on(&[(&below, output)]).await.0);
+        }
+        for (i, txid) in chain.iter().enumerate() {
+            hold_open(s, txid).await;
+            bench::refused(s, txid).await;
+            bench::failed(s, txid).await;
+            let nth = i64::try_from(i).unwrap();
+            sqlx::query("UPDATE refusal_holds SET opened_at = opened_at - 100 + ? WHERE txid = ?")
+                .bind(if oldest_first { nth } else { -nth })
+                .bind(txid)
+                .write_on(s)
+                .await
+                .unwrap();
+        }
+        let (net, services, tick) = (Net::new(None).await, MockWalletServices::new(), tick());
+        let releaser = crate::refusal_hold::release::Releaser {
+            storage: s,
+            services: &services,
+            verifier: &net.verifier,
+            tick: &tick,
+            absence_minutes: 30,
+        };
+        let now = chrono::Utc::now().timestamp() + 9_001;
+        let given = answers(&releaser, &Target::All, true, now).await.unwrap();
+        let said: Vec<&str> = given.iter().map(|one| one.text.as_str()).collect();
+        assert!(given.iter().all(|one| !one.refused), "{said:#?}");
+        assert_eq!(given.len(), chain.len(), "each once: {said:#?}");
+        let open = crate::refusal_hold::open_holds(s.pool()).await.unwrap();
+        assert_eq!(open.len(), 0, "oldest first {oldest_first}");
+    }
+}
