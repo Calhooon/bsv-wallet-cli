@@ -84,13 +84,33 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
         "src/retire_guard.rs",
         "may_be_mined",
         "broadcaster_took(",
-        "is_held(",
+        "open_hold_of(",
     ),
     (
         "src/retire_guard.rs",
         "may_be_mined",
-        "is_held(",
+        "open_hold_of(",
         "may_hold_now(",
+    ),
+    // Before the first act of either road: the root's own post and hold.
+    (
+        "src/broadcast_reconcile.rs",
+        "guarded_retire",
+        "root_stands(",
+        "retire_poisoned_chain_from(",
+    ),
+    (
+        "src/server/broadcast_follow_up.rs",
+        "retire_rejected_broadcast",
+        "root_stands(",
+        "retire_undeliverable_txid(",
+    ),
+    // The re-check frees a coin and asks nothing itself.
+    (
+        "src/broadcast_reconcile.rs",
+        "recheck_locked",
+        "kept_above(",
+        "recheck_locked_inputs(",
     ),
     (
         "src/retire_guard.rs",
@@ -133,7 +153,8 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
 
 /// The functions between a guard and the library's call: each is called from
 /// one place, so no road goes round the guard.
-const ONCE: [&str; 5] = [
+const ONCE: [&str; 6] = [
+    "recheck_locked_inputs(",
     "mark_failed(",
     "retire_claimed(",
     "library_retire(",

@@ -105,7 +105,6 @@ async fn cleanup_ends_no_parent_of_one_that_may_still_be_mined() {
         Word::Contends,
         Word::InFlight,
         Word::Unanswered,
-        Word::Orphaned,
         Word::Held,
     ] {
         let set = Set::new(word, true).await;
@@ -138,6 +137,17 @@ async fn cleanup_ends_a_parent_once_nothing_above_it_may_be_mined() {
             assert_eq!(output_state(&set.storage, coin).await.0, 1, "{word:?}");
         }
     }
+}
+
+/// One a broadcaster keeps for want of that very parent keeps no parent. It goes
+/// with the sweep that follows (`cleanup_beaten/every_road.rs`).
+#[tokio::test]
+async fn cleanup_ends_the_parent_an_orphan_waits_for() {
+    let set = Set::new(Word::Orphaned, true).await;
+    absent_pass(&set.storage, CLEANUP_RELEASE).await;
+    assert_eq!(set.words().await.0, "failed");
+    let coin = set.parents_coin.unwrap();
+    assert_eq!(output_state(&set.storage, coin).await.0, 1);
 }
 
 /// Under `hold`, the default, the parent is held and nothing is freed.

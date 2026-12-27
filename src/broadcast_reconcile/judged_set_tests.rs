@@ -72,12 +72,11 @@ enum Word {
 }
 
 /// A payment of which one of these is known may still be mined.
-const MAY_BE_MINED: [Word; 7] = [
+const MAY_BE_MINED: [Word; 6] = [
     Word::Took,
     Word::Contends,
     Word::InFlight,
     Word::Unanswered,
-    Word::Orphaned,
     Word::NotedSilent,
     Word::Held,
 ];
@@ -437,11 +436,12 @@ async fn a_payment_with_a_kept_one_built_on_it_is_ended_by_no_road() {
     assert_eq!(ended, [], "ended, or a coin freed");
 }
 
-/// One that nobody may hold goes with the payment it is built on, as before.
+/// One that nobody may hold goes with the payment it is built on, as before,
+/// and so does one kept for want of that very payment.
 #[tokio::test]
 async fn a_payment_with_one_nobody_may_hold_built_on_it_is_ended_by_every_road() {
     for road in ROADS {
-        for word in [Word::Refused, Word::NeverPosted] {
+        for word in [Word::Refused, Word::NeverPosted, Word::Orphaned] {
             let ((storage, root, member, _), answered) = taken_from_the_root(road, word).await;
             let case = format!("{road:?}, {word:?}");
             assert_eq!(answered, Ok(()), "{case}");

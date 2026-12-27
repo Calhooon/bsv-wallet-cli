@@ -259,8 +259,12 @@ fn child_may_end(parent: Parent, child: Child) -> Option<Evidence> {
 }
 
 /// Whether this cell's child has to go: it stands on a payment beaten at the
-/// depth, and the road looks at what is built on failed ones.
+/// depth, and the road looks at what is built on failed ones; or it may not be
+/// mined, and the sweep starts from the failed one it stands on.
 fn child_has_to_end(road: Way, parent: Parent, child: Child) -> bool {
+    if parent == Parent::Failed && road == Way::Sweep {
+        return child.live() && child.may_be_mined().is_none();
+    }
     parent == Parent::BeatenAtDepth
         && child.live()
         && matches!(

@@ -269,7 +269,9 @@ impl MayBeMined {
 /// took it, its hold is open, or it was posted and one may still hold it
 /// ([`may_hold_now`](crate::refusal_hold::release::may_hold_now), the rule a
 /// release waits by). One with no post on record was never sent by this
-/// wallet. Reads the store alone.
+/// wallet. One that every broadcaster which has it keeps only until its parent
+/// comes, held here or not, is mined with that parent or not at all: it keeps
+/// no parent, which stands or ends by its own record. Reads the store alone.
 ///
 /// # Errors
 ///
@@ -277,11 +279,14 @@ impl MayBeMined {
 pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<MayBeMined>> {
     use crate::refusal_hold::release::{may_hold_now, Why};
     use crate::server::post_word::answers;
+    use crate::store::refusal_hold::beaten::BEATEN;
     let pool = storage.pool();
     if broadcaster_took(pool, txid).await? {
         return Ok(Some(MayBeMined::Taken));
     }
-    let held = crate::store::refusal_hold::is_held(pool, txid).await?;
+    let hold = crate::store::refusal_hold::open_hold_of(pool, txid).await?;
+    let held = hold.is_some();
+    let beaten = hold.is_some_and(|(_, road, _)| road == BEATEN);
     // The library's record, or the notes of a version from before it.
     let history = crate::store::history_of(pool, txid).await?;
     let noted = history.is_some_and(|history| !answers::posts(&history, txid).is_empty());
@@ -291,6 +296,11 @@ pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
         true => may_hold_now(storage, txid, None).await?,
         false => Vec::new(),
     };
+    // Every broadcaster that has it keeps it for want of its parent alone.
+    let orphaned = !holding.is_empty() && holding.iter().all(|one| one.why == Why::Orphaned);
+    if orphaned && !beaten {
+        return Ok(None);
+    }
     // A post of the tracker's own is in flight before the library writes a mark.
     let left = record.is_some_and(|record| record.may_have_left());
     Ok(if holding.iter().any(|one| one.why == Why::Contending) {
