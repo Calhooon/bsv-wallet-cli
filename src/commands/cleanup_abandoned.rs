@@ -743,20 +743,25 @@ where
     // Proof requests an earlier verdict left polled: (req id, txid, status).
     let stale = select_stale_reqs(pool, min_age_secs).await?;
     report.stale_reqs_checked = stale.len();
-    let mut retire_reqs: Vec<(i64, String)> = Vec::new();
+    let mut retire_reqs: Vec<(i64, String, String)> = Vec::new();
     for row in &stale {
         let req_id: i64 = row.get("proven_tx_req_id");
         let txid: String = row.get("txid");
         let req_status: String = row.get("req_status");
         let age_minutes: i64 = row.get("age_minutes");
         let presence = probe(txid.clone()).await;
-        let kept = crate::refusal_hold::release::kept_on_record(storage, &txid).await?;
         match presence_verdict(&presence, age_minutes, absence_minutes) {
-            // One a broadcaster keeps may still be mined: its proof is asked.
-            Verdict::DeadAbsent if kept.is_some() => report.stale_reqs_kept.push(txid),
+            // One a broadcaster took or keeps may still be mined: its proof is
+            // asked, and the request may be all that says so. A post in flight is
+            // waited for.
+            Verdict::DeadAbsent | Verdict::AbsentPastThreshold
+                if stale_req_kept(storage, &txid).await? =>
+            {
+                report.stale_reqs_kept.push(txid);
+            }
             Verdict::DeadAbsent | Verdict::AbsentPastThreshold => {
-                report.stale_reqs_retired.push(txid);
-                retire_reqs.push((req_id, req_status));
+                report.stale_reqs_retired.push(txid.clone());
+                retire_reqs.push((req_id, req_status, txid));
             }
             Verdict::Kept if matches!(presence.chain_index, ChainIndexAnswer::Present(_)) => {
                 report.stale_reqs_known.push(txid);
@@ -910,7 +915,17 @@ where
             crate::refusal_hold::end_under_root(storage, txid, (txid, row), now).await?;
         }
     }
-    report.reqs_retired += retire_stale_reqs(storage, &retire_reqs).await?;
+    // Asked again right before the write, as the payments are above.
+    let mut over = Vec::new();
+    for (req_id, req_status, txid) in retire_reqs {
+        if stale_req_kept(storage, &txid).await? {
+            report.stale_reqs_retired.retain(|one| *one != txid);
+            report.stale_reqs_kept.push(txid);
+        } else {
+            over.push((req_id, req_status));
+        }
+    }
+    report.reqs_retired += retire_stale_reqs(storage, &over).await?;
     report.applied = true;
     report.balance_after = Some(basket_beside_holds(pool).await?);
     Ok(report)
@@ -1407,6 +1422,16 @@ async fn mark_failed(storage: &StorageSqlx, targets: &[(i64, String)]) -> Result
     }
     tx.commit().await?;
     Ok((failed, reqs))
+}
+
+/// Whether the request of the failed payment `txid` stands: a broadcaster took or
+/// keeps the payment by some record of ours, its request's own word among them, or
+/// a post of it is in flight.
+async fn stale_req_kept(storage: &StorageSqlx, txid: &str) -> Result<bool> {
+    let kept = crate::refusal_hold::release::kept_on_record(storage, txid).await?;
+    Ok(kept.is_some()
+        || crate::retire_guard::broadcaster_took(storage.pool(), txid).await?
+        || crate::retire_guard::post_in_flight(storage, txid).await?)
 }
 
 /// Retire stale proof requests: each `(proven_tx_req_id, status seen)` goes
@@ -2343,7 +2368,8 @@ mod tests {
     /// every minute for 67 days. They are not sweep candidates (`failed`),
     /// so the OLD sweep never saw them again; the stale-req scan does, and
     /// retires the req only on the probe's definitive absence (Arcade
-    /// JSON-404, WhatsOnChain 404).
+    /// JSON-404, WhatsOnChain 404), and only where it does not say that a
+    /// broadcaster has the payment: `unmined`, as June's own did, stays.
     #[tokio::test]
     async fn the_june_shape_a_failed_tx_whose_req_the_proof_pass_still_polls() {
         let store = store_with(&[]).await;
@@ -2353,6 +2379,16 @@ mod tests {
             ("ca29779e41865656", 1, 15),
             ("28e3b96e8f26f5db", 1, 21),
         ];
+        let taken = "77".repeat(32);
+        sqlx::query(
+            "INSERT INTO transactions (transaction_id, txid, status, created_at) \
+             VALUES (30, ?, 'failed', '2026-06-29T15:42:52.146700+00:00')",
+        )
+        .bind(&taken)
+        .write_on(&store)
+        .await
+        .unwrap();
+        insert_req(&store, &taken, "unmined", 7).await;
         for (prefix, attempts, id) in june {
             let txid = format!("{prefix}{}", "0".repeat(64 - prefix.len()));
             sqlx::query(
@@ -2369,7 +2405,7 @@ mod tests {
                 .write_on(&store)
                 .await
                 .unwrap();
-            insert_req(&store, &txid, "unmined", attempts).await;
+            insert_req(&store, &txid, "unknown", attempts).await;
         }
         let probed = std::cell::RefCell::new(Vec::new());
 
@@ -2391,19 +2427,24 @@ mod tests {
             dry.checked, 0,
             "a failed transaction is not a sweep candidate"
         );
-        assert_eq!(dry.stale_reqs_checked, 3);
+        assert_eq!(dry.stale_reqs_checked, 4);
         assert_eq!(dry.stale_reqs_retired.len(), 3);
-        assert!(dry.stale_reqs_known.is_empty() && dry.stale_reqs_kept.is_empty());
+        assert!(dry.stale_reqs_known.is_empty());
+        assert_eq!(
+            dry.stale_reqs_kept,
+            vec![taken.clone()],
+            "a broadcaster has it"
+        );
         assert!(dry.has_work());
         assert!(!dry.applied, "a dry run writes nothing");
         assert_eq!(
             probed.borrow().len(),
-            3,
+            4,
             "each req is probed, never retired blind"
         );
         for (prefix, attempts, _) in june {
             let txid = format!("{prefix}{}", "0".repeat(64 - prefix.len()));
-            assert_eq!(req_state(&pool, &txid).await, ("unmined".into(), attempts));
+            assert_eq!(req_state(&pool, &txid).await, ("unknown".into(), attempts));
         }
 
         let wet = reconcile_with(
@@ -2437,7 +2478,9 @@ mod tests {
             );
         }
 
-        // The next pass finds nothing left to do.
+        assert_eq!(req_state(&pool, &taken).await, ("unmined".into(), 7));
+
+        // The next pass finds nothing left to do, and keeps that one again.
         let again = reconcile_with(
             &store,
             RELEASE,
@@ -2449,7 +2492,9 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(again.stale_reqs_checked, 0);
+        assert_eq!(again.stale_reqs_checked, 1);
+        assert_eq!(again.stale_reqs_kept, vec![taken.clone()]);
+        assert_eq!(req_state(&pool, &taken).await, ("unmined".into(), 7));
         assert!(!again.applied);
     }
 
@@ -2613,7 +2658,7 @@ mod tests {
         .write_on(&store)
         .await
         .unwrap();
-        insert_req(&store, &"11".repeat(32), "unmined", 0).await;
+        insert_req(&store, &"11".repeat(32), "unknown", 0).await;
         insert_req(&store, &"22".repeat(32), "invalid", 4).await;
         insert_req(&store, &"33".repeat(32), "completed", 0).await;
         insert_req(&store, &"44".repeat(32), "unmined", 0).await;
