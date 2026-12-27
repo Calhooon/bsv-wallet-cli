@@ -119,6 +119,7 @@ pub(super) async fn end_judged(
             };
             if let Some((kept, why)) = kept {
                 tracing::info!(txid = %txid, kept = %kept, "beaten payment's hold stays: {}", why.why());
+                crate::retire_guard::hold_the_keeper(storage, &kept, now).await?;
                 return Ok(false);
             }
             if !end_by_setting(storage, txid, (beaten, judged), now).await? {

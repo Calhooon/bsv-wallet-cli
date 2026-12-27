@@ -155,7 +155,9 @@ impl Cell<'_> {
     /// End `txid`, which waits for no word of the network, by its own roads: a
     /// live one is held where it is found absent and released, or aborted
     /// where every broadcaster refused it; a failed one that nobody ended is
-    /// held by the sweep, and released. What stands in the way, in words.
+    /// held by the road that it keeps something from (the re-check of a locked
+    /// coin, or the end of the payment it is built on), and released. What
+    /// stands in the way, in words.
     async fn end(&self, txid: &str, state: State, (by, net): (By, &Net)) -> Option<String> {
         let word = |txid: String| async move {
             let pool = self.storage().pool();
@@ -176,8 +178,16 @@ impl Cell<'_> {
             if state.word == Word::InFlight {
                 self.answered(txid, by).await;
             }
-            self.checks_at("+1 day").await;
+            self.checks_at("-1 hour").await;
             self.sweep().await;
+            let parent = self.bench.b.parent.as_str();
+            if !self.held(txid).await && txid != parent {
+                if self.held(parent).await {
+                    self.release(parent, net).await;
+                } else {
+                    self.abort(parent.to_string()).await;
+                }
+            }
         }
         if self.held(txid).await {
             let said = self.release(txid, net).await;

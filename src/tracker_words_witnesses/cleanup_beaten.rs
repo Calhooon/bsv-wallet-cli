@@ -26,6 +26,7 @@ use crate::tracker_host::TickOptions;
 
 mod built_on;
 mod every_road;
+mod upgraded;
 
 /// The blocks of the wallet's three coins.
 const COINS_AT: [u32; 3] = [901, 902, 903];

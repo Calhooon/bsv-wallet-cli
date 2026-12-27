@@ -324,7 +324,7 @@ pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
 
 /// Whether the last words of `txid`, a `failed` payment, were judged when it was
 /// ended: by the operator's release, or by a retire of this wallet's under
-/// `REFUSED_PAYMENT_COINS=release`, which its post record says until a later
+/// `REFUSED_PAYMENT_COINS=release`, which its request says until a later
 /// post or report ([`mark_judged`](crate::store::refusal_hold::mark_judged)).
 /// The wallet library fails a payment in passes of its own and judges none of
 /// this.
@@ -352,8 +352,7 @@ pub async fn judged(storage: &StorageSqlx, txid: &str) -> Result<bool> {
         _ => {}
     }
     let history = crate::store::history_of(pool, txid).await?;
-    let history = history.and_then(|one| serde_json::from_str::<serde_json::Value>(&one).ok());
-    Ok(history.is_some_and(|one| one["posts"]["retired"] == true))
+    Ok(history.is_some_and(|one| crate::store::refusal_hold::judged_mark(&one)))
 }
 
 /// [`objection`] over what is built on `root`, for a road that has judged
@@ -378,7 +377,8 @@ pub async fn kept_above(storage: &StorageSqlx, root: &str) -> Result<Option<(Str
 /// the same: one mined already, which says that `root` is or will be, and a
 /// `failed` one that may still be mined ([`may_be_mined`]), whatever failed it: a road of the wallet library's
 /// fails a payment and asks none of this. One that waits for no word of the
-/// network is held by the sweep ([`hold_the_unjudged`]), and ends there.
+/// network is held by the road it keeps something from ([`hold_the_keeper`]),
+/// and ends there.
 ///
 /// # Errors
 ///
@@ -386,9 +386,7 @@ pub async fn kept_above(storage: &StorageSqlx, root: &str) -> Result<Option<(Str
 pub async fn ended_kept_above(storage: &StorageSqlx, root: &str) -> Result<Vec<String>> {
     let mut kept = Vec::new();
     for txid in crate::store::refusal_hold::ended_above(storage.pool(), root).await? {
-        if may_be_mined(storage, &txid).await?.is_some()
-            && !beaten_at_the_depth(storage.pool(), &txid).await?
-        {
+        if may_be_mined(storage, &txid).await?.is_some() && !never_mined(storage, &txid).await? {
             kept.push(txid);
         }
     }
@@ -399,36 +397,134 @@ pub async fn ended_kept_above(storage: &StorageSqlx, root: &str) -> Result<Vec<S
 const FAILED_UNANSWERED: &str =
     "failed while a broadcaster that was sent it had not answered that it keeps nothing";
 
-/// Hold each `failed` payment that keeps a coin or a payment from its end by
-/// nothing but a post nobody answered, or an orphan's word: no offer of it is
-/// ever made again and no word of the network has to come, so its end is the
-/// operator's (`release-held`).
+/// Whether `keeper`, which keeps a coin or a payment from its end, is a `failed`
+/// one with no hold that waits for no word of the network: no offer of it is
+/// ever made again, so its end is the operator's.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn needs_a_hold(storage: &StorageSqlx, keeper: &str) -> Result<bool> {
+    let pool = storage.pool();
+    let word = crate::store::refusal_hold::tx_status(pool, keeper).await?;
+    Ok(word.as_deref() == Some("failed")
+        && !crate::store::refusal_hold::is_held(pool, keeper).await?
+        && !post_in_flight(storage, keeper).await?
+        && by_its_words(storage, keeper).await? == Some(MayBeMined::MayBeHeld))
+}
+
+/// Hold `keeper` where it [`needs_a_hold`], so that `release-held` ends it. Asked
+/// by a road in the step where `keeper` kept something that the road was about
+/// to end or free, and by no pass over what failed before: a payment that keeps
+/// nothing is left as it is.
 ///
 /// # Errors
 ///
 /// A failed read or write.
-pub async fn hold_the_unjudged(storage: &StorageSqlx, now: i64) -> Result<()> {
-    use crate::refusal_hold::Road;
-    for txid in crate::store::locked::failed_with_no_hold(storage.pool()).await? {
-        let waits = by_its_words(storage, &txid).await?;
-        if waits != Some(MayBeMined::MayBeHeld) || post_in_flight(storage, &txid).await? {
-            continue;
-        }
-        let why = (Road::Upgrade.as_str(), FAILED_UNANSWERED);
-        let held = crate::store::refusal_hold::open_by_bytes(storage, &txid, why, now).await?;
-        if let Some(held) = held {
-            tracing::warn!(
-                marker = "refusal_held",
-                txid = %txid,
-                held_inputs = held.held_inputs,
-                held_satoshis = held.held_satoshis,
-                "failed payment held: {FAILED_UNANSWERED}; its inputs stay locked until its proof, \
-                 a competitor's checked proof or the operator (bsv-wallet release-held {txid} \
-                 --execute)"
-            );
-        }
+pub async fn hold_the_keeper(storage: &StorageSqlx, keeper: &str, now: i64) -> Result<()> {
+    if !needs_a_hold(storage, keeper).await? {
+        return Ok(());
+    }
+    let why = (
+        crate::refusal_hold::Road::Upgrade.as_str(),
+        FAILED_UNANSWERED,
+    );
+    let held = crate::store::refusal_hold::open_by_bytes(storage, keeper, why, now).await?;
+    if let Some(held) = held {
+        tracing::warn!(
+            marker = "refusal_held",
+            txid = %keeper,
+            held_inputs = held.held_inputs,
+            held_satoshis = held.held_satoshis,
+            "failed payment held: {FAILED_UNANSWERED}, and it kept a coin or a payment from its \
+             end; it stays until its proof, a competitor's checked proof or the operator \
+             (bsv-wallet release-held {keeper} --execute)"
+        );
     }
     Ok(())
+}
+
+/// The payment, `txid` or one built on it, that keeps the coins the failed
+/// payment `txid` locks from being freed, and why.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn coins_kept_by(
+    storage: &StorageSqlx,
+    txid: &str,
+) -> Result<Option<(String, MayBeMined)>> {
+    match root_kept(storage, txid, false).await? {
+        Some(why) => Ok(Some((txid.to_string(), why))),
+        None => kept_above(storage, txid).await,
+    }
+}
+
+/// The failed payments that the next re-check of locked coins would hold, for a
+/// dry run: each keeps a coin that is due from being freed, where a chain index
+/// calls that coin unspent. No index is asked here.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn would_hold_next(
+    storage: &StorageSqlx,
+    coins: crate::config::RefusedPaymentCoins,
+) -> Result<Vec<String>> {
+    let mut held = Vec::new();
+    let judged = ended_by_the_setting(storage, coins).await?;
+    for payment in crate::store::locked::due_soon(storage.pool()).await? {
+        let Some((keeper, _)) = coins_kept_by(storage, &payment).await? else {
+            continue;
+        };
+        if !held.contains(&keeper)
+            && !judged.contains(&keeper)
+            && needs_a_hold(storage, &keeper).await?
+        {
+            held.push(keeper);
+        }
+    }
+    Ok(held)
+}
+
+/// Under `REFUSED_PAYMENT_COINS=release`, the failed payments posted before the
+/// wallet library kept a post record that no road has marked judged: the
+/// setting's own road ended them for nobody's answer, before it left a mark. Not
+/// one that a broadcaster took or keeps, nor one that was beaten or ever held.
+async fn ended_by_the_setting(
+    storage: &StorageSqlx,
+    coins: crate::config::RefusedPaymentCoins,
+) -> Result<Vec<String>> {
+    if coins != crate::config::RefusedPaymentCoins::Release {
+        return Ok(Vec::new());
+    }
+    use crate::server::post_word::answers;
+    let mut ended = Vec::new();
+    for (txid, history) in crate::store::locked::failed_by_notes(storage.pool()).await? {
+        let last = answers::posts(&history, &txid).pop();
+        if last.is_some_and(|post| post.holds.is_empty())
+            && !answers::every_broadcaster_refused(&history, &txid)
+            && !broadcaster_took(storage.pool(), &txid).await?
+        {
+            ended.push(txid);
+        }
+    }
+    Ok(ended)
+}
+
+/// Mark each payment of [`ended_by_the_setting`] judged, ahead of a road that
+/// runs under `coins`: nothing is held that the setting's own road ended.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn judge_by_the_setting(
+    storage: &StorageSqlx,
+    coins: crate::config::RefusedPaymentCoins,
+) -> Result<()> {
+    let ended = ended_by_the_setting(storage, coins).await?;
+    let ended: Vec<&str> = ended.iter().map(String::as_str).collect();
+    crate::store::refusal_hold::mark_judged(storage, &ended).await
 }
 
 /// Whether `txid` ITSELF may still be mined, by its last words, its hold apart:
@@ -445,7 +541,7 @@ pub async fn by_its_words(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
         return Ok(Some(why));
     }
     let pool = storage.pool();
-    if judged(storage, txid).await? || beaten_at_the_depth(pool, txid).await? {
+    if judged(storage, txid).await? || never_mined(storage, txid).await? {
         return Ok(None);
     }
     let history = crate::store::history_of(pool, txid).await?;
@@ -488,24 +584,73 @@ pub async fn by_a_word(storage: &StorageSqlx, txid: &str) -> Result<Option<MayBe
         })
     };
     match word {
-        Some(_) if beaten_at_the_depth(pool, txid).await? => Ok(None),
+        Some(_) if never_mined(storage, txid).await? => Ok(None),
         word => Ok(word),
     }
 }
 
-/// Whether the hold of `txid`, or of a failed payment it is built on, ended on a
-/// competitor's checked proof at the depth: it can never be mined, whatever a
-/// broadcaster says of it.
-async fn beaten_at_the_depth(pool: &SqlitePool, txid: &str) -> Result<bool> {
-    let mut asked = vec![txid.to_string()];
-    asked.extend(crate::store::competitors::failed_ancestors(pool, txid).await?);
-    for one in asked {
-        let end = crate::store::refusal_hold::end_of(pool, &one).await?;
+/// Whether `txid` can never be mined, whatever a broadcaster says of it: its
+/// hold, or that of a failed payment it is built on, ended on a competitor's
+/// checked proof at the depth; or it is `failed` and it, or a failed payment it
+/// is built on, spends a coin that a mined payment of ours spent, or it is
+/// [built on a dead one](dead_line).
+async fn never_mined(storage: &StorageSqlx, txid: &str) -> Result<bool> {
+    let pool = storage.pool();
+    let below = crate::store::competitors::failed_ancestors(pool, txid).await?;
+    let asked = || std::iter::once(txid).chain(below.iter().map(String::as_str));
+    for one in asked() {
+        let end = crate::store::refusal_hold::end_of(pool, one).await?;
         if end.is_some_and(|end| end.proven()) {
             return Ok(true);
         }
     }
+    let word = crate::store::refusal_hold::tx_status(pool, txid).await?;
+    if word.as_deref() != Some("failed") {
+        return Ok(false);
+    }
+    for one in asked() {
+        if crate::store::locked::beaten_by_a_mined_one(pool, one).await? {
+            return Ok(true);
+        }
+    }
+    for one in &below {
+        if dead_line(storage, one).await? {
+            return Ok(true);
+        }
+    }
     Ok(false)
+}
+
+/// Whether the failed payment `root` is ended and kept by nobody: the coins it
+/// spent are given back, its own post is not in flight, no hold of it is open,
+/// and nobody says that they have it or anything built on it, which a live one
+/// that may still be mined says too. What an earlier version ended for silence is
+/// ended: a failed payment built on it waits for nothing (the upgrade pass
+/// leaves out one below a failed parent for the same reason).
+async fn dead_line(storage: &StorageSqlx, root: &str) -> Result<bool> {
+    use crate::refusal_hold::release::{kept_on_record, Why};
+    let pool = storage.pool();
+    if !crate::store::locked::gave_all_back(pool, root).await? {
+        return Ok(false);
+    }
+    let above = storage.poisoned_descendants(root).await?;
+    for live in above.iter().filter(|tx| tx.is_retirable()) {
+        if !live.txid.is_empty() && may_be_mined(storage, &live.txid).await?.is_some() {
+            return Ok(false);
+        }
+    }
+    let mut asked = crate::store::refusal_hold::ended_above(pool, root).await?;
+    asked.push(root.to_string());
+    for one in asked {
+        if crate::store::refusal_hold::is_held(pool, &one).await?
+            || post_in_flight(storage, &one).await?
+            || broadcaster_took(pool, &one).await?
+            || kept_on_record(storage, &one).await? == Some(Why::Contending)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The first of `members` that may still be mined by a broadcaster's doing
@@ -549,11 +694,12 @@ pub enum AbortRefusal {
 }
 
 /// [`abort_refused_for`], then the same question of what is built on the
-/// transaction, which the library's abort ends with it.
+/// transaction, which the library's abort ends with it. A failed one that keeps
+/// it for silence alone is held here ([`hold_the_keeper`]).
 ///
 /// # Errors
 ///
-/// A failed read.
+/// A failed read, or a hold that could not be written.
 pub async fn abort_refused(storage: &StorageSqlx, reference: &str) -> Result<Option<AbortRefusal>> {
     let pool = storage.pool();
     if let Some(refused) = abort_refused_for(pool, reference).await? {
@@ -563,6 +709,9 @@ pub async fn abort_refused(storage: &StorageSqlx, reference: &str) -> Result<Opt
         return Ok(None);
     };
     let kept = kept_above(storage, &txid).await?;
+    if let Some((above, _)) = &kept {
+        hold_the_keeper(storage, above, chrono::Utc::now().timestamp()).await?;
+    }
     Ok(kept.map(|(above, why)| AbortRefusal::KeptAbove(above, why)))
 }
 

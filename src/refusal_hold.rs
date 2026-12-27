@@ -710,6 +710,7 @@ pub async fn close_into<V: WalletServices + ?Sized>(
 ) -> Result<()> {
     crate::competitor_depth::watch(storage, services, opts, now).await?;
     beaten::open(storage, now).await?;
+    crate::retire_guard::judge_by_the_setting(storage, opts.refused_coins).await?;
     let read = crate::store::refusal_hold::holds_to_close(storage.pool());
     let (mut holds, released) = read.await?;
     holds.extend(reopen_posted_after_release(storage, released, now).await?);

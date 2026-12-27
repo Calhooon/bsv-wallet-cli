@@ -292,10 +292,7 @@ fn opening_of(inputs: &[(String, i64, i64)]) -> Opening {
     if inputs.is_empty() {
         return Opening::NoInput;
     }
-    Opening::Opened(Opened {
-        held_inputs: i64::try_from(inputs.len()).unwrap_or(i64::MAX),
-        held_satoshis: inputs.iter().map(|(_, _, sats)| *sats).sum(),
-    })
+    Opening::Opened(sum_of(inputs))
 }
 
 /// Open a hold on `txid`: its inputs are the outputs the store marks not
@@ -829,7 +826,9 @@ pub async fn end_of(reader: &SqlitePool, txid: &str) -> Result<Option<End>> {
 /// Write on the wallet library's post record of each of `txids` that a road of
 /// this wallet judged its last words and retired it. The library writes that
 /// object anew at each post and each report of one, so a word that comes later
-/// takes the mark off. A payment with no such record gets none.
+/// takes the mark off. A payment posted before the library kept such a record
+/// has none, and is marked beside it: [`judged_mark`] reads that mark only for
+/// as long as there is no record.
 ///
 /// # Errors
 ///
@@ -837,8 +836,11 @@ pub async fn end_of(reader: &SqlitePool, txid: &str) -> Result<Option<End>> {
 pub async fn mark_judged(storage: &StorageSqlx, txids: &[&str]) -> Result<()> {
     for txid in txids {
         sqlx::query(
-            "UPDATE proven_tx_reqs SET history = json_set(history, '$.posts.retired', json('true')) \
-             WHERE txid = ? AND json_valid(history) AND json_type(history, '$.posts') = 'object'",
+            "UPDATE proven_tx_reqs SET history = json_set(history, \
+               CASE json_type(history, '$.posts') WHEN 'object' THEN '$.posts.retired' \
+                 ELSE '$.retired' END, json('true')) \
+             WHERE txid = ? AND CASE WHEN json_valid(history) \
+               THEN json_type(history) = 'object' ELSE 0 END",
         )
         .bind(txid)
         .write_on(storage)
@@ -847,10 +849,57 @@ pub async fn mark_judged(storage: &StorageSqlx, txids: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Whether `history`, a request's, says that a road judged the payment's last
+/// words when it retired it ([`mark_judged`]).
+#[must_use]
+pub fn judged_mark(history: &str) -> bool {
+    let Ok(history) = serde_json::from_str::<serde_json::Value>(history) else {
+        return false;
+    };
+    let posts = &history["posts"];
+    let at = if posts.is_object() { posts } else { &history };
+    at["retired"] == true
+}
+
+/// The coins a hold of `?1` lists where no other hold can be opened for it: what
+/// its columns name it the spender of, and by its bytes each other coin of ours
+/// that reads off and names no spender. Never one that is on offer: what was
+/// given back stays given back.
+const BY_BYTES: &str = "SELECT s.txid, o.vout, o.satoshis FROM transactions p \
+       JOIN outputs o ON o.spent_by = p.transaction_id AND o.spendable = 0 \
+       JOIN transactions s ON s.transaction_id = o.transaction_id AND s.txid IS NOT NULL \
+       WHERE p.txid = ?1 \
+     UNION \
+     SELECT s.txid, o.vout, o.satoshis FROM tx_inputs i \
+       JOIN transactions s ON s.txid = i.source_txid \
+       JOIN outputs o ON o.transaction_id = s.transaction_id AND o.vout = i.source_vout \
+         AND o.spendable = 0 AND o.spent_by IS NULL AND o.basket_id IS NOT NULL \
+       WHERE i.txid = ?1";
+
+/// What [`open_by_bytes`] would hold of `txid`, read on the reader alone.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn would_open_by_bytes(reader: &SqlitePool, txid: &str) -> Result<Opened> {
+    let inputs: Vec<(String, i64, i64)> = sqlx::query_as(BY_BYTES)
+        .bind(txid)
+        .fetch_all(reader)
+        .await?;
+    Ok(sum_of(&inputs))
+}
+
+/// How many `inputs` there are and their satoshis.
+fn sum_of(inputs: &[(String, i64, i64)]) -> Opened {
+    Opened {
+        held_inputs: i64::try_from(inputs.len()).unwrap_or(i64::MAX),
+        held_satoshis: inputs.iter().map(|(_, _, sats)| *sats).sum(),
+    }
+}
+
 /// Hold `txid` whatever its coins' columns say: a payment that may still be
-/// mined, and that no other hold can be opened for. It lists what its columns
-/// name it the spender of, and by its bytes each coin of ours that names no
-/// other; a payment that spends no coin of ours is held with none, so that
+/// mined, and that no other hold can be opened for. It lists the coins of
+/// [`BY_BYTES`]; a payment that spends no coin of ours is held with none, so that
 /// `release-held` can end it. A hold that ended is opened again on its row.
 /// Answers whether this call opened it.
 ///
@@ -865,25 +914,11 @@ pub async fn open_by_bytes(
 ) -> Result<Option<Opened>> {
     ensure_schema(storage).await?;
     let mut tx = storage.write_tx().await?;
-    let inputs: Vec<(String, i64, i64)> = sqlx::query_as(
-        "SELECT s.txid, o.vout, o.satoshis FROM transactions p \
-           JOIN outputs o ON o.spent_by = p.transaction_id AND o.spendable = 0 \
-           JOIN transactions s ON s.transaction_id = o.transaction_id AND s.txid IS NOT NULL \
-           WHERE p.txid = ?1 \
-         UNION \
-         SELECT s.txid, o.vout, o.satoshis FROM tx_inputs i \
-           JOIN transactions s ON s.txid = i.source_txid \
-           JOIN outputs o ON o.transaction_id = s.transaction_id AND o.vout = i.source_vout \
-             AND o.spent_by IS NULL AND o.basket_id IS NOT NULL \
-           WHERE i.txid = ?1",
-    )
-    .bind(txid)
-    .fetch_all(&mut *tx)
-    .await?;
-    let opened = Opened {
-        held_inputs: i64::try_from(inputs.len()).unwrap_or(i64::MAX),
-        held_satoshis: inputs.iter().map(|(_, _, sats)| *sats).sum(),
-    };
+    let inputs: Vec<(String, i64, i64)> = sqlx::query_as(BY_BYTES)
+        .bind(txid)
+        .fetch_all(&mut *tx)
+        .await?;
+    let opened = sum_of(&inputs);
     let wrote = sqlx::query(
         "INSERT INTO refusal_holds \
            (txid, opened_at, road, reason, held_inputs, held_satoshis) VALUES (?, ?, ?, ?, ?, ?) \

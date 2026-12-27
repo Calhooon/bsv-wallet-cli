@@ -91,10 +91,10 @@ use bsv_wallet_toolbox::monitor::ArcadeEventsTask;
 use bsv_wallet_toolbox::services::providers::arcade::statuses;
 use bsv_wallet_toolbox::{
     ArcadeSseClient, ArcadeStatusEvent, BroadcastMemory, BroadcastSeenRecord, BroadcastStatus,
-    Chain, LockedInputReport, MonitorStorage, PoisonOutcome, PoisonReport, Services, StorageSqlx,
-    Wallet, WalletServices, BROADCAST_PROVIDER_CHAIN, BROADCAST_PROVIDER_NETWORK,
-    BROADCAST_SEEN_STALE_SECS, BROADCAST_STATUS_MINED, BROADCAST_STATUS_SEEN,
-    BROADCAST_STATUS_UNKNOWN, PROVIDER_ARCADE_V2,
+    Chain, LockedInputReport, LockedInputVerdict, MonitorStorage, PoisonOutcome, PoisonReport,
+    Services, StorageSqlx, Wallet, WalletServices, BROADCAST_PROVIDER_CHAIN,
+    BROADCAST_PROVIDER_NETWORK, BROADCAST_SEEN_STALE_SECS, BROADCAST_STATUS_MINED,
+    BROADCAST_STATUS_SEEN, BROADCAST_STATUS_UNKNOWN, PROVIDER_ARCADE_V2,
 };
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use sqlx::Row;
@@ -420,6 +420,7 @@ pub async fn run_pass(
     let mut report = ReconcileBroadcastsReport::default();
     if opts.execute {
         crate::refusal_hold::beaten::open(storage, Utc::now().timestamp()).await?;
+        crate::retire_guard::judge_by_the_setting(storage, opts.refused_coins).await?;
     }
 
     // 1. Verdicts pushed by Arcade.
@@ -546,7 +547,8 @@ pub async fn run_pass(
     }
 
     // 4. Kept-locked inputs.
-    report.locked = recheck_locked(storage, services, opts.max_locked_checks, opts.execute).await?;
+    let (most, coins) = (opts.max_locked_checks, opts.refused_coins);
+    report.locked = recheck_locked(storage, services, most, (opts.execute, coins)).await?;
 
     Ok(report)
 }
@@ -630,6 +632,7 @@ pub async fn run_sweep(
     };
     if execute {
         crate::refusal_hold::beaten::open(storage, Utc::now().timestamp()).await?;
+        crate::retire_guard::judge_by_the_setting(storage, tick.refused_coins).await?;
         crate::respend::settle_proven(storage).await?;
     }
     let mut poison = Vec::new();
@@ -659,7 +662,8 @@ pub async fn run_sweep(
             }
         }
     }
-    let locked = recheck_locked(storage, services, DEFAULT_MAX_LOCKED_CHECKS, execute).await?;
+    let act = (execute, tick.refused_coins);
+    let locked = recheck_locked(storage, services, DEFAULT_MAX_LOCKED_CHECKS, act).await?;
     Ok(SweepReport {
         poison,
         kept_announced,
@@ -670,8 +674,9 @@ pub async fn run_sweep(
 /// The library's re-check of the coins failed payments keep locked, the one
 /// place it is run. It frees a coin a chain index calls unspent, and asks
 /// nothing of the payment that spends it nor of what is built on it: where one
-/// of those may still be mined ([`root_kept`],
-/// [`kept_above`](crate::retire_guard::kept_above)), its coins are not due yet.
+/// of those may still be mined ([`coins_kept_by`](crate::retire_guard::coins_kept_by)),
+/// its coins are not due yet, and one that nothing else would end is held where
+/// an index calls such a coin unspent, for there it keeps it from its owner.
 /// Put off for longer than passes are apart, so the library's own re-check,
 /// which its un-fail pass ends with, finds none of them due either. A dry run
 /// puts nothing off: what is due is reported, and freed by no one.
@@ -679,19 +684,41 @@ async fn recheck_locked(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
     limit: usize,
-    execute: bool,
+    (execute, coins): (bool, crate::config::RefusedPaymentCoins),
 ) -> Result<LockedInputReport> {
     if execute {
         storage.adopt_locked_inputs().await?;
-        crate::retire_guard::hold_the_unjudged(storage, Utc::now().timestamp()).await?;
-        for payment in crate::store::locked::keeping_a_coin(storage.pool()).await? {
-            let kept = match root_kept(storage, &payment, false).await? {
-                Some(why) => Some((payment.clone(), why)),
-                None => crate::retire_guard::kept_above(storage, &payment).await?,
-            };
+        crate::retire_guard::judge_by_the_setting(storage, coins).await?;
+        let (now, mut unheld) = (Utc::now().timestamp(), Vec::new());
+        for payment in crate::store::locked::due_soon(storage.pool()).await? {
+            let kept = crate::retire_guard::coins_kept_by(storage, &payment).await?;
             if let Some((by, why)) = kept {
                 tracing::info!(txid = %payment, kept = %by, "its coins stay locked: {}", why.why());
-                crate::store::locked::put_off(storage, &payment).await?;
+                if crate::retire_guard::needs_a_hold(storage, &by).await? {
+                    unheld.push((payment, by));
+                } else {
+                    crate::store::locked::put_off(storage, &payment).await?;
+                }
+            }
+        }
+        if !unheld.is_empty() {
+            // Held where a coin would be freed now, and nowhere else: the
+            // library says which, and writes nothing.
+            let asked = storage
+                .recheck_locked_inputs(services, limit, false)
+                .await?;
+            for (payment, by) in unheld {
+                let mut coins = asked.checks.iter().filter(|one| one.locked_by == payment);
+                if coins
+                    .clone()
+                    .any(|one| one.verdict == LockedInputVerdict::Restored)
+                {
+                    crate::retire_guard::hold_the_keeper(storage, &by, now).await?;
+                }
+                match coins.next() {
+                    Some(_) => crate::store::locked::put_off_again(storage, &payment).await?,
+                    None => crate::store::locked::put_off(storage, &payment).await?,
+                }
             }
         }
     }
@@ -958,6 +985,10 @@ async fn guarded_retire(
                 "retire refused: {}",
                 why.why()
             );
+            if execute {
+                let now = Utc::now().timestamp();
+                crate::retire_guard::hold_the_keeper(storage, &taken, now).await?;
+            }
             if why.ends_on_its_own() {
                 members.clear();
             }

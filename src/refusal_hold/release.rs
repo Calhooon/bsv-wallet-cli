@@ -670,6 +670,10 @@ impl Releaser<'_> {
             self.retire(&txid).await?
         };
         if let Some(refusal) = refusal {
+            if let Refusal::MayBeMinedAbove(newer) = &refusal {
+                // The refusal says to release that one first.
+                crate::retire_guard::hold_the_keeper(self.storage, newer, now).await?;
+            }
             return Ok(Verdict::Refused(refusal));
         }
         let made = already && hold.road != Road::Upgrade.as_str();

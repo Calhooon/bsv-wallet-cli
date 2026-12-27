@@ -801,7 +801,7 @@ fn pairs() -> Vec<Pair> {
 
 /// The stores each part drives beside each other: most of a cell that climbs
 /// is the library's pause between two asks.
-const WORKERS: usize = 20;
+const WORKERS: usize = 12;
 
 /// The wrong cells of one part of the table.
 async fn wrong_cells(part: usize) -> Vec<String> {
@@ -856,6 +856,12 @@ table! {
     the_table_part_3: 3,
     the_table_part_4: 4,
     the_table_part_5: 5,
+    the_table_part_6: 6,
+    the_table_part_7: 7,
+    the_table_part_8: 8,
+    the_table_part_9: 9,
+    the_table_part_10: 10,
+    the_table_part_11: 11,
 }
 
 /// The axes: how many states the dimensions give, how many combinations each

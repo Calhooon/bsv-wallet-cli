@@ -143,8 +143,8 @@ impl UpgradePreview {
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
         let mut out = vec![format!(
-            "  Upgrade pass (dry run, nothing written): it would hold {} payment(s) retired \
-             before the hold setting, {} sats",
+            "  Upgrade pass (dry run, nothing written): it would hold {} payment(s) that failed \
+             before it, {} sats",
             self.would_hold.len(),
             self.satoshis()
         )];
@@ -180,9 +180,10 @@ impl UpgradePreview {
 }
 
 /// The upgrade pass read without a write: what [`upgrade_pass`] would hold
-/// under `coins` now. `None` under `release`, once the pass's marker is on
-/// record, or when it would hold nothing (the dry run's answer is then as
-/// before).
+/// under `coins` now, and each failed payment that the first re-check of locked
+/// coins would hold for keeping one ([`crate::retire_guard::would_hold_next`]).
+/// Under `hold` it says so of none too, until the pass's marker is on record;
+/// under `release`, which runs no such pass, `None` where nothing would be held.
 ///
 /// # Errors
 ///
@@ -192,15 +193,25 @@ pub async fn upgrade_preview(
     coins: RefusedPaymentCoins,
 ) -> Result<Option<UpgradePreview>> {
     let pool = storage.pool();
-    if !due(pool, coins).await? {
+    if crate::store::refusal_hold::upgrade_marked(pool).await? {
         return Ok(None);
     }
     let mut preview = UpgradePreview::default();
-    let candidates = candidates(pool, &mut preview.skipped).await?;
-    let (held, empty) = crate::store::refusal_hold::would_hold_upgraded(pool, &candidates).await?;
-    preview.would_hold = held;
-    preview.skipped.no_input_left = empty;
-    Ok((!preview.would_hold.is_empty()).then_some(preview))
+    let runs = due(pool, coins).await?;
+    if runs {
+        let candidates = candidates(pool, &mut preview.skipped).await?;
+        let (held, empty) =
+            crate::store::refusal_hold::would_hold_upgraded(pool, &candidates).await?;
+        preview.would_hold = held;
+        preview.skipped.no_input_left = empty;
+    }
+    for txid in crate::retire_guard::would_hold_next(storage, coins).await? {
+        if !preview.would_hold.iter().any(|(held, _)| *held == txid) {
+            let opened = crate::store::refusal_hold::would_open_by_bytes(pool, &txid).await?;
+            preview.would_hold.push((txid, opened));
+        }
+    }
+    Ok((runs || !preview.would_hold.is_empty()).then_some(preview))
 }
 
 /// [`upgrade_preview`] for a command's dry run (`run` false), under the

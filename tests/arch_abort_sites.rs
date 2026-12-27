@@ -109,8 +109,14 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
     (
         "src/broadcast_reconcile.rs",
         "recheck_locked",
-        "kept_above(",
+        "coins_kept_by(",
         "recheck_locked_inputs(",
+    ),
+    (
+        "src/retire_guard.rs",
+        "coins_kept_by",
+        "root_kept(",
+        "kept_above(",
     ),
     (
         "src/retire_guard.rs",

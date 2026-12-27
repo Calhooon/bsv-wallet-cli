@@ -1009,8 +1009,11 @@ open hold is never retired by either command or the ticker under either
 value: `release` governs new absences alone. Both commands' dry runs say what
 `--execute` would hold, and write nothing; on a store the upgrade pass has not
 run on, they also list the payments it would hold and their sum
-(`reconcile-broadcasts --json`: `upgradePass`), so the pass can be read on a
-copy of a store before an upgrade.
+(`reconcile-broadcasts --json`: `upgradePass`), none included, with each failed
+payment the re-check of locked coins would hold for a coin that a chain index
+calls unspent, so an upgrade can be read
+on a copy of a store before it is made. An upgrade withholds no coin that was on
+offer. `docs/upgrade-holds.sql` counts the same over a copy, at most.
 
 The served `createAction` holds too. When its post draws no accepting word and
 the payment is then found absent, it is retired at once (502

@@ -329,6 +329,15 @@ pub async fn absent_untaken(
     if contends && !live {
         return;
     }
+    if let Err(e) = crate::retire_guard::judge_by_the_setting(storage, opts.refused_coins).await {
+        tracing::error!(
+            marker = "post_broadcast_follow_up_write_failed",
+            txid = %txid,
+            error = %e,
+            "absent broadcast neither held nor retired: what failed before could not be read"
+        );
+        return;
+    }
     if contends || (live && (!holding.holds() || somebody_may_hold(storage, txid).await)) {
         let now = chrono::Utc::now().timestamp();
         let proof = Some((services, opts));
@@ -442,6 +451,14 @@ pub async fn retire_rejected_broadcast(
         Ok(None) => {}
         Ok(Some((kept, why))) => {
             tracing::warn!(txid = %txid, kept = %kept, "absent broadcast not retired: {}", why.why());
+            if let Err(e) = crate::retire_guard::hold_the_keeper(storage, &kept, now).await {
+                tracing::error!(
+                    marker = "post_broadcast_follow_up_write_failed",
+                    txid = %kept,
+                    error = %e,
+                    "the payment that keeps it could not be held; the reconciler asks again"
+                );
+            }
             return None;
         }
         Err(e) => {

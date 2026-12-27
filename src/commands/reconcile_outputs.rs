@@ -419,7 +419,10 @@ where
         if nth >= report.recent_first {
             went.push(coin.output_id);
         }
-        if let Some(spender) = back_on::spent_by_ours(storage, &coin).await? {
+        if let Some((spender, keeper)) = back_on::spent_by_ours(storage, &coin).await? {
+            if let Some(keeper) = keeper.filter(|_| execute) {
+                hold_what_keeps(storage, &coin, &keeper, input_spend, report).await?;
+            }
             report.left_off.push((coin.outpoint(), spender));
             continue;
         }
@@ -450,6 +453,32 @@ where
     standing.keep(storage, execute, Phase::Off, place).await?;
     report.off_standing = standing;
     Ok(on)
+}
+
+/// `keeper`, a failed payment, keeps `coin` off for nobody's answer: held where
+/// the chain calls the coin unspent, for it would have been offered again, and
+/// `release-held` ends that. The chain is asked where a hold would be opened alone.
+async fn hold_what_keeps<I, IF>(
+    storage: &StorageSqlx,
+    coin: &back_on::Coin,
+    keeper: &str,
+    input_spend: &I,
+    report: &mut OutputsReport,
+) -> Result<()>
+where
+    I: Fn(String, u32) -> IF,
+    IF: Future<Output = InputSpend>,
+{
+    if !crate::retire_guard::needs_a_hold(storage, keeper).await? {
+        return Ok(());
+    }
+    report.back_on_checked += 1;
+    let answer = input_spend(coin.source_txid.clone(), coin.vout).await;
+    if left_off_because(&answer).is_none() {
+        let now = chrono::Utc::now().timestamp();
+        crate::retire_guard::hold_the_keeper(storage, keeper, now).await?;
+    }
+    Ok(())
 }
 
 /// Phase (a). The rows it linked to their live spender, or on a dry run

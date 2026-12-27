@@ -598,6 +598,9 @@ where
 {
     let crate::refusal_hold::HoldingAt(holding, proof) = holding.into();
     let pool = storage.pool();
+    if execute {
+        crate::retire_guard::judge_by_the_setting(storage, holding.coins).await?;
+    }
     let mut report = ReconcileReport {
         absence_minutes,
         executed: execute,
@@ -713,6 +716,9 @@ where
         // (`DeadConflict`) says that neither can be.
         if verdict == Verdict::DeadAbsent {
             if let Some((above, _)) = crate::retire_guard::kept_above(storage, &txid).await? {
+                if execute {
+                    crate::retire_guard::hold_the_keeper(storage, &above, now).await?;
+                }
                 report.kept_below.push((txid, above));
                 continue;
             }
@@ -800,6 +806,7 @@ where
         {
             report.inconclusive.push(txid);
         } else if let Some((above, _)) = crate::retire_guard::kept_above(storage, &txid).await? {
+            crate::retire_guard::hold_the_keeper(storage, &above, now).await?;
             report.kept_below.push((txid, above));
         } else {
             report.abandoned.push(txid);
