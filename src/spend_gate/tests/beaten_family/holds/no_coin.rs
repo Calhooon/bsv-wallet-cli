@@ -16,7 +16,7 @@ const CHANGE: u64 = 900;
 
 /// The payment alone, nothing built on it, live and tracked: its store, and
 /// its change, offered.
-async fn alone() -> (tempfile::TempDir, Family, i64) {
+pub(super) async fn alone() -> (tempfile::TempDir, Family, i64) {
     let (dir, family) = file_family_of(Shape::Outside).await;
     let change = family.without_the_child().await;
     family.taken_and_tracked().await;
@@ -194,12 +194,12 @@ async fn the_librarys_word_opens_a_hold_that_lists_no_coin_as_a_reader_says() {
 }
 
 /// Where nothing the family made is this wallet's to spend, an outsider's
-/// output alone, the hold is written ended as before, and nothing asks for the
-/// competitor.
+/// output alone (in no basket and not spendable), the hold is written ended as
+/// before, and nothing asks for the competitor.
 #[tokio::test]
 async fn a_hold_with_nothing_to_keep_is_written_ended() {
     let (_dir, family, _) = alone().await;
-    let theirs = "UPDATE outputs SET basket_id = NULL, change = 0 WHERE txid = ?";
+    let theirs = "UPDATE outputs SET basket_id = NULL, change = 0, spendable = 0 WHERE txid = ?";
     super::write(&family.storage, theirs, &[&family.parent]).await;
     family.hold_as_seen().await;
     family.hold_was_ended_by("competitor").await;

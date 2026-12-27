@@ -228,8 +228,8 @@ pub(super) async fn due_on(conn: &mut SqliteConnection) -> Result<Due> {
 
 /// Those of `bare`, beaten payments whose hold lists no coin, with nothing else
 /// for a hold to keep: neither the payment nor anything built on it has an
-/// unspent output of this wallet that a payment of ours made
-/// ([`Produced::unspent`]).
+/// output a payment of ours made that a door could offer
+/// ([`COULD_BE_OFFERED`]).
 async fn nothing_to_keep(
     conn: &mut SqliteConnection,
     mut bare: Vec<String>,
@@ -425,13 +425,26 @@ pub struct Produced {
     /// Its column reads spendable and its transaction is live, so a sum of
     /// spendable coins would count it.
     pub live: bool,
-    /// It is an output of this wallet (in a basket: an outsider's is in none)
-    /// that no transaction spends, whatever its column or its transaction's
-    /// word reads now: it is offered again once its payment is live.
+    /// A door could offer it were no hold there ([`COULD_BE_OFFERED`]): what
+    /// keeps a hold that lists no coin open.
     pub unspent: bool,
     /// What the default basket's sum would count of it: 0 in another basket.
     pub satoshis: i64,
 }
+
+/// An unspent output of this wallet that the plain offer or the named door
+/// could offer were no hold there, whatever its transaction's word reads now:
+/// one in a basket (offered again once its payment is live, whatever its
+/// column reads), or one in no basket whose column reads spendable, which the
+/// named door offers (a change the caller relinquished is one). An outsider's
+/// output, in no basket and not spendable, is refused `lost` by the record
+/// alone and is not one. The one place that says so: a hold that lists no coin
+/// stays open for exactly these ([`nothing_to_keep`]), and the gate, which
+/// reads the same rows of [`produced_on`] and keeps every one of them, holds
+/// each of these and beside them only rows no door offers (a spent output,
+/// the outsider's).
+const COULD_BE_OFFERED: &str =
+    "o.spent_by IS NULL AND (o.basket_id IS NOT NULL OR o.spendable = 1)";
 
 /// What the families of `roots`, the payments with an open hold of the road,
 /// made (#790): the outputs of every payment of our own making (`is_outgoing`,
@@ -454,7 +467,7 @@ pub(super) async fn produced_on(
         "{FAMILIES} \
          SELECT f.root, lower(t.txid) AS txid, o.vout, \
            o.spendable = 1 AND t.status IN ('completed', 'unproven', 'nosend', 'sending') AS live, \
-           o.spent_by IS NULL AND o.basket_id IS NOT NULL AS unspent, \
+           {COULD_BE_OFFERED} AS unspent, \
            CASE WHEN b.name = 'default' AND b.is_deleted = 0 THEN o.satoshis ELSE 0 END AS satoshis \
          FROM fam f \
            CROSS JOIN transactions t ON t.transaction_id = f.id AND t.is_outgoing = 1 \
