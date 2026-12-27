@@ -312,8 +312,8 @@ async fn somebody_may_hold(storage: &StorageSqlx, txid: &str) -> bool {
 /// ([`crate::refusal_hold::hold_on_absence`]) and nothing is freed; under
 /// `release` it is retired as before. Under either value it is never retired
 /// where a broadcaster says that it keeps it: the one asked just now
-/// (`contends`), or any by its last word on record. A payment that holds no input of ours
-/// has nothing to hold and is retired. A hold that could not be written
+/// (`contends`), or any by its last word on record. A payment that nobody may
+/// hold is retired. A hold that could not be written
 /// leaves the payment as it is, its inputs locked.
 pub async fn absent_untaken(
     storage: &StorageSqlx,

@@ -111,8 +111,8 @@ pub enum AtAbsence {
     /// Its hold is open already (another caller opened it): an open hold's
     /// skip, never a retire.
     Open,
-    /// Retired as before (`release`, a payment that holds no input of
-    /// ours, or a row whose hold ended).
+    /// Retired as before (`release`, or a payment that nobody may hold and
+    /// that no hold is opened for).
     Retire,
     /// Neither held nor retired, under either value: a broadcaster keeps it
     /// and may still get it mined, and no hold is opened (`release`, a
@@ -124,8 +124,8 @@ pub enum AtAbsence {
 /// broadcaster took: under `release` nothing, and the place retires as
 /// before; under `hold` a hold is opened. A row another caller opened
 /// after the place's [`is_held`] read is an open hold ([`AtAbsence::Open`]),
-/// never a retire. A payment that holds no input of ours has nothing to
-/// hold, and the place retires it as under `release`. A dry run
+/// never a retire. A payment that holds no input of ours, and that nobody may
+/// hold, has nothing to hold, and the place retires it as under `release`. A dry run
 /// (`execute` false) reads what the execute would find and writes nothing.
 ///
 /// Never [`AtAbsence::Retire`] where a broadcaster's last word on record is
@@ -204,8 +204,47 @@ async fn hold_for(
         Opening::Ended(by, at) if by == EndedBy::Proof.as_str() => {
             ended_on_a_proof(storage, txid, (execute, now), at, proof).await
         }
-        Opening::Ended(..) | Opening::NoInput => Ok(AtAbsence::Retire),
+        Opening::Ended(..) | Opening::NoInput => {
+            hold_the_unanswered(storage, txid, (holding, reason), (execute, now)).await
+        }
     }
+}
+
+/// The step on a payment that no hold opens for the ordinary way: it spends no
+/// coin of ours, or the operator ended its hold and it was posted since. Where
+/// a broadcaster may still hold it, it is held all the same, on its row and
+/// with what its bytes spend of ours, so that nothing retires it and
+/// `release-held` ends it; otherwise there is nothing to wait for.
+async fn hold_the_unanswered(
+    storage: &StorageSqlx,
+    txid: &str,
+    (holding, reason): (Holding, &str),
+    (execute, now): (bool, i64),
+) -> Result<AtAbsence> {
+    use crate::retire_guard::{by_its_words, MayBeMined};
+    if by_its_words(storage, txid).await? != Some(MayBeMined::MayBeHeld) {
+        return Ok(AtAbsence::Retire);
+    }
+    if !execute {
+        return Ok(AtAbsence::Held);
+    }
+    let road = holding.road.as_str();
+    let opened = crate::store::refusal_hold::open_by_bytes(storage, txid, (road, reason), now);
+    let Some(held) = opened.await? else {
+        return Ok(AtAbsence::Open);
+    };
+    with_breaches(|logged| logged.forget(txid));
+    tracing::warn!(
+        marker = "refusal_held",
+        txid,
+        held_inputs = held.held_inputs,
+        held_satoshis = held.held_satoshis,
+        road,
+        "refused payment held: a broadcaster that received it did not answer that it keeps \
+         nothing; it stands until its proof, a competitor's checked proof or the operator \
+         (bsv-wallet release-held {txid} --execute)"
+    );
+    Ok(AtAbsence::Held)
 }
 
 /// A place's holding with the tracker's reading it asks a hold that ended
