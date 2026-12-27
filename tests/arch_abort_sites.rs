@@ -22,7 +22,7 @@ const ENDS: [&str; 5] = [
 #[rustfmt::skip]
 const ALLOWED: &[(&str, usize, &str)] = &[
     ("src/broadcast_reconcile.rs", 3, "guarded_retire: the dry run that names the set, the retire of what is built on a payment beaten at the depth, then the set's once no member was taken"),
-    ("src/refusal_hold/release.rs", 1, "library_retire, reached through retire, which asks retire_never_announced"),
+    ("src/refusal_hold/release.rs", 1, "library_retire, from the judged root, reached through retire, which asks retire_never_announced"),
     ("src/retire_guard.rs", 1, "abort_on_store: the abort of a pass that has no wallet at hand"),
     ("src/server/broadcast_follow_up.rs", 1, "retire_rejected_broadcast, reached once broadcaster_took said no"),
     ("src/server/handlers.rs", 1, "abort_guarded: the served abortAction and the CLI's abort-action"),

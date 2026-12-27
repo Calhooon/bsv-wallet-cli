@@ -789,6 +789,7 @@ impl Releaser<'_> {
             tick: self.tick,
         };
         let guarded = retire_never_announced(storage, services, txid, &dry).await?;
+        let mut judged = txid.to_string();
         for part in guarded.parts() {
             match part {
                 Guarded::Kept { taken, .. } => return Ok(Some(taken_in_the_set(&taken))),
@@ -796,11 +797,13 @@ impl Releaser<'_> {
                 Guarded::Ran(poison) if poison.outcome != PoisonOutcome::Retired => {
                     return Ok(Some(not_retired(&poison.outcome)));
                 }
-                Guarded::Ran(_) | Guarded::Parted { .. } => {}
+                // The last one is the set's own.
+                Guarded::Ran(poison) => judged = poison.root,
+                Guarded::Parted { .. } => {}
             }
         }
         match claim(storage, txid).await? {
-            Ok(prior) => self.retire_claimed(txid, prior).await,
+            Ok(prior) => self.retire_claimed(txid, &judged, prior).await,
             Err(refusal) => Ok(Some(refusal)),
         }
     }
@@ -818,16 +821,22 @@ impl Releaser<'_> {
         still_retired(storage, txid).await
     }
 
-    /// The library's retire over the claimed request (`prior` the word the
-    /// claim took, `None` when it took none), then the payment read again
-    /// in one read: retired only when its request reads `invalid` (or it has
-    /// none) and its transaction `failed`. A post that took it up while the
-    /// release ran is refused `sending`, its hold standing. A retire that
-    /// faults, or retires nothing, gives the request its word back.
-    async fn retire_claimed(&self, txid: &str, prior: Option<String>) -> Result<Option<Refusal>> {
+    /// The library's retire from `root`, the root the guard judged, over the
+    /// claimed request (`prior` the word the claim took, `None` when it took
+    /// none), then the payment read again in one read: retired only when its
+    /// request reads `invalid` (or it has none) and its transaction `failed`.
+    /// A post that took it up while the release ran is refused `sending`, its
+    /// hold standing. A retire that faults, or retires nothing, gives the
+    /// request its word back.
+    async fn retire_claimed(
+        &self,
+        txid: &str,
+        root: &str,
+        prior: Option<String>,
+    ) -> Result<Option<Refusal>> {
         let storage = self.storage;
         let since = chrono::Utc::now();
-        let poison = match self.library_retire(txid).await {
+        let poison = match self.library_retire(txid, root).await {
             Ok(poison) => poison,
             Err(e) => {
                 let back = prior.as_deref().unwrap_or("as it was");
@@ -852,9 +861,15 @@ impl Releaser<'_> {
         still_retired(storage, txid).await
     }
 
-    /// The library's guarded poisoned-chain retire of `txid` (in test
-    /// builds, the seam's fault in its place when one is set).
-    async fn library_retire(&self, txid: &str) -> Result<bsv_wallet_toolbox::PoisonReport> {
+    /// The library's poisoned-chain retire for `txid`, from the judged `root`
+    /// with no second climb: a parent gone absent since the dry run would
+    /// bring in payments nobody judged (in test builds, the seam's fault in
+    /// its place when one is set).
+    async fn library_retire(
+        &self,
+        txid: &str,
+        root: &str,
+    ) -> Result<bsv_wallet_toolbox::PoisonReport> {
         #[cfg(test)]
         if crate::store::refusal_hold::seam::take(txid, |at| {
             at == crate::store::refusal_hold::seam::At::RetireFaults
@@ -865,7 +880,7 @@ impl Releaser<'_> {
         }
         let (storage, services) = (self.storage, self.services);
         Ok(storage
-            .retire_poisoned_chain_from(services, txid, "invalid", true, self.absence_minutes)
+            .retire_poisoned_chain(services, root, "invalid", true)
             .await?)
     }
 }

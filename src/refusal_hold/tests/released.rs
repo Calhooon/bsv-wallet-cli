@@ -12,14 +12,14 @@
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::StorageSqlx;
 
-use super::{ended, held, locked_input, opts, payment, row_of, set_req, set_tx, NOW};
+use super::{ended, held, locked_input, opts, payment, row_of, set_req, set_tx, user_of, NOW};
 use crate::broadcast_verify::BroadcastVerifier;
 use crate::refusal_hold::release::{Refusal, Releaser, Verdict};
 use crate::refusal_hold::{close_ended, end, CloseReport, EndedBy};
 use crate::store::refusal_hold::seam::{self, At};
 use crate::test_support::holds::beaten;
 use crate::test_support::{fixture_txid, Fixture, Markers};
-use crate::tracker_host::tests::{header, header_with_hash, wallet_storage};
+use crate::tracker_host::tests::{header, header_with_hash, insert_tx, wallet_storage};
 use crate::tracker_host::TickOptions;
 
 /// The broadcaster's own negative.
@@ -226,6 +226,64 @@ async fn release_held_keeps_the_hold_while_a_status_source_does_not_answer() {
     let row = row_of(&storage, &t).await;
     assert_eq!(column(&storage, &coin).await, (0, Some(row)));
     released(&storage, &t).await;
+}
+
+/// The status source holds the held payment's parent at the judged dry run and
+/// not a moment later: what goes is what was judged. The parent, and a payment
+/// built on it that a broadcaster took, were judged by nobody and stand.
+#[tokio::test]
+async fn release_held_retires_from_the_judged_root_and_climbs_no_higher() {
+    use bsv_wallet_toolbox::services::mock::MockResponse;
+    use bsv_wallet_toolbox::services::{GetStatusForTxidsResult, TxStatusDetail};
+    use bsv_wallet_toolbox::WriteOne;
+    let (storage, t, _) = a_hold(0x86).await;
+    let (parent, taken) = (fixture_txid(0x87), fixture_txid(0x88));
+    let user = user_of(&storage).await;
+    insert_tx(&storage, user, &parent, "sending").await;
+    insert_tx(&storage, user, &taken, "unproven").await;
+    set_req(&storage, &taken, "unmined").await;
+    locked_input(&storage, &parent, 0, 1_000, &t).await;
+    locked_input(&storage, &parent, 1, 1_000, &taken).await;
+    sqlx::query("UPDATE transactions SET created_at = '2020-01-01T00:00:00+00:00' WHERE txid = ?")
+        .bind(&parent)
+        .write_on(&storage)
+        .await
+        .unwrap();
+    let answer = |known: Option<&str>| {
+        let held = known.map(|txid| TxStatusDetail {
+            txid: txid.to_string(),
+            status: "known".to_string(),
+            depth: None,
+            merkle_path: None,
+            block_height: None,
+            block_hash: None,
+        });
+        MockResponse::Success(GetStatusForTxidsResult {
+            name: "MockProvider".to_string(),
+            status: "success".to_string(),
+            error: None,
+            results: held.into_iter().collect(),
+        })
+    };
+    let services = MockWalletServices::builder()
+        .get_status_for_txids_response(MockResponse::Sequence(vec![
+            answer(Some(&parent)),
+            answer(None),
+        ]))
+        .build();
+    let verdict = release_over(&storage, &services, &t).await.unwrap();
+    assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
+    let word = |txid: String| {
+        let pool = storage.pool().clone();
+        async move {
+            crate::store::refusal_hold::tx_status(&pool, &txid)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(word(t).await.as_deref(), Some("failed"), "judged");
+    assert_eq!(word(taken).await.as_deref(), Some("unproven"), "taken");
+    assert_eq!(word(parent).await.as_deref(), Some("sending"), "not judged");
 }
 
 /// A held payment built on one a competitor beat, at `SPEND_DEPTH` 2: while
