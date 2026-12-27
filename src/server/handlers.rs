@@ -1361,14 +1361,11 @@ pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
         Err(bsv_sdk::Error::AbortAccepted(refused)) => refused,
         Err(e) => return Err(AppError::from(e)),
     };
-    // Where the library's reason is its post record's, and no take, the hint
-    // says how the wait ends.
-    let posts = match &refused.txid {
-        Some(txid) => crate::retire_guard::post_record(wallet.storage(), &txid.to_string()).await,
-        None => Ok(None),
-    };
-    let left = posts.ok().flatten().and_then(|posts| posts.left());
-    let may_be_held = left.is_some() && left.as_deref() == refused.accepting_word.as_deref();
+    // The reason is the library's own, in the refusal: nothing is read again.
+    let may_be_held = refused
+        .accepting_word
+        .as_deref()
+        .is_some_and(|word| word.starts_with(LEFT));
     let refusal = AppError::from(bsv_sdk::Error::AbortAccepted(refused));
     Err(if may_be_held {
         refusal.with_hint(MAY_STILL_BE_HELD)
@@ -1376,6 +1373,12 @@ pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
         refusal
     })
 }
+
+/// How the library's reason starts where a post of the transaction is not
+/// known to be held by nobody (`PostRecord::left`), and no other reason of
+/// its refusal of an abort (`tests/prepared_cli/posts.rs` holds both forms of
+/// it, from the library's own record).
+const LEFT: &str = "handed to ";
 
 /// The hint of an abort refused because a broadcaster may still hold the
 /// transaction: how the wait ends.

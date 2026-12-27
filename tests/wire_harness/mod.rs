@@ -6,6 +6,7 @@
 
 pub(crate) mod arc_stub;
 pub(crate) mod cases;
+pub(crate) mod cases_abort_posts;
 pub(crate) mod cases_beta2;
 pub(crate) mod cases_beta3;
 pub(crate) mod cases_beta4;

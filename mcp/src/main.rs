@@ -895,7 +895,7 @@ impl WalletMcp {
     }
 
     #[tool(
-        description = "Abort one action this wallet built and never sent (an unsigned template, or a prepared noSend payment) by its reference, or its txid as the reference, and release the UTXOs its inputs hold; the wallet then never sends it. A transaction a broadcaster accepted is never aborted (refused, 409): it stays until a proof, a node verdict or a competitor's checked proof. An abort frees this wallet's coins only: a prepared transaction whose bytes were handed to someone else can still be posted by them, so abort only a payment that was not handed over. At the command line, bsv-wallet actions --prepared lists the prepared payments and the coins they hold, and bsv-wallet abort-action <txid> aborts one."
+        description = "Abort one action this wallet built and never sent (an unsigned template, or a prepared noSend payment) by its reference, or its txid as the reference, and release the UTXOs its inputs hold; the wallet then never sends it. A transaction a broadcaster accepted is never aborted (refused, 409): it stays until a proof, a node verdict or a competitor's checked proof. One a broadcaster may still hold (its post in flight, or handed to a broadcaster that has not refused it) is refused too, 409. An abort frees this wallet's coins only: a prepared transaction whose bytes were handed to someone else can still be posted by them, so abort only a payment that was not handed over. At the command line, bsv-wallet actions --prepared lists the prepared payments and the coins they hold, and bsv-wallet abort-action <txid> aborts one."
     )]
     async fn abort_action(
         &self,

@@ -678,6 +678,7 @@ impl World {
                     .await
                     .unwrap();
             }
+            "abort-posts" => super::cases_abort_posts::world(storage, &identity).await,
             "broken-holds" => super::cases_refusal_hold::broken_holds(storage).await,
             "broken-host" => {
                 // The tracker's tables, made by a read, then spoiled: a feed

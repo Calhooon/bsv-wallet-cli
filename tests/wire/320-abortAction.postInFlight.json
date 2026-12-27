@@ -1,0 +1,27 @@
+{
+  "world": "abort-posts",
+  "request": {
+    "method": "POST",
+    "path": "/abortAction",
+    "headers": {
+      "origin": "http://wire.test"
+    },
+    "json": {
+      "reference": "ref-7b7b7b7b"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-origin": "http://wire.test",
+      "access-control-expose-headers": "retry-after",
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers"
+    },
+    "json": {
+      "code": "CONFLICT",
+      "message": "Invalid transaction status: cannot abort action: transaction 7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b was handed to a broadcaster, with no answer on record; only a transaction every broadcaster keeps nothing of can be aborted (hint: a broadcaster may still hold this transaction, so its coins stay with it. It can be aborted once the wallet has offered it again by itself and every broadcaster that received it has refused it: `bsv-wallet daemon` offers it on its schedule, `bsv-wallet tick` once when an offer is due, `serve` never)"
+    }
+  }
+}

@@ -196,6 +196,7 @@ fn the_tools_are_the_29_the_five_and_the_owners_three() {
     for said in [
         "a prepared noSend payment",
         "never aborted (refused, 409)",
+        "One a broadcaster may still hold",
         "a prepared transaction whose bytes were handed to someone else can still be posted by them",
         "bsv-wallet actions --prepared",
         "bsv-wallet abort-action <txid>",
