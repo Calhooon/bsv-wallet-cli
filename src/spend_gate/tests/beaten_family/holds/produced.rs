@@ -36,11 +36,17 @@ async fn named_alone() -> (tempfile::TempDir, Arc<Family>, i64) {
 }
 
 impl Family {
-    /// The competitor named, the header at its height not read.
-    pub(super) async fn name_with_no_header(&self) {
+    /// The competitor named as the sweep names it, the header at its height
+    /// not read; whatever that leaves of the hold.
+    pub(super) async fn name_unread(&self) {
         self.hold_as_seen().await;
         let services = FirstHeaders::new(self.services(BEATEN_AT, false), BEATEN_AT, [None]);
         self.named_beaten(&services, &self.competitor).await;
+    }
+
+    /// [`Self::name_unread`]: no proof is kept and the hold is open.
+    pub(super) async fn name_with_no_header(&self) {
+        self.name_unread().await;
         assert!(!proof_kept(self).await);
         assert_eq!(self.left().await, Left::Open);
     }
