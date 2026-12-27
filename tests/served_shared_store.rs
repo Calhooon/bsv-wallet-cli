@@ -15,8 +15,8 @@
 //! answered 500 `INTERNAL_ERROR` (or the abort's 400 `ERROR`).
 //!
 //! The store is a file in a temp dir, served in this process by the router
-//! `serve` builds; the second wallet is one row written by SQL on a
-//! connection of its own. "Nothing written" is read off the file by a
+//! `serve` builds; the second wallet is a user and a transaction of its own,
+//! written by SQL on a connection of its own. "Nothing written" is read off the file by a
 //! third connection that cannot write: every row of every table, before the
 //! calls and after. The wallet is paid 4,500 sats through its door first,
 //! so the first `createAction` passes the gate and reaches the library's
@@ -99,8 +99,8 @@ async fn every_row(db: &Path) -> String {
     all
 }
 
-/// Another program adds a wallet to the file at `db`: one `users` row, on
-/// a connection of its own.
+/// Another program adds a wallet to the file at `db`: a user and what makes
+/// it a wallet, a transaction of its own, on a connection of its own.
 async fn another_program_adds_a_wallet(db: &Path) {
     let mut conn = SqliteConnectOptions::new()
         .filename(db)
@@ -115,6 +115,15 @@ async fn another_program_adds_a_wallet(db: &Path) {
     .await
     .expect("the second wallet");
     assert_eq!(added.rows_affected(), 1);
+    let held = sqlx::query(
+        "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, \
+         description) VALUES (?, 'completed', 'held-5e', 0, 1, 'a payment of its own')",
+    )
+    .bind(added.last_insert_rowid())
+    .execute(&mut conn)
+    .await
+    .expect("its transaction");
+    assert_eq!(held.rows_affected(), 1);
     conn.close().await.expect("close");
 }
 

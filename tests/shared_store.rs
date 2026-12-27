@@ -43,9 +43,19 @@ fn on_the_file(dir: &TempDir, sql: Option<&str>) -> i64 {
         })
 }
 
+/// The row that makes the user of `byte` a wallet: one transaction.
+fn a_transaction_of(byte: &str) -> String {
+    format!(
+        "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, \
+         description) SELECT user_id, 'completed', 'held-{byte}', 0, 1, 'a payment of its own' \
+         FROM users WHERE identity_key = '02{}'",
+        byte.repeat(32)
+    )
+}
+
 /// A wallet folder made by `init` whose file then holds one user for each
 /// of `bytes`, written by SQL: the identity `02` and the byte thirty-two
-/// times.
+/// times, with a transaction of its own, which is what makes it a wallet.
 fn a_store_of(bytes: &[&str]) -> TempDir {
     let dir = TempDir::new().expect("temp dir");
     init(&dir);
@@ -55,6 +65,7 @@ fn a_store_of(bytes: &[&str]) -> TempDir {
             byte.repeat(32)
         );
         assert_eq!(on_the_file(&dir, Some(&user)), held as i64 + 1);
+        on_the_file(&dir, Some(&a_transaction_of(byte)));
     }
     dir
 }
@@ -188,10 +199,10 @@ fn kept(dir: &TempDir) -> Kept {
 /// `--daemon`) and the commands that open a store by each of the other
 /// roads (a context: `balance`, `actions`; the file alone: `tick`, `ui`,
 /// `repair-chain`; `init` on a wallet's folder stops before its file, on
-/// the `.env` it would overwrite): on a store of two users each exits non-zero with the plain
+/// the `.env` it would overwrite): on a store of two wallets each exits non-zero with the plain
 /// words, serves nothing, and leaves the file's users as they were.
 #[test]
-fn a_store_of_two_users_is_not_opened_and_the_person_is_told_what_to_do() {
+fn a_store_of_two_wallets_is_not_opened_and_the_person_is_told_what_to_do() {
     // `init` makes the file and no user: the two are the sharing version's.
     let dir = a_store_of(&["5e", "6f"]);
     let before = kept(&dir);
@@ -205,6 +216,8 @@ fn a_store_of_two_users_is_not_opened_and_the_person_is_told_what_to_do() {
             "Keep running the version that made it until each of its wallets has a database of its own",
             // The library's own refusal, as the cause.
             "Shared store: ",
+            // How many, by the library's count: this wallet makes none.
+            "; 2 of its 2 users hold a wallet)",
         ] {
             assert!(said.contains(words), "{command:?}: {words:?} in: {said}");
         }
@@ -212,6 +225,58 @@ fn a_store_of_two_users_is_not_opened_and_the_person_is_told_what_to_do() {
         assert_eq!(kept(&dir), before, "{command:?}: nothing in it was changed");
     }
     assert_eq!(on_the_file(&dir, None), 2, "the file's users as they were");
+}
+
+/// A user that holds nothing is no wallet. An older version wrote such a row
+/// at one read under another key, and before the wallet library counted what
+/// a user holds, a file with one was not opened. Now it is: beside the row a
+/// store nobody holds yet serves the key that asks, and one the key's own
+/// wallet holds stays that wallet's, whatever the order of the rows. The
+/// empty row stays, and its key is refused once somebody holds the store.
+#[test]
+fn a_user_that_holds_nothing_is_no_wallet_and_the_store_opens() {
+    let dir = TempDir::new().expect("temp dir");
+    init(&dir);
+    // The first row of the table is the other key's, and it holds nothing.
+    let empty = format!(
+        "INSERT INTO users (identity_key, active_storage) VALUES ('02{}', '')",
+        "5e".repeat(32)
+    );
+    on_the_file(&dir, Some(&empty));
+    let balance = || {
+        let out = wallet(&dir)
+            .args(["--db", "wallet.db", "--json", "balance"])
+            .output()
+            .expect("run balance");
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(out.status.success(), "the store opens: {said}");
+    };
+    balance();
+    assert_eq!(on_the_file(&dir, None), 2, "each key its row");
+
+    // The key's own wallet comes to hold something: the store is its own.
+    on_the_file(
+        &dir,
+        Some(
+            "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, \
+             description) SELECT user_id, 'completed', 'held-own', 0, 1, 'a payment of its own' \
+             FROM users WHERE identity_key NOT LIKE '025e5e%'",
+        ),
+    );
+    balance();
+    assert_eq!(on_the_file(&dir, None), 2, "the empty row stays");
+
+    let other = bsv_sdk::primitives::PrivateKey::random();
+    let out = wallet(&dir)
+        .env("ROOT_KEY", other.to_hex())
+        .args(["--db", "wallet.db", "balance"])
+        .output()
+        .expect("run balance");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "another key is refused: {said}");
+    for words in ANOTHER {
+        assert!(said.contains(words), "{words:?} in: {said}");
+    }
 }
 
 /// The words of a root key that is not the store's.

@@ -120,6 +120,15 @@ async fn one_wallet() -> Alone {
     // read that finds one missing makes it, and that is a write.
     crate::tracker_host::ensure_tables(&storage).await.unwrap();
     crate::tracker_host::frozen_count(&storage).await.unwrap();
+    // A wallet in use: its user holds a transaction, and with it the store.
+    sqlx::query(
+        "INSERT INTO transactions (user_id, status, reference, is_outgoing, satoshis, \
+         description) VALUES (?, 'completed', 'my-first', 0, 1, 'a payment before')",
+    )
+    .bind(me)
+    .write_on(&storage)
+    .await
+    .unwrap();
     let headers = headers_with(&"0c".repeat(32), 900, 900);
     match Wallet::new(Some(root), storage, headers).await {
         Ok(wallet) => Alone {
@@ -431,7 +440,10 @@ async fn another_users_template_never_hides_our_rule() {
     let rules = action_rules(storage, me).await.unwrap();
     assert_eq!(
         listed(serde_json::to_value(list).unwrap(), &rules),
-        vec![("unsigned".to_string(), Some(RECEIVED_PENDING.to_string()))]
+        vec![
+            ("completed".to_string(), None),
+            ("unsigned".to_string(), Some(RECEIVED_PENDING.to_string())),
+        ]
     );
 }
 
