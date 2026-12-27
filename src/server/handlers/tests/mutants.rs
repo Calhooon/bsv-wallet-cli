@@ -44,6 +44,9 @@ pub(super) enum Presence {
 pub(super) struct Door {
     /// The mock answers a definitive refusal (ARC's 465) and not a fault.
     refuses: bool,
+    /// The mock answers that another transaction spends the same coin, at
+    /// the post and at each probe.
+    contends: bool,
     /// The setting the door runs under.
     coins: crate::config::RefusedPaymentCoins,
 }
@@ -52,6 +55,7 @@ impl Default for Door {
     fn default() -> Self {
         Self {
             refuses: false,
+            contends: false,
             coins: crate::config::DEFAULT_REFUSED_PAYMENT_COINS,
         }
     }
@@ -99,7 +103,7 @@ impl World {
             storage.clone(),
             funding.clone(),
             calls.clone(),
-            (presence, door.refuses),
+            (presence, door),
             keep,
         );
         let (url, mock) = serve_router(app).await;
@@ -194,7 +198,7 @@ fn mock_router(
     storage: StorageSqlx,
     funding: String,
     calls: Arc<Calls>,
-    (presence, refuses): (Presence, bool),
+    (presence, door): (Presence, Door),
     keep: bool,
 ) -> Router {
     Router::new().fallback(move |method: axum::http::Method, uri: axum::http::Uri| {
@@ -202,7 +206,10 @@ fn mock_router(
         async move {
             if method == axum::http::Method::POST {
                 calls.posts.fetch_add(1, Ordering::SeqCst);
-                let (code, detail) = if refuses {
+                if door.contends {
+                    return contending();
+                }
+                let (code, detail) = if door.refuses {
                     (465, "fee too low")
                 } else {
                     (503, "unavailable")
@@ -229,6 +236,9 @@ fn mock_router(
                         .await
                         .unwrap();
                 }
+                if door.contends && uri.path().starts_with("/v1/tx/") {
+                    return contending();
+                }
                 return match presence {
                     Presence::Absent | Presence::Retired => (
                         StatusCode::NOT_FOUND,
@@ -253,6 +263,14 @@ fn mock_router(
             .into_response()
         }
     })
+}
+
+/// ARC's answer for a payment it keeps beside another that spends the same
+/// coin.
+fn contending() -> axum::response::Response {
+    let word = json!({"txid": "ab".repeat(32), "txStatus": "DOUBLE_SPEND_ATTEMPTED",
+        "competingTxs": ["0e".repeat(32)]});
+    Json(word).into_response()
 }
 
 async fn broadcast_case(options: Value, expected: bool) {
@@ -371,6 +389,7 @@ async fn answers_of(w: &World, txid: &str) -> Vec<(String, Answer)> {
 
 const RELEASE: Door = Door {
     refuses: false,
+    contends: false,
     coins: crate::config::RefusedPaymentCoins::Release,
 };
 
@@ -436,6 +455,44 @@ async fn a_post_no_broadcaster_answered_is_held_under_the_default() {
     );
     assert_eq!(holds_of(&w).await.len(), 1);
     assert_eq!(answer["broadcast"]["held"]["road"], "createAction");
+}
+
+/// A payment ARC contends, at the post and at the follow-up's probe, both
+/// chain indexes unable to see it: `createAction` (under either value) and
+/// `signAction` answer 200 and say it in `broadcast.notSettled`: handed over,
+/// held beside another, not to be paid again. A payment nobody contends has no
+/// such word.
+#[tokio::test]
+async fn a_contended_payment_is_answered_as_not_settled() {
+    for coins in [RELEASE.coins, Door::default().coins] {
+        let door = Door {
+            contends: true,
+            coins,
+            ..RELEASE
+        };
+        let (w, txid, created) = absent_at(door).await;
+        assert!(!holds_of(&w).await.is_empty() || coins == RELEASE.coins);
+        let seed = Some("handler.test".into());
+        let w = World::at(Presence::Absent, false, seed, door).await;
+        let (status, signed) = w.signed(json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{signed}");
+        let signed_txid = signed["txid"].as_str().unwrap().to_string();
+        for (txid, answer) in [(txid, created), (signed_txid, signed)] {
+            let told = answer["broadcast"]["notSettled"].as_str();
+            let told = told.unwrap_or_else(|| panic!("no word of it: {answer}"));
+            for words in [
+                txid.as_str(),
+                "handed over",
+                "beside another transaction that spends the same coin",
+                "one of the two will be mined",
+                "DO NOT PAY AGAIN",
+            ] {
+                assert!(told.contains(words), "{words}: {told}");
+            }
+        }
+    }
+    let (_, _, answer) = absent_at(Door::default()).await;
+    assert!(answer["broadcast"].get("notSettled").is_none(), "{answer}");
 }
 
 #[tokio::test]

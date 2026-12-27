@@ -28,6 +28,7 @@ mod chain_tracker;
 pub use chain_tracker::TestChainTracker;
 #[macro_use]
 mod no_tracker;
+pub(crate) mod contending;
 pub(crate) mod first_headers;
 pub(crate) mod parked;
 pub(crate) mod slow_headers;

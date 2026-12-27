@@ -8,6 +8,9 @@ mod chaintracks_off_tests;
 pub mod cleanup_abandoned;
 pub mod compact;
 pub mod config;
+/// What a person is told of a payment a broadcaster contends (#746).
+#[cfg(test)]
+mod contended_tests;
 /// The create door's word, by command (#659, L1).
 #[cfg(test)]
 mod create_door_tests;

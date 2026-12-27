@@ -433,3 +433,45 @@ async fn a_recorded_claim_carries_no_hint_and_a_held_one_says_when_it_is_recorde
         "{text}"
     );
 }
+
+/// A claim whose broadcaster answers that another transaction spends the
+/// gift's coin, and keeps the claim beside that one (#746): the command says
+/// that it is not settled and must not be claimed again, never that it was
+/// rejected, and the tracker follows the claim with the wallet's record, so
+/// its coin is taken in if it is the one mined.
+#[tokio::test]
+async fn a_contended_claim_is_not_settled_and_is_followed() {
+    use bsv_wallet_toolbox::services::mock::double_spend_post_beef_result;
+
+    let gift = Claim::new();
+    let txid = gift.plan.claim_txid.clone();
+    let word = double_spend_post_beef_result("ArcadeV2", &txid, &"0e".repeat(32));
+    let services = unmined_then_mined(&gift)
+        .post_beef_response(MockResponse::Success(vec![word]))
+        .build();
+    let ctx = context(&gift.root, storage().await, services, Chain::Main).await;
+    let told = match claim_gift(&ctx, &gift).await {
+        Ok(report) => panic!("told as claimed: {}", report.text()),
+        Err(told) => format!("{told:#}"),
+    };
+    println!("gift-claim: {told}");
+    for words in [
+        "not settled",
+        txid.as_str(),
+        "was handed over",
+        "beside another transaction that spends the same coin",
+        "one of the two will be mined",
+        "DO NOT CLAIM IT AGAIN",
+        "GET /tx/",
+    ] {
+        assert!(told.contains(words), "no '{words}': {told}");
+    }
+    assert!(!told.contains("rejected"), "{told}");
+    let kept: Option<String> =
+        sqlx::query_scalar("SELECT on_accept FROM tracker_states WHERE txid = ?")
+            .bind(&txid)
+            .fetch_one(ctx.wallet.storage().pool())
+            .await
+            .unwrap();
+    assert!(kept.is_some(), "the wallet's record is kept");
+}
