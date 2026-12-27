@@ -18,7 +18,7 @@ bsv-wallet-cli is one Rust binary that is both a command-line BSV wallet and an 
 - "Absent" needs a second provider's clean answer.
 - The spend gate and the tracker never ask an explorer.
 ## No satoshis and no real services from a test, and the ports that are not yours
-- CI seals `Test` behind a closed proxy; a builder's machine does not: a test that builds a client calls `test_support::seal_network()` first.
+- CI seals `Test` behind a closed proxy; a builder's machine does not: a test that builds a client calls `seal_network()` first (`src/test_support/seal.rs`; a test under `tests/` mounts that file by `#[path]`).
 - Not yours: ports 3320 to 3322, 3396, and every seat in `~/bsv/prod-test-wallets/REGISTRY.md`.
 - A failed mainnet e2e run keeps wallet folders with keys and coins: recover, then delete.
 - Never a test that leaves megabytes unread on many connections of a shared Mac: sixteen are safe, a thousand froze the machine's network buffers on 2026-12-26.
