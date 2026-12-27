@@ -69,9 +69,9 @@
 //! | `RELAY_TOKEN_MAX_ROWS` | 1,000 | a token's queue holds this many payloads; the next callback is 429 `QUEUE_FULL`, before its body is read, and nothing queued is dropped for it |
 //! | `RELAY_TOKEN_MAX_BYTES` | 4,194,304 (4 MiB) | a token's queued bodies hold this many bytes together; a callback that would pass it is 429 `QUEUE_FULL` |
 //! | `RELAY_ROW_MAX_AGE_SECS` | 604,800 (7 days) | a payload queued longer than this is deleted: all of them at start (a failure of that pass is logged at warn and the relay starts), and a token's own (its 200 oldest rows are looked at) at its next pull or callback, logged at info with a count (`relay_rows_aged`). A wallet away longer than this has its proofs by its own pass over its header service, which the relay never replaced |
-//! | `RELAY_MAX_CONNECTIONS` | 200 | connections open at once ([`serve`]); a caller past it waits for one to end. A wallet polling every 10 seconds keeps one open: raise it where more wallets than this connect. The process's open-file limit must exceed it by about 50 (its files, its database and its log): a service manager's default can be 256 |
+//! | `RELAY_MAX_CONNECTIONS` | 200 | connections open at once ([`serve`]); a caller past it is accepted and waits for one to end. A wallet polling every 10 seconds keeps one open: raise it where more wallets than this connect. The process's open-file limit must exceed it by about 50 (its files, its database and its log): a service manager's default can be 256 |
 //! | `RELAY_MAX_IN_FLIGHT` | 64 | requests being judged or stored, or whose page is being read, at once; one past it waits for a place, inside its own time. A body still arriving holds none, and `GET /health` takes none |
-//! | `RELAY_HEAD_TIMEOUT_SECS` | 15 | a new connection, or one between two requests, sends a whole request head in this time or is closed |
+//! | `RELAY_HEAD_TIMEOUT_SECS` | 15 | a new connection, or one between two requests, sends a whole request head in this time or is closed; a caller that stops taking its answer is closed this long after the last byte it took |
 //! | `RELAY_REQUEST_TIMEOUT_SECS` | 30 | a request is answered in this time, its body's reading included, or it is 408 `TIMEOUT` |
 //! | `RELAY_CONN_MAX_SECS` | 300 | a connection this old is closed after its request in flight |
 //!

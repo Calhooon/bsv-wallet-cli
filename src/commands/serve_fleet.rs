@@ -288,6 +288,8 @@ fn fleet_outcome(outcome: Option<(u16, Result<()>)>) -> Result<()> {
 
 pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>) -> Result<()> {
     let entries = parse_fleet(specs)?;
+    let server = &config.server;
+    server::connections::ready(server.tls_cert_path.is_some() && server.tls_key_path.is_some());
     let n = entries.len();
     let chain = config.chain();
     let testnet = chain == bsv_wallet_toolbox::Chain::Test;

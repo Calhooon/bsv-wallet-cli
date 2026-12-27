@@ -381,9 +381,9 @@ naming it, and its start line shows each:
 | `RELAY_TOKEN_MAX_ROWS` | 1,000 | the callbacks one token's queue holds; the next is 429 `QUEUE_FULL` before its body is read, nothing queued is dropped, and no other token's queue is touched |
 | `RELAY_TOKEN_MAX_BYTES` | 4,194,304 | the bytes one token's queued callbacks hold together; a callback that would pass it is 429 `QUEUE_FULL` |
 | `RELAY_ROW_MAX_AGE_SECS` | 604,800 (7 days) | a callback queued longer is deleted, at the relay's start and at its token's next pull or callback. A wallet away longer has its proofs by its own pass over its header service |
-| `RELAY_MAX_CONNECTIONS` | 200 | the connections open at once; a caller past it waits until one ends. A polling wallet keeps one open: raise it where more wallets than this connect. The process's open-file limit must exceed it by about 50; a service manager's default can be 256 |
+| `RELAY_MAX_CONNECTIONS` | 200 | the connections open at once; a caller past it is accepted and waits until one ends. A polling wallet keeps one open: raise it where more wallets than this connect. The process's open-file limit must exceed it by about 50; a service manager's default can be 256 |
 | `RELAY_MAX_IN_FLIGHT` | 64 | the requests being judged or stored, or whose page is being read, at once; one past it waits for a place, inside its own time. A body still arriving holds none |
-| `RELAY_HEAD_TIMEOUT_SECS` | 15 | a new connection, or one between two requests, sends a whole request head in this time, or is closed |
+| `RELAY_HEAD_TIMEOUT_SECS` | 15 | a new connection, or one between two requests, sends a whole request head in this time, or is closed; a caller that stops taking its answer is closed this long after the last byte it took |
 | `RELAY_REQUEST_TIMEOUT_SECS` | 30 | a request is answered in this time, its body's reading included, or it is 408 `TIMEOUT` |
 | `RELAY_CONN_MAX_SECS` | 300 | a connection this old is closed after its request in flight |
 

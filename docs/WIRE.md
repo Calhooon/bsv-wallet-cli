@@ -207,6 +207,21 @@ The worlds use the toolbox's real `Services`, pointed at the stubs, not its `Moc
 
 `tests/wire.rs` carries planted cases beside the replay: `AppError`'s codes in the source and the judged and unproduced lists agree in both directions; a recording run into a temporary directory ends with the word to replay and never passes, a second run replays it clean, and every file it wrote is the committed one byte for byte by default; a `WIRE_RECORD` other than `1` is refused by name; a message-only change in a copy of the corpus fails in strict mode and reports the exact JSON-quoted marker under `WIRE_TEXT_DIFF=report`; a changed `code`, or a message changed with another field, still fails with a line diff; changed status, headers, key order, nested reasons, the noted offset and script reason, and non-JSON or successful bodies remain strict; `WIRE_TEXT_DIFF=1`, an empty value, and the report word alongside `WIRE_RECORD=1` are refused by name; the fresh-recording comparison reports only changed message bytes, never a changed request, envelope, whitespace or manifest; a manifest with a listed file missing, a file on disk unlisted, and a stray non-JSON file names all three, and the replay refuses that set naming them; a fixture of an unknown world fails the replay naming the file and the world; the normalizer keeps each placeholder's shape and leaves a non-volatile key whole. The runs share one lock, since the permission audit is the process's.
 
+## The connection
+
+A connection, whoever its caller is, speaks HTTP/1.1, over TLS too, and is held to these (#753). They are the socket's, which the corpus never opens: `src/serving_tests.rs`, `src/server/connections_tests.rs`, `src/server/tls_tests.rs` and `tests/held_connections.rs` read them from one.
+
+| what | value | past it |
+|---|---|---|
+| a request's head | 16,384 bytes | 431, and the connection is closed |
+| the head of an answer to a caller the wallet did not admit, the values it repeats of the request's own among them (its `Origin`, what a preflight asks for) | 8,000 bytes | 431 in its place, and the connection is closed |
+| a new connection's first head, whole, a TLS handshake included | 15 seconds | closed |
+| the next head, whole, after an answer | 120 seconds from the last byte of it the caller took | closed |
+| an answer, from one byte of it the caller takes to the next | 120 seconds | closed |
+| connections open at once, of the whole process | 1,024 (384 where it serves over TLS), or half the open-file limit the process is started with where that is less | the one that has waited longest on its caller is closed for the new one |
+
+A connection with a request at its door, held for the owner or not, gives no way; one on which a page the wallet has not admitted is still sending a body may be closed for a new one. A request the wallet's machine had received when its connection was to close is answered: that answer says `connection: close` and is the connection's last, and nothing sent behind the request is begun. A request still on its way then gets no answer, as on any kept connection a server closes, and its caller sends it again on a new one. An answer to a caller the wallet admits is written to its end before its connection gives way; `docs/ARCHITECTURE.md` section 12 says who that is.
+
 ## The browser gate (#411)
 
 The rules the gate's fixtures hold (rows 180 to 221), each with the fixture that records it. A door admits a page for each power it asks by the owner's grant of that power to its origin, read from the store; `ALLOWED_ORIGINS` is a seed beside the rows. The design is `docs/design/origin-grants.md`; a W number below is one of its rulings. Every served route but `POST /arc-callback` (Arcade's webhook, server to server, authenticated by the callback token) is gated; the order is the bearer (`AUTH_TOKEN`, when set), then the gate, then the body, then the door's powers.

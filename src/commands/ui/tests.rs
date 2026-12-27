@@ -528,3 +528,44 @@ async fn a_coin_a_hold_keeps_is_in_no_sum() {
     let sums = (read.balance, read.total_balance, read.utxo_count);
     assert_eq!(sums, (900, 900, 1));
 }
+
+/// The inspector is served by the served wallet's loop (#753): a request
+/// head past that loop's bound is refused as it is there, and the
+/// inspector's own page is answered as before.
+#[tokio::test]
+async fn the_inspector_is_served_by_the_wallets_loop() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (dir, ..) = inspector().await;
+    let path = dir
+        .path()
+        .join("inspector.db")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    tokio::spawn(async move {
+        let chain = bsv_wallet_toolbox::Chain::Main;
+        run(&path, chain, None, port, AllowedOrigins::default()).await
+    });
+    let asked = |extra: String| async move {
+        let mut stream = loop {
+            match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+                Ok(stream) => break stream,
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        };
+        let head = format!(
+            "GET /api/stats HTTP/1.1\r\nhost: localhost:{port}\r\nconnection: close\r\n{extra}\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = [0; 12];
+        stream.read_exact(&mut answer).await.unwrap();
+        String::from_utf8_lossy(&answer).into_owned()
+    };
+    assert_eq!(asked(String::new()).await, "HTTP/1.1 200");
+    // Past the bound by more than one read of the loop's.
+    let long = format!("x: {}\r\n", "x".repeat(40_000));
+    assert_eq!(asked(long).await, "HTTP/1.1 431");
+}

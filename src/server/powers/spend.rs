@@ -53,6 +53,7 @@ impl Asker {
             let guard = lock.clone().lock_owned().await;
             let now = clock()?;
             let Some(renewal) = self.ceiling(admitted, call, amount, now).await? else {
+                self.vouch();
                 return Ok((guard, tally(amount)));
             };
             drop(guard);
@@ -66,6 +67,7 @@ impl Asker {
                 renewal,
             };
             if self.hold(&asking, now).await? == Answer::Once {
+                self.vouch();
                 return Ok((lock.clone().lock_owned().await, tally(amount)));
             }
         }

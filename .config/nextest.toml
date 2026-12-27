@@ -41,3 +41,20 @@ test(/^commands::cleanup_abandoned::tests::/)
 | binary_id(bsv-wallet-cli::origins_cli)
 """
 priority = 20
+
+# One at a time (#753): the serving loop's scenes time a caller's answer to
+# a second, some beside a thousand connections, and side by side they take
+# the processor from one another. The group is every test of their modules
+# and of their two binaries, so a scene added there is in it. Each binary's
+# own lock holds the same under `cargo test`.
+[test-groups]
+serving-scenes = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = """
+test(/^serving::/)
+| test(/^server::(connections_tests|tls_tests)::/)
+| binary_id(bsv-wallet-cli::held_connections)
+| binary_id(bsv-wallet-cli::connection_cost)
+"""
+test-group = "serving-scenes"

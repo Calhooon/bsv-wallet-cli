@@ -11,14 +11,14 @@
 
 use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 use tempfile::TempDir;
 
 #[path = "support/cli.rs"]
 mod cli;
-use cli::{init, wallet};
+use cli::{init, wallet, Running};
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
@@ -26,16 +26,6 @@ fn free_port() -> u16 {
         .local_addr()
         .expect("probe addr")
         .port()
-}
-
-/// The child is killed by its own pid when the guard drops, pass or fail.
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 /// Spawn the command and wait (bounded) for it to exit or to print its

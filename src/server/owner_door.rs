@@ -86,8 +86,10 @@ pub(crate) fn routes() -> Router<WalletState> {
         .route("/origins/answer", post(answer).options(preflight))
         .route("/origins/grant", post(grant).options(preflight))
         .route("/origins/revoke", post(revoke).options(preflight))
-        // The last layer added runs first: the admission, then the bearer.
+        // The last layer added runs first: the admission, then the bearer,
+        // then the owner said to be the caller (`connections::vouch`).
         // Route layers: a path that is not one of the four is the doors'.
+        .route_layer(middleware::from_fn(vouched))
         .route_layer(middleware::from_fn(super::auth_middleware))
         .route_layer(middleware::from_fn(admit))
 }
@@ -137,6 +139,12 @@ async fn admit(request: Request, next: Next) -> Response {
             AppError::new(ErrorKind::AccessDenied, why).into_response()
         }
     }
+}
+
+/// The owner, admitted: somebody vouched for this caller.
+async fn vouched(request: Request, next: Next) -> Response {
+    super::connections::vouch(&request);
+    next.run(request).await
 }
 
 /// A preflight's answer, should one pass the admission: refused.

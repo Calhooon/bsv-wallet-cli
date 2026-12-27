@@ -3,7 +3,7 @@
 //! settings of the person running the tests kept out, so nothing reaches
 //! the network.
 
-use std::process::Command;
+use std::process::{Child, Command};
 use tempfile::TempDir;
 
 /// `bsv-wallet` in `dir`, on no header service and no served loop.
@@ -35,4 +35,15 @@ pub fn init(dir: &TempDir) {
         "init: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// The child is killed by its own pid when the guard drops, pass or fail.
+#[allow(dead_code)]
+pub struct Running(pub Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
