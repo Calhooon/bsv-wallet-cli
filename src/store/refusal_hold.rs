@@ -698,6 +698,43 @@ pub async fn open_hold_of(
     .await?)
 }
 
+/// The `failed` payments with an open hold that are built on `txid`, at any
+/// distance: by the outputs that name one their spender, by the index of what
+/// each transaction's bytes spend, and by the coins its own hold lists (one of
+/// the `beaten` road lists its whole family's, so it says nothing of what it
+/// is itself built on). The wallet library's own walk leaves out a failed one
+/// whose coins were given back, held or not. A store without the tables
+/// answers none.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn failed_and_held_above(reader: &SqlitePool, txid: &str) -> Result<Vec<String>> {
+    if !readable(reader).await? {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_scalar(
+        "WITH RECURSIVE above(txid) AS ( \
+           SELECT lower(?1) \
+           UNION SELECT lower(c.txid) FROM above a \
+             CROSS JOIN transactions p ON p.txid = a.txid \
+             CROSS JOIN outputs o ON o.transaction_id = p.transaction_id \
+             CROSS JOIN transactions c ON c.transaction_id = o.spent_by \
+             WHERE c.txid IS NOT NULL \
+           UNION SELECT i.txid FROM above a CROSS JOIN tx_inputs i ON i.source_txid = a.txid \
+           UNION SELECT h.txid FROM above a \
+             CROSS JOIN refusal_hold_inputs i ON i.source_txid = a.txid \
+             CROSS JOIN refusal_holds h ON h.txid = i.txid AND h.road <> 'beaten') \
+         SELECT DISTINCT a.txid FROM above a \
+           CROSS JOIN refusal_holds h ON h.txid = a.txid AND h.ended_at IS NULL \
+           CROSS JOIN transactions t ON t.txid = a.txid AND t.status = 'failed' \
+         WHERE a.txid <> lower(?1) ORDER BY a.txid",
+    )
+    .bind(txid)
+    .fetch_all(reader)
+    .await?)
+}
+
 /// The default basket's spendable sum beside the holds: a coin a hold keeps is
 /// not in it, whatever its column reads ([`beside::Beside::basket_sats`]).
 ///

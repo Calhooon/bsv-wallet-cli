@@ -104,6 +104,7 @@ use crate::broadcast_verify::{
 };
 use crate::config::RefusedPaymentCoins;
 use crate::retire_guard::MayBeMined;
+use crate::store::refusal_hold::failed_and_held_above;
 use crate::tracker_host::{SystemClock, TickOptions, TickReport};
 
 /// Default minutes an unproven transaction must be old before a chain-index
@@ -817,10 +818,13 @@ async fn guarded_retire(
     // The root, the climb (each a descendant of the root) and the
     // descendants: every transaction of the set that is still retirable.
     let mut members = dry.retirable_txids();
+    // Failed already and still held: nothing to retire, and it keeps what it
+    // is built on.
+    let mut held = failed_and_held_above(storage.pool(), &dry.root).await?;
     let retired = dry.outcome == PoisonOutcome::Retired;
     let mut ended = Vec::new();
     if !retired
-        || crate::retire_guard::objection(storage, origin, &members)
+        || crate::retire_guard::objection(storage, origin, &[&members[..], &held].concat())
             .await?
             .is_some()
     {
@@ -834,6 +838,10 @@ async fn guarded_retire(
                 roots.push(root);
             }
         }
+        for (member, _) in built_on_beaten(storage, services, &held, act.tick).await? {
+            held.retain(|one| *one != member);
+        }
+        members.extend(held);
         let mut kept = match retired {
             true => crate::retire_guard::objection(storage, origin, &members).await?,
             false => None,
@@ -851,7 +859,9 @@ async fn guarded_retire(
             let own = own.await?;
             kept = match own.outcome {
                 PoisonOutcome::Retired => {
-                    crate::retire_guard::objection(storage, origin, &own.retirable_txids()).await?
+                    let mut asked = own.retirable_txids();
+                    asked.extend(failed_and_held_above(storage.pool(), &own.root).await?);
+                    crate::retire_guard::objection(storage, origin, &asked).await?
                 }
                 _ => None,
             };

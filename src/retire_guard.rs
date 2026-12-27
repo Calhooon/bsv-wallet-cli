@@ -297,8 +297,9 @@ pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
 /// [`objection`] over what is built on `root`, for a road that has judged
 /// `root` itself and ends it through a door that ends what is built on it too,
 /// or frees its coins: the follow-up of a post, the aborts, the release of a
-/// hold whose payment is failed already, `cleanup-abandoned`'s own verdict.
-/// Reads the store alone.
+/// hold whose payment is failed already, `cleanup-abandoned`'s own verdict. A
+/// `failed` one whose hold is open is asked too: it may still be mined, and its
+/// parents with it, until its hold ends. Reads the store alone.
 ///
 /// # Errors
 ///
@@ -306,7 +307,8 @@ pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
 pub async fn kept_above(storage: &StorageSqlx, root: &str) -> Result<Option<(String, MayBeMined)>> {
     let above = storage.poisoned_descendants(root).await?;
     let ends = above.into_iter().filter(|tx| tx.is_retirable());
-    let members: Vec<String> = ends.map(|tx| tx.txid).filter(|t| !t.is_empty()).collect();
+    let mut members: Vec<String> = ends.map(|tx| tx.txid).filter(|t| !t.is_empty()).collect();
+    members.extend(crate::store::refusal_hold::failed_and_held_above(storage.pool(), root).await?);
     objection(storage, root, &members).await
 }
 
