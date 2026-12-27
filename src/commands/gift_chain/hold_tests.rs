@@ -166,3 +166,27 @@ async fn a_held_claim_is_recorded_when_its_re_announce_is_accepted() {
         plan.covenant.amount + plan.change
     );
 }
+
+/// A held claim whose announce at its lock time a broadcaster contends (#746)
+/// is not said to be refused: it is not announced again, and the row keeps the
+/// wallet's record for its proof.
+#[tokio::test]
+async fn a_held_claim_contended_at_its_lock_time_is_followed_not_refused() {
+    use bsv_wallet_toolbox::services::mock::double_spend_post_beef_result;
+
+    let (wallet, plan, lock) = a_held_claim().await;
+    let txid = plan.claim_txid;
+    let word = double_spend_post_beef_result("ArcadeV2", &txid, &"0e".repeat(32));
+    let contending = MockWalletServices::builder()
+        .post_beef_response(MockResponse::Success(vec![word]))
+        .build();
+    let report = tracker_host::tick(wallet.storage(), &contending, &At(lock), &opts())
+        .await
+        .unwrap();
+    assert_eq!(contending.call_count("post_beef"), 1);
+    let said = report.faults.join("; ");
+    assert!(said.contains("one of the two will be mined"), "{said}");
+    assert!(!said.contains("refused"), "{said}");
+    let row = tracked_row(wallet.storage(), &txid).await;
+    assert!(row.contains("on_accept='"), "the record is kept: {row}");
+}

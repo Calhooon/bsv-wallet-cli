@@ -1376,6 +1376,9 @@ pub enum PostAnswer {
     /// None took it and one called it not final: its lock time has not
     /// passed for the node behind that broadcaster. Transient.
     NotFinal { provider: String, said: String },
+    /// None took it and one keeps it beside another transaction that spends
+    /// the same coin: not a refusal, one of the two will be mined (#746).
+    Contended { said: String },
     /// None took it, for some other reason (or none answered).
     Refused { said: String },
 }
@@ -1411,6 +1414,18 @@ pub fn read_post(results: &[PostBeefResult]) -> PostAnswer {
             (r.name.clone(), detail)
         })
         .collect();
+    let contended = results
+        .iter()
+        .flat_map(|r| &r.txid_results)
+        .any(|t| t.double_spend && t.holding == bsv_wallet_toolbox::services::Holding::Holds);
+    let all = said
+        .iter()
+        .map(|(name, detail)| format!("{name}: {detail}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    if contended {
+        return PostAnswer::Contended { said: all };
+    }
     if let Some((provider, detail)) = said.iter().find(|(_, detail)| says_not_final(detail)) {
         return PostAnswer::NotFinal {
             provider: provider.clone(),
@@ -1421,10 +1436,7 @@ pub fn read_post(results: &[PostBeefResult]) -> PostAnswer {
         said: if said.is_empty() {
             "none answered".to_string()
         } else {
-            said.iter()
-                .map(|(name, detail)| format!("{name}: {detail}"))
-                .collect::<Vec<_>>()
-                .join("; ")
+            all
         },
     }
 }
@@ -2256,6 +2268,15 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
                     report.not_final.push(row.txid.clone());
                 }
             }
+            // Followed as it stands: its record waits for its proof.
+            Ok(PostAnswer::Contended { said }) => {
+                row.reannounce_at = None;
+                row.next_ask_at = pause;
+                report.faults.push(format!(
+                    "{}: a broadcaster holds it beside another transaction that spends the same coin, and one of the two will be mined; not announced again: {said}",
+                    row.txid
+                ));
+            }
             Ok(PostAnswer::Refused { said }) => {
                 row.reannounce_at = None;
                 row.next_ask_at = pause;
@@ -2562,7 +2583,9 @@ fn hear_announce<H: Headers>(
             }
             report.stale_announced.push(row.txid.clone());
         }
-        PostAnswer::NotFinal { said, .. } | PostAnswer::Refused { said } => {
+        PostAnswer::NotFinal { said, .. }
+        | PostAnswer::Contended { said }
+        | PostAnswer::Refused { said } => {
             report.faults.push(format!(
                 "{}: announced once, not taken and no node verdict: {said}",
                 row.txid

@@ -141,8 +141,9 @@ Fields the server's types can serve that no fixture shows. Each is an extension 
 | `createAction` | response | `broadcast.held.since` | When the hold was opened, unix seconds. | 0.19.0 (#746) |
 | `createAction` | response | `broadcast.held.road` | The road that opened it (`createAction`). | 0.19.0 (#746) |
 | `createAction` | response | `broadcast.held.reason` | Why it is held, in words. | 0.19.0 (#746) |
+| `createAction` | response | `broadcast.notSettled` | Present when a broadcaster keeps the payment beside another transaction that spends the same coin: one sentence for a person, that it was handed over, that one of the two will be mined, that it must not be paid again and where to look (`src/not_settled.rs`). Under either value of `REFUSED_PAYMENT_COINS`. | 0.19.0 (#746) |
 | `signAction` | response | `broadcast` | The same word on the signed template's post, with `createAction`'s sub-keys. | 43376b8 (#66) |
-| `internalizeAction` | response | `broadcast` | The same word on the payment's post, with `createAction`'s sub-keys. | 43376b8 (#66) |
+| `internalizeAction` | response | `broadcast` | The same word on the payment's post, with `createAction`'s sub-keys but `notSettled`. | 43376b8 (#66) |
 | `internalizeAction` | response | `broadcast.hint.words.error` | When the post itself errs (`internalize_action.rs`'s `serviceError` on a services fault), the toolbox writes the words as `[{"error": ...}]`, the fault's text. | 43376b8 (#66) |
 | `proveCertificate` | response | `certificate` | bsv-rs's `ProveCertificateResult` carries it when set; fixture 159 proves an empty disclosure, but the toolbox leaves this optional member absent (049 returns its selected encrypted keyring). | the initial release, feb0dd0 |
 | `proveCertificate` | response | `verifier` | As `certificate`. | the initial release, feb0dd0 |

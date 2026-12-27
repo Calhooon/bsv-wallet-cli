@@ -52,9 +52,6 @@ pub(crate) struct ClaimPost {
     pub claim_txid: String,
     pub beef: Vec<u8>,
     pub answer: PostAnswer,
-    /// A broadcaster keeps the claim beside another transaction that spends
-    /// the gift's coin.
-    pub contended: bool,
 }
 
 /// Post the claim through the wallet's broadcasters (`post_beef`: the
@@ -115,16 +112,10 @@ pub(crate) async fn broadcast_claim<V: WalletServices>(
         .post_beef(&beef, std::slice::from_ref(&claim_txid))
         .await
         .map_err(|e| anyhow!("broadcast failed: {e}"))?;
-    let contended = results.iter().flat_map(|r| &r.txid_results).any(|t| {
-        t.txid == claim_txid
-            && t.double_spend
-            && t.holding == bsv_wallet_toolbox::services::Holding::Holds
-    });
     Ok(ClaimPost {
         claim_txid,
         beef,
         answer: tracker_host::read_post(&results),
-        contended,
     })
 }
 
@@ -300,7 +291,7 @@ pub(crate) async fn announce_claim<V: WalletServices, C: Clock>(
                 record: None,
             })
         }
-        PostAnswer::NotFinal { said, .. } | PostAnswer::Refused { said } if post.contended => {
+        PostAnswer::Contended { said } => {
             let refused = HintStatus::Rejected { reason: said };
             let hint = Hint::new("post|contended".to_string(), refused, now);
             let (txid, keep) = (&post.claim_txid, Keep::Record(record));

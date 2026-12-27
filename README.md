@@ -538,7 +538,8 @@ broadcast memory is a hint, kept on record, and retires nothing. A transaction
 is retired only on the definitive absence (the broadcaster's own negative and
 every voting chain index's clean 404), which the follow-up after a served
 broadcast and `reconcile-broadcasts` read; a chain index that could not be
-read completes no absence. Under `serve` it drains the wallet's Arcade SSE
+read completes no absence, and neither does a broadcaster that answers that
+another transaction spends the same coin: it keeps the payment. Under `serve` it drains the wallet's Arcade SSE
 stream before the pass; under `daemon` the monitor holds that stream and the pass drains
 none. Its load: it reads the store and asks the header service for the tip and
 the header at each height a stored path names (one read per height per pass).
@@ -835,6 +836,20 @@ no 4xx body. Under
 exit 1. CORS: `Access-Control-Expose-Headers` carries `Retry-After`, so a
 browser caller can read it.
 
+### Not settled: exit code 3
+
+A broadcaster may answer that another transaction spends the same coin
+(`DOUBLE_SPEND_ATTEMPTED`). It has not refused the payment: it keeps it beside
+the other one, one of the two will be mined, and it may be yours. `send`,
+`split`, `drain`, `gift-send` and `gift-claim` then say `not settled` on stderr
+and exit 3, which is neither done (0) nor failed (1). **Do not pay again**, or
+you may pay twice. `bsv-wallet actions --held` and `GET /tx/<txid>` show what
+became of it. Under `--json` they print one object:
+`{"code": "NOT_SETTLED", "status": "not settled", "txid", "message"}`.
+`createAction` and `signAction` answer 200 with the same sentence in
+`broadcast.notSettled`. No command and no pass retires such a payment or offers
+its coins again, whatever `REFUSED_PAYMENT_COINS` says.
+
 ## One transaction's word
 
 | route | reading |
@@ -966,7 +981,9 @@ broadcaster took, refused by the broadcaster and absent from every chain index
 (the definitive absence), is not retired by `reconcile-broadcasts --execute`,
 `cleanup-abandoned --execute` or the daemon's ticker: they open a hold, and
 its inputs stay spent by it until its proof, a competitor's checked proof or
-the operator's act ends the hold. Under `release` they retire as before. An
+the operator's act ends the hold. Under `release` they retire as before. A
+payment a broadcaster keeps beside another transaction of the same coin is not
+absent: `hold` holds it, `release` leaves it as it stands. An
 open hold is never retired by either command or the ticker under either
 value: `release` governs new absences alone. Both commands' dry runs say what
 `--execute` would hold, and write nothing; on a store the upgrade pass has not
