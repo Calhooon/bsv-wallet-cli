@@ -1180,7 +1180,9 @@ Two of the retire's own answers are reported by the nearest code: a store
 that holds no transaction of that txid to retire is `not_absent`, and a
 status service that knows the payment (in a mempool or on chain) is
 `seen`. `--all` runs step 1 once, before its holds: a hold it ended answers
-`closed`, nothing freed. Each answer is printed as it is made, so a fault on
+`closed`, nothing freed. A hold refused for a newer one built on it is asked
+again once that one is released, so one run ends a chain of any length, and
+each hold is answered once. Each answer is printed as it is made, so a fault on
 a later hold leaves the earlier lines on the screen; the exit is non-zero.
 
 Every refusal exits non-zero and leaves the hold and every coin as they

@@ -1,0 +1,1 @@
+- **`release-held --all --execute` ends a whole chain of held payments in one run (#746).** A held payment is released only after the newer one built on it, and `--all` asked each once, the oldest first, so a chain of N took N runs. A hold refused for a newer one is asked again once that one is released. Each hold is still answered once.

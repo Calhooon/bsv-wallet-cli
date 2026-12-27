@@ -168,7 +168,8 @@ pub async fn answers(
 
 /// [`answers`], each handed to `each` as it is made, so a fault on a later
 /// hold leaves the earlier answers given. `--all` runs the close step once,
-/// before its holds: a hold it ended answers `closed`.
+/// before its holds: a hold it ended answers `closed`. It then goes round
+/// ([`release_all`]).
 ///
 /// # Errors
 ///
@@ -181,10 +182,10 @@ pub async fn answers_each(
     each: &mut dyn FnMut(Answer),
 ) -> Result<()> {
     let found = named(releaser.storage, target).await?;
-    let closed = match (execute, target) {
-        (true, Target::All) => Some(releaser.close(now).await?),
-        _ => None,
-    };
+    if execute && matches!(target, Target::All) {
+        let holds = found.into_iter().flatten().map(|hold| hold.txid);
+        return release_all(releaser, holds.collect(), now, each).await;
+    }
     for one in &found {
         if !execute {
             // A read of the payment's own post record; the dry run writes
@@ -209,14 +210,55 @@ pub async fn answers_each(
             Ok(hold) => hold.txid.as_str(),
             Err(txid) => txid.as_str(),
         };
-        let verdict = match closed.as_ref() {
-            Some(report) => match closed_by(report, txid) {
-                Some(by) => Verdict::Closed(by),
-                None => releaser.release_open(txid, now).await?,
-            },
-            None => releaser.release(txid, now).await?,
-        };
+        let verdict = releaser.release(txid, now).await?;
         each(executed_answer(txid, &verdict));
+    }
+    Ok(())
+}
+
+/// `release-held --all --execute`: the close step, then each of `holds`. One that
+/// is built on another held one is released first, so a hold refused for the
+/// newer payment built on it is asked again once that one is released: one run
+/// ends a chain of any length, in whatever order its holds were opened, and
+/// each hold is answered once. The run is over when a round releases nothing
+/// that another waited for.
+async fn release_all(
+    releaser: &Releaser<'_>,
+    holds: Vec<String>,
+    now: i64,
+    each: &mut dyn FnMut(Answer),
+) -> Result<()> {
+    let closed = releaser.close(now).await?;
+    let mut asked = holds;
+    let mut waiting: Vec<(String, String)> = Vec::new();
+    loop {
+        let mut released = false;
+        for txid in std::mem::take(&mut asked) {
+            let verdict = match closed_by(&closed, &txid) {
+                Some(by) => Verdict::Closed(by),
+                None => releaser.release_open(&txid, now).await?,
+            };
+            if let Verdict::Refused(Refusal::MayBeMinedAbove(newer)) = verdict {
+                waiting.push((txid, newer));
+                continue;
+            }
+            released |= matches!(verdict, Verdict::Released(_));
+            each(executed_answer(&txid, &verdict));
+        }
+        if released {
+            for (txid, newer) in std::mem::take(&mut waiting) {
+                match crate::refusal_hold::is_held(releaser.storage.pool(), &newer).await? {
+                    true => waiting.push((txid, newer)),
+                    false => asked.push(txid),
+                }
+            }
+        }
+        if asked.is_empty() {
+            break;
+        }
+    }
+    for (txid, newer) in waiting {
+        each(refused(&txid, &Refusal::MayBeMinedAbove(newer)));
     }
     Ok(())
 }
