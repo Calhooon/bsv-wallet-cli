@@ -297,7 +297,8 @@ pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
 /// [`objection`] over what is built on `root`, for a road that has judged
 /// `root` itself and ends it through a door that ends what is built on it too,
 /// or frees its coins: the follow-up of a post, the aborts, the release of a
-/// hold whose payment is failed already. Reads the store alone.
+/// hold whose payment is failed already, `cleanup-abandoned`'s own verdict.
+/// Reads the store alone.
 ///
 /// # Errors
 ///

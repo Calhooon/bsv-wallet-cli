@@ -47,6 +47,7 @@ use crate::config::RefusedPaymentCoins;
 use crate::refusal_hold::{Holding, Road};
 
 mod back_on_replaced;
+mod cleanup_above;
 mod cleanup_beaten;
 mod cleanup_depth;
 // A header at a height with a merkle root, for the tests of phase (c).

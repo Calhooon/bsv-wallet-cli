@@ -104,6 +104,10 @@ pub struct ReconcileReport {
     /// kept, never abandoned (bsv-stack-lean #66; #24). They stay, re-asked,
     /// until a proof, a node verdict or a competitor's checked proof.
     pub absent_announced: Vec<String>,
+    /// txids DEFINITIVELY absent, each with a payment built on it that may
+    /// still be mined by a broadcaster's doing
+    /// ([`crate::retire_guard::may_be_mined`]): kept, never abandoned.
+    pub kept_below: Vec<(String, String)>,
     /// txids a broadcaster keeps beside another transaction that spends the
     /// same coin, by its status now or its last word on record: they may still
     /// be mined, so they are never abandoned, under either value.
@@ -211,7 +215,8 @@ impl ReconcileReport {
 ///    WhatsOnChain), read as a [`PresenceReport`]: the chain index holding it
 ///    ⇒ kept; DEFINITIVE absence (broadcaster JSON-404 AND index 404) ⇒
 ///    abandoned when no broadcaster ever took it (the tracker's `built`),
-///    kept when one did; the chain index answering 404 while the broadcaster
+///    kept when one did, or when what is built on it may still be mined; the
+///    chain index answering 404 while the broadcaster
 ///    merely holds or has seen it ⇒ the absence clock, named and kept on
 ///    both sides of `BROADCAST_ABSENCE_MINUTES` (default 30): the
 ///    broadcaster holding it is its acceptance, and the tracker refuses the
@@ -696,6 +701,15 @@ where
                 crate::refusal_hold::AtAbsence::Retire => {}
             }
         }
+        // It went to a broadcaster inside the bytes of what is built on it, so
+        // it stands for as long as that may be mined. A competitor's proof
+        // (`DeadConflict`) says that neither can be.
+        if verdict == Verdict::DeadAbsent {
+            if let Some((above, _)) = crate::retire_guard::kept_above(storage, &txid).await? {
+                report.kept_below.push((txid, above));
+                continue;
+            }
+        }
         match verdict {
             Verdict::Kept => report.kept.push(txid.clone()),
             Verdict::Inconclusive => report.inconclusive.push(txid.clone()),
@@ -1132,6 +1146,11 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
             txid
         );
     }
+    for (txid, above) in &report.kept_below {
+        println!(
+            "    keep (absent everywhere, but {above} is built on it and may still be mined): {txid}"
+        );
+    }
     for txid in &report.contended {
         println!("    {CONTENDED_NOTE}: {txid}");
     }
@@ -1397,7 +1416,8 @@ mod tests {
             "CREATE TABLE transactions (
                 transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 txid TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL,
-                updated_at TEXT, is_outgoing INTEGER NOT NULL DEFAULT 1, raw_tx BLOB)",
+                updated_at TEXT, is_outgoing INTEGER NOT NULL DEFAULT 1, raw_tx BLOB,
+                user_id INTEGER NOT NULL DEFAULT 1)",
         )
         .write_on(&store)
         .await
@@ -1407,7 +1427,8 @@ mod tests {
                 output_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 transaction_id INTEGER NOT NULL, spendable INTEGER NOT NULL DEFAULT 0,
                 spent_by INTEGER, satoshis INTEGER NOT NULL DEFAULT 0, vout INTEGER NOT NULL DEFAULT 0,
-                txid TEXT, basket_id INTEGER, updated_at TEXT);
+                txid TEXT, basket_id INTEGER, updated_at TEXT,
+                user_id INTEGER NOT NULL DEFAULT 1);
              CREATE TABLE proven_txs (txid TEXT, raw_tx BLOB, height INTEGER,
                 merkle_root TEXT, merkle_path BLOB)",
         )
@@ -1434,7 +1455,13 @@ mod tests {
                 status TEXT NOT NULL DEFAULT 'unknown', attempts INTEGER NOT NULL DEFAULT 0,
                 txid TEXT NOT NULL UNIQUE, proven_tx_id INTEGER, updated_at TEXT,
                 history TEXT NOT NULL DEFAULT '{}', raw_tx BLOB);
-             CREATE TABLE tx_inputs (txid TEXT, source_txid TEXT, source_vout INTEGER)",
+             CREATE TABLE tx_inputs (txid TEXT, source_txid TEXT, source_vout INTEGER,
+                vin INTEGER);
+             CREATE TABLE proof_root_checks (txid TEXT PRIMARY KEY, height INTEGER,
+                merkle_root TEXT, checked_at TEXT);
+             CREATE TABLE action_relations (transaction_id INTEGER, other_txid TEXT, kind TEXT,
+                holds INTEGER, caller_word TEXT);
+             CREATE TABLE monitor_events (event TEXT, details TEXT)",
         )
         .write_on(&store)
         .await

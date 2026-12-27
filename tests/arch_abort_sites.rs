@@ -98,6 +98,19 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
         "poisoned_descendants(",
         "objection(",
     ),
+    // `cleanup-abandoned` ends a payment by its own writes, not the library's.
+    (
+        "src/commands/cleanup_abandoned.rs",
+        "reconcile_with",
+        "kept_above(",
+        "write_tx(",
+    ),
+    (
+        "src/commands/cleanup_abandoned.rs",
+        "reconcile_with",
+        "kept_above(",
+        "mark_failed(",
+    ),
     (
         "src/refusal_hold/release.rs",
         "claim_failed",
@@ -120,7 +133,8 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
 
 /// The functions between a guard and the library's call: each is called from
 /// one place, so no road goes round the guard.
-const ONCE: [&str; 4] = [
+const ONCE: [&str; 5] = [
+    "mark_failed(",
     "retire_claimed(",
     "library_retire(",
     "absent_untaken(",
