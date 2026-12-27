@@ -25,6 +25,7 @@ use crate::test_support::{p2pkh, raw_tx, txid_of};
 use crate::tracker_host::TickOptions;
 
 mod built_on;
+mod every_road;
 
 /// The blocks of the wallet's three coins.
 const COINS_AT: [u32; 3] = [901, 902, 903];
@@ -60,7 +61,12 @@ impl Beaten {
     /// [`Self::new`], the competitor taking the first `taken` coins of P.
     async fn over(held: bool, taken: usize) -> Self {
         let identity = "02".to_string() + &"ab".repeat(32);
-        let (storage, user, basket) = storage_for_named(&identity, "cleanup-beaten").await;
+        Self::owned_by(&identity, held, taken).await
+    }
+
+    /// [`Self::over`], the store `identity`'s.
+    async fn owned_by(identity: &str, held: bool, taken: usize) -> Self {
+        let (storage, user, basket) = storage_for_named(identity, "cleanup-beaten").await;
         crate::store::first_open(&storage).await.unwrap();
         let mut coins = Vec::new();
         for (seed, height) in (0xa1..).zip(COINS_AT) {
