@@ -306,8 +306,8 @@ pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
 /// `root` itself and ends it through a door that ends what is built on it too,
 /// or frees its coins: the follow-up of a post, the aborts, the release of a
 /// hold whose payment is failed already, `cleanup-abandoned`'s own verdict. A
-/// `failed` one whose hold is open is asked too: it may still be mined, and its
-/// parents with it, until its hold ends. Reads the store alone.
+/// `failed` one that may still be mined is asked too ([`failed_kept_above`]).
+/// Reads the store alone.
 ///
 /// # Errors
 ///
@@ -316,8 +316,37 @@ pub async fn kept_above(storage: &StorageSqlx, root: &str) -> Result<Option<(Str
     let above = storage.poisoned_descendants(root).await?;
     let ends = above.into_iter().filter(|tx| tx.is_retirable());
     let mut members: Vec<String> = ends.map(|tx| tx.txid).filter(|t| !t.is_empty()).collect();
-    members.extend(crate::store::refusal_hold::failed_and_held_above(storage.pool(), root).await?);
+    members.extend(failed_kept_above(storage, root).await?);
     objection(storage, root, &members).await
+}
+
+/// The `failed` payments built on `root` that may still be mined all the same:
+/// one whose hold is open, one with a post in flight, and one that a
+/// broadcaster took or contends by its last word. A road of the wallet
+/// library's fails a payment and asks none of this. Any other failed one was
+/// judged when it was ended, and keeps nobody.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn failed_kept_above(storage: &StorageSqlx, root: &str) -> Result<Vec<String>> {
+    use crate::refusal_hold::release::{may_hold_now, Why};
+    let mut kept = crate::store::refusal_hold::failed_above(storage.pool(), root).await?;
+    let mut at = 0;
+    while let Some(txid) = kept.get(at) {
+        let stays = crate::store::refusal_hold::is_held(storage.pool(), txid).await?
+            || post_in_flight(storage, txid).await?
+            || may_hold_now(storage, txid, None)
+                .await?
+                .iter()
+                .any(|one| matches!(one.why, Why::Took | Why::Contending));
+        if stays {
+            at += 1;
+        } else {
+            kept.remove(at);
+        }
+    }
+    Ok(kept)
 }
 
 /// The first of `members` that may still be mined by a broadcaster's doing
