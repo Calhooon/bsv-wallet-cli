@@ -1028,6 +1028,44 @@ async fn select_stale_reqs(
     .await?)
 }
 
+/// Say what `poison` retired of what is built on its origin, or would; how
+/// many it retired.
+fn print_descendants(poison: &bsv_wallet_toolbox::PoisonReport, execute: bool) -> usize {
+    let descendants: Vec<_> = poison.chain.iter().filter(|t| t.depth > 0).collect();
+    if descendants.is_empty() {
+        return 0;
+    }
+    println!(
+        "    {} unproven descendant(s) of {} {}:",
+        descendants.len(),
+        poison.origin,
+        if execute {
+            "retired"
+        } else {
+            "would be retired"
+        }
+    );
+    for tx in &descendants {
+        println!(
+            "        depth {} {} ({}{})",
+            tx.depth,
+            tx.txid,
+            tx.status,
+            if tx.is_outgoing { "" } else { ", received" }
+        );
+    }
+    if !poison.executed {
+        return 0;
+    }
+    for p in &poison.internalized {
+        println!(
+            "        internalized payment {}:{} ({} sats) traces to a phantom source: unspendable",
+            p.txid, p.vout, p.satoshis
+        );
+    }
+    poison.retirable_txids().len()
+}
+
 pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
     let preview =
         crate::refusal_hold::upgrade_when(execute, ctx.wallet.storage(), &ctx.config).await;
@@ -1161,60 +1199,27 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
             absence_minutes: report.absence_minutes,
             tick: &tick,
         };
-        let poison = match crate::broadcast_reconcile::retire_never_announced(
+        let guarded = crate::broadcast_reconcile::retire_never_announced(
             ctx.wallet.storage(),
             ctx.wallet.services(),
             &txid,
             &act,
         )
-        .await?
-        {
-            crate::broadcast_reconcile::Guarded::Ran(poison) => poison,
-            crate::broadcast_reconcile::Guarded::Kept { taken, .. } => {
-                println!(
+        .await?;
+        for part in guarded.parts() {
+            match part {
+                crate::broadcast_reconcile::Guarded::Ran(poison) => {
+                    descendants_retired += print_descendants(&poison, execute);
+                }
+                crate::broadcast_reconcile::Guarded::Kept { taken, .. } => println!(
                     "    the unproven descendants of {} are kept: a broadcaster took or still keeps {}",
                     txid, taken
-                );
-                continue;
-            }
-            crate::broadcast_reconcile::Guarded::Unanswered(why) => {
-                println!(
+                ),
+                crate::broadcast_reconcile::Guarded::Unanswered(why) => println!(
                     "    the unproven descendants of {} are kept, asked again next time: {}",
                     txid, why
-                );
-                continue;
-            }
-        };
-        let descendants: Vec<_> = poison.chain.iter().filter(|t| t.depth > 0).collect();
-        if descendants.is_empty() {
-            continue;
-        }
-        println!(
-            "    {} unproven descendant(s) of {} {}:",
-            descendants.len(),
-            txid,
-            if execute {
-                "retired"
-            } else {
-                "would be retired"
-            }
-        );
-        for tx in &descendants {
-            println!(
-                "        depth {} {} ({}{})",
-                tx.depth,
-                tx.txid,
-                tx.status,
-                if tx.is_outgoing { "" } else { ", received" }
-            );
-        }
-        if poison.executed {
-            descendants_retired += poison.retirable_txids().len();
-            for p in &poison.internalized {
-                println!(
-                    "        internalized payment {}:{} ({} sats) traces to a phantom source: unspendable",
-                    p.txid, p.vout, p.satoshis
-                );
+                ),
+                crate::broadcast_reconcile::Guarded::Parted { .. } => {}
             }
         }
     }

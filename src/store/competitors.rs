@@ -118,6 +118,41 @@ pub async fn beaten_ancestor(reader: &SqlitePool, txid: &str) -> Result<Option<C
     Ok(None)
 }
 
+/// The `failed` payments of this store that `txid` is built on, at any
+/// distance, the nearest first, read through the bytes and no further than a
+/// `completed` one.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn failed_ancestors(reader: &SqlitePool, txid: &str) -> Result<Vec<String>> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut next = VecDeque::from([txid.to_string()]);
+    let mut failed = Vec::new();
+    while let Some(at) = next.pop_front() {
+        if !seen.insert(at.clone()) {
+            continue;
+        }
+        // One txid may have a row for each of the store's users.
+        let rows: Vec<(String, Option<Vec<u8>>)> = sqlx::query_as(
+            "SELECT t.status, COALESCE(t.raw_tx, r.raw_tx) FROM transactions t \
+             LEFT JOIN proven_tx_reqs r ON r.txid = t.txid WHERE t.txid = ?",
+        )
+        .bind(&at)
+        .fetch_all(reader)
+        .await?;
+        if rows.iter().any(|(status, _)| status == "completed") {
+            continue;
+        }
+        if at != txid && rows.iter().any(|(status, _)| status == "failed") {
+            failed.push(at);
+        }
+        let spent = rows.iter().find_map(|(_, raw)| inputs_of(raw.as_ref()?));
+        next.extend(spent.into_iter().flatten().map(|(source, _)| source));
+    }
+    Ok(failed)
+}
+
 /// Whether a transaction of this store that is not `failed`, other than the
 /// row `retired`, spends `source`.`vout`, read from its bytes (the row's, or
 /// its proof's once a purge cleared them). The search is for the outpoint's

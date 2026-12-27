@@ -788,13 +788,16 @@ impl Releaser<'_> {
             absence_minutes: self.absence_minutes,
             tick: self.tick,
         };
-        match retire_never_announced(storage, services, txid, &dry).await? {
-            Guarded::Kept { taken, .. } => return Ok(Some(taken_in_the_set(&taken))),
-            Guarded::Unanswered(why) => return Ok(Some(Refusal::Unanswered(why))),
-            Guarded::Ran(poison) if poison.outcome != PoisonOutcome::Retired => {
-                return Ok(Some(not_retired(&poison.outcome)));
+        let guarded = retire_never_announced(storage, services, txid, &dry).await?;
+        for part in guarded.parts() {
+            match part {
+                Guarded::Kept { taken, .. } => return Ok(Some(taken_in_the_set(&taken))),
+                Guarded::Unanswered(why) => return Ok(Some(Refusal::Unanswered(why))),
+                Guarded::Ran(poison) if poison.outcome != PoisonOutcome::Retired => {
+                    return Ok(Some(not_retired(&poison.outcome)));
+                }
+                Guarded::Ran(_) | Guarded::Parted { .. } => {}
             }
-            Guarded::Ran(_) => {}
         }
         match claim(storage, txid).await? {
             Ok(prior) => self.retire_claimed(txid, prior).await,

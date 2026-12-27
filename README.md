@@ -866,7 +866,7 @@ sentence in `broadcast.notSettled` for not settled. That member is the one to
 branch on; `broadcast.held` beside it says only that a hold is open. No command
 and no pass retires a payment a broadcaster contends or offers its coins again,
 whatever `REFUSED_PAYMENT_COINS` says, until another transaction that spends the
-same coin, or a coin of the payment it is built on, is proven `SPEND_DEPTH`
+same coin, or a coin of any payment it is built on, is proven `SPEND_DEPTH`
 blocks deep: then it can never be mined.
 
 ## One transaction's word

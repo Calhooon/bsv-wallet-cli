@@ -24,6 +24,8 @@ use crate::test_support::posts::contends_on_record;
 use crate::test_support::{p2pkh, raw_tx, txid_of};
 use crate::tracker_host::TickOptions;
 
+mod built_on;
+
 /// The blocks of the wallet's three coins.
 const COINS_AT: [u32; 3] = [901, 902, 903];
 

@@ -82,7 +82,7 @@
 //! by default). The daemon's ticker runs the sweep and the locked-input
 //! re-checks.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -521,21 +521,21 @@ pub async fn run_pass(
         if covered.contains(&root) {
             continue;
         }
-        match retire_never_announced(storage, services, &root, &act).await? {
-            Guarded::Ran(poison) => {
-                log_poison(&poison, reason, opts.execute);
-                covered.insert(poison.origin.clone());
-                covered.extend(poison.climbed.iter().cloned());
-                for tx in &poison.chain {
-                    covered.insert(tx.txid.clone());
+        let guarded = retire_never_announced(storage, services, &root, &act).await?;
+        for part in guarded.parts() {
+            match part {
+                Guarded::Ran(poison) => {
+                    log_poison(&poison, reason, opts.execute);
+                    cover(&mut covered, &poison);
+                    report.retired.push(poison);
                 }
-                report.retired.push(poison);
+                Guarded::Kept { members, taken } => {
+                    covered.extend(members);
+                    report.kept_announced.push((root.clone(), taken));
+                }
+                Guarded::Unanswered(why) => log_unanswered(&root, &why),
+                Guarded::Parted { .. } => {}
             }
-            Guarded::Kept { members, taken } => {
-                covered.extend(members);
-                report.kept_announced.push((root, taken));
-            }
-            Guarded::Unanswered(why) => log_unanswered(&root, &why),
         }
     }
 
@@ -638,21 +638,21 @@ pub async fn run_sweep(
         if covered.contains(&root) {
             continue;
         }
-        match retire_never_announced(storage, services, &root, &act).await? {
-            Guarded::Ran(report) => {
-                log_poison(&report, "sweep", execute);
-                covered.insert(report.origin.clone());
-                covered.extend(report.climbed.iter().cloned());
-                for tx in &report.chain {
-                    covered.insert(tx.txid.clone());
+        let guarded = retire_never_announced(storage, services, &root, &act).await?;
+        for part in guarded.parts() {
+            match part {
+                Guarded::Ran(report) => {
+                    log_poison(&report, "sweep", execute);
+                    cover(&mut covered, &report);
+                    poison.push(report);
                 }
-                poison.push(report);
+                Guarded::Kept { members, taken } => {
+                    covered.extend(members);
+                    kept_announced.push((root.clone(), taken));
+                }
+                Guarded::Unanswered(why) => log_unanswered(&root, &why),
+                Guarded::Parted { .. } => {}
             }
-            Guarded::Kept { members, taken } => {
-                covered.extend(members);
-                kept_announced.push((root, taken));
-            }
-            Guarded::Unanswered(why) => log_unanswered(&root, &why),
         }
     }
     let locked = storage
@@ -676,6 +676,32 @@ pub(crate) enum Guarded {
     /// the set, or holds one as an orphan. Which, in words. Asked again at
     /// the next pass.
     Unanswered(String),
+    /// What is built on a payment beaten at the depth went (one report for
+    /// each such payment), and the rest of the set was judged without it.
+    Parted {
+        ended: Vec<PoisonReport>,
+        rest: Box<Guarded>,
+    },
+}
+
+impl Guarded {
+    /// Each thing that was done, in order: never [`Guarded::Parted`].
+    pub(crate) fn parts(self) -> Vec<Guarded> {
+        match self {
+            Self::Parted { ended, rest } => {
+                let ended = ended.into_iter().map(Self::Ran);
+                ended.chain(rest.parts()).collect()
+            }
+            one => vec![one],
+        }
+    }
+}
+
+/// The transactions `report` speaks of are not roots of this pass any more.
+fn cover(covered: &mut HashSet<String>, report: &PoisonReport) {
+    covered.insert(report.origin.clone());
+    covered.extend(report.climbed.iter().cloned());
+    covered.extend(report.chain.iter().map(|tx| tx.txid.clone()));
 }
 
 /// How a retire is run.
@@ -724,7 +750,9 @@ fn silent_sources(services: &dyn WalletServices, since: DateTime<Utc>) -> Vec<St
 /// unproven descendant; the root's alive check runs and writes nothing but
 /// the chain-evidence row it always writes); each of its retirable members
 /// is then asked of [`crate::retire_guard::broadcaster_took`]. Only a set
-/// no broadcaster took is retired.
+/// no broadcaster took or contends is retired whole. What is built on a payment
+/// beaten at the depth goes all the same ([`Guarded::Parted`]): it can never
+/// be mined.
 ///
 /// The library retires nothing while a status source has not answered: its
 /// service fault is [`Guarded::Unanswered`] here, naming the source, so it
@@ -772,72 +800,147 @@ async fn guarded_retire(
     let &RetireAct {
         execute,
         absence_minutes,
-        tick,
+        ..
     } = act;
     let dry = storage
         .retire_poisoned_chain_from(services, origin, "invalid", false, absence_minutes)
         .await?;
-    if dry.outcome == PoisonOutcome::Retired {
-        // The root, the climb (each a descendant of the root) and the
-        // descendants: every transaction of the set that is still retirable.
-        let mut members = dry.retirable_txids();
-        if let Some(taken) =
-            crate::retire_guard::first_taken(storage.pool(), members.iter().map(String::as_str))
-                .await?
-        {
+    // The root, the climb (each a descendant of the root) and the
+    // descendants: every transaction of the set that is still retirable.
+    let mut members = dry.retirable_txids();
+    let retired = dry.outcome == PoisonOutcome::Retired;
+    let mut ended = Vec::new();
+    if !retired || objection(storage, origin, &members).await?.is_some() {
+        // The whole set does not go. What is built on a payment beaten at the
+        // depth can never be mined, whatever a broadcaster says of it: it goes
+        // alone, and the guard is asked of the others.
+        let mut roots: Vec<String> = Vec::new();
+        for (member, root) in built_on_beaten(storage, services, &members, act.tick).await? {
+            members.retain(|one| *one != member);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        let kept = match retired {
+            true => objection(storage, origin, &members).await?,
+            false => None,
+        };
+        if kept.is_some() || !retired {
+            for root in &roots {
+                let went = storage.retire_poisoned_chain(services, root, "invalid", execute);
+                ended.push(went.await?);
+            }
+        }
+        if let Some((taken, why)) = kept {
             tracing::warn!(
                 origin = %origin,
                 root = %dry.root,
                 taken = %taken,
-                "retire refused: a broadcaster took a transaction of the set; it stays, re-asked, until a proof, a node verdict or a competitor's checked proof"
+                "retire refused: {why}"
             );
             members.push(origin.to_string());
-            return Ok(Guarded::Kept { members, taken });
-        }
-        // The origin was judged on its own road, `release-held`'s wait among
-        // them; nothing has judged the others. One a broadcaster contends may
-        // still be mined, unless the root it is built on never can be: a
-        // competitor's checked proof took the root's coin at the depth.
-        for member in members.iter().filter(|member| *member != origin) {
-            let kept = crate::refusal_hold::release::kept_on_record(storage, member).await?;
-            if kept != Some(crate::refusal_hold::release::Why::Contending) {
-                continue;
-            }
-            if beaten_at_depth(storage, services, &dry.root, tick).await? {
-                break;
-            }
-            let taken = member.clone();
-            tracing::warn!(
-                origin = %origin,
-                root = %dry.root,
-                contended = %taken,
-                "retire refused: a broadcaster keeps a transaction of the set beside another that spends the same coin; it may still be mined"
-            );
-            members.push(origin.to_string());
-            return Ok(Guarded::Kept { members, taken });
+            return Ok(parted(ended, Guarded::Kept { members, taken }));
         }
     }
     if !execute {
-        return Ok(Guarded::Ran(dry));
+        return Ok(parted(ended, Guarded::Ran(dry)));
     }
-    Ok(Guarded::Ran(
-        storage
-            .retire_poisoned_chain_from(services, origin, "invalid", true, absence_minutes)
-            .await?,
-    ))
+    let ran = storage
+        .retire_poisoned_chain_from(services, origin, "invalid", true, absence_minutes)
+        .await?;
+    Ok(parted(ended, Guarded::Ran(ran)))
 }
 
-/// Whether the competitor of `root` stands at the spend depth now, by the
-/// checked proof the root's row keeps ([`crate::competitor_depth`]).
-async fn beaten_at_depth(
+/// `rest`, with what went apart from it when anything did.
+fn parted(ended: Vec<PoisonReport>, rest: Guarded) -> Guarded {
+    if ended.is_empty() {
+        return rest;
+    }
+    Guarded::Parted {
+        ended,
+        rest: Box::new(rest),
+    }
+}
+
+/// The first of `members` that may still be mined by a broadcaster's word, and
+/// why its set is kept: one a broadcaster took; else one a broadcaster
+/// contends, but for `origin`, which was judged on its own road
+/// (`release-held`'s wait among them) where nothing has judged the others.
+async fn objection(
+    storage: &StorageSqlx,
+    origin: &str,
+    members: &[String],
+) -> Result<Option<(String, &'static str)>> {
+    let of_the_set = members.iter().map(String::as_str);
+    if let Some(taken) = crate::retire_guard::first_taken(storage.pool(), of_the_set).await? {
+        return Ok(Some((
+            taken,
+            "a broadcaster took a transaction of the set; it stays, re-asked, until a proof, a \
+             node verdict or a competitor's checked proof",
+        )));
+    }
+    for member in members.iter().filter(|member| *member != origin) {
+        let kept = crate::refusal_hold::release::kept_on_record(storage, member).await?;
+        if kept == Some(crate::refusal_hold::release::Why::Contending) {
+            return Ok(Some((
+                member.clone(),
+                "a broadcaster keeps a transaction of the set beside another that spends the \
+                 same coin; it may still be mined",
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// Those of `members` built, at any distance, on a failed payment of ours
+/// whose competitor stands at the spend depth now, each with that payment (its
+/// nearest): by the checked proof the payment's row keeps
+/// ([`crate::competitor_depth`]). One whose row could not be read is not known
+/// to be beaten.
+async fn built_on_beaten(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
-    root: &str,
+    members: &[String],
     tick: &TickOptions,
-) -> Result<bool> {
+) -> Result<Vec<(String, String)>> {
+    let mut above = Vec::new();
+    for member in members {
+        let failed = crate::store::competitors::failed_ancestors(storage.pool(), member).await?;
+        above.extend((!failed.is_empty()).then(|| (member.clone(), failed)));
+    }
+    if above.is_empty() {
+        return Ok(Vec::new());
+    }
     let now = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
     let mut judge = crate::competitor_depth::Judge::begin(storage, services, tick, now).await?;
-    judge.kept_at_depth(root).await
+    let mut judged: HashMap<String, bool> = HashMap::new();
+    let mut built = Vec::new();
+    for (member, failed) in above {
+        for payment in failed {
+            let beaten = match judged.get(&payment) {
+                Some(beaten) => *beaten,
+                None => {
+                    let read = judge.kept_at_depth(&payment).await;
+                    let beaten = read.unwrap_or_else(|e| {
+                        tracing::warn!(
+                            marker = "beaten_not_judged",
+                            txid = %payment,
+                            error = %e,
+                            "whether another transaction beat this payment could not be read: what is built on it is kept"
+                        );
+                        false
+                    });
+                    judged.insert(payment.clone(), beaten);
+                    beaten
+                }
+            };
+            if beaten {
+                built.push((member, payment));
+                break;
+            }
+        }
+    }
+    Ok(built)
 }
 
 /// What one pass of the served loop did.
