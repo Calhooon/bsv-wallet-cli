@@ -53,13 +53,13 @@ fn why(hold: &OpenHold, waiting: &[MayHold]) -> String {
     } else if contended {
         let said = who_may_hold(waiting, "it");
         format!("{said}; one of the two will be mined, and it may be this one")
+    } else if waiting.iter().any(|one| one.why == Why::Took) {
+        let said = who_may_hold(waiting, "it");
+        format!("{said}; its hold stays until its proof")
     } else if hold.reason == crate::refusal_hold::CONTENDED_REASON {
         hold.reason.clone()
     } else if waiting.is_empty() {
         "refused by every broadcaster that received it, and absent everywhere".to_string()
-    } else if waiting.iter().any(|one| one.why == Why::Took) {
-        let said = who_may_hold(waiting, "it");
-        format!("{said}; its hold stays until its proof")
     } else {
         format!("not settled: {}", who_may_hold(waiting, "it"))
     }

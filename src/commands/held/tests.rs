@@ -232,6 +232,19 @@ fn a_contended_payments_mark_says_that_it_may_still_be_mined() {
     }
 }
 
+/// A hold opened as contended whose payment a broadcaster took since: the mark
+/// says that it was taken, not the reason the hold was opened with (#746).
+#[test]
+fn a_contended_payment_taken_since_is_marked_taken() {
+    let reason = crate::refusal_hold::CONTENDED_REASON;
+    let held = hold("cc", Road::CreateAction, reason, 4_000);
+    let held = marked(held, &[may("Bitails", Why::Took)]);
+    let line = mark(&held, NOW);
+    assert!(line.contains("Bitails took it"), "{line}");
+    assert!(line.contains("its hold stays until its proof"), "{line}");
+    assert!(!line.contains(reason), "{line}");
+}
+
 /// A payment a broadcaster never answered about was not refused by it: the
 /// mark names who did not answer, whichever road held it, in the listing and
 /// under `--json` (#746).
