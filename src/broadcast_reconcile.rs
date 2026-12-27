@@ -909,7 +909,14 @@ fn log_unjudged(dry: &PoisonReport, ran: &PoisonReport) {
 /// its dry run does not: the request asks for its proof from now on, and a
 /// standing transaction reads as taken. It is written here because the real
 /// run could retire instead. The history's counts go as the library's own
-/// `history_when_taken!` takes them.
+/// `history_when_taken!` takes them: the two statements are those of the
+/// alive branch of its `retire_poisoned_chain` (`poisoned_chain.rs`), and a
+/// test holds them to it word by word.
+///
+/// No other pass writes this within a tick (a test holds it): the tracker
+/// keeps its word on its own rows, under `serve` nothing else runs, and the
+/// monitor's un-fail pass looks at a failed payment again an hour after its
+/// last write.
 async fn raise_seen_root(storage: &StorageSqlx, root: &str) -> Result<()> {
     let now = Utc::now();
     let mut write = storage.write_tx().await?;

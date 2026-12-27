@@ -341,3 +341,51 @@ async fn a_payment_with_a_kept_one_built_on_it_is_ended_by_no_road() {
         }
     }
 }
+
+/// Why this wallet writes a seen root's words itself ([`raise_seen_root`]): no
+/// other pass does within a tick. Beside a status source that holds the root,
+/// the tracker's pass and another dry run leave its words as they are, and
+/// they are all that runs under `serve`; the library's monitor, which `daemon`
+/// runs too, looks at a failed payment again an hour after its last write.
+#[tokio::test]
+async fn no_other_pass_raises_a_seen_root_within_a_tick() {
+    use bsv_wallet_toolbox::{MonitorStorage, WalletStorageProvider};
+    let root = crate::test_support::fixture_txid(0xc2);
+    for (tx, req, raised) in [
+        ("failed", "invalid", ("failed", "unmined")),
+        ("sending", "unsent", ("unproven", "unmined")),
+    ] {
+        let (storage, user, _) = wallet_storage().await;
+        let now = Utc::now();
+        insert_tx(&storage, user, &root, tx, &now.to_rfc3339()).await;
+        insert_req(&storage, &root, req, "{}").await;
+        sqlx::query("UPDATE proven_tx_reqs SET updated_at = ? WHERE txid = ?")
+            .bind(now)
+            .bind(&root)
+            .write_on(&storage)
+            .await
+            .unwrap();
+        let services = std::sync::Arc::new(status_source(vec![answers(Some(&root))]));
+        let opts = TickOptions::default();
+        crate::tracker_host::tick(&storage, services.as_ref(), &SystemClock, &opts)
+            .await
+            .unwrap();
+        storage
+            .retire_poisoned_chain_from(services.as_ref(), &root, "invalid", false, 30)
+            .await
+            .unwrap();
+        if tx == "failed" {
+            storage.set_services(services.clone());
+            MonitorStorage::synchronize_transaction_statuses(&storage)
+                .await
+                .unwrap();
+            MonitorStorage::review_status(&storage).await.unwrap();
+            MonitorStorage::un_fail(&storage).await.unwrap();
+        }
+        let (now_tx, now_req, _) = words(&storage, &root).await;
+        assert_eq!((now_tx.as_str(), now_req.as_str()), (tx, req), "no other");
+        retired_from(&storage, &services, &root).await;
+        let (now_tx, now_req, _) = words(&storage, &root).await;
+        assert_eq!((now_tx.as_str(), now_req.as_str()), raised, "this one");
+    }
+}
