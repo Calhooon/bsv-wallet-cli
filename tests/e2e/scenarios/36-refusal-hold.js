@@ -25,10 +25,11 @@
  *      The hold stands, the payment and its request keep their words, C's
  *      coin stays spent by it, and `balance` still names the hold. The dry
  *      run of step 3 names them too. Then the wallet offers the payment
- *      again (`bsv-wallet tick`, the wallet library's pass, once: the stub
- *      refuses it and the two are silent again), which the library records.
- *      Its record of a later offer names no transaction, so no answer in it
- *      is read as the payment's: a second offer follows, one age later;
+ *      again (`bsv-wallet tick`, the wallet library's pass, twice, one age
+ *      apart: the stub refuses each and the two are silent again). After each
+ *      the refusal names the same two and never the stub's broadcaster, whose
+ *      refusal the library's record of the posts keeps as "keeps nothing"
+ *      (its table's ARC and Arcade row: the word `REJECTED`);
  *   5. with that offer made one age threshold after the unanswered post
  *      (`TRACKER_AGE_SECS` set to one second for the command) the wait is
  *      over, and the release meets the next refusal, `not_answered`, naming
@@ -229,12 +230,9 @@ module.exports = {
         const offers = sql(walletC, `SELECT COUNT(*) FROM proven_tx_reqs r, json_each(r.history, '$.notes') n WHERE r.txid = '${txid}' AND json_extract(n.value, '$.what') = 'sendWaitingHint'`);
         assert(offers === String(nth), `the library recorded offer ${nth} on the request: ${offers}`);
         untouched(`offered again (${nth})`);
-        if (nth === 1) {
-          // The refusal in that record names no transaction, so the stub's broadcaster is
-          // waited for too, from this offer on: the next one lifts it.
-          const unnamed = run(walletC, ['--json', 'release-held', txid, '--execute'], age);
-          assert(parseCliJson(unnamed.stdout).holds[0].refused === 'post_unanswered', `a refusal that names no transaction lifts nothing: ${unnamed.stdout}`);
-        }
+        // The wallet's own wait stands under the default age, for the two that never answered alone.
+        const waits = run(walletC, ['release-held', txid, '--execute']);
+        assert(waits.status !== 0 && waits.stdout.includes(`release-held refused: Bitails, WoC received ${txid}`), `offer ${nth}: the two that never answered are waited for, and no other: ${waits.stdout}`);
       }
 
       // 5. One age threshold after the unanswered posts an offer went unanswered too: the wait
