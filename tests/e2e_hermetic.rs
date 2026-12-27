@@ -1,17 +1,17 @@
-//! The hermetic e2e suite as a cargo test target (#393), so the Nightly's
-//! mutation oracle can judge a mutant by it: `E2E_HERMETIC=1 node
+//! The hermetic e2e suite as a cargo test target (#393), so a mutation
+//! run by hand can judge a mutant by it: `E2E_HERMETIC=1 node
 //! tests/e2e/run.js` (docs/E2E-HERMETIC.md) driven against the binary cargo
 //! built for this tree, `CARGO_BIN_EXE_bsv-wallet`, never a stale
 //! `target/release`.
 //!
 //! Gated by `E2E_HERMETIC_ORACLE=1`. Unset, the test passes at once and says
-//! why, so `cargo test`, CI's PR gate and the Nightly's cargo shards are
+//! why, so `cargo test`, CI's PR gate and `tools/mutation-floors` are
 //! unchanged. Set, it needs Node (`E2E_NODE`, else `node` on `PATH`), the
 //! harness's `npm ci` (in `tests/e2e`, or `NODE_PATH` naming that
 //! `node_modules` when the tree is a copy without it), Playwright's Chromium
-//! (rule 13), `sqlite3` on `PATH` and `BSV_WALLET_MCP_BIN` naming a built
-//! `bsv-wallet-mcp` (the mcp package is not mutated; the Nightly builds it
-//! once per shard). The suite holds 3370 to 3373, 3380 and the inspector's
+//! (tests/e2e/README.md), `sqlite3` on `PATH` and `BSV_WALLET_MCP_BIN` naming a built
+//! `bsv-wallet-mcp` (the mcp package is not mutated; build it
+//! once). The suite holds 3370 to 3373, 3380 and the inspector's
 //! 9321: one suite at a time per host.
 //!
 //! The test fails on the suite's non-zero exit, on a walled attempt at a host
@@ -19,8 +19,8 @@
 //! line, as the `e2e-hermetic` job does. A fault in the environment rather
 //! than in the binary (a held port, a missing MCP binary or Node, a binary
 //! that is not this build's) prints `E2E_HERMETIC_UNJUDGED`: cargo-mutants
-//! would read the failure as a caught mutant, so the Nightly's hermetic shard
-//! refuses itself when any mutant's log carries the word.
+//! would read the failure as a caught mutant, so a run whose
+//! log carries the word is not a judgement.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -231,8 +231,8 @@ fn judge(out: &str, scenarios: usize) {
 fn hermetic_suite_judges_this_build() {
     if std::env::var(GATE).as_deref() != Ok("1") {
         say(&format!(
-            "e2e_hermetic: {GATE} is not 1, so the hermetic suite does not run (the Nightly's \
-             Mutants-hermetic shards set it; docs/E2E-HERMETIC.md)"
+            "e2e_hermetic: {GATE} is not 1, so the hermetic suite does not run \
+             (docs/E2E-HERMETIC.md)"
         ));
         return;
     }

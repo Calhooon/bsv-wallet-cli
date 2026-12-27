@@ -1,6 +1,6 @@
 name: Nightly
 
-# The fuzz hour (#76, docs/NIGHTLY.md): the five fuzz targets of fuzz/ for an
+# The fuzz hour (#76): the five fuzz targets of fuzz/ for an
 # hour each on the corpus checked in, and the bench's candidate baseline when
 # asked. By hand alone, never on a schedule (the owner's word of 2026-10-27):
 # `gh workflow run nightly.yml --ref beta`, `-f bench=true` for the bench. A
@@ -114,7 +114,7 @@ jobs:
 
       # A PR from this workflow is refused by the repository's setting
       # (Actions may not create pull requests), so the additions are an
-      # artifact; docs/NIGHTLY.md says how they are committed.
+      # artifact; RELEASING.md says how they are committed.
       - name: Upload the corpus additions
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

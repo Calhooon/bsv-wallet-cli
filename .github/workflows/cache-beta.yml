@@ -22,7 +22,7 @@ name: cache-beta
 # alone: `gh workflow run cache-beta.yml --ref main -f key=lint` (or test,
 # release; all is the default). An entry already saved under main with its
 # key is restored and not saved again ("Cache up-to-date").
-# docs/lanes/README.md rule 17 is the rule.
+# RELEASING.md says when to start it.
 on:
   workflow_dispatch:
     inputs:

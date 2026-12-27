@@ -397,7 +397,7 @@ mod tests {
         }
     }
 
-    /// #420 (CLAUDE.md's ladder paragraph): every explorer call logs one
+    /// #420 (docs/ARCHITECTURE.md, section 9): every explorer call logs one
     /// `explorer_call` line at info with `provider`, `call`, `status`, `ms`.
     #[test]
     fn log_call_logs_one_explorer_call_line_at_info() {

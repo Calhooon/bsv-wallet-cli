@@ -1271,14 +1271,13 @@ cargo fmt --all -- --check
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs exactly the
 required set on every pull request and every push to main or beta (the owner's
-word of 2026-10-27): workspace tests, the `lint` job (formatting, `locks`,
-`deny`, clippy and the ratchet, each its own named step), the Linux release
-build and the status/covenant vector checks, and on beta the wire fixtures and
-the hermetic suite. The measurements run on
-`workflow_dispatch` and once before a tag, each with its own badge above:
-[bench.yml](.github/workflows/bench.yml), [differential.yml](.github/workflows/differential.yml),
-[nightly.yml](.github/workflows/nightly.yml) (the mutation score and the fuzz
-hours) and [build-macos.yml](.github/workflows/build-macos.yml). A run a newer
+word of 2026-10-27): workspace tests (the vectors and the wire fixtures among
+them), the `lint` job (formatting, `locks`, `deny`, clippy and the changelog
+line, each its own named step), the Linux release build and the hermetic
+suite. The measurements are started by hand:
+[bench.yml](.github/workflows/bench.yml), [differential.yml](.github/workflows/differential.yml)
+and [nightly.yml](.github/workflows/nightly.yml) (the fuzz hour). A release tag
+fuzzes and builds the macOS binaries itself. A run a newer
 push cancels is never a red. [tests](tests) contains the HTTP and
 tracker integration witnesses; local fixture tests are not live-wallet proof.
 Dependabot moves the stack's crates daily at 18:00Z under

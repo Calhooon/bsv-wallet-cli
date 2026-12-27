@@ -283,13 +283,12 @@ beside it). The shipped binary is Build's and `release.yml`'s.
 
 ## As a cargo test target (#393)
 
-`tests/e2e_hermetic.rs` runs this suite as one test of the package, so the
-Nightly's mutation oracle judges a mutant by it (docs/NIGHTLY.md, the hermetic
-pass). `cargo test --locked --test e2e_hermetic`:
+`tests/e2e_hermetic.rs` runs this suite as one test of the package, so a
+mutation run by hand can judge a mutant by it. No workflow sets it, and
+`tools/mutation-floors` does not. `cargo test --locked --test e2e_hermetic`:
 
 - **Unset** (`E2E_HERMETIC_ORACLE` is not `1`): the test passes at once and
-  prints why, so `cargo test`, CI's PR gate and the Nightly's cargo shards are
-  unchanged.
+  prints why, so `cargo test` and CI are unchanged.
 - **Set** (`E2E_HERMETIC_ORACLE=1`): it runs `E2E_HERMETIC=1 node
   tests/e2e/run.js` from the package's directory with `NODE_USE_ENV_PROXY=1`
   and `BSV_WALLET_BIN` set to `CARGO_BIN_EXE_bsv-wallet`, the binary cargo
@@ -309,12 +308,12 @@ pass). `cargo test --locked --test e2e_hermetic`:
   the scenarios (37) less those skipped, as the `e2e-hermetic` job does.
 - **The ports**: wallets A, B and C on 3370 to 3372, the browser gate scenes' D on 3374 (#411), the funder on 3373, the
   stub on 3380 and the inspector UI on 9321, fixed: one suite at a time per
-  host (the Nightly's hermetic shards are one job each, `--jobs 1`). The test
+  host (`--jobs 1` under cargo-mutants). The test
   waits up to a minute for a held port to free before it starts.
 - **Environment faults** (a held port, a binary that is not this build's, no
   MCP binary or Node) print `E2E_HERMETIC_UNJUDGED`: cargo-mutants would read
-  the failure as a caught mutant, so the Nightly refuses a shard whose log
-  carries the word.
+  the failure as a caught mutant, so a run whose log carries the word is not
+  a judgement.
 - **The time** (2026-11-01, the Studio Mac, debug binary): 75 s with
   a cold Chromium, 35 to 37 s warm; CI's release-binary run of the
   same suite takes 26 to 29 s.

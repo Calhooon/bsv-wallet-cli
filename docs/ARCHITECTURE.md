@@ -925,7 +925,8 @@ WhatsOnChain, BananaBlocks and Bitails as each other's fallbacks.
 ## 10. A refused payment's hold
 
 A payment no broadcaster took, once it was found definitively absent
-(section 9's two clean answers), used to be retired at once and its coins
+(the broadcaster and an independent chain index both
+answer that they do not hold it; `is_definitive`, `src/broadcast_verify.rs`), used to be retired at once and its coins
 offered again. Under `hold`, the default, its coins stay spent by it until
 a proof settles the matter. The record is `src/refusal_hold.rs`.
 

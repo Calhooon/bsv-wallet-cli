@@ -1,6 +1,6 @@
 # The wallet-gate vectors (#130)
 
-The stack's `conformance/wallet-gate-vectors.json` (bsv-stack-lean #184, its page `docs/p0/wallet-gate-vectors.md`) is the spend guard of `lean/Wallet.lean` as data: for each witness trace of the wallet, each step of it, each coin and each value of the action's word at the door (`allow_received`), the inputs the Lean evaluator saw and the answers it gave. Every row is `[M]`, computed by the evaluator and never edited by hand. The CLI replays all 490 rows against its own gate in the `vectors` job, so the gate is checked against the definition's rows on every PR, not against a reading of the charter.
+The stack's `conformance/wallet-gate-vectors.json` (bsv-stack-lean #184, its page `docs/p0/wallet-gate-vectors.md`) is the spend guard of `lean/Wallet.lean` as data: for each witness trace of the wallet, each step of it, each coin and each value of the action's word at the door (`allow_received`), the inputs the Lean evaluator saw and the answers it gave. Every row is `[M]`, computed by the evaluator and never edited by hand. The CLI replays all 490 rows against its own gate in the `Test` job, so the gate is checked against the definition's rows on every PR, not against a reading of the charter.
 
 ## The files
 
