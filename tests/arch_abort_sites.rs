@@ -2,7 +2,7 @@
 //! this wallet's own guard (#746). The library reads its own record of a
 //! payment's posts; the tracker's posts and their answers are on this
 //! wallet's rows, which the guard (`src/retire_guard.rs`) reads. So each call
-//! of the library's abort, and of its two retires, stands in a function that
+//! of the library's aborts, and of its retires, stands in a function that
 //! has asked the guard, or is reached only through one that has: the
 //! allowlist names every site, and [`GUARDED`] the guard ahead of each.
 
@@ -11,9 +11,10 @@ mod arch_support;
 use arch_support::{calls, sources, Rule};
 
 /// The library's calls that end a payment.
-const ENDS: [&str; 4] = [
+const ENDS: [&str; 5] = [
     "abort_action",
     "abort_abandoned",
+    "retire_poisoned_chain",
     "retire_poisoned_chain_from",
     "retire_undeliverable_txid",
 ];
