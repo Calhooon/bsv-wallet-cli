@@ -976,10 +976,11 @@ copy of a store before an upgrade.
 
 The served `createAction` holds too. When its post draws no accepting word and
 the payment is then found absent, it is retired at once (502
-`BROADCAST_REJECTED`) only when every broadcaster that received it answered a
-definitive refusal: then nobody holds it. A broadcaster that faulted, timed out
-or said nothing of the payment has given no written answer and may still hold
-it. Under `hold` that payment is held (road `createAction`), no coin is freed,
+`BROADCAST_REJECTED`) only when every broadcaster that received it answered
+that it keeps nothing of it: then nobody holds it. A broadcaster that faulted,
+timed out or said nothing of the payment may still hold it, and so may one that
+answered that another transaction spends the same coin: it can keep both, and
+yours may still be mined. `release-held` waits by the same rule. Under `hold` that payment is held (road `createAction`), no coin is freed,
 and the call answers 200 with the payment `sending` and the hold under
 `broadcast.held` (`since`, `road`, `reason`): held, not failed. Under `release`
 it is retired as before.
@@ -1098,7 +1099,9 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
    the same way, from the moment its hold opened. A payment already failed is
    never offered again, and is not waited for;
 4. the definitive absence is asked again, and anything short of it is
-   refused (`seen`, `not_absent`);
+   refused (`seen`, `not_absent`). A broadcaster whose status for the payment
+   is that another transaction spends the same coin still keeps it beside that
+   one, and that is refused (`not_absent`) whatever it answered before;
    so is a status source of the wallet library that does not answer at
    steps 4 and 5 (`not_answered`, naming it): nothing is retired until
    every one has answered, and the hold stands;
