@@ -137,7 +137,7 @@ Fields the server's types can serve that no fixture shows. Each is an extension 
 | `createAction` | response | `broadcast.hint.words` | The broadcasters' words, a list of strings. | 43376b8 (#66) |
 | `createAction` | response | `broadcast.hint.nextReaskMinutes` | Minutes to the re-ask on the cadence. | 43376b8 (#66) |
 | `createAction` | response | `broadcast.inputs` | `locked`. | 43376b8 (#66) |
-| `createAction` | response | `broadcast.held` | The payment's open hold, when it has one: its post drew no accepting word, it was found absent, and a broadcaster that received it gave no written answer, so under `REFUSED_PAYMENT_COINS=hold` it is held and not retired (`src/server/broadcast_follow_up.rs`); the hermetic stub's one broadcaster always answers. | 0.19.0 (#746) |
+| `createAction` | response | `broadcast.held` | The payment's open hold, when it has one: its post drew no accepting word, it was found absent, and a broadcaster that received it did not answer that it keeps nothing (no answer, or that another transaction spends the same coin), so under `REFUSED_PAYMENT_COINS=hold` it is held and not retired (`src/server/broadcast_follow_up.rs`); the hermetic stub's one broadcaster always answers. | 0.19.0 (#746) |
 | `createAction` | response | `broadcast.held.since` | When the hold was opened, unix seconds. | 0.19.0 (#746) |
 | `createAction` | response | `broadcast.held.road` | The road that opened it (`createAction`). | 0.19.0 (#746) |
 | `createAction` | response | `broadcast.held.reason` | Why it is held, in words. | 0.19.0 (#746) |
