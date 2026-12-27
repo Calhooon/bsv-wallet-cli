@@ -343,6 +343,7 @@ pub(crate) async fn gate(
     let host_route = HOST_ROUTES.contains(&route.as_str());
     if host_route && super::owner_door::refusal(request.method(), request.headers()).is_none() {
         tracing::info!(path = %route, "browser gate: the owner's admission at a host route");
+        super::connections::vouch(&request);
         return next.run(request).await;
     }
     let admitted = match judge(request.headers(), &allowed) {
@@ -350,13 +351,16 @@ pub(crate) async fn gate(
         Err(refused) => return refused.answer(),
     };
     match &admitted.seed {
-        Some(entry) => tracing::info!(
-            origin = %admitted.origin,
-            originator = %admitted.originator,
-            entry = %entry,
-            path = %route,
-            "browser gate: admitted"
-        ),
+        Some(entry) => {
+            tracing::info!(
+                origin = %admitted.origin,
+                originator = %admitted.originator,
+                entry = %entry,
+                path = %route,
+                "browser gate: admitted"
+            );
+            super::connections::vouch(&request);
+        }
         None if host_route => {
             return Refused::HostRoute {
                 origin: admitted.origin,
@@ -398,6 +402,16 @@ pub(crate) async fn preflight(request: Request, next: Next) -> Response {
         Some(_) => next.run(request).await,
         None => Refused::NoOrigin.answer(),
     }
+}
+
+/// Whether no layer ahead of the body has admitted the call: a page the
+/// seed does not list, with no bearer to have been judged. Its door asks its
+/// powers once its body is read.
+pub(crate) fn admitted_by_none(extensions: &axum::http::Extensions) -> bool {
+    let config = extensions.get::<super::ServerConfig>();
+    let bearer = config.is_some_and(|config| config.auth_token.is_some());
+    let page = extensions.get::<Admitted>();
+    !bearer && page.is_some_and(|page| page.seed.is_none())
 }
 
 /// The refusal of a read body whose `originator` disagrees with the

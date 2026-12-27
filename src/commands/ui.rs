@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
-use crate::server::AllowedOrigins;
+use crate::server::{connections, AllowedOrigins};
 use crate::store::refusal_hold::beside::{Beside, NOT_KEPT};
 
 mod origins;
@@ -92,8 +92,12 @@ pub async fn run(
     let app = router(Arc::new(open(db_path, chain, root_key).await?), allowed);
     let addr = format!("127.0.0.1:{port}");
     println!("Wallet Inspector running at http://{addr}");
+    // The served wallet's loop (#753): a head's size and time, an idle
+    // connection's time and how many are open at once are bounded here as
+    // there.
     let listener = TcpListener::bind(&addr).await?;
-    axum::serve(listener, app).await?;
+    connections::ready(false);
+    connections::serve(listener, app, std::future::pending()).await;
     Ok(())
 }
 
@@ -128,7 +132,12 @@ async fn same_origin(
     next: Next,
 ) -> Response {
     match inspector_word(request.method(), request.headers(), &allowed) {
-        Ok(()) => next.run(request).await,
+        Ok(()) => {
+            // The owner's own page, or a listed one: its answer is written
+            // to its end whoever else connects.
+            connections::vouch(&request);
+            next.run(request).await
+        }
         Err(why) => (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": why })),

@@ -39,6 +39,11 @@ mod remembering;
 #[allow(unused_imports)]
 pub use remembering::Remembering;
 
+/// The serving loop's scenes (#753) run one at a time in a test binary, each
+/// test of their files holding this first: they time an answer to a second,
+/// and side by side they take the processor from one another.
+pub(crate) static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Serve a test router on an ephemeral loopback port, with an abortable task.
 pub async fn serve_router(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -71,6 +76,9 @@ pub fn header_answer(
 
 mod seal;
 pub use seal::seal_network;
+
+#[cfg(feature = "tls")]
+pub(crate) mod tls;
 
 /// Route a served test wallet's headers and posts to the same local mock,
 /// the network sealed ([`seal_network`]).

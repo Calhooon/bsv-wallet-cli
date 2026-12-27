@@ -2,6 +2,7 @@
 mod arc_callback_tests;
 pub mod audit;
 pub mod broadcast_follow_up;
+pub mod connections;
 pub mod error;
 pub mod handlers;
 mod host_reads;
@@ -201,7 +202,9 @@ async fn auth_middleware(headers: HeaderMap, request: Request, next: Next) -> Re
             .and_then(|v| v.strip_prefix("Bearer "));
 
         match provided {
-            Some(t) if t == expected => {}
+            // The bearer's caller: its answer is written to its end whoever
+            // needs a place.
+            Some(t) if t == expected => connections::vouch(&request),
             _ => {
                 return (
                     StatusCode::UNAUTHORIZED,
@@ -497,6 +500,8 @@ async fn arc_callback_with_deadline(
             .into_response();
     }
 
+    // The token's holder is the caller this door answers.
+    connections::vouch(&request);
     match arc_payload(request).await {
         Ok(payload) => ingest_arc_before_deadline(wallet.storage(), &payload, deadline).await,
         Err(refused) => refused,
@@ -668,8 +673,10 @@ const BODY_CAP: usize = 50 * 1024 * 1024;
 /// A body whose `originator` disagrees with the admitted `Origin` is
 /// refused here, once it is read (#411). A body past the cap is 413
 /// `TOO_LARGE`, and one nested deeper than 64 levels is refused as a body
-/// that is not JSON, each before anything is parsed of it (#753). The
-/// callback's body is not read here: its door judges its token first.
+/// that is not JSON, each before anything is parsed of it (#753). While the
+/// body of a page no layer has admitted yet is still arriving, its
+/// connection gives way as one that asks nothing does. The callback's body
+/// is not read here: its door judges its token first.
 async fn lenient_json_body(request: Request, next: Next) -> Response {
     let typed = (request.headers()).contains_key(axum::http::header::CONTENT_TYPE);
     if !typed || request.uri().path() == origin_gate::EXEMPT {
@@ -681,10 +688,13 @@ async fn lenient_json_body(request: Request, next: Next) -> Response {
     } else {
         BODY_CAP
     };
+    let arriving = origin_gate::admitted_by_none(&parts.extensions)
+        .then(|| connections::receives(&parts.extensions));
     let bytes = match axum::body::to_bytes(body, cap).await {
         Ok(b) => b,
         Err(_) => return too_large(),
     };
+    drop(arriving);
     let body = match Bounded::of(&bytes) {
         Ok(body) => body,
         Err(deep) => return deep.into_response(),
@@ -712,6 +722,7 @@ async fn lenient_json_body(request: Request, next: Next) -> Response {
 }
 
 pub async fn run(wallet: WalletState, port: u16, config: ServerConfig) -> Result<()> {
+    connections::ready(config.tls.is_some());
     // Once at start (daemon and serve both come here): the holds a 0.15
     // process left in `spend_gate_holds` are change again. The gate writes
     // no hold from 0.16: it offers (`create_action_offering`). A heal that
@@ -734,31 +745,15 @@ pub async fn run(wallet: WalletState, port: u16, config: ServerConfig) -> Result
     let app = make_router_owing(wallet, config, owed);
     let addr = SocketAddr::from((bind_addr, port));
 
-    #[cfg(feature = "tls")]
-    if let Some(tls_cfg) = tls {
-        use axum_server::tls_rustls::RustlsConfig;
-        let rustls = RustlsConfig::from_pem_file(&tls_cfg.cert_path, &tls_cfg.key_path).await?;
-        tracing::info!("HTTPS server listening on {addr}");
-        eprintln!("HTTPS server listening on {addr}");
-        axum_server::bind_rustls(addr, rustls)
-            .serve(app.into_make_service())
-            .await?;
-        return Ok(());
-    }
-
-    #[cfg(not(feature = "tls"))]
-    if tls.is_some() {
-        anyhow::bail!("TLS requested but binary was built without `--features tls`");
-    }
-
-    tracing::info!("HTTP server listening on {addr}");
-    eprintln!("HTTP server listening on {addr}");
+    let scheme = if tls.is_some() { "HTTPS" } else { "HTTP" };
+    let tls = tls.as_ref().map(connections::tls).transpose()?;
+    tracing::info!("{scheme} server listening on {addr}");
+    eprintln!("{scheme} server listening on {addr}");
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let (signal_fault, mut signal_fault_rx) = tokio::sync::oneshot::channel();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal(signal_fault, held))
-        .await?;
+    let shutdown = shutdown_signal(signal_fault, held);
+    connections::serve_over(listener, app, tls, shutdown).await;
     // A listener that could not be installed shuts the server down and is
     // the caller's error, never a panic.
     if let Ok(e) = signal_fault_rx.try_recv() {
@@ -823,6 +818,13 @@ mod bearer_tests;
 
 #[cfg(test)]
 mod bind_guard_tests;
+
+#[cfg(test)]
+mod connections_tests;
+
+#[cfg(test)]
+#[cfg(feature = "tls")]
+mod tls_tests;
 
 #[cfg(test)]
 mod owner_door_tests;

@@ -15,6 +15,7 @@ pub mod refusal_hold;
 pub mod relay;
 pub mod retire_guard;
 pub mod server;
+mod serving;
 // The ONE env→broadcaster resolver. `broadcast_verify` reads the broadcast
 // plane from it so the verifier cannot drift from the broadcaster in use.
 pub mod respend;

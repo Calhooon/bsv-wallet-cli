@@ -264,6 +264,9 @@ pub struct Asker {
     probes: Probes,
     bounds: OpenBounds,
     admitted: Option<Admitted>,
+    /// The connection the call came on: told once the owner's grants have
+    /// admitted the call ([`Asker::vouch`]).
+    open: Option<std::sync::Arc<crate::serving::Open>>,
 }
 
 impl FromRequestParts<WalletState> for Asker {
@@ -287,6 +290,7 @@ impl FromRequestParts<WalletState> for Asker {
                 .cloned()
                 .unwrap_or_default(),
             admitted: parts.extensions.get::<Admitted>().cloned(),
+            open: parts.extensions.get().cloned(),
         })
     }
 }
@@ -364,6 +368,7 @@ impl Asker {
             return Ok(());
         }
         let mut level_zero = Vec::new();
+        let mut granted = false;
         for ask in asks {
             let power = match ask.power {
                 Ok(power) => power,
@@ -380,6 +385,7 @@ impl Asker {
                 Err(other) => return Err(AppError::new(ErrorKind::Validation, other.to_string())),
             };
             self.one(admitted, call, reason, &power, ask.usage).await?;
+            granted = true;
         }
         if !level_zero.is_empty() {
             // #556: the one charge, every power admitted.
@@ -389,7 +395,19 @@ impl Asker {
                 answered_open(admitted, &self.probes, call, power.as_deref());
             }
         }
+        // Level 0 alone, and a call that asks nothing, is any page's.
+        if granted {
+            self.vouch();
+        }
         Ok(())
+    }
+
+    /// The owner's grants admitted the call: said to its connection, which
+    /// then writes its answer to the end whoever needs a place.
+    fn vouch(&self) {
+        if let Some(open) = &self.open {
+            open.vouched();
+        }
     }
 
     /// A crypto door's one protocol power ([`Ask::of_protocol`]).
