@@ -1185,8 +1185,9 @@ async fn open_hold_txids(storage: &StorageSqlx) -> HashSet<String> {
 pub(crate) enum Probe {
     /// The chain index holds it.
     Chain(NetworkEvidence),
-    /// The broadcaster refuses it and every voting chain index answered a
-    /// clean 404: the verifier's definitive absence (`Rejected`).
+    /// The broadcaster refuses it, or has no such transaction, and every
+    /// voting chain index answered a clean 404: the verifier's definitive
+    /// absence (`Rejected`).
     Fatal,
     /// The broadcaster refuses it, and no clean absence completes the
     /// refusal: a chain index could not look (a fault, a 429, a timeout) or
@@ -1211,14 +1212,15 @@ pub(crate) fn classify(report: &PresenceReport) -> Probe {
     if report.verification == BroadcastVerification::Contended {
         return Probe::Contended;
     }
+    // The verdict every road retires on: a negative of the broadcaster's own,
+    // its refusal or its "no such transaction", with the clean absence of
+    // every voting index.
+    if report.verification == BroadcastVerification::Rejected {
+        return Probe::Fatal;
+    }
+    // A chain index that could not be read is not an answer.
     if report.broadcaster_fatal {
-        // A chain index that could not be read is not an answer, so only
-        // the clean absence of every voting index completes the refusal.
-        return if report.verification == BroadcastVerification::Rejected {
-            Probe::Fatal
-        } else {
-            Probe::Refused
-        };
+        return Probe::Refused;
     }
     if report.network_absent {
         return Probe::Absent;
@@ -1558,8 +1560,14 @@ mod tests {
         let i = PresenceReport::from_verification(BroadcastVerification::Inconclusive);
         assert_eq!(classify(&i), Probe::Inconclusive);
         let mut rejected = PresenceReport::from_verification(BroadcastVerification::Rejected);
+        rejected.broadcaster_absent = true;
+        rejected.chain_index = ChainIndexAnswer::Absent;
         rejected.network_absent = true;
-        assert_eq!(classify(&rejected), Probe::Absent);
+        assert_eq!(
+            classify(&rejected),
+            Probe::Fatal,
+            "a broadcaster that has no such transaction holds nothing of it"
+        );
     }
 
     /// The broadcaster's refusal is a retire root only with the clean

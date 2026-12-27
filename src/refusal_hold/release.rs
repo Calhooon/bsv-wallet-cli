@@ -24,8 +24,9 @@
 //!    never offered again, so it has no such offer to wait for.
 //! 4. The definitive absence asked again now
 //!    ([`BroadcastVerifier::verify_report`], read as place 1 reads it):
-//!    anything but the broadcaster's own negative beside every voting chain
-//!    index's clean 404 is refused, its word that it contends the payment
+//!    anything but the broadcaster's own negative (its refusal, or its answer
+//!    that it has no such transaction) beside every voting chain index's
+//!    clean 404, the one verdict every road retires on, is refused, its word that it contends the payment
 //!    with another among them (the verdict's own reading).
 //! 5. On the definitive absence: a live payment is retired by the retire
 //!    `release` would have run ([`crate::broadcast_reconcile`]'s guarded
@@ -957,6 +958,8 @@ pub fn presence_words(report: &PresenceReport) -> String {
             .to_string()
     } else if report.broadcaster_fatal {
         "the broadcaster refused it".to_string()
+    } else if report.broadcaster_absent {
+        "the broadcaster has no such transaction".to_string()
     } else {
         match report.evidence {
             Some(e) => format!("{} has it {}", report.evidence_provider, evidence_word(e)),

@@ -433,7 +433,7 @@ pub enum Commands {
         execute: bool,
     },
     /// Probe unproven txs for network presence (broadcaster, chain index) and credit the
-    /// broadcast memory. A tx no broadcaster took, REJECTED by the broadcaster and absent
+    /// broadcast memory. A tx no broadcaster took, refused by the broadcaster (or not known to it) and absent
     /// from every chain index, is held under `REFUSED_PAYMENT_COINS=hold` (the default):
     /// its inputs stay locked until its proof, a competitor's checked proof or
     /// `release-held` (`actions --held` lists the holds); under `release` it is retired

@@ -430,6 +430,11 @@ mod released {
     /// What Arcade says of the payment when its status is asked.
     const REJECTED: &str = r#"{"txid":"x","txStatus":"REJECTED"}"#;
     const CONTENDS: &str = r#"{"txid":"x","txStatus":"DOUBLE_SPEND_ATTEMPTED"}"#;
+    /// Its answer for a payment it has no record of.
+    const NOT_KNOWN: (StatusCode, &str) = (
+        StatusCode::NOT_FOUND,
+        r#"{"error":"transaction not found"}"#,
+    );
 
     /// The verifier whose Arcade answers `status` and `body`, every chain
     /// index a clean 404.
@@ -441,18 +446,18 @@ mod released {
 
     /// `release-held --execute` of `txid`, the payment absent everywhere.
     async fn release(storage: &StorageSqlx, txid: &str, age_threshold: u64) -> Verdict {
-        release_while(storage, txid, age_threshold, REJECTED).await
+        release_while(storage, txid, age_threshold, (StatusCode::OK, REJECTED)).await
     }
 
     /// `release-held --execute` of `txid`, no chain index knowing it and
-    /// Arcade's status of it `word`.
+    /// Arcade answering `status` and `body` when its status is asked.
     async fn release_while(
         storage: &StorageSqlx,
         txid: &str,
         age_threshold: u64,
-        word: &'static str,
+        (status, body): (StatusCode, &'static str),
     ) -> Verdict {
-        let verifier = arcade_says(StatusCode::OK, word).await;
+        let verifier = arcade_says(status, body).await;
         let tick = TickOptions {
             age_threshold,
             ..Default::default()
@@ -533,6 +538,56 @@ mod released {
         on_runtime(|| async {
             let (p, storage) = held_after(Post::Refused).await;
             assert_released(&p, &storage, DEFAULT_AGE).await;
+        });
+    }
+
+    /// Arcade's own answer that it has no such transaction (its JSON 404) is
+    /// its negative as much as its refusal is: with both indexes' 404s the
+    /// release goes. Refused here, the hold could never end: `abort-action`
+    /// refuses while it is open.
+    #[test]
+    fn a_payment_the_broadcaster_does_not_know_and_no_index_holds_is_released() {
+        on_runtime(|| async {
+            let (p, storage) = held_after(Post::Refused).await;
+            let verdict = release_while(&storage, &p.txid, DEFAULT_AGE, NOT_KNOWN).await;
+            if let Verdict::Refused(refusal) = &verdict {
+                panic!("{}", refusal.message(&p.txid));
+            }
+            let (word, _, coins) = standing(&storage).await;
+            assert_eq!(word, "failed");
+            let coin = coins.iter().find(|(txid, _, _)| *txid == p.coin).unwrap();
+            assert_eq!((coin.1, coin.2), (true, None), "the coin is free");
+        });
+    }
+
+    /// The same 404 while a chain index cannot be asked: refused, the hold
+    /// stands, and the sentence says what each answered.
+    #[test]
+    fn a_release_an_index_could_not_be_asked_for_says_what_the_broadcaster_answered() {
+        on_runtime(|| async {
+            let (p, storage) = held_after(Post::Refused).await;
+            let before = standing(&storage).await;
+            let arcade = answering(NOT_KNOWN.0, NOT_KNOWN.1).await;
+            let down = answering(StatusCode::SERVICE_UNAVAILABLE, "{}").await;
+            let verifier = BroadcastVerifier::explicit(true, &arcade, Some(&down));
+            let releaser = Releaser {
+                storage: &storage,
+                services: &MockWalletServices::new(),
+                verifier: &verifier,
+                tick: &TickOptions::default(),
+                absence_minutes: 30,
+            };
+            let verdict = releaser.release(&p.txid, now()).await.unwrap();
+            let Verdict::Refused(refusal) = &verdict else {
+                panic!("{verdict:?}");
+            };
+            assert_eq!(refusal.code(), "not_absent");
+            let words = refusal.message(&p.txid);
+            assert!(
+                words.contains("the broadcaster has no such transaction; a chain index could not"),
+                "{words}"
+            );
+            assert_eq!(standing(&storage).await, before);
         });
     }
 
@@ -770,7 +825,7 @@ mod released {
     /// `word`, nothing moved, whatever the record says of its posts.
     async fn kept_while(storage: &StorageSqlx, txid: &str, word: &'static str, code: &str) {
         let before = standing(storage).await;
-        let verdict = release_while(storage, txid, SHORT_AGE, word).await;
+        let verdict = release_while(storage, txid, SHORT_AGE, (StatusCode::OK, word)).await;
         let Verdict::Refused(refusal) = &verdict else {
             panic!("{word}: {verdict:?}");
         };
@@ -1022,19 +1077,22 @@ mod released {
     }
 
     /// The control: what every broadcaster refused is retired under
-    /// `release` and held under `hold`.
+    /// `release` and held under `hold`, by either negative of the broadcaster
+    /// asked: its refusal, or that it has no such transaction.
     #[test]
     fn reconcile_broadcasts_retires_or_holds_what_every_broadcaster_refused() {
         on_runtime(|| async {
             for coins in VALUES {
-                let p = posted_to(Post::Refused).await;
-                let storage = p.store().await;
-                reconciled(&storage, coins, (StatusCode::OK, REJECTED)).await;
-                let held = coins == RefusedPaymentCoins::Hold;
-                let word = if held { "sending" } else { "failed" };
-                assert_eq!(standing(&storage).await.0, word, "{coins:?}");
-                let hold = open_hold(&storage, &p.txid).await.unwrap();
-                assert_eq!(hold.is_some(), held, "{coins:?}");
+                for says in [(StatusCode::OK, REJECTED), NOT_KNOWN] {
+                    let p = posted_to(Post::Refused).await;
+                    let storage = p.store().await;
+                    reconciled(&storage, coins, says).await;
+                    let held = coins == RefusedPaymentCoins::Hold;
+                    let word = if held { "sending" } else { "failed" };
+                    assert_eq!(standing(&storage).await.0, word, "{coins:?}, {}", says.1);
+                    let hold = open_hold(&storage, &p.txid).await.unwrap();
+                    assert_eq!(hold.is_some(), held, "{coins:?}, {}", says.1);
+                }
             }
         });
     }

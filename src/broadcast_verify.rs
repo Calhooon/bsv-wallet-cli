@@ -237,6 +237,9 @@ pub struct PresenceReport {
     /// chain index (`verification` `Rejected`), never beside a chain index
     /// that could not look.
     pub broadcaster_fatal: bool,
+    /// It answered that it has no such transaction (its JSON 404): its other
+    /// negative, read with the chain indexes' as its refusal is.
+    pub broadcaster_absent: bool,
     /// In the last probe round the chain index answered absent, the
     /// broadcaster answered (held, seen, absent or fatal) and no third-party
     /// node vouched for the transaction: it is not on the network right
@@ -256,6 +259,7 @@ impl PresenceReport {
             chain_index: ChainIndexAnswer::Unknown,
             chain_index_by: None,
             broadcaster_fatal: false,
+            broadcaster_absent: false,
             network_absent: false,
         }
     }
@@ -842,6 +846,7 @@ impl BroadcastVerifier {
                     Presence::Absent => {
                         if src.absence == AbsenceAuthority::Broadcaster {
                             round.broadcaster_answered = true;
+                            round.not_known = true;
                         }
                         round.votes.record(src.absence);
                     }
@@ -873,6 +878,7 @@ impl BroadcastVerifier {
 
         if let Some(round) = last {
             report.broadcaster_fatal = round.fatal;
+            report.broadcaster_absent = round.not_known;
             report.chain_index = if round.votes.chain_index {
                 ChainIndexAnswer::Absent
             } else {
@@ -1090,6 +1096,8 @@ struct RoundResult {
     broadcaster_answered: bool,
     /// The broadcaster reported a fatal verdict.
     fatal: bool,
+    /// The broadcaster has no such transaction.
+    not_known: bool,
     /// The broadcaster keeps the transaction contending with another.
     contends: bool,
     /// The broadcaster reported network-level presence (its plane's word,

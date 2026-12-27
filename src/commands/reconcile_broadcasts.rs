@@ -167,7 +167,7 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Resul
         );
     }
     for txid in &report.fatal {
-        println!("    REJECTED by the broadcaster and absent from every chain index: {txid}");
+        println!("    refused by the broadcaster, or not known to it, and absent from every chain index: {txid}");
     }
     for txid in &report.contended {
         println!("    {}: {txid}", super::cleanup_abandoned::CONTENDED_NOTE);
