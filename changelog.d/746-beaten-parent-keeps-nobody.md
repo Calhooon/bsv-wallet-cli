@@ -1,0 +1,1 @@
+- **A failed payment built on one that was beaten for good keeps nothing (#746).** A payment built on two others, one of them beaten by a transaction at `SPEND_DEPTH`, can never be mined, whatever a broadcaster once said of it. It keeps neither the other payment it is built on nor its own coins.

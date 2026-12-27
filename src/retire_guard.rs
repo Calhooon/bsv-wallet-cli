@@ -386,7 +386,9 @@ pub async fn kept_above(storage: &StorageSqlx, root: &str) -> Result<Option<(Str
 pub async fn ended_kept_above(storage: &StorageSqlx, root: &str) -> Result<Vec<String>> {
     let mut kept = Vec::new();
     for txid in crate::store::refusal_hold::ended_above(storage.pool(), root).await? {
-        if may_be_mined(storage, &txid).await?.is_some() {
+        if may_be_mined(storage, &txid).await?.is_some()
+            && !beaten_at_the_depth(storage.pool(), &txid).await?
+        {
             kept.push(txid);
         }
     }
@@ -470,31 +472,40 @@ pub async fn by_a_word(storage: &StorageSqlx, txid: &str) -> Result<Option<MayBe
     if post_in_flight(storage, txid).await? {
         return Ok(Some(MayBeMined::MayBeHeld));
     }
-    if beaten_at_the_depth(pool, txid).await? {
-        return Ok(None);
-    }
     let judged = judged(storage, txid).await?;
-    if broadcaster_took(pool, txid).await? {
+    let word = if broadcaster_took(pool, txid).await? {
         // The operator let a beaten one go, told that it may be mined.
         let end = crate::store::refusal_hold::end_of(pool, txid).await?;
         let let_go = judged && end.is_some_and(|end| end.by == "operator" && end.road == BEATEN);
-        return Ok((!let_go).then_some(MayBeMined::Taken));
+        (!let_go).then_some(MayBeMined::Taken)
+    } else if judged {
+        None
+    } else {
+        let kept = kept_on_record(storage, txid).await?;
+        kept.map(|why| match why {
+            Why::Contending => MayBeMined::Contended,
+            _ => MayBeMined::MayBeHeld,
+        })
+    };
+    match word {
+        Some(_) if beaten_at_the_depth(pool, txid).await? => Ok(None),
+        word => Ok(word),
     }
-    if judged {
-        return Ok(None);
-    }
-    Ok(match kept_on_record(storage, txid).await? {
-        Some(Why::Contending) => Some(MayBeMined::Contended),
-        Some(_) => Some(MayBeMined::MayBeHeld),
-        None => None,
-    })
 }
 
-/// Whether the hold of `txid` ended on a competitor's checked proof at the
-/// depth: it can never be mined, whatever a broadcaster says of it.
+/// Whether the hold of `txid`, or of a failed payment it is built on, ended on a
+/// competitor's checked proof at the depth: it can never be mined, whatever a
+/// broadcaster says of it.
 async fn beaten_at_the_depth(pool: &SqlitePool, txid: &str) -> Result<bool> {
-    let end = crate::store::refusal_hold::end_of(pool, txid).await?;
-    Ok(end.is_some_and(|end| end.proven()))
+    let mut asked = vec![txid.to_string()];
+    asked.extend(crate::store::competitors::failed_ancestors(pool, txid).await?);
+    for one in asked {
+        let end = crate::store::refusal_hold::end_of(pool, &one).await?;
+        if end.is_some_and(|end| end.proven()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The first of `members` that may still be mined by a broadcaster's doing

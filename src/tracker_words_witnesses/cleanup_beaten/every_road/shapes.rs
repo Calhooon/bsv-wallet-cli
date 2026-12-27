@@ -141,6 +141,8 @@ async fn a_payment_with_two_parents_keeps_both_or_goes_with_the_beaten_one() {
     assert_eq!(bench.status(&other).await, "sending", "nobody judged it");
     let kept = kept_above(&bench.b.storage, &other).await.unwrap();
     assert_eq!(kept, None, "beaten at the depth, it keeps nobody");
+    let own = crate::retire_guard::root_kept(&bench.b.storage, &x, false).await;
+    assert_eq!(own.unwrap(), None, "nor a coin of its own");
 }
 
 /// A ROOT THAT IS CLIMBED TO, two payments down: the road starts at a payment
