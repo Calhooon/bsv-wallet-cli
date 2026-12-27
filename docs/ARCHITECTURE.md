@@ -15,11 +15,10 @@ marked `[D]`. The diagrams are Mermaid source; no renderer is in the tree,
 so they render where Markdown is viewed (GitHub does) and there is no SVG.
 
 Line numbers are those of `08f1f05`; a later commit moves them, the
-function names stay. `python3 -B tools/check-cites` holds every numbered
-citation and the module map's line counts at that pin. Each citation names
-a Rust identifier before its range in the same sentence or table cell;
-the checker reads that range from git and requires the identifier there.
-Later modules and tests without coordinates at this pin are cited by name.
+function names stay. Each citation names a Rust identifier before its
+range in the same sentence or table cell, so `git show 08f1f05:<file>`
+finds it; no check holds the citations. Later modules and tests without
+coordinates at this pin are cited by name.
 
 ## 0. The shape, in one paragraph
 
@@ -48,7 +47,7 @@ one headers machine is the header service at `CHAINTRACKS_URL`
 `src/commands/daemon_tenant.rs:101`; the later #80 `src/config.rs` reads it
 after the pin; required where services are built,
 no default: `chaintracks_url_for`, `src/services_env.rs:48`); explorers are asked only
-at the break-glass sites `tests/rule_28_sites.rs` lists.
+from the files `tests/http_client_holders.rs` lists.
 
 ## 1. One spend
 
@@ -437,7 +436,7 @@ served pass pulls the journal by its page endpoint before each tick, one
 `Feed::stream` and the reconnect loop are gone. Each delivery still goes to
 `deliver_chain_event` with the cursor stored in the rows' transaction. A stop
 (an `unreadable` item, a decode fault, 410, 409, another 4xx) ends every
-later pull; a timeout, a 408 or a 5xx fails that pass's pull and the tick still runs; a 429 or a 403 pauses the pull (its `Retry-After` within an interval and an hour, else an hour), then one request. Every pass keeps its ring of tips and reads again by it the mined rows whose block was replaced; the events were delivered before it, and one that comes after it leaves alone a row that is not on the branch it names. With `BROADCAST_RECONCILE=0` hop 5 begins one page read at use, before it reads the creators, once an interval at most (`chain_feed::FeedAtUse`): it waits for the read 3 s at most and the read finishes outside it (#710), in a task of its own beside the tenant's server (`chain_feed::serve_beside`, ended and joined when the server ends; rule A6's table names it), each read under an unwind guard: a read that panics ends alone, logged at error once naming the tenant, and the next due act begins another. A pause is the process's, one for every tenant at a header service (`chain_feed::FeedPauses`), and ends at a 200 alone: any other answer at its end keeps it, one request an interval; `GET /chain-feed` serves `paused` only while one stands (`chain_feed::served`).
+later pull; a timeout, a 408 or a 5xx fails that pass's pull and the tick still runs; a 429 or a 403 pauses the pull (its `Retry-After` within an interval and an hour, else an hour), then one request. Every pass keeps its ring of tips and reads again by it the mined rows whose block was replaced; the events were delivered before it, and one that comes after it leaves alone a row that is not on the branch it names. With `BROADCAST_RECONCILE=0` hop 5 begins one page read at use, before it reads the creators, once an interval at most (`chain_feed::FeedAtUse`): it waits for the read 3 s at most and the read finishes outside it (#710), in a task of its own beside the tenant's server (`chain_feed::serve_beside`, ended and joined when the server ends), each read under an unwind guard: a read that panics ends alone, logged at error once naming the tenant, and the next due act begins another. A pause is the process's, one for every tenant at a header service (`chain_feed::FeedPauses`), and ends at a 200 alone: any other answer at its end keeps it, one request an interval; `GET /chain-feed` serves `paused` only while one stands (`chain_feed::served`).
 
 ## 2. One received payment
 
@@ -501,7 +500,7 @@ identity for a bare-address payment is the BRC-29 "anyone" key
 Ahead of hop 2, this host checks every BEEF it hands the toolbox's door:
 an entry of exactly 64 bytes that names a BUMP, or that any merkle path
 of the bundle carries, is refused by name, nothing stored (BRC-237; bsv-rs's advisory
-GHSA-jjhc-7hvh-c3hm; `docs/WIRE.md`).
+GHSA-jjhc-7hvh-c3hm; `src/proof_length.rs`).
 
 **Hop 2, the toolbox's check.** `Wallet::internalize_action` refuses an
 incomplete ancestry and checks every merkle root the BEEF carries against
@@ -762,7 +761,7 @@ files of this pinned map.
 | `src/gift/template_data.rs` | 9 | The compiled covenant's prefix and suffix (generated) | wallet host |
 | `src/gift/covenant_vectors.json` | | The covenant's vectors | wallet host |
 | `src/test_support.rs` | 292 | A local server standing in for an explorer or a header service, counting requests | plumbing (tests) |
-| `src/CLAUDE.md`, `src/LEARNING.md`, `src/server/CLAUDE.md`, `src/server/LEARNING.md`, `src/commands/CLAUDE.md`, `src/commands/LEARNING.md` | | Per-directory notes for the assistant; some predate the gate and the tracker host and describe fewer commands than `cli.rs` holds | docs |
+| `src/LEARNING.md`, `src/server/LEARNING.md`, `src/commands/LEARNING.md` | | Per-directory dated lessons, from 2026-02-24 on; some predate the gate and the tracker host. The three per-directory guides that stood beside them went on 2026-12-27; what was still true of them is section 12 | docs |
 
 Modules added after the pin and omitted from this table are `src/config.rs`,
 `src/config/knobs.rs`, `src/config/tests.rs`, `src/server/error.rs`,
@@ -791,12 +790,12 @@ above; this is the map of what is about to move.
   sites (`GateOptions::from_env` per spend, `TickOptions::from_env`, the
   knobs of `src/commands/daemon_tenant.rs`, `src/services_env.rs`) became
   one `Config` (`src/config.rs`) loaded at start; the server builds the
-  gate's settings from it once (`GateOptions::from_config`), and A7 holds
-  every read in `src/config.rs` with an empty allowlist.
+  gate's settings from it once (`GateOptions::from_config`), and
+  `tests/arch_config_env.rs` holds every read in `src/config.rs`.
 - **#81, typed errors.** Done after the pin: `AppError::classify` and its prefix table
   are gone; `Kind` (`src/server/error.rs`) holds a status and a code per
-  refusal, every typed error reaches it by its variant, and arch rule A8
-  holds the served layer to it with an empty allowlist. At beta.3, #330
+  refusal, every typed error reaches it by its variant, and
+  `tests/arch_no_error_words.rs` holds every shipped file to it. At beta.3, #330
   removes the remaining text classifier: the toolbox now preserves the
   reference's typed refusal class. Generic faults without a class remain
   ERROR, with richer typed fault and abort data tracked in #342.
@@ -818,3 +817,216 @@ above; this is the map of what is about to move.
   (`:1463`), `action_rules` (`:778`), the heal (`heal_holds`, `:1288`) and the tracker's
   rows (`ROW_COLUMNS`, `src/tracker_host.rs:821-860`) move behind a toolbox
   API or versioned views, so the CLI names no column.
+
+Sections 7 to 13 are reference notes, kept true at the tip of `beta` and
+not pinned to `08f1f05`: they name files and functions, never line numbers.
+They hold what the repository's guide (`CLAUDE.md`) and its three per-folder
+guides carried until 2026-12-27.
+
+## 7. The settings
+
+Every setting is an environment variable, or a line of the `.env` file in
+the working directory, which `bsv-wallet init` writes. `bsv-wallet config
+[--json]` prints every setting with its effective value and its source
+(env, flag or default), secrets as `<set>`. That table (`Config::knobs()`,
+`src/config/knobs.rs`) is the full list, and each field of `src/config.rs`
+carries its own doc comment. The port is the `--port` flag (default 3322),
+not a variable.
+
+**How they are read** (`src/config.rs`):
+
+- `Config::load(&Flags)` runs once in `main`, before any command. `daemon` and `serve` log `Config::log_line()` at start.
+- The `.env` file is read whole and its variables put in the environment, all of them or none (`config/env_file.rs`, `EnvFile`, dotenvy the parser). A file that cannot be read whole is refused by its path and the line number, never its text. A directory above the working directory that cannot be searched ends the search, said at warn once the log is up (`env_file_not_looked_for_above`).
+- `bsv-wallet-relay` calls the same `load_env_file`; `RelaySettings::load()` is its own. `serve-fleet` reads each seat's file once with `EnvFile::variables_at`, which answers the reading the process started on when the seat's file is that file, taking its `ROOT_KEY` and naming at warn (`fleet_seat_setting_not_taken`) each line for a setting that is the process's alone.
+- A variable the program reads that is not valid UTF-8 is refused by name (`Raw`).
+- The environment is read once, as a snapshot, and parsed into its group (`services`, `host`, `reconcile`, `verify`, `server`, `daemon`, `wallet`). It is the crate's one read of the environment: `tests/arch_config_env.rs` refuses any other.
+- A malformed number, address or URL is a `ConfigError` naming the variable and its shape. Every refusal is returned together (`Refused`, with the configuration at the refused settings' defaults): `config` prints the table with the refused rows marked and exits 1, `init` runs (it opens no `.env`: `Config::load_without_env_file`), and every other command refuses at start naming them all.
+- Keys and tokens are `Secret`s (`<set>` in `Debug` and `Display`).
+- The server builds the gate's settings (`GateOptions`) from the configuration once, in `make_router`. Nothing on the request path reads the environment.
+
+**The wallet and its header service**
+
+- `ROOT_KEY` (required): the root private key, in hex. `bsv-wallet init` writes it to `./.env`; it is not stored in the database and not printed. The identity key is derived from it at load, never stored.
+- `CHAINTRACKS_URL` (required, no default): your header service, or `off`. It is the only header source the chain tracker asks. With `off`:
+  - nothing is marked proven (every merkle proof is refused), and `tick`, `tracker-tick` and `reproof --execute` exit non-zero;
+  - the wallet's own spends of its proven coins still reach allocation, judged at the latest era;
+  - an incoming or caller-supplied BEEF with proofs needs headers and is refused with the toolbox's text (`the merkle proofs of a BEEF the wallet did not sign need headers, and no header service is configured`);
+  - no payment is accepted (the toolbox's door holds every `internalizeAction` with no header source, #509), so `fund`, `receive`, `sync`, `split` and `gift-claim` refuse by name before any network act (`WalletContext::require_chain_tracker_to_receive`, `services_env::NoChainTracker`), as does a `send` to the wallet's own address before anything is built;
+  - the tracker pass of `serve` and `daemon` holds unannounced a claim the wallet could not record (`tracker_host::CLAIM_HELD_WITHOUT_A_TRACKER`) and keeps, unhanded, the record of a mined claim it owes the wallet (`tracker_host::RECORD_HELD_WITHOUT_A_TRACKER`, #638);
+  - discovery answers no overlay certificate (the local and configured records still answer; #372);
+  - no chain feed is read (section 8).
+- `BREAK_GLASS_EXPLORER_HEADERS` (off by default): `1`, `true` or `yes` lets the toolbox ask WhatsOnChain, then Bitails, for headers when the header service gives no answer, each call logged at warn.
+- `SPEND_DEPTH` (default 1, the floor: below 1 reads as 1): the gate holds a coin until its block is that deep, and a competitor's proof ends a hold only at that depth (section 10).
+- `SPEND_OWN_CHANGE` (default 1): `0`, `false`, `no` or `off` holds our own unmined change.
+- `TRUST_SETTINGS`: discovery's trusted certifiers and threshold, the reference's trust settings JSON; unset is the chain's default certifiers (#331).
+- `RUST_LOG`: the tracing filter. Without it, `bsv_wallet=info,tower_http=info`; one that does not parse reads as that default. `--verbose` is `debug` for every crate. Logs go to stderr.
+
+**Explorers and broadcasters**
+
+- `WOC_API_KEY`, `BITAILS_API_KEY` (optional): explorer keys passed to the toolbox's services; `WOC_API_KEY` also to the CLI's own WhatsOnChain rung in `src/explorers.rs`.
+- `BANANABLOCKS_BASE`: the BananaBlocks API base. Unset is the chain's default, empty is off.
+- `WOC_BASE`, `BITAILS_BASE`, `ARC_GORILLAPOOL_URL`: the bases of the CLI's own WhatsOnChain and Bitails rungs and of the GorillaPool ARC the broadcast verifier asks, never a broadcaster (`services_env::ExplorerBases`; #74, #300; the hermetic e2e run points them at its stub). Unset is the chain's default; `ARC_GORILLAPOOL_URL` empty leaves GorillaPool out. The toolbox's own WhatsOnChain and Bitails providers take no base.
+- `ARC_MODE`: the broadcaster. Unset or blank is `arcade`, the default (#300). `classic` (classic ARC) is deprecated, the hermetic stub's until #299, never a default or a failover. Any other value is refused at start by name. `ARCADE=1` or `0` is the older switch, read when `ARC_MODE` is unset. `bsv-wallet config` prints `arcade (default)` or `classic`.
+- `ARC_URL`: the Arcade endpoint; blank is the mainnet default. A `--testnet` wallet in Arcade mode without it is refused by name, where the services are built. In classic mode it is classic ARC's URL.
+- `TAAL_API_KEY`, `MAIN_TAAL_API_KEY`: deprecated, classic mode only; logged as unused in Arcade mode.
+- The toolbox's `post_beef` asks every named broadcaster and records each one's word (`PromiseAll`). GorillaPool is opt-in, and the deprecated classic mode names its own endpoint.
+- The doc table at the top of `src/services_env.rs` lists every service setting, `CALLBACK_TOKEN` and `PUBLIC_CALLBACK_URL` among them.
+
+**The server**
+
+- `AUTH_TOKEN` (optional): bearer auth for the owner's callers that are not browsers, on every route but `/arc-callback` and a CORS preflight. It never stands in for an origin. One no caller could ever send is refused at start by name (#800).
+- `ALLOWED_ORIGINS`: the browser gate's seed (#411): the originators the served doors answer, comma-separated, in the reference's form (ts-stack `edf6e03`, WalletPermissionsManager's `prepareOriginator`: a host with an optional port, no scheme, lowercased), for example `localhost,127.0.0.1`. Each entry is its hostname's grant, every port of the host (the reference's hostname scope). An entry with a scheme or a path is refused at start naming the rule. Unset answers none, so every caller, the bearer's too, sends an `Origin` (`Origin: http://localhost`, the browser's form) whose originator the list names.
+- `TLS_CERT_PATH`, `TLS_KEY_PATH`: with both set, `serve` and `daemon` bind with TLS. The binary must be built with `--features tls`; without it, asking for TLS is an error at run time, not at compile time.
+- `MIN_UTXOS` (default 3): `daemon` warns when the wallet holds fewer coins, checked every 5 minutes.
+- `E2E_RNG_SEED` is refused without the hermetic proxy wall. Every production wallet and storage option leaves its seed unset.
+
+**The passes**
+
+- `BROADCAST_RECONCILE=0`: the served pass is off; sections 8 and 10 say what runs in its place.
+- `TRACKER_AGE_SECS` (default 600): the age section 10's `post_unanswered` refusal waits on.
+- `REFUSED_PAYMENT_COINS`: section 10.
+- Also printed by `bsv-wallet config`, each described on its field in `src/config.rs`: `CALLBACK_TOKEN`, `PUBLIC_CALLBACK_URL`, `TRACKER_MAX_ASKS`, `BROADCAST_RECONCILE_INTERVAL_SECS`, `BROADCAST_ABSENCE_MINUTES`, `BSV_WALLET_SKIP_BROADCAST_VERIFY`, `BSV_WALLET_BROADCAST_VERIFY_ATTEMPTS`, `BSV_WALLET_BROADCAST_VERIFY_DELAY_MS`, `BIND_ADDR`, `MONITOR_CHECK_PROOFS_INTERVAL_SECS`, `RECONCILE_ABANDONED`, `RECONCILE_ABANDONED_MIN_AGE_SECS`, `RELAY_URL`, `RELAY_POLL_SECS`.
+
+## 8. The chain feed
+
+`daemon` is the toolbox's monitor (its background sync tasks) plus the HTTP
+server and the served pass: use it for production. `serve` is the HTTP
+server and the served pass (every 60 s: the broadcasters' events, the
+tracker's pass, the sweep), with no monitor and no coin-count warning: use
+it for development. The header service publishes a feed of chain events (a
+new tip, a reorganisation). This is how the wallet reads it.
+
+- The daemon reads the feed by its page endpoint alone, pulled by the served pass before each tick: one `GET /events` from the stored cursor, more only while `hasMore`, at most 20 pages, none between passes (#618). No stream, no timer of its own.
+- With `BROADCAST_RECONCILE=0` the page is pulled at use, by the served `createAction` alone. Its spend gate begins one page read before it reads its creators, when the last pull at use began an interval ago or more. The act waits for the read 3 s at most and judges on what it holds; the read runs to its end outside the act (within half the interval) and lands for the next one. One read is in flight at most, and a later act never waits on it. So: one read an interval while the wallet spends, none while it is idle (#710).
+- Those reads run in a task of their own beside the server (`chain_feed::serve_beside`). One that panics ends alone, logged at error naming the tenant.
+- `GET /chain-feed` then reads `pace` `use`, and state `passOff` until the first read. A backlog is caught up one page an interval, state `replaying`.
+- `send`, `split`, `drain` and `gift-send` read no feed and judge on what the daemon last pulled.
+- Every pass keeps its ring of tips and rereads by it the mined rows whose block was replaced (#809).
+- Faults. A 408 fails that pull. A 429 waits its `Retry-After` (floored at the interval, capped at an hour); a 429 without one, or a 403, waits an hour (state `paused`, with `pausedUntil`); then one request. Any other 4xx stops the feed until a restart.
+- A pause is the process's (`chain_feed::FeedPauses`): one at a header service for every tenant of `serve-fleet --daemon`, and its one request's answer is every tenant's. Only a 200 ends it; any other answer at its end keeps it, at one request an interval. A tenant's own stop is its alone. The pause's end is logged at info. `GET /chain-feed` never serves `paused` once none stands, but the state stored before it. A pause is held in memory: a restart inside one asks again at once. A `Retry-After` given as a date reads as absent: an hour.
+- `serve` and `CHAINTRACKS_URL=off` read no feed.
+- `daemon` opens the wallet file once. `store::open_shared` opens one `StorageSqlx`, runs `make_available()`, and answers two handles of it: the store itself for the `Wallet`, and a clone for the monitor and the feed's puller. A clone shares the reader, the one-connection writer and the in-flight reservations, so every writer in the process queues on one fair writer. Never open the file a second time in the same process. Every tenant's puller shares the process's one `FeedPauses`, and a tenant of `serve-fleet` is opened for its port (`FeedPuller::open_for`), so the feed's lines name it.
+
+## 9. The explorer ladder
+
+Each chain explorer has its own rate limits, so when one fails the wallet
+goes to the next (#50). Every chain question that leaves the wallet asks
+WhatsOnChain, BananaBlocks and Bitails as each other's fallbacks.
+
+- **The toolbox's ladders**: `get_raw_tx`, `get_merkle_path`, `get_utxo_status`, `get_status_for_txids`, `is_utxo`; `is_utxo_with_spender` for the spend probe; `get_utxo_leads` for `sync`'s discovery, where one explorer's list is a lead and each lead is verified before it is received.
+- **The spend probe** (#196): one ladder pass per outpoint, four explorer requests in the bound-spender witness with or without the header service, plus a proof and a header when needed. Bytes alone name the bound spender unconfirmed; an unreadable or unbound name is `(Unknown, None)`, never unspent (toolbox #96).
+- **The CLI's own rungs** (`src/explorers.rs`): `receive`'s couriers, which are WhatsOnChain's `/beef`, then BananaBlocks' `/hex` with the services' checked proof, then `get_beef`; and `broadcast_verify`'s chain indexes (WhatsOnChain, Bitails, BananaBlocks).
+- **A fault is "could not look".** A 429, a timeout, a 5xx, a malformed body, bytes that do not hash to the txid: each moves to the next rung at once and is never "unspent" or "absent".
+- **A negative needs a second provider's clean answer.** BananaBlocks' 404 is a gap, never a vote.
+- **No rung sleeps on a 429.** The rung is skipped without a request until its `Retry-After` passes (the toolbox's `RateGate`). The header services (Chaintracks, BHS) pass the same gate (toolbox #148): a call inside the window is `Rate limited: <service>: retry after <n>s`, and the next header rung is asked.
+- Every explorer call logs `explorer_call` at info with `provider`, `call`, `status`, `ms`.
+- **The spend gate and the tracker read the wallet's own proof records, never an explorer.** One gate read asks the header service for the tip, then together (32 at most at once) for the headers it still needs. A header it was answered before is kept in the process and used while the tip, or the last tip's header under a new one, says it stands, never at or above an open split (#788).
+
+## 10. A refused payment's hold
+
+A payment no broadcaster took, once it was found definitively absent
+(section 9's two clean answers), used to be retired at once and its coins
+offered again. Under `hold`, the default, its coins stay spent by it until
+a proof settles the matter. The record is `src/refusal_hold.rs`.
+
+- `REFUSED_PAYMENT_COINS` says what a refused payment's coins do: `hold`, the default, or `release`, any case; blank reads as unset; any other value refused at start by name; `bsv-wallet config` prints `hold (default)` or `release`; under `hold`, at `reconcile-broadcasts --execute`, `cleanup-abandoned --execute` and the daemon's ticker, the definitive absence of a payment no broadcaster took opens a hold instead of retiring it: the payment keeps its word and its inputs stay spent by it until its proof or a competitor's checked proof at `SPEND_DEPTH` ends the hold; under either value those three never retire a payment whose hold is open, and the ticker asks it no presence probe; under `release` with no open hold they retire as before.
+- The record is `src/refusal_hold.rs` with its tables in `src/store/refusal_hold.rs`, created by a writer when it needs them and never by a read; the served pass's close step ends a hold on its proof (the store's `completed`, or the tracker's checked `mined` word: `mined(h)`, our header at `h` carrying the stored path's root, not suspect, at the spend depth) or a competitor's checked proof, adds `; refusal holds: ...` to its line when a hold is open, opened or ended, and logs `refusal_holds_share` at error when the open holds reach a quarter of the default basket, once when they cross it and then once an hour while they stay past it.
+- The served doors read the record, never the setting, and honour an open hold under either value (the served `createAction`'s follow-up alone reads the setting: a post some broadcaster did not answer, found absent, is held by the road `createAction` under `hold` and answered `broadcast.held`, retired at once only when every broadcaster refused it, #746): the spend gate never offers an input of an open hold, whatever its `spendable` column reads (the reason `held: an input of refused payment <txid> ...`); the 402 names the held sum; `abortAction` and `abort-action` of a held payment are 409 `CONFLICT`; `GET /tx/{txid}` adds `held`; the host read `GET /health` names the open holds, their sum, the basket and `pastShare`; with no hold on record every answer is as before.
+- Once a store, under `hold` alone, at `serve` and `daemon` start and at `cleanup-abandoned --execute` and `reconcile-broadcasts --execute`, the upgrade pass holds each payment retired before the hold setting whose inputs wait for the re-check (road `upgrade`) and writes its marker, which creates the record's tables.
+- A held payment an older binary retired stays an open row on the record, its sats counted in the served pass's clause and at the share, until one of its ends.
+- `bsv-wallet release-held <txid> | --all [--execute]` ends a hold by the operator's act: without `--execute` it prints the hold and what releasing it means and writes nothing; with it, a proof present closes the hold and frees nothing, a request reading `sending`, a broadcaster's take since the hold or anything short of the definitive absence asked again at that moment refuses (`no_hold`, `sending`, `taken`, `post_unanswered` while a broadcaster that received the payment has not answered and no offer made `TRACKER_AGE_SECS` after that post went unanswered too (a live payment with no readable post on record: since its hold opened; never for one already failed), `seen`, `not_absent`, `below_depth` while the checked proof of a transaction that beat the payment, or beat one whose open hold keeps a coin of it, is short of `SPEND_DEPTH`, and `not_answered` while a status source does not answer or no ask for that proof was answered; the hold and every coin as they were), and otherwise the payment is retired as `release` would have retired it and its coins come back on the retire's rules (an `upgrade` row is closed for the locked-input re-check); it cannot be undone.
+- After the retire, and after the claim of its request for a payment already `failed`, the command reads the payment again and ends the hold only when its transaction reads `failed` and its request `invalid` (or it has none), refusing `sending` otherwise.
+- The close step, at every served pass and with `BROADCAST_RECONCILE=0` at the pass's interval alone, opens again any hold the operator ended, however long ago, whose payment is alive again (its transaction not `failed`, or its request neither `invalid` nor `doubleSpend`), logging `refusal_hold_reopened_after_release` at error.
+- `actions` marks a held payment and totals the holds, `actions --held` lists them, `balance` prints `held by M refused payment(s): S satoshis` after its sum (`--json`: `heldByRefusedPayments`; a beaten payment's on their own line and key, `heldByBeatenPayments`) and leaves the held sats out of `satoshis`, and `serve` and `daemon` warn `refusal_holds_open` at start; each appears only when a hold is open.
+- A hold of road `beaten` (a payment another mined transaction beat after this version first opened the store; the first open by a writer marks the ones beaten before it, which are left as they are) lists every coin the payment and all built on it spent and ends by the close step once the competitor's checked proof, kept on the payment's tracker row, is `SPEND_DEPTH` deep; a replaced block opens it again; after 16 asks that found no proof it stays open under `hold` and ends under `release` (`src/competitor_depth.rs`, `src/store/refusal_hold/beaten.rs`).
+- `send`, `split`, `drain` and `gift-send` run one round of that step before their gate.
+- A hold of road `upgrade` (a payment already failed before the hold setting) is left open by the close step without asking the tracker: it ends by `release-held`, or by its own proof if the library's unfail finds one; once its payment is recorded beaten (`doubleSpend`) it is judged by its competitor as any other road's.
+- `listOutputs` is a wire answer and is unchanged: an output of an open hold may be listed there and is never offered.
+- With `--execute`, `release-held` runs the five steps of `refusal_hold::release` (the close step, the `sending` refusal, the guard, the definitive absence asked again, the retire `release` would have run) and records `ended_by = operator` with the request's `operatorRelease` note. Every refusal exits non-zero and leaves the hold as it was.
+- The `--json` keys of `actions`' mark and of `actions --held` are `held` and `heldTotal` (`src/commands/held.rs`).
+- The stable line (`main`) does not have the hold yet.
+
+## 11. The chain word and its repair
+
+One chain word per wallet (#639). `--testnet` is the context's chain, the
+store's `chain` setting that `init` writes once, the chain the `Wallet` is
+built on, the chain `Services` is built for (`ServicesOptions::mainnet()`
+or `testnet()`), and the one the toolbox's `internalizeAction` judges a
+received payment by.
+
+- A `--testnet` wallet's `getNetwork` answers `testnet`, and its door judges under testnet's heights (Genesis 1,344,302). A mainnet wallet answers `mainnet`.
+- A store whose `chain` setting is the other chain's is refused at open, by name, before anything is served (`store::require_chain`): at `serve`, `daemon`, `serve-fleet`, `tick` and every command with a context. `ui` refuses a store of the other chain too.
+- **The repair (#682).** A `--testnet` store made under a toolbox at 0.14.0-beta.3 or below reads `main`. Its refusal names `bsv-wallet --testnet repair-chain` (with the store's `--db`). That command reads the chain the header service serves, by its block 0, then the newest stored proofs against it (the oldest too when none is on it). It writes the word only on a stored proof found on that service when the service's chain is the command's (`agrees`), or with `--unchecked` when nothing is positive (`none`), never when a proof is found on the other chain's service (`disagrees`). It is a dry run by default. `init` and `ui` ask the same check.
+- **One wallet per store.** The toolbox refuses a second identity on a store and does not open a file that holds several users (`Error::SharedStore`). This wallet counts nothing itself: it words that refusal for a person where a store is opened or a wallet built on it (`src/store/shared.rs`: what was found, that it is not opened, keep the version that made it until each wallet has a store of its own; a root key that is not the store's is named as that). A served door answers it 409 `CONFLICT`.
+
+## 12. Starting up, the server and the commands
+
+**Dependencies.** `bsv-wallet-cli` stands on `bsv-wallet-toolbox-rs` (the wallet engine: SQLite storage through sqlx, signing, broadcasting, the monitor), which stands on `bsv-rs` (the `WalletInterface` trait, the crypto). While `beta` waits for the libraries' next releases it takes bsv-rs from the registry and the toolbox and bsv-tracker from their `beta` branches: the same spelling in both manifests, the exact commits in the two committed locks (`cargo update --precise`). `Cargo.toml` says `publish = false` meanwhile, and `release.yml` refuses a tag while a lock holds a `git+` source. `main` never pins a prerelease. A change that names a dependency in `Cargo.toml` moves `fuzz/Cargo.lock` too.
+
+**Start-up** (`src/main.rs`, `src/cli.rs`, `src/context.rs`)
+
+- `main` parses the arguments with clap, loads the configuration, starts tracing, then runs one command. `bsv-wallet --help` lists every command and the five global flags: `--testnet`, `--db` (default `wallet.db`, a relative path, so the file lands in the working directory: a service should pass an absolute one), `--port` (default 3322; only `serve` and `daemon` use it), `--json` (only commands that print a table read it: a command with a context reads `ctx.json_output`, the others take it as an argument), `-v`/`--verbose`.
+- Most commands open a `WalletContext`, which owns the whole stack: `load` for a read, `load_to_write` for a command that spends, receives or settles, `open_for(execute)` for a command with a dry run. These open none: `init`, `respend` (refused before any open), `tick`, `daemon`, `serve-fleet`, `services`, `config`, `ui`, `backup`, `repair-chain`.
+- `ROOT_KEY` is not needed by `init`, `config`, `services`, `backup` and `respend`; it is optional for `ui` and `repair-chain`; `serve-fleet` reads each seat's `.env`. `init` refuses an existing `.env` without `--force`.
+- `WalletContext::load(&config, json)`, in order: take `ROOT_KEY` from the configuration (a clear error if missing); parse the key and derive the identity key; take the chain from `--testnet`; open the store at `--db` (`open_store`); run `make_available()`, the SQLite migrations, without which every query is "no such table"; build the services from the configuration (`services_env::services_options`) with `CHAINTRACKS_URL`; then `WalletContext::on_store` refuses a store of the other chain (section 11) and builds the `Wallet` on the chain.
+- A file that holds more than one wallet is not opened, and one that holds another key's wallet is refused before anything is written to it (`store::shared::require_wallet_of`). `init`, `tick` and `daemon`'s `store::open_shared` ask the same, `ui` and `repair-chain` when a root key is configured, and `serve-fleet` asks it of every tenant before it opens any to serve (`store::shared::judge`).
+- `src/lib.rs` is the library the binary, the tests and the MCP companion share: one copy each of the verifier, the explorers, the server, the configuration, the gate, the tracker host and the store.
+
+**The server** (`src/server/`)
+
+- `mod.rs` is the router, the layers, TLS, `SpendingLock`, `ServerConfig` and the shutdown; it exports `make_router()`, `run()` and `make_wallet_state()`. `handlers.rs` has one handler an endpoint: it translates between the MetaNet Client's JSON and the SDK's types and calls the wallet. `types.rs` holds the `Mc*` request and response structs for the endpoints whose SDK types have no serde derives (the core, crypto and key-linkage endpoints); the others deserialize the SDK's types directly. `error.rs` is `Kind` (a status and a code per refusal) and `AppError`. `owner_door.rs` is the owner's four `/origins` routes.
+- **The translation** (`types.rs`). `protocolID` is a mixed array on the wire, `[2, "name"]`, and `Protocol { security_level, protocol_name }` in the SDK; levels 0, 1 and 2 are `Silent`, `App` and `Counterparty`, any other an error. `counterparty` is `"self"`, `"anyone"` or a public key in hex, read by bsv-rs's `validate_public_key` (the reference wallet's `validatePublicKey`); `createSignature` requires it, the other five crypto endpoints do not. Bytes (`data`, `signature`, `tx`, `ciphertext`, `hmac`) are arrays of numbers, never hex: `createHmac` answers `hmac.to_vec()` for that. A locking script is hex on the wire and bytes in the SDK.
+- **Capital D.** serde's `rename_all = "camelCase"` writes `protocolId`; the MetaNet Client sends `protocolID` and `keyID`. Every struct with the field carries `#[serde(rename = "protocolID", alias = "protocolId")]` (the six key-derivation requests get both from `key_request!`). The rename is the wire name, so a refusal names the field as the caller sent it (#122 item 3); the alias still reads the lowercase spelling. Without the rename the field is dropped in silence.
+- **`getVersion`** answers this wallet's name and its version's core, `bsv-wallet-cli-<major>.<minor>.<patch>` (`handlers::WALLET_VERSION`): BRC-100's `[vendor]-[major].[minor].[patch]` within 7 to 30 bytes, the MetaNet Client's shape (#122 item 6). Never the toolbox's string. A pre-release identifier has no room in it; `bsv-wallet --version` prints the whole version. The wire fixtures write it as `bsv-wallet-cli-<major>.<minor>.<patch>`, so a version commit moves no fixture.
+- **The spending lock** is a FIFO mutex, injected as an axum `Extension`, as `ServerConfig` is. `createAction` takes it, and so does `relinquishOutput`; a `createAction` that only sends (`sendWith` alone) takes none. With few coins, spends side by side would race on SQLite's write lock; the lock queues them so each sees the last one's change. `createAction` logs after it lets the lock go.
+- **`createAction`.** `sign_and_process: true` with `noSend: false` signs and broadcasts (the default). `noSend: true` signs and does not broadcast: it is not a dry run. `sign_and_process: false` returns an unsigned template for `signAction`. An absent or empty `inputs` is passed as `Some(vec![])`, which tells the SDK to choose coins. Outputs carry `basket`, `custom_instructions` and `tags` through. The answer's `tx` is AtomicBEEF (the SDK's BEEF through `to_binary_atomic`), or the raw transaction bytes if that conversion fails. `no_send_change` and `send_with_results` pass through as `serde_json::Value`; a request naming a non-empty `noSendChange` is refused 501 `SEND_WITH_NOT_SUPPORTED`. The signable reference is the base64 text of twelve bytes (`spend_gate::reference_string`), which `signAction` and `abortAction` take unchanged.
+- **BEEF and AtomicBEEF.** WhatsOnChain returns standard BEEF (`0x0100beef`); `internalizeAction` requires AtomicBEEF (`0x01010101`). The conversion puts the AtomicBEEF header and the reversed txid before the standard BEEF.
+- **The browser gate** (`origin_gate.rs`, `powers.rs`; #411, #414). Every route but `/arc-callback` requires an `Origin`; none is 400 `Origin header is required` (`VALIDATION_ERROR`). The originator a door judges is the origin's host, lowercased, with its port when named (`origin_gate::originator_of`, `extract_originator`). The `Originator` header never stands in for a missing `Origin`, and an `Originator` header or a body's top-level `originator` naming another host is refused. An originator `ALLOWED_ORIGINS` lists (the seed) is admitted at every door and host route with no row; the seed is logged by name at start, and unset seeds nothing. Otherwise each door asks its powers through `powers::Asker::ask` after its arguments parse (the door-to-kind map of `docs/design/origin-grants.md`): a live grant row admits; a revoked one refuses 400 `ERR_PERMISSION_DENIED` at once; none, or an expired one, holds the call on its pending row until the owner answers (grant: the door runs; deny, or the row deleted: 400 `Permission denied.`; shutdown: 503 `WALLET_BRIDGE_UNAVAILABLE`). Held calls are capped at 2 an originator and 4 in all (429 `ERR_PERMISSION_PENDING_LIMIT`). When a caller disconnects, its open spending rows go at once and the others are marked abandoned for a 10 s reconnect window.
+- **A page's spend** (`Asker::spend`) is asked last, inside the spending lock; its amount is the outputs' sum (W6 of the design). A live spending row admits while this UTC month's tally (`origin_spends`) plus the amount is at most its ceiling, equal admitting. Past it, or with no row, the call is held (past a ceiling, as a renewal) with the lock let go, then takes it again: `once` admits the one call and writes no row, `grant` is checked again. The door opens the admitted spend's row under the lock before the toolbox's call (a write the store refuses refuses the call by the store's class, nothing built), gives it the txid signed or the reference deferred on the toolbox's success, and deletes it on any failure (the toolbox's refusal, a broadcast retired 502). An amount of 0 and a seed-listed caller leave a row of 0 satoshis: a row says who prepared a payment. A `sendWith` sends only its caller's own prepared payments, bearer or not (`Asker::sender`, #147). `signAction` fills the txid; `abortAction`'s success deletes the row. The month's tally leaves out a row whose transaction is `failed`, by whichever road it was retired, and counts it again if its own proof brings it back (#692).
+- **The open doors** and level 0 answer any page (W15), with no row, within a bound per originator held in the process's memory (`open_bounds.rs`, #541): a presence door (`isAuthenticated`, `waitForAuthentication`) once a minute; the four chain doors together 60 a minute with a burst of 10; the level-0 powers the same on their own. Past it: 429 `ERR_RATE_LIMITED` naming the door and the window, with `Retry-After`. The seed and the owner are outside it. `/isAuthenticated` always answers true: it is a presence check, not auth. The status handlers name `localhost` to the wallet as their originator.
+- **The owner's routes** (`GET /origins`, `POST /origins/answer`, `/origins/grant`, `/origins/revoke`) are host routes over the per-origin grant rows, each through `store::origin_grants`; never BRC-100 and never a page's. The router serves them before the doors (the doors are its fallback), behind the owner's admission (no `Origin`, a loopback `Host`, never a preflight: 403 `ACCESS_DENIED` naming the rule) and then the bearer; the page gate, the CORS layer and the preflight's gate never see them. The other host routes answer the owner or the seed, never a page.
+- **The layers**, outermost first: the body limit, tracing, the extensions, the preflight's gate, CORS (it echoes every parsed `Origin` and answers its preflight), the bearer (checked ahead of the gate; it never admits a page), the browser gate, a revoked row no body can change (`powers::refuse_revoked`: `listCertificates`, `discoverByIdentityKey`, `discoverByAttributes`), then the body is read (`lenient_json_body`: every request with a content type, so a text-typed body is capped and cleaned as a JSON-typed one, and a disagreeing body `originator` is refused). The caller is judged before any body is read (#753); every other door names its power from the body, so its rows are read after it.
+- **Bodies** (`handlers/json_body.rs`). A body is read as the MetaNet Client sends it: JSON under any content type, and `{}` when the request has none. A parser reads a caller's bytes only through `Bounded`, which refuses one nested deeper than 64 levels by a scan that allocates nothing, at every door, the status doors (which use no body) too; the test build counts each use (`parses`). A body that does not parse, or a field missing or mistyped, is 400 `VALIDATION_ERROR` `{code, message}`, never axum's own text. The cap is 50 MiB (`BODY_CAP`; past it 413 `TOO_LARGE`) on every route but the two BEEF doors, `/createAction` and `/internalizeAction`, which have none: a valid BEEF is never refused for its size, the body is held whole, and the toolbox refuses invalid bytes only (400 `VALIDATION_ERROR`, the offset and the kind). `/arc-callback` judges its token, then reads its own body (1,000,000 bytes at most, the same depth, `BAD_JSON` past it).
+- **Refusals** (`error.rs`). The body is `{"code": "...", "message": "..."}`, logged at warn. The status and the code come from the error's type, never its words: the toolbox's twenty refusal classes map one to one (#330), its typed faults by family (#342), a fault with no class is 400 `ERROR`, a transport fault 502 `SERVICE_ERROR`, a busy store 503 `STORE_BUSY` with `Retry-After: 1`. `tests/arch_no_error_words.rs` holds that.
+- **Shutdown.** ctrl-c drains in-flight requests on the plain HTTP server (`axum::serve`'s graceful shutdown) and ends held calls with the 503 above. The TLS path has no drain.
+- **Decisions.** REST-style POST routes (`/createAction`, `/getPublicKey`), not JSON-RPC, because that is the MetaNet Client's shape. SQLite through sqlx: one file, no database process. The libraries come from crates.io, so a fresh clone builds with no sibling directory (once the git edges above are gone). Discovery reads the trust settings of `TRUST_SETTINGS` (#331). `src/tracker_host.rs` stores a hint in the tracker crate's serde form, and holds, as stored and surfaced, a row whose hints it cannot read.
+
+**The commands** (`src/commands/`, one file a command; `bsv-wallet <command> --help` says what each takes)
+
+- `send` tags an output to another address `relinquish`, so the wallet does not count it as its own, and prints AtomicBEEF hex for a wallet-to-wallet hand-over. A send to the wallet's own deposit address (its locking script is `brc29::deposit_script`; the identity or deposit key in hex is taken as that address) is kept (#38): untagged, then internalized as a wallet payment with the deposit remittance (`fund`'s prefix, suffix and anyone sender), so the balance moves by the fee alone. It needs the header service and is refused before anything is built without one.
+- `fund` internalizes a BEEF given as hex. It names the "anyone" key as sender, since a faucet or an exchange is no BRC-100 sender; that must match the derivation the wallet's address was made with. The BRC-29 constants are defined once, in `src/brc29.rs`.
+- `split` makes N equal outputs (2 at least) from one page of at most 10 unheld default-basket coins, or the `--from` coins. Its fee reserve is the estimated size, 500 sats at least.
+- `balance` pages through every output, 100 a page, and leaves out coins an open hold keeps. `outputs` and `actions` read one page of 100. `actions` marks each prepared, unsent (`nosend`) action with what it holds, its age, txid and reference; `--prepared` lists them alone, and `abort-action <txid|reference>` aborts one through the served door's guard (#673).
+- `compact` is one pass of the toolbox's BEEF compaction over the stored input BEEFs.
+- `init` writes `ROOT_KEY` to `./.env` and prints the identity key and the address.
+- `ui` is a web server of its own (default port 9321, `--ui-port`) serving an embedded page (`src/ui/index.html`). It never goes through the wallet engine: it opens a read-only pool for its reads and a store handle for the origins view's writes, and queries the database through sqlx. Every read, the custom SQL box's too, runs on a pool opened read-only (`SQLITE_OPEN_READONLY`), so SQLite refuses any write whatever the SQL's text (a `;` and a second statement, a CTE before an `INSERT`, a `PRAGMA` that writes); the open flag and not `PRAGMA query_only`, which one query's text can turn off. The `SELECT`/`WITH`/`PRAGMA`/`EXPLAIN` prefix check is a courtesy message, never the guard (#440). Blob columns show as cut hex; a filter casts every column to text and uses `LIKE`. Its balance is per basket and counts what `balance` counts (`spendable_where()`: `spendable=1` with status `completed`, `unproven`, `nosend` or `sending`, less a received payment no broadcaster has taken and less the coins an open hold keeps). Its origins view (`/origins`, `GET /api/origins`, `POST /api/origins/answer`, `POST /api/origins/revoke`; `ui/origins.rs`) writes through `store::origin_grants` and admits only the inspector's own `Origin`: a granted page must not write a grant (#414).
+
+## 13. The tests that read the source
+
+A few tests read the shipped code as text and call none of it. Each guards
+a rule no behaviour test would notice breaking, and each says what it
+guards at the top of its own file.
+
+| Test file | What it refuses |
+|---|---|
+| `tests/arch_no_unwrap.rs` (A4) | an `unwrap()` or `expect(..)` in shipped code: a fault is an error the caller sees, never a panic during a spend |
+| `tests/arch_config_env.rs` (A7) | a read of the environment outside `src/config.rs` and `mcp/src/config.rs`: a setting read at its use is not checked at start |
+| `tests/arch_no_error_words.rs` (A8) | an error classified by its words (`e.to_string().contains(..)`), in any shipped file |
+| `tests/arch_tracker_doors.rs` (A9) | the tracker's switch that lets an ended transaction come back, which this host does not yet support |
+| `tests/arch_raw_writer.rs` (A10) | the store's raw writer, in shipped code or in a test: a write goes through `write_tx` or `WriteOne::write_on` |
+| `tests/arch_sql_sites.rs` | a list of the tracker's stored words that misses one (a missing word misreads a coin) |
+| `tests/coin_table_writers.rs` | a new file that writes a coin table (`outputs`, `transactions`, `proven_tx_reqs`, `proven_txs`) |
+| `tests/http_client_holders.rs` | a new file that holds an HTTP client |
+| `tests/rule_28_sites.rs` | a file of `src/` that reaches an explorer past the settings |
+| `tests/brc100.rs` | a served key that is neither BRC-100's nor a row of `docs/BRC-100-EXTENSIONS.md` |
+
+The scanner they share is `tests/arch_support/mod.rs`; its module doc says
+what counts as shipped code. It is a text scan, with these known limits: a
+name reached through an alias is one site at its `use` and none at its
+calls (`use std::env::var as v;`); a name passed as a value is not seen
+(`.map(Option::unwrap)`); an error's text bound to another name before it
+is tested is not seen (`let s = e.to_string(); s.contains(..)`); and an
+item behind a test gate that is not `#[cfg(test)]` exactly is counted as
+shipped code.
+
+**Fuzzing.** The five fuzz targets are `fuzz/fuzz_targets/`, each with its own doc; their seeds replay on stable in `Test` (`tests/fuzz_replay.rs`). Run one locally from the root, scratch directory first so new entries stay out of the seeds: `cargo +nightly fuzz run <target> <scratch-dir> fuzz/corpus/<target> -- -max_total_time=300`. A crash's fix lands with its input added to `fuzz/corpus/<target>/` and, where the bytes are the wallet's to judge, a unit test on the reader that crashed.
