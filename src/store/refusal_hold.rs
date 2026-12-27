@@ -828,13 +828,17 @@ pub async fn end_of(reader: &SqlitePool, txid: &str) -> Result<Option<End>> {
 /// object anew at each post and each report of one, so a word that comes later
 /// takes the mark off. A payment posted before the library kept such a record
 /// has none, and is marked beside it: [`judged_mark`] reads that mark only for
-/// as long as there is no record.
+/// as long as there is no record. Not one that failed under its own open hold: the
+/// end of that hold judges it.
 ///
 /// # Errors
 ///
 /// A failed write; one not marked is taken for unjudged, and kept.
 pub async fn mark_judged(storage: &StorageSqlx, txids: &[&str]) -> Result<()> {
     for txid in txids {
+        if is_held(storage.pool(), txid).await? {
+            continue;
+        }
         sqlx::query(
             "UPDATE proven_tx_reqs SET history = json_set(history, \
                CASE json_type(history, '$.posts') WHEN 'object' THEN '$.posts.retired' \

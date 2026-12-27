@@ -323,10 +323,10 @@ pub async fn absent_untaken(
     contends: bool,
 ) {
     let holding = Holding::new(opts.refused_coins, Road::CreateAction);
-    // A payment another road retired while the probe ran is ended already:
-    // a hold of it would keep nothing a retire has not judged.
-    let live = tx_status(storage, txid).await.as_deref() != Some("failed");
-    if contends && !live {
+    // Of a payment that another road failed while the probe ran, or that does
+    // not read as posted, nothing is held, retired or judged here: the road that
+    // is asked for its coins asks who may still have it.
+    if !posted(storage, txid).await {
         return;
     }
     if let Err(e) = crate::retire_guard::judge_by_the_setting(storage, opts.refused_coins).await {
@@ -338,7 +338,7 @@ pub async fn absent_untaken(
         );
         return;
     }
-    if contends || (live && (!holding.holds() || somebody_may_hold(storage, txid).await)) {
+    if contends || !holding.holds() || somebody_may_hold(storage, txid).await {
         let now = chrono::Utc::now().timestamp();
         let proof = Some((services, opts));
         let at = if contends {
@@ -374,6 +374,12 @@ pub async fn absent_untaken(
         }
     }
     retire_rejected_broadcast(storage, services, txid).await;
+}
+
+/// Whether `txid` stands as a payment that was posted.
+async fn posted(storage: &StorageSqlx, txid: &str) -> bool {
+    let word = tx_status(storage, txid).await;
+    matches!(word.as_deref(), Some("sending" | "unproven"))
 }
 
 /// Whether `send_with_results` reports `txid` `sending`: the immediate post
@@ -484,6 +490,9 @@ pub async fn retire_rejected_broadcast(
                 restored,
                 kept
             );
+            if tx_status(storage, txid).await.as_deref() != Some("failed") {
+                return Some(outcome);
+            }
             // Its silence, if any, was judged: this road runs under `release`
             // alone, or where nobody may hold it.
             let marked = crate::store::refusal_hold::mark_judged(storage, &[txid]).await;
