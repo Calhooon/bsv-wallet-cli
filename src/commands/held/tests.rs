@@ -268,3 +268,42 @@ fn a_payment_a_broadcaster_did_not_answer_about_is_not_marked_refused() {
         assert_eq!(shown["held"][0]["reason"], road.reason());
     }
 }
+
+/// A failed payment that locks coins with no hold is said with its cause, and is
+/// no line and no key where there is none.
+#[test]
+fn a_failed_payment_that_locks_coins_with_no_hold_is_listed_with_its_cause() {
+    use super::add_locked;
+    use crate::retire_guard::{Locked, MayBeMined};
+    let none = list(&[], 0, NOW, false);
+    assert_eq!(add_locked(none.clone(), &[], false), none);
+    let empty = list(&[], 0, NOW, true);
+    assert_eq!(add_locked(empty.clone(), &[], true), empty);
+    let one = |kept_by: &str, why| Locked {
+        txid: "aa".to_string(),
+        inputs: 2,
+        satoshis: 700,
+        kept_by: kept_by.to_string(),
+        why,
+    };
+    let own = one("aa", MayBeMined::Taken);
+    assert_eq!(
+        add_locked(none, std::slice::from_ref(&own), false),
+        "No refused payment is held.\n  aa\n      not held: 700 sats in 2 input(s) locked: it failed \
+         here, but a broadcaster took it, so it may still be mined; its coins come back once \
+         another transaction that takes one of them is mined\nlocked with no hold: 1 payment(s), \
+         700 sats"
+    );
+    let shown: serde_json::Value = serde_json::from_str(&add_locked(
+        empty,
+        &[one("bb", MayBeMined::Contended)],
+        true,
+    ))
+    .unwrap();
+    assert_eq!(shown["held"], json!([]));
+    let row = &shown["lockedByFailed"][0];
+    assert_eq!(row["lockedSatoshis"], 700);
+    assert_eq!(row["keptBy"], "bb");
+    let cause = row["cause"].as_str().unwrap();
+    assert!(cause.contains("keeps bb beside another"), "{cause}");
+}

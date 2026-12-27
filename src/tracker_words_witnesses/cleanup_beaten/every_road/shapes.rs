@@ -501,3 +501,78 @@ async fn release_held_all_ends_a_chain_of_four_in_one_run() {
         assert_eq!(open.len(), 0, "oldest first {oldest_first}");
     }
 }
+
+/// AN EARLIER FAILED PAYMENT spends the coin that the payment asked about locks: a
+/// broadcaster took it, or never answered of it. The coin stays locked for it on
+/// every road that gives coins back. Where a word of the network's alone ends it,
+/// `actions --held` lists it with its cause; the other is held, and its hold lists
+/// that coin.
+#[tokio::test]
+async fn an_earlier_failed_spender_keeps_the_coin_of_a_later_one() {
+    for (word, parent, road) in [
+        (Word::Took, LIVE, Way::CleanupRelease),
+        (Word::Took, FAILED, Way::Recheck),
+        (Word::Took, FAILED, Way::BackOn),
+        (Word::Unanswered, LIVE, Way::CleanupRelease),
+        (Word::Unanswered, FAILED, Way::Recheck),
+        (Word::Unanswered, FAILED, Way::BackOn),
+    ] {
+        let mut bench = Bench::new().await;
+        let pair = (parent, None);
+        bench.plant(pair).await;
+        let s = bench.b.storage.clone();
+        let (source, coin) = bench.b.coins[1].clone();
+        let (earlier, _) = bench.built_on(&[(&source, coin)]).await;
+        bench::failed(&s, &earlier).await;
+        match word {
+            Word::Took => answered_on_record(&s, &earlier, ARCADE, "success", false).await,
+            _ => unanswered_on_record(&s, &earlier).await,
+        }
+        sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
+            .bind(bench.parent_row)
+            .bind(coin)
+            .write_on(&s)
+            .await
+            .unwrap();
+        let cell = Cell::of(&bench, pair).await;
+        cell.stage(road).await;
+        let net = Net::new(Some(bench.b.parent.clone())).await;
+        cell.drive(road, &net).await;
+        let seen = cell.seen().await;
+        assert!(!seen.parents_coin, "{road:?} | {word:?}: {seen:?}");
+        let holds = crate::store::refusal_hold::open_holds(s.pool())
+            .await
+            .unwrap();
+        let held = holds.iter().any(|hold| hold.txid == earlier);
+        assert_eq!(
+            held,
+            word == Word::Unanswered,
+            "{road:?} | {word:?}: {holds:?}"
+        );
+        if held {
+            let listed: Option<i64> = sqlx::query_scalar(
+                "SELECT satoshis FROM refusal_hold_inputs WHERE txid = ? AND source_txid = ?",
+            )
+            .bind(&earlier)
+            .bind(&source)
+            .fetch_optional(s.pool())
+            .await
+            .unwrap();
+            assert!(
+                listed.is_some(),
+                "{road:?}: its hold does not list the coin"
+            );
+        }
+        let locked = crate::retire_guard::locked_for_the_network(&s)
+            .await
+            .unwrap();
+        let of = |one: &crate::retire_guard::Locked| {
+            (one.txid == bench.b.parent, one.kept_by == earlier, one.why)
+        };
+        let shown = locked.iter().map(of).next();
+        // `BackOn` meets a coin that no row names the spender of.
+        let expected = word == Word::Took && road != Way::BackOn;
+        let expected = expected.then_some((true, true, MayBeMined::Taken));
+        assert_eq!(shown, expected, "{road:?} | {word:?}: {locked:?}");
+    }
+}

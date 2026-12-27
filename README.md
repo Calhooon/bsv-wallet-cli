@@ -1040,7 +1040,11 @@ open hold, from the oldest) and `bsv-wallet balance` (`held by M refused
 payment(s): S satoshis (bsv-wallet actions --held)` after the balance; the
 held sats are not in it; a beaten payment's are on a line of their own, below); `serve` and `daemon` warn `refusal_holds_open` at
 start, and `GET /health` lists the open holds, each with its road, and their
-share of the default basket.
+share of the default basket. A payment that failed here though a broadcaster took
+it has no hold and locks its coins all the same, until the network settles it:
+`actions --held` lists each after the holds, `not held: S sats in N input(s)
+locked`, with the cause (`--json`: `lockedByFailed`). There is nothing to run for
+one of those.
 
 ### A beaten payment
 

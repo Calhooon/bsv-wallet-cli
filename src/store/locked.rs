@@ -167,6 +167,37 @@ pub async fn gave_all_back(reader: &SqlitePool, txid: &str) -> Result<bool> {
     Ok(!spent.is_empty() && !spent.contains(&true))
 }
 
+/// A failed payment with no open hold that keeps coins locked: its txid, how many
+/// and their satoshis. Not a coin found spent for good.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn locked_unheld(reader: &SqlitePool) -> Result<Vec<(String, i64, i64)>> {
+    let unheld = match crate::store::refusal_hold::readable(reader).await? {
+        true => {
+            "AND NOT EXISTS (SELECT 1 FROM refusal_holds h \
+               WHERE h.txid = t.txid AND h.ended_at IS NULL)"
+        }
+        false => "",
+    };
+    let asked = if super::has_column(reader, "locked_input_checks", "last_verdict").await? {
+        "AND NOT EXISTS (SELECT 1 FROM locked_input_checks c WHERE c.output_id = o.output_id \
+           AND c.last_verdict = 'spent-proven')"
+    } else {
+        ""
+    };
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT t.txid, COUNT(*), SUM(o.satoshis) FROM transactions t \
+           JOIN outputs o ON o.spent_by = t.transaction_id AND o.spendable = 0 \
+           JOIN transactions s ON s.transaction_id = o.transaction_id AND s.status <> 'failed' \
+         WHERE t.status = 'failed' AND t.txid IS NOT NULL {unheld} {asked} \
+         GROUP BY t.txid ORDER BY MIN(t.transaction_id)"
+    )))
+    .fetch_all(reader)
+    .await?)
+}
+
 /// [`put_off`], and later each time, on the library's own cadence for a coin that
 /// no answer settles: the coins of `txid` were asked about just now.
 ///

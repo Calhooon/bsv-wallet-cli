@@ -1,0 +1,1 @@
+- **`actions --held` lists the failed payments that lock coins with no hold to end (#746).** A payment that failed here though a broadcaster took it, or keeps it beside another, locks its coins until the network settles it, and nothing said so. Each is listed after the holds with its coins, their satoshis and the cause (`--json`: `lockedByFailed`, only when there is one).

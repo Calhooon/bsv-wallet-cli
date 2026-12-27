@@ -1,0 +1,1 @@
+- **The follow-up after a post leaves a payment that failed meanwhile alone (#746).** When another road failed the payment while the network was still being asked, the follow-up could mark it as judged, and its coins could come back though a broadcaster might still have it.

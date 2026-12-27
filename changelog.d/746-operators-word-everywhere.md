@@ -1,0 +1,1 @@
+- **Your release of a beaten payment holds on every road (#746).** `release-held` of a payment that another transaction beat gives its coins back though a broadcaster had taken it. The re-check of locked coins, the sweep and `reconcile-outputs` went on keeping coins and older payments for it. They no longer do, unless a broadcaster takes it anew after the release.

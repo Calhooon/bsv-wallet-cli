@@ -38,7 +38,9 @@ pub fn status_word(wire: &str) -> &str {
 /// ([`super::prepared::list`]). A held refused payment is marked with the
 /// sats its hold keeps and the command that ends it, and a line totals the
 /// holds; `--json` adds `held` and `heldTotal`, only when a hold is open
-/// ([`super::held`]). `Only::Held` (`--held`) lists the open holds alone.
+/// ([`super::held`]). `Only::Held` (`--held`) lists the open holds alone, and
+/// the failed payments that lock coins with no hold to end
+/// ([`super::held::add_locked`]).
 pub async fn run(ctx: &WalletContext, label: Option<&str>, only: Only) -> Result<()> {
     let prepared = super::prepared::read(ctx).await?;
     let pool = ctx.wallet.storage().pool();
@@ -48,7 +50,11 @@ pub async fn run(ctx: &WalletContext, label: Option<&str>, only: Only) -> Result
     let (_, sats) = crate::store::refusal_hold::open_sum(pool).await?;
     let alone = match only {
         Only::Prepared => Some(super::prepared::list(&prepared, now, ctx.json_output)),
-        Only::Held => Some(super::held::list(&holds, sats, now, ctx.json_output)),
+        Only::Held => {
+            let held = super::held::list(&holds, sats, now, ctx.json_output);
+            let locked = crate::retire_guard::locked_for_the_network(ctx.wallet.storage()).await?;
+            Some(super::held::add_locked(held, &locked, ctx.json_output))
+        }
         Only::All => None,
     };
     if let Some(listing) = alone {

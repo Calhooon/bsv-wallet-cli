@@ -621,6 +621,46 @@ pub async fn would_hold_next(
     Ok(held)
 }
 
+/// A failed payment that keeps coins locked with no hold for anybody to end: only
+/// the network's word frees them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Locked {
+    /// The payment.
+    pub txid: String,
+    /// How many coins it locks.
+    pub inputs: i64,
+    /// Their satoshis.
+    pub satoshis: i64,
+    /// The payment that keeps them, itself or another.
+    pub kept_by: String,
+    /// Why that one does.
+    pub why: MayBeMined,
+}
+
+/// Every [`Locked`] payment: a broadcaster took it, or keeps it beside another
+/// (or took one built on it), and no hold of it is open. Reads the store alone.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn locked_for_the_network(storage: &StorageSqlx) -> Result<Vec<Locked>> {
+    let mut locked = Vec::new();
+    for (txid, inputs, satoshis) in crate::store::locked::locked_unheld(storage.pool()).await? {
+        if let Some((kept_by, why)) = locked_coins_kept_by(storage, &txid).await? {
+            if !why.ends_on_its_own() {
+                locked.push(Locked {
+                    txid,
+                    inputs,
+                    satoshis,
+                    kept_by,
+                    why,
+                });
+            }
+        }
+    }
+    Ok(locked)
+}
+
 /// Under `REFUSED_PAYMENT_COINS=release`, the failed payments posted before the
 /// wallet library kept a post record that no road has marked judged: the
 /// setting's own road ended them for nobody's answer, before it left a mark. Not

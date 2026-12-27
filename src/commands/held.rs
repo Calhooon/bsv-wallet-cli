@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use super::prepared::{age_seconds, age_words};
 use crate::refusal_hold::release::{may_hold_now, who_may_hold, MayHold, Why};
 use crate::refusal_hold::{OpenHold, Road};
+use crate::retire_guard::{Locked, MayBeMined};
 
 /// An open hold with what is on record of it, in words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +139,64 @@ pub fn list(holds: &[Marked], sats: u64, now: i64, json_output: bool) -> String 
         .flat_map(|h| [format!("  {}", h.hold.txid), mark(h, now)])
         .collect();
     lines.push(total);
+    lines.join("\n")
+}
+
+/// Why the coins of `locked` stay with it, in words.
+fn cause(locked: &Locked) -> String {
+    let which = match locked.kept_by == locked.txid {
+        true => "it".to_string(),
+        false => locked.kept_by.clone(),
+    };
+    let had = match locked.why {
+        MayBeMined::Contended => "keeps it beside another that spends the same coin",
+        _ => "took it",
+    };
+    let had = had.replacen("it", &which, 1);
+    format!(
+        "it failed here, but a broadcaster {had}, so {which} may still be mined; its coins come \
+         back once another transaction that takes one of them is mined"
+    )
+}
+
+/// What `actions --held` adds of the failed payments that lock coins with no hold
+/// to end (`locked`): nothing where there is none.
+#[must_use]
+pub fn add_locked(listing: String, locked: &[Locked], json_output: bool) -> String {
+    if locked.is_empty() {
+        return listing;
+    }
+    if json_output {
+        let Ok(mut shown) = serde_json::from_str::<Value>(&listing) else {
+            return listing;
+        };
+        let rows = locked.iter().map(|one| {
+            json!({
+                "txid": one.txid,
+                "lockedInputs": one.inputs,
+                "lockedSatoshis": one.satoshis,
+                "keptBy": one.kept_by,
+                "cause": cause(one),
+            })
+        });
+        shown["lockedByFailed"] = rows.collect();
+        return shown.to_string();
+    }
+    let mut lines = vec![listing];
+    for one in locked {
+        lines.push(format!("  {}", one.txid));
+        lines.push(format!(
+            "      not held: {} sats in {} input(s) locked: {}",
+            one.satoshis,
+            one.inputs,
+            cause(one)
+        ));
+    }
+    let sats: i64 = locked.iter().map(|one| one.satoshis).sum();
+    lines.push(format!(
+        "locked with no hold: {} payment(s), {sats} sats",
+        locked.len()
+    ));
     lines.join("\n")
 }
 
