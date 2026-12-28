@@ -795,11 +795,11 @@ impl Net {
             let absent = absent.clone();
             axum::Router::new().fallback(move |uri: axum::http::Uri| {
                 let asked = absent.as_ref().is_none_or(|one| uri.path().ends_with(one));
-                std::future::ready(if asked {
-                    found
-                } else {
-                    (StatusCode::SERVICE_UNAVAILABLE, "{}")
-                })
+                let (code, body) = match asked {
+                    true => found,
+                    false => (StatusCode::SERVICE_UNAVAILABLE, "{}"),
+                };
+                std::future::ready((code, crate::test_support::named(body, uri.path())))
             })
         };
         let (broadcaster, _) =

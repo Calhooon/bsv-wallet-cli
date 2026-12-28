@@ -35,7 +35,11 @@ async fn answering(t: &str, status: u16, body: &str) -> Fixture {
         format!("/v1/tx/{t}"),
         format!("/tx/hash/{t}"),
     ];
-    let routes: Vec<(&str, u16, &str)> = paths.iter().map(|p| (p.as_str(), status, body)).collect();
+    let body = &crate::test_support::named(body, t);
+    let routes: Vec<(&str, u16, &str)> = paths
+        .iter()
+        .map(|p| (p.as_str(), status, &body[..]))
+        .collect();
     Fixture::start(&routes, 404).await
 }
 

@@ -162,19 +162,45 @@ fn json(body: &[u8]) -> Option<serde_json::Value> {
     serde_json::from_str(&text(body)).ok()
 }
 
-/// A voting index's answer against the status it was served.
-fn check_voting_index(report: &PresenceReport, status: u16, name: &str, mined: bool) {
+/// The transaction a JSON body names, if it names one.
+fn named(body: &[u8]) -> Option<String> {
+    json(body)?.get("txid")?.as_str().map(str::to_string)
+}
+
+/// A voting index's answer against the status and body it was served: a 200 is an
+/// answer where it names the transaction asked about, a 404 where it names no other.
+fn check_voting_index(
+    report: &PresenceReport,
+    (status, body): (u16, &[u8]),
+    name: &str,
+    mined: bool,
+) {
+    let named = named(body);
+    let about = named
+        .as_ref()
+        .is_some_and(|t| t.eq_ignore_ascii_case(txid()));
     match report.chain_index {
         ChainIndexAnswer::Present(evidence) => {
             assert_eq!(status, 200, "present from a {status}");
+            assert!(about, "present from a body about another transaction");
             assert_eq!(report.chain_index_by, Some(name));
             assert_eq!(evidence == NetworkEvidence::Mined, mined, "{evidence:?}");
         }
-        ChainIndexAnswer::Absent => assert_eq!(status, 404, "absent from a {status}"),
-        ChainIndexAnswer::Unknown => assert!(
-            status != 200 && status != 404,
-            "could not look from a {status}"
-        ),
+        ChainIndexAnswer::Absent => {
+            assert_eq!(status, 404, "absent from a {status}");
+            assert!(
+                about || named.is_none(),
+                "absent from a body about another transaction"
+            );
+        }
+        ChainIndexAnswer::Unknown => {
+            let answered = match status {
+                200 => about,
+                404 => about || named.is_none(),
+                _ => false,
+            };
+            assert!(!answered, "could not look from a {status} about it");
+        }
     }
     if report.verification == BroadcastVerification::Rejected {
         assert_eq!(status, 404, "rejected from a {status}");
@@ -184,9 +210,7 @@ fn check_voting_index(report: &PresenceReport, status: u16, name: &str, mined: b
 /// `BananaBlocks`' index against the status and body it was served, beside
 /// a voting index's clean 404.
 fn check_bananablocks_index(report: &PresenceReport, status: u16, body: &[u8]) {
-    let about = json(body)
-        .and_then(|v| v.get("txid").and_then(|t| t.as_str()).map(str::to_string))
-        .is_some_and(|t| t.eq_ignore_ascii_case(txid()));
+    let about = named(body).is_some_and(|t| t.eq_ignore_ascii_case(txid()));
     match report.chain_index {
         ChainIndexAnswer::Present(evidence) => {
             assert_eq!(status, 200, "mined from a {status}");
@@ -242,14 +266,14 @@ pub fn check(data: &[u8]) {
                 let mined = json(body)
                     .and_then(|v| v.get("confirmations").and_then(serde_json::Value::as_i64))
                     .is_some_and(|c| c >= 1);
-                check_voting_index(&report, status, "whatsonchain", mined);
+                check_voting_index(&report, (status, body), "whatsonchain", mined);
             }
             3 => {
                 let report = verify(base, Index::Bitails).await;
                 let mined = json(body)
                     .and_then(|v| v.get("blockHeight").map(|h| h.as_u64().is_some()))
                     .unwrap_or(false);
-                check_voting_index(&report, status, "bitails", mined);
+                check_voting_index(&report, (status, body), "bitails", mined);
             }
             _ => {
                 let report = verify(base, Index::BananaBlocks).await;

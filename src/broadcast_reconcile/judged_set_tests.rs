@@ -464,12 +464,16 @@ async fn a_set_nobody_answered_about_is_ended_the_newest_first() {
     let (storage, root, member, _) =
         root_with_a_member(("sending", "unsent"), Word::Unanswered).await;
     said(&storage, &root, Word::Unanswered).await;
-    let paths: Vec<String> = [&root, &member]
+    let paths: Vec<(String, String)> = [&root, &member]
         .iter()
         .flat_map(|t| [format!("/tx/{t}"), format!("/v1/tx/{t}")])
+        .map(|p| {
+            let rejected = r#"{"txid":"x","txStatus":"REJECTED"}"#;
+            let body = crate::test_support::named(rejected, &p);
+            (p, body)
+        })
         .collect();
-    let rejected = r#"{"txid":"x","txStatus":"REJECTED"}"#;
-    let routes: Vec<(&str, u16, &str)> = paths.iter().map(|p| (&p[..], 200, rejected)).collect();
+    let routes: Vec<(&str, u16, &str)> = paths.iter().map(|(p, b)| (&p[..], 200, &b[..])).collect();
     let broadcaster = crate::test_support::Fixture::start(&routes, 404).await;
     let index = crate::test_support::Fixture::start(&[], 404).await;
     let verifier = BroadcastVerifier::explicit(true, &broadcaster.base, Some(&index.base));

@@ -190,7 +190,8 @@ fn absent_everywhere() -> PresenceReport {
 
 /// A local server answering every lookup path with `code` and `body`.
 async fn answering(code: StatusCode, body: &'static str) -> String {
-    let handler = move || async move {
+    let handler = move |uri: axum::http::Uri| async move {
+        let body = crate::test_support::named(body, uri.path());
         let mut resp = axum::response::Response::new(axum::body::Body::from(body));
         *resp.status_mut() = code;
         resp.headers_mut().insert(
@@ -1467,6 +1468,69 @@ async fn the_by_hand_pass_retires_on_the_definitive_absence_and_keeps_the_bytes_
         let report = by_hand(&storage, RELEASE_COINS, REJECTED_WORD, Some(NO_RECORD)).await;
         assert_eq!(report.retired_txids(), vec![t.clone()], "{status}");
         assert_retired_with_its_bytes(&storage, &t, (coin, 1)).await;
+    }
+}
+
+/// A STATUS DOCUMENT THAT NAMES ANOTHER TRANSACTION, OR NONE, ENDS NOTHING: the
+/// broadcaster answers with a refusal that is not about T, and the chain index
+/// with a clean 404. Under `release`, where the same document about T retires it,
+/// the follow-up of its post, the pass and `cleanup-abandoned` each leave it.
+#[tokio::test]
+async fn a_refusal_of_another_transaction_retires_nothing_on_any_road() {
+    let ours = "f7".repeat(32);
+    for (body, own) in [
+        (r#"{"txid":"0c0c","txStatus":"REJECTED"}"#, false),
+        (r#"{"txStatus":"REJECTED"}"#, false),
+        (REJECTED_WORD.1, true),
+    ] {
+        for road in ["follow-up", "pass", "cleanup"] {
+            let (storage, coin, _) = refused_once(&ours, "sending").await;
+            let broadcaster = answering(StatusCode::OK, body).await;
+            let index = answering(NO_RECORD.0, NO_RECORD.1).await;
+            let verifier = &BroadcastVerifier::explicit(true, &broadcaster, Some(&index));
+            match road {
+                "follow-up" => {
+                    let report = verifier.verify_report(&ours).await;
+                    let tick = crate::tracker_host::TickOptions {
+                        refused_coins: RELEASE_COINS,
+                        ..cleanup_beaten::tick()
+                    };
+                    let services = MockWalletServices::new();
+                    crate::server::broadcast_follow_up::apply_presence_report(
+                        &storage,
+                        &services,
+                        &tick,
+                        &ours,
+                        &[],
+                        &report,
+                    )
+                    .await;
+                }
+                "pass" => {
+                    let said = (StatusCode::OK, body);
+                    by_hand(&storage, RELEASE_COINS, said, Some(NO_RECORD)).await;
+                }
+                _ => {
+                    reconcile_with(
+                        &storage,
+                        Holding::new(RELEASE_COINS, Road::CleanupAbandoned),
+                        0,
+                        30,
+                        true,
+                        |txid: String| async move { verifier.verify_report(&txid).await },
+                        |_source, _vout| async { InputSpend::Unspent },
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
+            let status = tx_status(&storage, &ours).await;
+            let expected = if own { "failed" } else { "sending" };
+            assert_eq!(status, expected, "{road}: {body}");
+            let on = output_state(&storage, coin).await.0;
+            assert!(own || on == 0, "{road}: {body}: its coin is on offer");
+            assert_no_hold(&storage, &ours).await;
+        }
     }
 }
 

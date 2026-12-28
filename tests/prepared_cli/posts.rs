@@ -416,7 +416,10 @@ mod released {
     /// A local server that answers every lookup `status` and `body`.
     async fn answering(status: StatusCode, body: &'static str) -> String {
         let json = [("content-type", "application/json")];
-        let handler = move || async move { (status, json, body) };
+        let handler = move |axum::extract::Path(asked): axum::extract::Path<String>| async move {
+            let body = body.replace(r#""txid":"x""#, &format!(r#""txid":"{asked}""#));
+            (status, json, body)
+        };
         let app = Router::new()
             .route("/tx/{txid}", get(handler))
             .route("/v1/tx/{txid}", get(handler))

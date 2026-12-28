@@ -260,7 +260,9 @@ fn mock_router(
                         )
                             .into_response(),
                         Presence::Seen => {
-                            Json(json!({"txStatus": "SEEN_ON_NETWORK"})).into_response()
+                            let txid = uri.path().rsplit('/').next().unwrap();
+                            Json(json!({"txid": txid, "txStatus": "SEEN_ON_NETWORK"}))
+                                .into_response()
                         }
                         Presence::Unknown => StatusCode::SERVICE_UNAVAILABLE.into_response(),
                     };

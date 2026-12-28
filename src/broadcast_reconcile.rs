@@ -2377,7 +2377,8 @@ mod tests {
 
     /// A local mock answering every status path with `code` and `body`.
     async fn mock_server(code: StatusCode, body: &'static str) -> String {
-        let handler = move || async move {
+        let handler = move |uri: axum::http::Uri| async move {
+            let body = crate::test_support::named(body, uri.path());
             let mut resp = axum::response::Response::new(axum::body::Body::from(body));
             *resp.status_mut() = code;
             resp.headers_mut().insert(

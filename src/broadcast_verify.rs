@@ -1162,9 +1162,20 @@ fn broadcaster_word(kind: SourceKind, tx_status: &str) -> Presence {
     }
 }
 
-/// Read a 200 body according to the source kind.
-fn presence_of_body(src: &StatusSource, body: &str) -> Presence {
+/// The transaction a status document names, if it names one.
+fn named_by(document: &serde_json::Value) -> Option<&str> {
+    document.get("txid").and_then(serde_json::Value::as_str)
+}
+
+/// Read a 200 body according to the source kind. A document that names another
+/// transaction than `txid`, or none, is no answer about it ("could not look"):
+/// neither an absence nor a presence.
+fn presence_of_body(src: &StatusSource, txid: &str, body: &str) -> Presence {
     let json: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    let named = json.as_ref().and_then(named_by);
+    if !named.is_some_and(|named| named.eq_ignore_ascii_case(txid)) {
+        return Presence::Unknown;
+    }
     match src.kind {
         SourceKind::ChainIndex => {
             let confirmations = json
@@ -1236,7 +1247,7 @@ async fn probe(client: &Client, src: &StatusSource, txid: &str) -> Presence {
             match status {
                 200 => {
                     let body = resp.text().await.unwrap_or_default();
-                    let presence = presence_of_body(src, &body);
+                    let presence = presence_of_body(src, txid, &body);
                     tracing::debug!(source = src.name, ?presence, "broadcast probe");
                     presence
                 }
@@ -1258,7 +1269,14 @@ async fn probe(client: &Client, src: &StatusSource, txid: &str) -> Presence {
                         );
                         return Presence::Unknown;
                     }
-                    Presence::Absent
+                    // Its "no such transaction" about another one is no word of
+                    // this one. Most name none: the route says which was asked.
+                    let body = resp.text().await.unwrap_or_default();
+                    let document = serde_json::from_str::<serde_json::Value>(&body).ok();
+                    match document.as_ref().and_then(named_by) {
+                        Some(named) if !named.eq_ignore_ascii_case(txid) => Presence::Unknown,
+                        _ => Presence::Absent,
+                    }
                 }
                 other => {
                     tracing::debug!(
@@ -1581,64 +1599,82 @@ mod tests {
     fn a_200_body_is_read_by_source_kind() {
         let arcade = src_of(SourceKind::Arcade, AbsenceAuthority::Broadcaster);
         assert_eq!(
-            presence_of_body(&arcade, r#"{"txid":"x","txStatus":"RECEIVED"}"#),
+            presence_of_body(&arcade, "x", r#"{"txid":"x","txStatus":"RECEIVED"}"#),
             Presence::Held,
             "a pre-gate status is held, not network evidence"
         );
         assert_eq!(
-            presence_of_body(&arcade, r#"{"txid":"x","txStatus":"ACCEPTED_BY_NETWORK"}"#),
+            presence_of_body(
+                &arcade,
+                "x",
+                r#"{"txid":"x","txStatus":"ACCEPTED_BY_NETWORK"}"#
+            ),
             Presence::Held
         );
         assert_eq!(
-            presence_of_body(&arcade, r#"{"txid":"x","txStatus":"SEEN_ON_NETWORK"}"#),
+            presence_of_body(&arcade, "x", r#"{"txid":"x","txStatus":"SEEN_ON_NETWORK"}"#),
             Presence::Present(NetworkEvidence::Seen)
         );
         assert_eq!(
-            presence_of_body(&arcade, r#"{"txid":"x","txStatus":"MINED"}"#),
+            presence_of_body(&arcade, "x", r#"{"txid":"x","txStatus":"MINED"}"#),
             Presence::Present(NetworkEvidence::Mined)
         );
         assert_eq!(
-            presence_of_body(&arcade, r#"{"txid":"x","txStatus":"REJECTED"}"#),
+            presence_of_body(&arcade, "x", r#"{"txid":"x","txStatus":"REJECTED"}"#),
             Presence::Fatal
         );
         assert_eq!(
-            presence_of_body(&arcade, r#"{"txStatus":"DOUBLE_SPEND_ATTEMPTED"}"#),
+            presence_of_body(
+                &arcade,
+                "x",
+                r#"{"txid":"x","txStatus":"DOUBLE_SPEND_ATTEMPTED"}"#
+            ),
             Presence::Contends
         );
         assert_eq!(
-            presence_of_body(&arcade, "{}"),
+            presence_of_body(&arcade, "x", r#"{"txid":"x"}"#),
             Presence::Held,
             "a 200 without a readable status still means the store holds it"
         );
-        assert_eq!(presence_of_body(&arcade, "not json"), Presence::Held);
+        for of_none in ["{}", "not json"] {
+            assert_eq!(
+                presence_of_body(&arcade, "x", of_none),
+                Presence::Unknown,
+                "{of_none}: it names no transaction"
+            );
+        }
 
         let arc = src_of(SourceKind::ClassicArc, AbsenceAuthority::None);
         assert_eq!(
-            presence_of_body(&arc, r#"{"txStatus":"SEEN_IN_ORPHAN_MEMPOOL"}"#),
+            presence_of_body(
+                &arc,
+                "x",
+                r#"{"txid":"x","txStatus":"SEEN_IN_ORPHAN_MEMPOOL"}"#
+            ),
             Presence::Held,
             "an orphan-pool hit is held: the node lacks the parent"
         );
         assert_eq!(
-            presence_of_body(&arc, r#"{"txStatus":"SEEN_ON_NETWORK"}"#),
+            presence_of_body(&arc, "x", r#"{"txid":"x","txStatus":"SEEN_ON_NETWORK"}"#),
             Presence::Present(NetworkEvidence::Seen)
         );
         assert_eq!(
-            presence_of_body(&arc, r#"{"txStatus":"REJECTED"}"#),
+            presence_of_body(&arc, "x", r#"{"txid":"x","txStatus":"REJECTED"}"#),
             Presence::Unknown,
             "a third-party rejection of somebody's copy is no vote"
         );
 
         let woc = src_of(SourceKind::ChainIndex, AbsenceAuthority::ChainIndex);
         assert_eq!(
-            presence_of_body(&woc, r#"{"txid":"x","confirmations":0}"#),
+            presence_of_body(&woc, "x", r#"{"txid":"x","confirmations":0}"#),
             Presence::Present(NetworkEvidence::Seen)
         );
         assert_eq!(
-            presence_of_body(&woc, r#"{"txid":"x","confirmations":3}"#),
+            presence_of_body(&woc, "x", r#"{"txid":"x","confirmations":3}"#),
             Presence::Present(NetworkEvidence::Mined)
         );
         assert_eq!(
-            presence_of_body(&woc, r#"{"txid":"x"}"#),
+            presence_of_body(&woc, "x", r#"{"txid":"x"}"#),
             Presence::Present(NetworkEvidence::Seen)
         );
     }
@@ -1650,7 +1686,11 @@ mod tests {
     /// Local mock answering every status path (`/tx/{txid}` and `/v1/tx/{txid}`)
     /// with `code`. Returns the base URL (`http://127.0.0.1:PORT`).
     async fn mock_status_server(code: StatusCode) -> String {
-        mock_status_server_full(code, Some("application/json"), "{}").await
+        let body = match code {
+            StatusCode::OK => r#"{"txid":"x"}"#,
+            _ => "{}",
+        };
+        mock_status_server_full(code, Some("application/json"), body).await
     }
 
     /// As [`mock_status_server`], with an explicit `Content-Type` (or none).
@@ -1668,7 +1708,8 @@ mod tests {
         content_type: Option<&'static str>,
         body: &'static str,
     ) -> String {
-        let handler = move || async move {
+        let handler = move |uri: axum::http::Uri| async move {
+            let body = crate::test_support::named(body, uri.path());
             let mut resp = axum::response::Response::new(axum::body::Body::from(body));
             *resp.status_mut() = code;
             if let Some(ct) = content_type {
@@ -2183,8 +2224,8 @@ mod tests {
             ("DOUBLE_SPEND_ATTEMPTED", Presence::Contends),
             ("SEEN_IN_ORPHAN_MEMPOOL", Presence::Held),
         ] {
-            let body = format!(r#"{{"txStatus":"{word}"}}"#);
-            assert_eq!(presence_of_body(&third, &body), expected, "{word}");
+            let body = format!(r#"{{"txid":"x","txStatus":"{word}"}}"#);
+            assert_eq!(presence_of_body(&third, "x", &body), expected, "{word}");
         }
     }
 
@@ -2330,7 +2371,8 @@ mod tests {
     /// A chain index fixture answering `/tx/{TXID}` with `code` and `body`.
     async fn chain_index_fixture(code: u16, body: &str) -> crate::test_support::Fixture {
         let route = format!("/tx/{TXID}");
-        crate::test_support::Fixture::start(&[(&route, code, body)], 500).await
+        let body = crate::test_support::named(body, &route);
+        crate::test_support::Fixture::start(&[(&route, code, &body)], 500).await
     }
 
     fn chain_index(name: &'static str, base: &str) -> StatusSource {
@@ -2368,8 +2410,8 @@ mod tests {
     #[tokio::test]
     async fn the_chain_index_start_rotates() {
         let broadcaster = mock_status_server(StatusCode::NOT_FOUND).await;
-        let a = chain_index_fixture(200, r#"{"confirmations":0}"#).await;
-        let b = chain_index_fixture(200, r#"{"confirmations":0}"#).await;
+        let a = chain_index_fixture(200, r#"{"txid":"x","confirmations":0}"#).await;
+        let b = chain_index_fixture(200, r#"{"txid":"x","confirmations":0}"#).await;
         let verifier = verifier_with(vec![
             source("broadcaster", &broadcaster, AbsenceAuthority::Broadcaster),
             chain_index("index-a", &a.base),
@@ -2426,7 +2468,7 @@ mod tests {
         let broadcaster = mock_status_server(StatusCode::NOT_FOUND).await;
         for first_answer in [404u16, 500] {
             let first = chain_index_fixture(first_answer, "").await;
-            let second = chain_index_fixture(200, r#"{"confirmations":3}"#).await;
+            let second = chain_index_fixture(200, r#"{"txid":"x","confirmations":3}"#).await;
             let verifier = verifier_with(vec![
                 source("broadcaster", &broadcaster, AbsenceAuthority::Broadcaster),
                 chain_index("index-a", &first.base),
@@ -2448,12 +2490,12 @@ mod tests {
     fn a_bitails_body_is_read_by_its_block_height() {
         let bitails = src_of(SourceKind::BitailsIndex, AbsenceAuthority::ChainIndex);
         assert_eq!(
-            presence_of_body(&bitails, r#"{"txid":"ab","blockHeight":900001}"#),
+            presence_of_body(&bitails, "ab", r#"{"txid":"ab","blockHeight":900001}"#),
             Presence::Present(NetworkEvidence::Mined)
         );
         for unmined in [r#"{"txid":"ab"}"#, r#"{"txid":"ab","blockHeight":null}"#] {
             assert_eq!(
-                presence_of_body(&bitails, unmined),
+                presence_of_body(&bitails, "ab", unmined),
                 Presence::Present(NetworkEvidence::Seen)
             );
         }
@@ -2711,8 +2753,76 @@ mod tests {
         let woc = chain_index("whatsonchain", "http://127.0.0.1:1");
         let body = format!(r#"{{"txid":"{TXID}","hash":"{TXID}","size":191,"vin":[],"vout":[]}}"#);
         assert_eq!(
-            presence_of_body(&woc, &body),
+            presence_of_body(&woc, TXID, &body),
             Presence::Present(NetworkEvidence::Seen)
         );
+    }
+
+    /// A STATUS DOCUMENT IS READ ONLY WHERE IT NAMES THE TRANSACTION ASKED ABOUT.
+    /// The broadcaster's refusal, about another transaction or about none, beside
+    /// two clean absences: nothing is decided, and the absence clock does not run.
+    /// The same document about the one asked about is the refusal it was.
+    #[tokio::test]
+    async fn a_refusal_that_names_another_transaction_is_no_word_of_this_one() {
+        let other = r#"{"txid":"0c0c","txStatus":"REJECTED"}"#;
+        let absent = mock_status_server(StatusCode::NOT_FOUND).await;
+        for (body, own) in [
+            (other, false),
+            (r#"{"txStatus":"REJECTED"}"#, false),
+            (r#"{"txid":null,"txStatus":"REJECTED"}"#, false),
+            (r#"{"txid":"x","txStatus":"REJECTED"}"#, true),
+        ] {
+            for (arcade, kind) in [(true, SourceKind::Arcade), (false, SourceKind::ClassicArc)] {
+                let said = mock_status_server_body(body).await;
+                let verifier = verifier_with(vec![
+                    source_kind("broadcaster", &said, AbsenceAuthority::Broadcaster, kind),
+                    chain_index("whatsonchain", &absent),
+                    source_kind(
+                        "bitails",
+                        &absent,
+                        AbsenceAuthority::ChainIndex,
+                        SourceKind::BitailsIndex,
+                    ),
+                ]);
+                let report = verifier.verify_report(TXID).await;
+                let expected = match own {
+                    true => BroadcastVerification::Rejected,
+                    false => BroadcastVerification::Inconclusive,
+                };
+                assert_eq!(report.verification, expected, "{body}, arcade {arcade}");
+                assert_eq!(report.chain_index, ChainIndexAnswer::Absent, "{body}");
+                assert_eq!(report.broadcaster_fatal, own, "{body}");
+                assert_eq!(report.network_absent, own, "{body}");
+            }
+        }
+    }
+
+    /// The same of a chain index, for each kind of it: a 200 about another
+    /// transaction, or about none, is no presence and no absence, and a 404 about
+    /// another is no absence.
+    #[tokio::test]
+    async fn an_index_that_answers_of_another_transaction_could_not_look() {
+        let (ok, gone) = (StatusCode::OK, StatusCode::NOT_FOUND);
+        let seen = ChainIndexAnswer::Present(NetworkEvidence::Seen);
+        for kind in [SourceKind::ChainIndex, SourceKind::BitailsIndex] {
+            for (code, body, expected) in [
+                (
+                    ok,
+                    r#"{"txid":"0c0c","confirmations":3}"#,
+                    ChainIndexAnswer::Unknown,
+                ),
+                (ok, r#"{"blockHeight":900}"#, ChainIndexAnswer::Unknown),
+                (ok, "[]", ChainIndexAnswer::Unknown),
+                (ok, r#"{"txid":"x"}"#, seen),
+                (gone, r#"{"txid":"0c0c"}"#, ChainIndexAnswer::Unknown),
+                (gone, r#"{"txid":"x"}"#, ChainIndexAnswer::Absent),
+                (gone, "not found", ChainIndexAnswer::Absent),
+            ] {
+                let base = mock_status_server_full(code, Some("application/json"), body).await;
+                let index = source_kind("index", &base, AbsenceAuthority::ChainIndex, kind);
+                let reply = verifier_with(vec![index]).ask_chain_indexes(TXID).await;
+                assert_eq!(reply.answer, expected, "{kind:?}, {code}, {body}");
+            }
+        }
     }
 }

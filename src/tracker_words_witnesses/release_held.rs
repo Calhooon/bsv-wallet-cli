@@ -447,7 +447,7 @@ async fn release_held_ends_a_hold_whose_retire_was_already_made() {
 async fn rejecting_while_a_post_starts(storage: &StorageSqlx, t: &str) -> String {
     let writer = storage.clone();
     let t = t.to_string();
-    let handler = move || {
+    let handler = move |uri: axum::http::Uri| {
         let (writer, t) = (writer.clone(), t.clone());
         async move {
             sqlx::query("UPDATE proven_tx_reqs SET status = 'sending' WHERE txid = ?")
@@ -456,7 +456,9 @@ async fn rejecting_while_a_post_starts(storage: &StorageSqlx, t: &str) -> String
                 .await
                 .map_err(|e| eprintln!("the fixture's write: {e}"))
                 .ok();
-            let mut resp = axum::response::Response::new(axum::body::Body::from(REJECTED_WORD.1));
+            let mut resp = axum::response::Response::new(axum::body::Body::from(
+                crate::test_support::named(REJECTED_WORD.1, uri.path()),
+            ));
             resp.headers_mut().insert(
                 reqwest::header::CONTENT_TYPE.as_str(),
                 "application/json".parse().unwrap(),

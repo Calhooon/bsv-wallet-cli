@@ -47,6 +47,13 @@ pub use remembering::Remembering;
 /// and side by side they take the processor from one another.
 pub(crate) static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// `body` as a status source answers it at `path`: `"txid":"x"` in it names the
+/// transaction the path ends with, the one asked about.
+pub fn named(body: &str, path: &str) -> String {
+    let asked = path.rsplit('/').next().unwrap_or_default();
+    body.replace(r#""txid":"x""#, &format!(r#""txid":"{asked}""#))
+}
+
 /// Serve a test router on an ephemeral loopback port, with an abortable task.
 pub async fn serve_router(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
