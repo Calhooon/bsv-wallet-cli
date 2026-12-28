@@ -697,15 +697,11 @@ impl Releaser<'_> {
         // the fresh definitive absence.
         let already = already_failed(&hold);
         let refusal = if already {
-            self.claim_failed(&hold).await?
+            self.claim_failed(&hold, now).await?
         } else {
-            self.retire(&txid).await?
+            self.retire(&txid, now).await?
         };
         if let Some(refusal) = refusal {
-            if let Refusal::MayBeMinedAbove(newer) = &refusal {
-                // The refusal says to release that one first.
-                crate::retire_guard::hold_the_keeper(self.storage, newer, now).await?;
-            }
             return Ok(Verdict::Refused(refusal));
         }
         door::before_its_hold_ends(self.storage, &txid).await?;
@@ -848,7 +844,7 @@ impl Releaser<'_> {
     /// refused `sending` there. `Some` refusal when it retired nothing.
     ///
     /// [`claim_request`]: crate::store::refusal_hold::claim_request
-    async fn retire(&self, txid: &str) -> Result<Option<Refusal>> {
+    async fn retire(&self, txid: &str, now: i64) -> Result<Option<Refusal>> {
         let (storage, services) = (self.storage, self.services);
         let dry = RetireAct {
             execute: false,
@@ -859,7 +855,9 @@ impl Releaser<'_> {
         let mut judged = None;
         for part in guarded.parts() {
             match part {
-                Guarded::Kept { taken, why, .. } => return Ok(Some(kept_in_the_set(&taken, why))),
+                Guarded::Kept { taken, why, .. } => {
+                    return self.kept_by(&taken, why, now).await.map(Some)
+                }
                 Guarded::Unanswered(why) => return Ok(Some(Refusal::Unanswered(why))),
                 Guarded::Ran(poison) if poison.outcome != PoisonOutcome::Retired => {
                     return Ok(Some(not_retired(txid, &poison)));
@@ -876,6 +874,14 @@ impl Releaser<'_> {
         }
     }
 
+    /// The refusal for `keeper`, of the set, which may still be mined, and `why`.
+    /// Where nothing would end that one, it is held here: the refusal says to
+    /// release it first, or its competitor is asked for from now on.
+    async fn kept_by(&self, keeper: &str, why: MayBeMined, now: i64) -> Result<Refusal> {
+        crate::retire_guard::hold_the_keeper(self.storage, keeper, now).await?;
+        Ok(kept_in_the_set(keeper, why))
+    }
+
     /// Step 5 on a payment already `failed`: no retire, the same claim of
     /// its request ([`claim`]: a request reading `sending` is refused
     /// `sending`), then the payment read again ([`still_retired`]), so what
@@ -884,10 +890,10 @@ impl Releaser<'_> {
     /// retire asks it, whatever ended it: that no proof of a competitor stands
     /// says nothing of whether this one may be mined. `Some` refusal when it
     /// releases nothing.
-    async fn claim_failed(&self, hold: &OpenHold) -> Result<Option<Refusal>> {
+    async fn claim_failed(&self, hold: &OpenHold, now: i64) -> Result<Option<Refusal>> {
         let (storage, txid) = (self.storage, hold.txid.as_str());
         if let Some((above, why)) = crate::retire_guard::kept_above(storage, txid).await? {
-            return Ok(Some(kept_in_the_set(&above, why)));
+            return self.kept_by(&above, why, now).await.map(Some);
         }
         if let Err(refusal) = claim(storage, txid).await? {
             return Ok(Some(refusal));

@@ -4,7 +4,7 @@
 
 use super::bench::{refused, ASKED_OUT};
 use super::*;
-use crate::refusal_hold::release::Verdict;
+pub(super) use crate::refusal_hold::release::Verdict;
 use crate::test_support::posts::{offered_again, posted, Said};
 
 /// The time of a pass long after every wait a hold or an ask begins.
@@ -80,6 +80,38 @@ fn released(parent: State) -> bool {
 }
 
 impl Cell<'_> {
+    /// One beaten under an earlier version is asked about by no road until it is
+    /// held, and the network's word reaches it by that hold alone: where it keeps
+    /// a coin, or the held payment it is built on, a road holds it. What is not, in
+    /// words.
+    async fn held_by_a_road(&self, net: &Net) -> Option<String> {
+        let (parent, child) = self.pair;
+        let left = |state: State| state.hold == Hold::EndedUnproven;
+        let childs = child.and_then(State::keeps) == Some(Exit::Network);
+        if left(parent) && (childs || parent.waits_for() == Some(Exit::Network)) {
+            self.checks_at("-1 hour").await;
+            self.sweep().await;
+            // Or a chain index says that its coin went to another, and nothing of
+            // it is left to free.
+            let gone: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM locked_input_checks WHERE output_id = ? \
+                   AND last_verdict LIKE 'spent%'",
+            )
+            .bind(self.bench.b.coins[1].1)
+            .fetch_optional(self.storage().pool())
+            .await
+            .unwrap();
+            let held = gone.is_some() || self.held(&self.bench.b.parent).await;
+            return (!held).then(|| "beaten before, no road holds it".to_string());
+        }
+        if childs && child.is_some_and(left) && parent.hold == Hold::Open && !looked_for(parent) {
+            self.release(&self.bench.b.parent, net).await;
+            let held = self.held(&self.bench.b.child).await;
+            return (!held).then(|| "the child, beaten before: no road holds it".to_string());
+        }
+        None
+    }
+
     /// The network's word. What is built on the parent goes with it.
     async fn beaten_at_the_depth(&self) {
         let (s, p) = (self.storage(), self.bench.b.parent.as_str());
@@ -154,7 +186,7 @@ impl Cell<'_> {
             .unwrap();
     }
 
-    async fn hold_ended(&self, by: &str) -> bool {
+    pub(super) async fn hold_ended(&self, by: &str) -> bool {
         let found: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM refusal_holds WHERE txid = ? AND ended_at IS NOT NULL AND ended_by = ?",
         )
@@ -269,6 +301,9 @@ pub(super) async fn walk(bench: &Bench, pair: Pair, by: By, nets: &Nets) -> Opti
     cell.posts.lock().unwrap().clear();
     let (p, c) = (bench.b.parent.as_str(), bench.b.child.as_str());
     if by == By::Network {
+        if let Some(why) = cell.held_by_a_road(&nets.all).await {
+            return Some(why);
+        }
         // Its competitor is asked for no more.
         if asked_out(parent) || parent.rival == Rival::Asked && parent.hold != Hold::Open {
             cell.mined().await;

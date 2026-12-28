@@ -779,3 +779,123 @@ async fn an_abort_kept_for_an_earlier_payment_goes_through_once_that_one_is_refu
         assert_eq!(offered, refused);
     }
 }
+
+/// Where a take is known, and whether a competitor is named beside it.
+const BEATEN_AND_TAKEN: [(Place, Rival); 4] = [
+    (Place::Record, Rival::None),
+    (Place::Record, Rival::Named),
+    (Place::Tracker, Rival::Named),
+    (Place::Seen, Rival::Named),
+];
+
+impl Cell<'_> {
+    /// The passes that ask for what beat the held `txid`: named, it is found and
+    /// its proof is at the depth; else the asking comes to its end, and the hold is
+    /// the operator's to release.
+    async fn asked_for(&self, txid: &str, rival: Rival, net: &Net) {
+        let deep = self.bench.deep(self.pair, txid);
+        let now = chrono::Utc::now().timestamp();
+        for n in 0..=bench::ASKED_OUT {
+            let at = now + (20_000 << n);
+            crate::refusal_hold::close_ended(self.storage(), &deep, &tick(), at)
+                .await
+                .unwrap();
+        }
+        if rival == Rival::None {
+            self.release(txid, net).await;
+        }
+    }
+}
+
+/// Every open hold, each with its road.
+async fn open_roads(s: &StorageSqlx) -> Vec<(String, String)> {
+    let open = crate::refusal_hold::open_holds(s.pool()).await.unwrap();
+    open.into_iter()
+        .map(|hold| (hold.txid, hold.road))
+        .collect()
+}
+
+/// A failed child beaten under an earlier version, which a broadcaster took, keeps
+/// the held payment it is built on, and no road asks for what beat it. The
+/// operator's release of that payment, refused for the child, holds the child as
+/// beaten: its competitor is asked for from then on, and at the depth the child
+/// keeps nobody, so the payment is released.
+#[tokio::test]
+async fn a_release_refused_for_a_child_beaten_before_holds_that_child() {
+    use crate::refusal_hold::release::{Refusal, Verdict};
+    for (place, rival) in BEATEN_AND_TAKEN {
+        for parent in [LIVE_HELD, FAILED_HELD] {
+            let child = State {
+                place,
+                rival,
+                ..State::of(Status::Failed, Hold::EndedUnproven, Word::Took)
+            };
+            let at = format!("{parent:?} | {child:?}");
+            let mut bench = Bench::new().await;
+            let pair = (parent, Some(child));
+            bench.plant(pair).await;
+            let (p, c) = (bench.b.parent.clone(), bench.b.child.clone());
+            let s = bench.b.storage.clone();
+            let net = Net::new(None).await;
+            let mut cell = Cell::of(&bench, pair).await;
+            let refused = cell.release(&p, &net).await;
+            let taken = matches!(refused, Verdict::Refused(Refusal::Taken(_)));
+            assert!(taken, "{at}: {refused:?}");
+            let held = open_roads(&s).await;
+            assert!(
+                held.contains(&(c.clone(), "beaten".into())),
+                "{at}: {held:?}"
+            );
+            // Its own competitor, and nothing of the payment's.
+            cell.asked_for(&c, child.rival, &net).await;
+            // It stands from now on.
+            cell.services = bench.deep(pair, &c);
+            let held = open_roads(&s).await;
+            assert_eq!(held.len(), 1, "{at}: {held:?}");
+            let said = cell.release(&p, &net).await;
+            assert!(matches!(said, Verdict::Released(_)), "{at}: {said:?}");
+        }
+    }
+}
+
+/// A failed payment beaten under an earlier version, its coin locked, under a
+/// failed child that a broadcaster took: the child keeps it for the network, and
+/// no road asks for what beat it. The pass that keeps its coin holds it as beaten,
+/// so its competitor is asked for, and at the depth the coin's hold ends.
+#[tokio::test]
+async fn a_payment_beaten_before_under_a_failed_taken_child_is_held() {
+    for road in [Way::Recheck, Way::BackOn] {
+        for (place, rival) in BEATEN_AND_TAKEN {
+            let parent = State {
+                rival,
+                ..State::of(Status::Failed, Hold::EndedUnproven, Word::Refused)
+            };
+            let child = State {
+                place,
+                ..State::of(Status::Failed, Hold::None, Word::Took)
+            };
+            let at = format!("{road:?} | {child:?}");
+            let mut bench = Bench::new().await;
+            let pair = (parent, Some(child));
+            bench.plant(pair).await;
+            let p = bench.b.parent.clone();
+            let s = bench.b.storage.clone();
+            let cell = Cell::of(&bench, pair).await;
+            cell.stage(road).await;
+            let net = Net::new(None).await;
+            cell.drive(road, &net).await;
+            let held = open_roads(&s).await;
+            assert_eq!(held, [(p.clone(), "beaten".into())], "{at}");
+            if rival == Rival::None {
+                // No competitor is ever found: the taken child goes on keeping it,
+                // until the network's word on that one.
+                let said = cell.release(&p, &net).await;
+                assert!(matches!(said, exits::Verdict::Refused(_)), "{at}: {said:?}");
+                continue;
+            }
+            cell.asked_for(&p, rival, &net).await;
+            assert!(open_roads(&s).await.is_empty(), "{at}: not ended");
+            assert!(cell.hold_ended("competitor").await, "{at}");
+        }
+    }
+}

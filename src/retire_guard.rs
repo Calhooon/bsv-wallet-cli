@@ -457,7 +457,7 @@ enum Needs {
 /// The payments that `keeper`, which keeps a coin or a payment from its end, needs
 /// held for something to end it: itself, where it is a `failed` one with no hold
 /// (no offer of it is ever made again, and no road looks for what beat it); or,
-/// where it stands and a broadcaster has it, each payment below it that was
+/// where a broadcaster has it, each payment below it that was
 /// beaten under an earlier version, whose competitor it waits for and no road
 /// asks for any more.
 async fn to_hold(storage: &StorageSqlx, keeper: &str) -> Result<Vec<(String, Needs)>> {
@@ -467,10 +467,10 @@ async fn to_hold(storage: &StorageSqlx, keeper: &str) -> Result<Vec<(String, Nee
         return Ok(vec![(keeper.to_string(), needs)]);
     }
     let word = tx_status(pool, keeper).await?;
-    let stands = !matches!(word.as_deref(), None | Some("failed" | "completed"));
+    let unmined = !matches!(word.as_deref(), None | Some("completed"));
     let mut below = Vec::new();
     // Any other ends by its own refusal, or its own hold.
-    if stands
+    if unmined
         && may_be_mined(storage, keeper)
             .await?
             .is_some_and(|why| !why.ends_on_its_own())

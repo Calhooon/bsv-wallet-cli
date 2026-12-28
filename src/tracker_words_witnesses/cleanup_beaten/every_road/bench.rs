@@ -478,12 +478,16 @@ impl Bench {
                     Hold::EndedProof => "stale",
                     _ => "announced",
                 };
+                // The word is replayed from the hints at each pass.
+                let hint = serde_json::json!([{"source": "arcade", "status": "accepted",
+                    "observed": chrono::Utc::now().timestamp() - 7_200}]);
                 sqlx::query(
-                    "INSERT INTO tracker_states (txid, word) VALUES (?, ?) \
-                     ON CONFLICT(txid) DO UPDATE SET word = excluded.word",
+                    "INSERT INTO tracker_states (txid, word, hints) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT(txid) DO UPDATE SET word = excluded.word, hints = excluded.hints",
                 )
                 .bind(txid)
                 .bind(word)
+                .bind(hint.to_string())
                 .write_on(s)
                 .await
                 .unwrap();
