@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
 use super::{
-    ensure_tables, load_row, look_again, store_verdict_in, HeaderSnapshot, StoredVerdict,
+    ensure_tables, load_row, look_again, store_verdict_in, writers, HeaderSnapshot, StoredVerdict,
     TickOptions, TrackedRow,
 };
 use crate::store::refusal_hold::beaten::{open_replaced_on, verdict_on};
@@ -177,9 +177,15 @@ pub async fn keep<V: WalletServices + ?Sized>(
     if read_on(&mut tx, txid).await? != *was {
         return Ok(false);
     }
+    let view = (&opts.params(), &*headers);
+    let joined = Box::pin(writers::joined(storage, &mut tx, (&row, &state), view)).await?;
+    let (row, state) = match &joined {
+        Some(both) => (&both.row, &both.state),
+        None => (&row, &state),
+    };
     let verdict = serde_json::to_string(&row.verdict)?;
     let said = (None, Some(verdict.as_str()));
-    let held = store_verdict_in(&mut tx, said, &row, &state, now, None).await?;
+    let held = store_verdict_in(&mut tx, said, row, state, now, None).await?;
     let (at, look_at) = look_again(now)?;
     let opened = match dropped {
         true => open_replaced_on(&mut tx, txid, at, look_at).await?,

@@ -85,7 +85,8 @@ pub(super) async fn mine(
         row.read_subject(storage).await.unwrap();
         let (state, fault) = row.replay(&opts().params(), &headers);
         assert_eq!(fault, None);
-        store_row(storage, &row, &state, 1).await.unwrap();
+        let view = (&opts().params(), &headers);
+        store_row(storage, &row, &state, 1, view).await.unwrap();
     }
 }
 

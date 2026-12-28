@@ -55,7 +55,8 @@ pub(super) async fn dead_row(storage: &StorageSqlx, txid: &str, word: &str) -> T
 async fn store_unread(storage: &StorageSqlx, row: &TrackedRow) {
     let (state, fault) = row.replay(&opts().params(), &HeaderSnapshot::unread());
     assert_eq!(fault, None);
-    store_row(storage, row, &state, 10).await.unwrap();
+    let view = (&opts().params(), &HeaderSnapshot::unread());
+    store_row(storage, row, &state, 10, view).await.unwrap();
 }
 
 pub(super) async fn stored_bytes(storage: &StorageSqlx, txid: &str) -> String {

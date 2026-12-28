@@ -600,6 +600,9 @@ struct TrackedRow {
     /// ([`proof_length::read_subject`]) before the stored path is bound
     /// ([`proof_length::bind`]); `None` until read, which binds nothing.
     subject: Option<proof_length::Subject>,
+    /// The row as it was loaded, by which what another task stored since is
+    /// told.
+    loaded: writers::Loaded,
 }
 
 /// What ended the payment as the row keeps it: a node's verdict (read and
@@ -672,6 +675,7 @@ impl TrackedRow {
             verdict: None,
             follow_up: None,
             subject: None,
+            loaded: writers::Loaded::default(),
         }
     }
 
@@ -1085,7 +1089,7 @@ fn row_of(row: &sqlx::sqlite::SqliteRow) -> std::result::Result<TrackedRow, Held
             })
         }
     };
-    Ok(TrackedRow {
+    let read = TrackedRow {
         txid: row.get("txid"),
         built: row.get::<i64, _>("built") != 0,
         stored_word: row.get("word"),
@@ -1107,6 +1111,11 @@ fn row_of(row: &sqlx::sqlite::SqliteRow) -> std::result::Result<TrackedRow, Held
             .and_then(|v| serde_json::from_str(&v).ok()),
         follow_up: row.get("follow_up"),
         subject: None,
+        loaded: writers::Loaded::default(),
+    };
+    Ok(TrackedRow {
+        loaded: writers::Loaded::of(&read),
+        ..read
     })
 }
 
@@ -1140,26 +1149,28 @@ async fn load_row(storage: &StorageSqlx, txid: &str) -> Result<Option<TrackedRow
     }
 }
 
-async fn store_row(
+async fn store_row<H: Headers>(
     storage: &StorageSqlx,
     row: &TrackedRow,
     state: &State,
     now: Timestamp,
+    view: (&Params, &H),
 ) -> Result<()> {
-    store_word(storage, None, row, state, now).await
+    store_word(storage, None, (row, state), now, view).await
 }
 
 /// [`store_row`], with `kept_word` written in place of the state's word
 /// ([`store_word_in`]): one write of the store.
-async fn store_word(
+async fn store_word<H: Headers>(
     storage: &StorageSqlx,
     kept_word: Option<&str>,
-    row: &TrackedRow,
-    state: &State,
+    stepped: (&TrackedRow, &State),
     now: Timestamp,
+    view: (&Params, &H),
 ) -> Result<()> {
     let mut tx = storage.write_tx().await?;
-    let held = store_word_in(&mut tx, kept_word, row, state, now, None).await?;
+    let to = (storage, &mut *tx);
+    let held = store_word_in(to, kept_word, stepped, now, None, view).await?;
     tx.commit().await?;
     crate::competitor_depth::log_held_unproven(held);
     Ok(())
@@ -1207,14 +1218,30 @@ fn settled_header_hash(
 /// its rows, asks its services and writes them back, and a competitor's proof
 /// kept in between, with the hold it ended, would be written over by the
 /// verdict as it was read. That verdict is [`beaten::keep`]'s alone to change.
-async fn store_word_in(
-    conn: &mut sqlx::SqliteConnection,
+/// Every other column another task wrote since `row` was loaded is joined with
+/// this one's, and the state is the joined row's replay under `view`
+/// ([`writers`]).
+async fn store_word_in<H: Headers>(
+    (storage, conn): (&StorageSqlx, &mut sqlx::SqliteConnection),
     kept_word: Option<&str>,
-    row: &TrackedRow,
-    state: &State,
+    (row, state): (&TrackedRow, &State),
     now: Timestamp,
     settled_hash: Option<String>,
+    view: (&Params, &H),
 ) -> Result<Option<HeldUnproven>> {
+    let joined = Box::pin(writers::joined(storage, conn, (row, state), view)).await?;
+    let (row, state, kept_word, settled_hash) = match &joined {
+        Some(both) if both.unread => {
+            writers::store_heard(conn, &both.row).await?;
+            return Ok(None);
+        }
+        // A dead word that was to stand is the one stored by now.
+        Some(both) => {
+            let word = kept_word.and(both.word.as_deref());
+            (&both.row, &both.state, word, None)
+        }
+        None => (row, state, kept_word, settled_hash),
+    };
     let stored = refusal_hold::beaten::verdict_on(conn, &row.txid).await?;
     let verdict = match stored.filter(|stored| beaten::is_beaten(stored)) {
         Some(stored) => Some(stored),
@@ -1507,7 +1534,7 @@ pub async fn heard<C: Clock>(
         Keep::Record(args) => (None, None, Some(serde_json::to_string(&args)?)),
         Keep::Nothing => (None, None, None),
     };
-    store_row(storage, &row, &state, clock.now()).await?;
+    store_row(storage, &row, &state, clock.now(), (&params, &headers)).await?;
     Ok((
         word_label(state.word()).to_string(),
         state.reask().map(reask_label),
@@ -1595,11 +1622,12 @@ pub async fn door<C: Clock>(
     };
     let mut row = row;
     let params = opts.params();
-    let (mut state, _) = row.replay(&params, &HeaderSnapshot::unread());
+    let headers = HeaderSnapshot::unread();
+    let (mut state, _) = row.replay(&params, &headers);
     let now = clock.now();
     let heard = hear_takes(storage, &params, now, &mut row, &mut state, sighting).await?;
     if new || heard {
-        store_row(storage, &row, &state, now).await?;
+        store_row(storage, &row, &state, now, (&params, &headers)).await?;
     }
     Ok(Some((
         word_label(state.word()).to_string(),
@@ -2368,7 +2396,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     // storage through its one proof funnel.
     for row in &rows {
         let state = &states[&row.txid];
-        store_row(storage, row, state, now).await?;
+        store_row(storage, row, state, now, (&params, &snapshot)).await?;
         if let (true, Word::Mined(mined)) = (report.mined.contains(&row.txid), state.word()) {
             let checked = mined.checked();
             let outcome = storage
@@ -2761,7 +2789,7 @@ async fn adopt_proven<V: WalletServices + ?Sized>(
             report.adopted_mined.push(row.txid.clone());
             row.asks = 0;
             row.next_ask_at = None;
-            store_row(storage, &row, &state, now).await?;
+            store_row(storage, &row, &state, now, (params, &*snapshot)).await?;
             check.settle(&mut checks);
             continue;
         }
@@ -2770,7 +2798,14 @@ async fn adopt_proven<V: WalletServices + ?Sized>(
             check.report(report, proof_stands(&row), &mut checks);
             row.bump = None;
             row.pause(params.age_threshold, now);
-            store_word(storage, Some(&word), &row, &state, now).await?;
+            store_word(
+                storage,
+                Some(&word),
+                (&row, &state),
+                now,
+                (params, &*snapshot),
+            )
+            .await?;
             continue;
         }
         match fault {
@@ -2813,7 +2848,7 @@ async fn adopt_proven<V: WalletServices + ?Sized>(
                 continue;
             }
         }
-        store_row(storage, &row, &state, now).await?;
+        store_row(storage, &row, &state, now, (params, &*snapshot)).await?;
     }
     store_checks(storage, checks).await
 }
@@ -3334,7 +3369,7 @@ pub async fn spend_guard<V: WalletServices + ?Sized, C: Clock>(
     let verdict = guard_state(&mut state, &params, &snapshot).and_then(|offered| {
         Ok(offered && !split && deep_enough(&state, &snapshot, opts.spend_depth)?)
     });
-    store_row(storage, &row, &state, clock.now()).await?;
+    store_row(storage, &row, &state, clock.now(), (&params, &snapshot)).await?;
     Ok(verdict)
 }
 
@@ -4051,7 +4086,8 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
             live: &snapshot,
             deactivated: &gone,
         };
-        let mut tracker = Tracker::new(opts.params());
+        let params = opts.params();
+        let mut tracker = Tracker::new(params.clone());
         for row in &rows {
             row.replay_into(&mut tracker, &snapshot, &deactivated);
         }
@@ -4071,7 +4107,9 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
                 row.asks = 0;
                 row.next_ask_at = None;
             }
-            unproven.extend(store_word_in(&mut tx, None, row, state, now, header_hash).await?);
+            let to = (storage, &mut *tx);
+            let view = (&params, &snapshot);
+            unproven.extend(store_word_in(to, None, (row, state), now, header_hash, view).await?);
             let fault = update.result.err().map(|e| e.to_string());
             if let Some(fault) = &fault {
                 tracing::warn!(txid = %update.txid, kind, cursor, %fault, "a chain event's recheck could not look");
@@ -4112,7 +4150,9 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
                 row.asks = 0;
                 row.next_ask_at = None;
             }
-            unproven.extend(store_word_in(&mut tx, None, row, state, now, header_hash).await?);
+            let to = (storage, &mut *tx);
+            let view = (&params, &snapshot);
+            unproven.extend(store_word_in(to, None, (row, state), now, header_hash, view).await?);
             moved.push(ChainMove {
                 txid: row.txid.clone(),
                 word: word_label(state.word()).to_string(),
@@ -4173,6 +4213,7 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
 pub(crate) mod beaten;
 mod header_memory;
 mod reread;
+mod writers;
 pub use header_memory::HeaderMemory;
 use reread::Replacement;
 
@@ -4190,6 +4231,9 @@ mod late_event_tests;
 
 #[cfg(test)]
 mod pass_rules_tests;
+
+#[cfg(test)]
+mod reask_tests;
 
 #[cfg(test)]
 mod ring_gap_tests;
@@ -5897,7 +5941,10 @@ pub(crate) mod tests {
         let snapshot = HeaderSnapshot::take(&services, [900]).await;
         let (state, fault) = row.replay(&opts().params(), &snapshot);
         assert_eq!(fault, None);
-        store_row(&twin, &row, &state, clock.now()).await.unwrap();
+        let view = (&opts().params(), &snapshot);
+        store_row(&twin, &row, &state, clock.now(), view)
+            .await
+            .unwrap();
         [
             (storage, services, FixedClock(clock.now())),
             (twin, twin_services, clock),
