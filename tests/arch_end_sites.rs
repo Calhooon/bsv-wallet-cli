@@ -114,7 +114,7 @@ const SITES: &[(&str, &str, usize, Is)] = &[
     ("src/broadcast_reconcile.rs", "drain_sse", 1, No("the same word, replayed by the broadcaster's stream and read by the same library call", "a_refusal_on_the_stream_ends_no_payment")),
     ("src/broadcast_reconcile.rs", "guarded_retire", 4, Roads(&["Sweep", "ReconcileHold", "ReconcileRelease", "CleanupSet", "Climb", "ReleaseHeld"])),
     ("src/broadcast_reconcile.rs", "recheck_locked", 5, Roads(&["Recheck", "Sweep", "ReconcileHold", "ReconcileRelease"])),
-    ("src/broadcast_reconcile.rs", "retire_judged", 2, Roads(&["Sweep", "ReconcileHold", "ReconcileRelease", "CleanupSet", "Climb", "ReleaseHeld"])),
+    ("src/broadcast_reconcile.rs", "retire_judged", 1, Roads(&["Sweep", "ReconcileHold", "ReconcileRelease", "CleanupSet", "Climb", "ReleaseHeld"])),
     ("src/broadcast_reconcile.rs", "run_pass", 2, Roads(&["ReconcileHold", "ReconcileRelease"])),
     ("src/broadcast_reconcile.rs", "run_sweep", 2, Roads(&["Sweep", "Recheck"])),
     ("src/commands/cleanup_abandoned.rs", "mark_failed", 2, Roads(&["CleanupHold", "CleanupRelease", "CleanupNoInput"])),
@@ -598,6 +598,17 @@ fn resolved(made: &Made, file: &str, of: Option<&str>, name: &str) -> Option<Fn>
         }
         None
     };
+    // Of several, the only shipped one beside the caller in its own part of the crate.
+    let nearest = || {
+        let part = file.split('/').take(2).collect::<Vec<_>>().join("/");
+        let part = part.trim_end_matches(".rs");
+        let beside = |at: &str| {
+            at.strip_prefix(part)
+                .is_some_and(|at| at.starts_with(['/', '.']))
+        };
+        let shipped = files.iter().filter(|(at, s)| **s && beside(at));
+        only(shipped.map(|(at, _)| at).collect())
+    };
     let to = match own {
         true => Some(file.to_string()),
         // Two files may be of one module's name: the caller names the other one.
@@ -621,7 +632,8 @@ fn resolved(made: &Made, file: &str, of: Option<&str>, name: &str) -> Option<Fn>
                         .collect(),
                 )
             })
-            .or_else(|| only(files.keys().collect())),
+            .or_else(|| only(files.keys().collect()))
+            .or_else(nearest),
     };
     Some((to?, name.to_string()))
 }

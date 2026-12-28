@@ -1067,17 +1067,19 @@ pub(crate) async fn retire_judged(
     if dry.outcome != PoisonOutcome::Retired {
         return Ok(Ok(dry));
     }
+    // A root that failed before: what goes is built on it, and what its request says
+    // of who has it is no less so. The retire writes that word itself, so no moment
+    // reads without it.
     let word = crate::store::refusal_hold::tx_status(storage.pool(), &dry.root).await?;
-    let said = crate::retire_guard::who_has_it(storage.pool(), &dry.root).await?;
-    let mut ran = match door::retire_set(storage, services, &dry.root, "invalid").await? {
+    let said = match word.as_deref() {
+        Some("failed") => crate::retire_guard::who_has_it(storage.pool(), &dry.root).await?,
+        _ => None,
+    };
+    let left = said.as_deref().unwrap_or("invalid");
+    let mut ran = match door::retire_set(storage, services, &dry.root, left).await? {
         Ok(ran) => ran,
         Err(kept) => return Ok(Err(kept)),
     };
-    if let (Some("failed"), Some(said)) = (word.as_deref(), said) {
-        // It failed before: what goes is built on it, and what its request says
-        // of who has it is no less so.
-        crate::store::refusal_hold::unclaim_request(storage, &dry.root, &said).await?;
-    }
     log_unjudged(&dry, &ran);
     ran.origin = dry.origin;
     ran.climbed = dry.climbed;

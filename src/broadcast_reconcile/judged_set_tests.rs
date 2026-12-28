@@ -540,3 +540,122 @@ async fn the_tick_a_dry_run_and_three_monitor_passes_raise_no_seen_root() {
         assert_eq!((now_tx.as_str(), now_req.as_str()), raised, "this one");
     }
 }
+
+/// Every word the request of each payment is given from now on, in order.
+async fn watch_requests(storage: &StorageSqlx) {
+    for sql in [
+        "CREATE TABLE said (n INTEGER PRIMARY KEY, txid TEXT, word TEXT)",
+        "CREATE TRIGGER watched AFTER UPDATE OF status ON proven_tx_reqs \
+         BEGIN INSERT INTO said (txid, word) VALUES (NEW.txid, NEW.status); END",
+    ] {
+        sqlx::query(sql).write_on(storage).await.unwrap();
+    }
+}
+
+/// A root that failed before keeps what its request says of who has it, in the one
+/// write that ends it: a process that stops at any moment leaves the word there.
+#[tokio::test]
+async fn a_failed_roots_word_is_never_away_from_its_request() {
+    for (word, after) in [
+        ("doubleSpend", "doubleSpend"),
+        ("unsent", "invalid"),
+        ("invalid", "invalid"),
+    ] {
+        let (storage, root, member, _) =
+            root_with_a_member(("failed", word), Word::NeverPosted).await;
+        watch_requests(&storage).await;
+        let services = status_source(vec![answers(None)]);
+        let dry = storage.retire_poisoned_chain(&services, &root, "invalid", false);
+        let ran = retire_judged(&storage, &services, dry.await.unwrap());
+        assert!(ran.await.unwrap().unwrap().executed);
+        let said: Vec<String> =
+            sqlx::query_scalar("SELECT word FROM said WHERE txid = ? ORDER BY n")
+                .bind(&root)
+                .fetch_all(storage.pool())
+                .await
+                .unwrap();
+        assert_eq!(said, [after], "{word}");
+        assert_eq!(words(&storage, &root).await.1, after, "{word}");
+        let gone = ("failed".to_string(), "invalid".to_string());
+        let (tx, request, _) = words(&storage, &member).await;
+        assert_eq!((tx, request), gone, "{word}");
+    }
+}
+
+/// THE RETIRE STOPPED HALF WAY. The library ends a set in a write a payment, the
+/// root first: a process that stops between two of them leaves the root ended and
+/// what is built on it standing. The next pass finishes a member that nobody has,
+/// and keeps one that a broadcaster has by then, its coins with it.
+#[tokio::test]
+async fn a_retire_that_stopped_half_way_is_finished_and_ends_no_member_taken_since() {
+    for since in [
+        Word::NeverPosted,
+        Word::Took,
+        Word::Contends,
+        Word::Unanswered,
+    ] {
+        let (storage, root, member, coin) =
+            root_with_a_member(("sending", "unsent"), Word::NeverPosted).await;
+        // What the root itself spends, from outside the set.
+        let (user, basket, r): (i64, i64, i64) = sqlx::query_as(
+            "SELECT user_id, basket_id, transaction_id FROM outputs WHERE txid = ? LIMIT 1",
+        )
+        .bind(&root)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+        let first = crate::test_support::fixture_txid(0xa4);
+        let f = insert_tx(&storage, user, &first, "completed", LONG_AGO).await;
+        let roots_coin = insert_output(&storage, user, basket, f, &first, false, Some(r)).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TRIGGER stopped BEFORE UPDATE OF status ON transactions \
+             WHEN NEW.txid = '{member}' AND NEW.status = 'failed' \
+             BEGIN SELECT RAISE(ABORT, 'the process stopped here'); END"
+        )))
+        .write_on(&storage)
+        .await
+        .unwrap();
+        let services = status_source(vec![answers(None)]);
+        let dry = storage.retire_poisoned_chain(&services, &root, "invalid", false);
+        let stopped = retire_judged(&storage, &services, dry.await.unwrap()).await;
+        assert!(stopped.is_err(), "{since:?}");
+        assert_eq!(tx_status(&storage, &root).await, "failed", "{since:?}");
+        assert_eq!(tx_status(&storage, &member).await, "sending", "{since:?}");
+
+        sqlx::query("DROP TRIGGER stopped")
+            .write_on(&storage)
+            .await
+            .unwrap();
+        if since == Word::Took {
+            sqlx::query("UPDATE proven_tx_reqs SET status = 'unmined' WHERE txid = ?")
+                .bind(&member)
+                .write_on(&storage)
+                .await
+                .unwrap();
+        }
+        said(&storage, &member, since).await;
+        let before = output_state(&storage, roots_coin).await;
+        run_sweep(&storage, &services, true, (30, &TickOptions::default()))
+            .await
+            .unwrap();
+        let kept = since != Word::NeverPosted;
+        let word = tx_status(&storage, &member).await;
+        assert_eq!(word, if kept { "sending" } else { "failed" }, "{since:?}");
+        if kept {
+            assert_eq!(
+                output_state(&storage, coin).await.0,
+                0,
+                "{since:?}: its coin"
+            );
+        }
+        // Its own coin came back in the write that ended it, when nobody had either:
+        // the library posts nothing that is built on a failed payment
+        // (`failed_ancestor_not_posted`), so this wallet hands neither over since.
+        assert_eq!(before.0, 1, "{since:?}: the root's coin");
+        assert_eq!(
+            output_state(&storage, roots_coin).await,
+            before,
+            "{since:?}"
+        );
+    }
+}
