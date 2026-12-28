@@ -42,7 +42,8 @@ use bsv_wallet_toolbox::{Monitor, MonitorOptions, Result, Services, StorageSqlx}
 use std::sync::Arc;
 
 /// What `bsv-wallet config` says beside a setting of a timer that does less
-/// than its name while the list above stands.
+/// than its name while the list above stands, and beside `SPEND_DEPTH`, which
+/// the wallet library does not read.
 #[must_use]
 pub fn setting_note(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -57,6 +58,11 @@ pub fn setting_note(name: &str) -> Option<&'static str> {
         "RECONCILE_ABANDONED" => {
             "no effect in this version: the daemon does not reconcile abandoned payments (run \
              `bsv-wallet cleanup-abandoned --execute`)"
+        }
+        "SPEND_DEPTH" => {
+            "read by the spend gate and this wallet's own holds; the wallet library does not \
+             read it yet: the depth at which a competitor's proof ends a payment is one block on \
+             this line, whatever this says (bsv-wallet-toolbox-rs issue 1083)"
         }
         "RECONCILE_ABANDONED_MIN_AGE_SECS" => "no effect in this version: see RECONCILE_ABANDONED",
         _ => return None,

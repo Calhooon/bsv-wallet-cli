@@ -619,7 +619,9 @@ Two settings:
   depth the block holding a coin's transaction must reach, checked against the
   header service's headers of the moment; the tip is depth 1. The stack's
   wallet charter **R3 (b)**: the spend depth is the host's parameter, 1 the
-  floor.
+  floor. The wallet library does not read it yet: the depth at which a
+  competitor's proof ends a payment is one block on this line
+  (bsv-wallet-toolbox-rs #1083).
 - `SPEND_OWN_CHANGE` (default `1`; `0` turns it off): offer our own change
   (`made`: a transaction this wallet created and signed) whose transaction has
   no block yet. The charter's **R1 (b)**: the one rule a host may name for a

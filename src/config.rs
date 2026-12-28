@@ -447,7 +447,9 @@ impl ServicesSettings {
 /// wallet charter, section 6: named once).
 #[derive(Debug, Clone)]
 pub struct HostSettings {
-    /// `SPEND_DEPTH`, default 1; below 1 reads as 1 (R3 (b)).
+    /// `SPEND_DEPTH`, default 1; below 1 reads as 1 (R3 (b)). The wallet
+    /// library does not read it yet: the depth at which a competitor's proof
+    /// ends a payment is one block on this line (bsv-wallet-toolbox-rs #1083).
     pub spend_depth: Height,
     /// `SPEND_OWN_CHANGE`: `0`, `false`, `no` or `off` (any case) turn it
     /// off; anything else, or unset, leaves it on (R1 (b)).

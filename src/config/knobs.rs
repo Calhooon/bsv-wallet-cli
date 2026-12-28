@@ -75,8 +75,8 @@ pub struct Knob {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refused: Option<std::borrow::Cow<'static, str>>,
     /// What the value in effect means, where a row says more than its
-    /// value: what `REFUSED_PAYMENT_COINS=release` trades, and what a timer's
-    /// setting leaves to a person ([`crate::monitor_host::setting_note`]).
+    /// value: what `REFUSED_PAYMENT_COINS=release` trades, what a timer's
+    /// setting leaves to a person, and who does not read `SPEND_DEPTH` ([`crate::monitor_host::setting_note`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<&'static str>,
 }

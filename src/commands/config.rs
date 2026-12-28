@@ -123,7 +123,7 @@ mod tests {
                 "number"
             ]
         );
-        assert_eq!(line("SPEND_DEPTH"), ["SPEND_DEPTH", "1", "default"]);
+        assert_eq!(line("SPEND_DEPTH")[..3], ["SPEND_DEPTH", "1", "default"]);
         assert_eq!(
             line("RELAY_POLL_SECS"),
             [
