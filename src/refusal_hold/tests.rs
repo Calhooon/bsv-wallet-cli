@@ -15,6 +15,7 @@ use crate::tracker_host::tests::{
 
 mod received;
 mod released;
+mod timed;
 mod upgrade;
 
 const REASON: &str = "refused by the broadcaster, absent from every chain index";
@@ -362,17 +363,9 @@ async fn served_pass(
     services: &MockWalletServices,
     clock: &crate::tracker_host::tests::FixedClock,
 ) -> crate::broadcast_reconcile::ServedPassReport {
-    crate::broadcast_reconcile::run_served_pass(
-        storage,
-        services,
-        clock,
-        &opts(),
-        None,
-        None,
-        crate::broadcast_reconcile::DEFAULT_ABSENCE_MINUTES,
-    )
-    .await
-    .unwrap()
+    crate::broadcast_reconcile::run_served_pass(storage, services, clock, &opts(), None, None)
+        .await
+        .unwrap()
 }
 
 /// T6 (change 3): under `serve`, no monitor: the tracker's word `mined(900)`
@@ -561,7 +554,7 @@ async fn a_quiet_served_pass_line_is_unchanged() {
 }
 
 /// The quiet served pass's line as the base writes it.
-const QUIET_LINE: &str = "served pass: 0 sse event(s); tracker tick: 0 tracked (0 new), 0 proven creator(s) adopted (0 mined, 0 proof failed), 0 hint(s), 0 announced again (0 still not final), 0 re-ask(s): 0 mined, 0 without a proof, 0 moved, 0 stale followed up (0 known, 0 announced, 0 refused (a hint), 0 the monitor's), 0 fault(s); 0 poison retirement(s), 0 kept (a broadcaster took it); locked inputs: 0 due, 0 restored, 0 spent, 0 unknown; spend guard: 0 held, 0 released";
+const QUIET_LINE: &str = "served pass: 0 sse event(s); tracker tick: 0 tracked (0 new), 0 proven creator(s) adopted (0 mined, 0 proof failed), 0 hint(s), 0 announced again (0 still not final), 0 re-ask(s): 0 mined, 0 without a proof, 0 moved, 0 stale followed up (0 known, 0 announced, 0 refused (a hint), 0 the monitor's), 0 fault(s); spend guard: 0 held";
 
 /// A payment of ours, `sending` with its request `unsent`, that holds no
 /// input of ours.

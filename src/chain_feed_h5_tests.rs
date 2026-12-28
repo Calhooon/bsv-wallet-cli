@@ -444,17 +444,9 @@ async fn run_served_pass_once(
     storage: &StorageSqlx,
     services: &MockWalletServices,
 ) -> ServedPassReport {
-    crate::broadcast_reconcile::run_served_pass(
-        storage,
-        services,
-        &clock(),
-        &opts(),
-        None,
-        None,
-        crate::broadcast_reconcile::DEFAULT_ABSENCE_MINUTES,
-    )
-    .await
-    .unwrap()
+    crate::broadcast_reconcile::run_served_pass(storage, services, &clock(), &opts(), None, None)
+        .await
+        .unwrap()
 }
 
 /// The served pass off (`BROADCAST_RECONCILE=0`): a wallet holding the

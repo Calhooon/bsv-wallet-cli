@@ -295,7 +295,7 @@ impl AppError {
                  absent from the broadcaster it was submitted to and from an independent chain \
                  index after the full probe window; this wallet retired it (failed). An input \
                  it spent is released only where the chain vouches it unspent; any other stays \
-                 locked and is re-checked."
+                 locked until `bsv-wallet reconcile-broadcasts --execute` re-checks it."
             ),
         )
     }

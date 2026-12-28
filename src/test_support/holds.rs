@@ -122,3 +122,32 @@ pub(crate) fn competitor_known(
         .get_merkle_path_response(path)
         .build()
 }
+
+/// What a person's `reconcile-broadcasts --execute` does after its probes:
+/// the failed roots retired, every locked input that is due re-checked.
+pub(crate) async fn reconcile_by_hand(
+    storage: &StorageSqlx,
+    services: &dyn bsv_wallet_toolbox::WalletServices,
+) -> crate::broadcast_reconcile::ReconcileBroadcastsReport {
+    let verifier =
+        crate::broadcast_verify::BroadcastVerifier::explicit(false, "http://127.0.0.1:9", None);
+    let coins = crate::config::RefusedPaymentCoins::Release;
+    let opts = crate::broadcast_reconcile::ReconcileOptions::for_command(true, 0, 30, None, coins);
+    crate::broadcast_reconcile::run_pass(storage, services, &verifier, &opts)
+        .await
+        .unwrap()
+}
+
+/// One pass of the served loop's timer now: no SSE, no feed.
+pub(crate) async fn timed_pass(
+    storage: &StorageSqlx,
+    services: &dyn bsv_wallet_toolbox::WalletServices,
+) -> crate::broadcast_reconcile::ServedPassReport {
+    let (clock, tick) = (
+        crate::tracker_host::SystemClock,
+        crate::tracker_host::TickOptions::default(),
+    );
+    crate::broadcast_reconcile::run_served_pass(storage, services, &clock, &tick, None, None)
+        .await
+        .unwrap()
+}

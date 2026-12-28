@@ -4215,7 +4215,6 @@ pub(crate) mod take_door_tests;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::broadcast_reconcile::DEFAULT_ABSENCE_MINUTES;
     use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
     use bsv_wallet_toolbox::services::{BlockHeader, GetMerklePathResult};
     use bsv_wallet_toolbox::{
@@ -6471,7 +6470,6 @@ pub(crate) mod tests {
             &opts(),
             None,
             None,
-            DEFAULT_ABSENCE_MINUTES,
         )
         .await
         .unwrap();
@@ -6509,7 +6507,6 @@ pub(crate) mod tests {
             &opts(),
             None,
             None,
-            DEFAULT_ABSENCE_MINUTES,
         )
         .await
         .unwrap();
@@ -6558,7 +6555,6 @@ pub(crate) mod tests {
             &opts(),
             None,
             None,
-            DEFAULT_ABSENCE_MINUTES,
         )
         .await
         .unwrap();

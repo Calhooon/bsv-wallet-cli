@@ -12,9 +12,9 @@
 //! never reads; the guard covers it all the same.
 //!
 //! The guard holds such a coin before every spend this CLI makes (the
-//! served `/createAction`, `send`, `drain`, `split`, `gift-send`) and on
-//! each served pass: it marks the coin not spendable and records the hold
-//! in its own table, `spend_guard_holds`. A hold is released, and the coin
+//! served `/createAction`, `send`, `drain`, `split`, `gift-send`: [`run`])
+//! and on each served pass, which only holds ([`hold`]): it marks the coin
+//! not spendable and records the hold in its own table, `spend_guard_holds`. A hold is released, and the coin
 //! spendable again, once a status source holds its transaction (the
 //! toolbox promotes the request to `unmined`, or a proof completes it). A
 //! hold whose transaction is retired (`failed`) is dropped without
@@ -70,16 +70,35 @@ async fn ensure_schema(storage: &StorageSqlx) -> Result<()> {
 pub async fn run(storage: &StorageSqlx) -> Result<GuardReport> {
     crate::respend::reserve_inputs(storage).await?;
     ensure_schema(storage).await?;
-    let pool = storage.pool();
     let mut report = GuardReport::default();
+    release_answered(storage, &mut report).await?;
+    hold_refused(storage, &mut report).await?;
+    Ok(report)
+}
 
-    // 1. Release.
+/// The guard on a timer: it holds and releases nothing
+/// ([`crate::monitor_host`]); the next spend's [`run`] releases.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn hold(storage: &StorageSqlx) -> Result<GuardReport> {
+    crate::respend::reserve_inputs(storage).await?;
+    ensure_schema(storage).await?;
+    let mut report = GuardReport::default();
+    hold_refused(storage, &mut report).await?;
+    Ok(report)
+}
+
+/// Release each hold whose transaction a status source holds; drop each whose
+/// transaction was retired.
+async fn release_answered(storage: &StorageSqlx, report: &mut GuardReport) -> Result<()> {
     let held: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT DISTINCT h.txid, t.status, r.status FROM spend_guard_holds h \
          LEFT JOIN transactions t ON t.txid = h.txid \
          LEFT JOIN proven_tx_reqs r ON r.txid = h.txid",
     )
-    .fetch_all(pool)
+    .fetch_all(storage.pool())
     .await?;
     for (txid, tx_status, req_status) in held {
         let tx_status = tx_status.unwrap_or_default();
@@ -109,8 +128,12 @@ pub async fn run(storage: &StorageSqlx) -> Result<GuardReport> {
             report.released.push(txid);
         }
     }
+    Ok(())
+}
 
-    // 2. Hold.
+/// Hold every spendable coin of a transaction whose last word is an
+/// immediate-refusal hint.
+async fn hold_refused(storage: &StorageSqlx, report: &mut GuardReport) -> Result<()> {
     let rows = sqlx::query(
         "SELECT o.output_id, t.txid, r.history FROM outputs o \
          JOIN transactions t ON o.transaction_id = t.transaction_id \
@@ -121,7 +144,7 @@ pub async fn run(storage: &StorageSqlx) -> Result<GuardReport> {
            AND r.history LIKE ?",
     )
     .bind(format!("%{IMMEDIATE_HINT}%"))
-    .fetch_all(pool)
+    .fetch_all(storage.pool())
     .await?;
     for row in rows {
         let output_id: i64 = row.get("output_id");
@@ -151,5 +174,5 @@ pub async fn run(storage: &StorageSqlx) -> Result<GuardReport> {
             report.held.push(txid);
         }
     }
-    Ok(report)
+    Ok(())
 }

@@ -200,10 +200,8 @@ async fn the_librarys_chain_retire_restores_a_held_input_and_the_gate_still_hold
     services.set_tip_header(crate::tracker_host::tests::header_with_hash(
         MINED_AT, &coin, 0,
     ));
-    let sweep = crate::broadcast_reconcile::run_sweep(&storage, &services, true, 30)
-        .await
-        .unwrap();
-    let restored: u32 = sweep.poison.iter().map(|p| p.restored).sum();
+    let sweep = crate::test_support::holds::reconcile_by_hand(&storage, &services).await;
+    let restored: u32 = sweep.retired.iter().map(|p| p.restored).sum();
     assert_eq!(
         restored, 1,
         "the library restored the held payment's outside input"
@@ -306,6 +304,6 @@ async fn the_402_names_a_beaten_payments_hold() {
     let message = refused_at_the_gate(&wallet, 9_000).await.to_string();
     let clause = "; 6000 sats are held by 1 payment(s) refused or beaten, 1 of them beaten by \
                   another transaction that is not SPEND_DEPTH blocks deep yet (bsv-wallet \
-                  actions --held; with no daemon running, bsv-wallet tracker-tick looks again))";
+                  actions --held; bsv-wallet tracker-tick looks again))";
     assert!(message.contains(clause), "{message}");
 }

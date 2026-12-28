@@ -187,8 +187,8 @@ pub async fn start(
 
     // The served pass, as `serve` runs it (`broadcast_reconcile`): the
     // tracker's pass (the wallet's creators tracked, a proven creator
-    // adopted from its stored proof, the re-asks that are due), the sweep
-    // and the spend guard, every `BROADCAST_RECONCILE_INTERVAL_SECS`
+    // adopted from its stored proof, the re-asks that are due), the holds'
+    // close step and the spend guard's holds, every `BROADCAST_RECONCILE_INTERVAL_SECS`
     // (default 60; `BROADCAST_RECONCILE=0` turns it off). No SSE drain
     // here: the monitor holds Arcade's stream. The feed is pulled before each
     // tick, so a reorg reaches the mined words through its event and the
@@ -203,14 +203,10 @@ pub async fn start(
         monitor_runs,
     );
 
-    // Periodic UTXO count check + auto-reconcile abandoned txs (#18, THE
-    // RELEASE RULE 2026-08-29) — per tenant, same knobs as daemon.
+    // Periodic UTXO count check, per tenant. The abandoned-transaction
+    // reconcile it also ran (`RECONCILE_ABANDONED`) is off: `monitor_host`.
     let min_utxos = config.daemon.min_utxos;
     let check_wallet = wallet_state.clone();
-    let reconcile_chain = chain;
-    let reconcile_config = config.clone();
-    let reconcile_enabled = config.daemon.reconcile_abandoned;
-    let reconcile_min_age_secs = config.daemon.reconcile_abandoned_min_age_secs;
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
         loop {
@@ -247,89 +243,6 @@ pub async fn start(
                 }
                 Err(e) => {
                     tracing::debug!("UTXO check failed: {}", e);
-                }
-            }
-            if reconcile_enabled {
-                match crate::commands::cleanup_abandoned::reconcile(
-                    check_wallet.storage(),
-                    check_wallet.services(),
-                    reconcile_chain,
-                    &reconcile_config,
-                    crate::refusal_hold::Road::Daemon,
-                    reconcile_min_age_secs,
-                    true,
-                )
-                .await
-                {
-                    Ok(r) if r.applied => {
-                        tracing::warn!(
-                            failed = r.failed,
-                            absent = r.abandoned.len(),
-                            absent_past_threshold = r.absent_past_threshold.len(),
-                            conflicted = r.conflicted.len(),
-                            reqs_retired = r.reqs_retired,
-                            stale_reqs_retired = r.stale_reqs_retired.len(),
-                            restored_count = r.restored_count,
-                            restored_sats = r.restored_sats,
-                            phantom_count = r.phantom_count,
-                            phantom_sats = r.phantom_sats,
-                            port = port,
-                            "auto-reconciled abandoned tx(s): marked {} failed, retired {} proof request(s), restored {} input(s) ({} sats), invalidated {} phantom output(s) ({} sats)",
-                            r.failed, r.reqs_retired, r.restored_count, r.restored_sats, r.phantom_count, r.phantom_sats
-                        );
-                    }
-                    Ok(r) => {
-                        if !r.absent_on_clock.is_empty() || !r.stale_reqs_known.is_empty() {
-                            tracing::info!(
-                                on_clock = ?r.absent_on_clock,
-                                stale_reqs_known = ?r.stale_reqs_known,
-                                port = port,
-                                "abandoned-tx reconcile: absence clock running, or a failed transaction the chain index knows"
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        tracing::debug!("abandoned-tx reconcile skipped: {}", e);
-                    }
-                }
-                // Poisoned chains: whatever a verdict (SSE, webhook, the
-                // sweep above) failed, its unproven descendants go with it.
-                match crate::broadcast_reconcile::run_sweep(
-                    check_wallet.storage(),
-                    check_wallet.services(),
-                    true,
-                    reconcile_config.reconcile.absence_minutes,
-                )
-                .await
-                {
-                    Ok(sweep) => {
-                        if sweep.locked.restored > 0 || sweep.locked.spent > 0 {
-                            tracing::warn!(
-                                restored = sweep.locked.restored,
-                                restored_sats = sweep.locked.restored_sats,
-                                spent = sweep.locked.spent,
-                                unknown = sweep.locked.unknown,
-                                port = port,
-                                "locked inputs re-checked"
-                            );
-                        }
-                        let reports = sweep.poison;
-                        for r in reports
-                            .iter()
-                            .filter(|r| r.outcome == bsv_wallet_toolbox::PoisonOutcome::Retired)
-                        {
-                            tracing::warn!(
-                                root = %r.root,
-                                txs = r.retirable_txids().len(),
-                                restored = r.restored,
-                                invalidated = r.invalidated,
-                                internalized = r.internalized.len(),
-                                port = port,
-                                "auto-retired a poisoned chain"
-                            );
-                        }
-                    }
-                    Err(e) => tracing::debug!("poisoned-chain sweep skipped: {}", e),
                 }
             }
         }

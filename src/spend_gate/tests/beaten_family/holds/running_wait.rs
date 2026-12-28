@@ -188,7 +188,8 @@ async fn a_walk_stopped_for_an_hour_puts_no_look_off_by_more_than_one_wait() {
     let unread = std::iter::repeat_n(None, 10_000);
     let stalled = FirstHeaders::new(services, BEATEN_AT - 1, unread);
     let pass = async |clock| {
-        family.pass_on(&stalled, 2, &clock, None).await;
+        let tick = crate::spend_gate::tests::opts(2, true).tick();
+        family.timed_with(&stalled, &tick, &clock, None).await;
         stalled.asked_at(BEATEN_AT)
     };
     let looks = looks_in_an_hour(&family, pass).await;
@@ -207,7 +208,9 @@ async fn an_event_at_every_pass_for_an_hour_puts_no_look_off_by_more_than_one_wa
     let mut feed = FeedPuller::open(&base, &family.storage, &FixedClock(0), true).await;
     let behind = family.services(BEATEN_AT, false);
     let pass = async |clock| {
-        family.pass_on(&behind, 2, &clock, Some(&mut feed)).await;
+        let tick = crate::spend_gate::tests::opts(2, true).tick();
+        let feed = Some(&mut feed);
+        family.timed_with(&behind, &tick, &clock, feed).await;
         asked_at(&behind, BEATEN_AT)
     };
     let looks = looks_in_an_hour(&family, pass).await;

@@ -49,9 +49,8 @@
 //!    A "not in the unspent set" answer for a coin whose source the index
 //!    does not know is likewise `unknown` (re-checked), not `spent`.
 //! 4. **Kept-locked inputs are retried.** An outside input the chain could
-//!    not vouch for is re-checked every pass with exponential backoff until
-//!    it is verifiably unspent (restored) or spent (left); nothing stays
-//!    locked forever unattended.
+//!    not vouch for is re-checked by each by-hand pass, with exponential
+//!    backoff, until it is verifiably unspent (restored) or spent (left).
 //! 5. **Only a transaction no broadcaster took is retired (0.7.3).** The
 //!    tracker allows the host's retire on `built` alone (bsv-stack-lean #66,
 //!    the tracker charter sections 1 and 5; #24, never abort a template
@@ -70,17 +69,13 @@
 //! webhook), the tracker's pass (`tracker_host::tick`: each of the wallet's
 //! unproven transactions holds a word, a broadcaster's word is a hint, and
 //! a proof is asked for one named transaction when a hint disagrees or its
-//! age is due), then the sweep of rule 3 over the failed transactions in
-//! storage that still have unproven spenders, and the re-checks of rule 4.
-//! It asks no chain index, so it holds no absence: a broadcaster's
-//! `rejected` memory row is a hint, kept on record, and never a retire
-//! root. A transaction is retired only on the definitive absence (the
-//! broadcaster's own negative and every voting chain index's clean 404),
-//! which the served follow-up after a broadcast and the by-hand pass read.
-//! Rules 1
-//! and 2 are the by-hand pass: `bsv-wallet reconcile-broadcasts` (dry run
-//! by default). The daemon's ticker runs the sweep and the locked-input
-//! re-checks.
+//! age is due), the refusal holds' close step and the spend guard's holds.
+//! It asks no chain index, and it ends no payment and frees no coin
+//! ([`crate::monitor_host`] lists what is off and why). A transaction is
+//! retired only on the definitive absence (the broadcaster's own negative
+//! and every voting chain index's clean 404), which the served follow-up
+//! after a broadcast and the by-hand pass read. Rules 1 to 4 are the
+//! by-hand pass: `bsv-wallet reconcile-broadcasts` (dry run by default).
 
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
@@ -571,74 +566,6 @@ async fn at_the_absence(
     })
 }
 
-/// The poisoned-chain sweep and the locked-input re-checks alone (no SSE,
-/// no probes): the daemon's ticker and `cleanup-abandoned` call it after
-/// their own verdicts.
-pub struct SweepReport {
-    /// The poison retirements run.
-    pub poison: Vec<PoisonReport>,
-    /// Retires refused because a broadcaster took a transaction of the set:
-    /// `(origin, the transaction a broadcaster took)` (rule 5).
-    pub kept_announced: Vec<(String, String)>,
-    /// The locked-input re-checks.
-    pub locked: LockedInputReport,
-}
-
-/// See [`SweepReport`]. `absence_minutes` is `BROADCAST_ABSENCE_MINUTES`
-/// (default [`DEFAULT_ABSENCE_MINUTES`]). A payment found beaten is held
-/// before anything is retired or re-checked
-/// ([`crate::refusal_hold::beaten::open`]).
-pub async fn run_sweep(
-    storage: &StorageSqlx,
-    services: &dyn WalletServices,
-    execute: bool,
-    absence_minutes: i64,
-) -> Result<SweepReport> {
-    let act = RetireAct {
-        execute,
-        absence_minutes,
-    };
-    if execute {
-        crate::refusal_hold::beaten::open(storage, Utc::now().timestamp()).await?;
-        crate::respend::settle_proven(storage).await?;
-    }
-    let mut poison = Vec::new();
-    let mut kept_announced = Vec::new();
-    let mut covered: HashSet<String> = HashSet::new();
-    // A broadcaster's `rejected` memory row chooses no root here: the sweep
-    // reads no chain index, so it holds no definitive absence, and one
-    // broadcaster's refusal is a hint, kept on record.
-    for root in sweep_roots(storage).await? {
-        if covered.contains(&root) {
-            continue;
-        }
-        match retire_never_announced(storage, services, &root, &act).await? {
-            Guarded::Ran(report) => {
-                log_poison(&report, "sweep", execute);
-                covered.insert(report.origin.clone());
-                covered.extend(report.climbed.iter().cloned());
-                for tx in &report.chain {
-                    covered.insert(tx.txid.clone());
-                }
-                poison.push(report);
-            }
-            Guarded::Kept { members, taken } => {
-                covered.extend(members);
-                kept_announced.push((root, taken));
-            }
-            Guarded::Unanswered(why) => log_unanswered(&root, &why),
-        }
-    }
-    let locked = storage
-        .recheck_locked_inputs(services, DEFAULT_MAX_LOCKED_CHECKS, execute)
-        .await?;
-    Ok(SweepReport {
-        poison,
-        kept_announced,
-        locked,
-    })
-}
-
 /// What [`retire_never_announced`] did.
 pub(crate) enum Guarded {
     /// The toolbox's retire ran (a dry run when not executing); its report.
@@ -785,9 +712,7 @@ pub struct ServedPassReport {
     pub feed: Option<crate::chain_feed::PullReport>,
     /// The tracker's pass.
     pub tracker: TickReport,
-    /// The poisoned-chain sweep and the locked-input re-checks.
-    pub sweep: SweepReport,
-    /// The spend guard's holds and releases (`spend_guard`).
+    /// The spend guard's holds ([`crate::spend_guard::hold`]).
     pub guard: crate::spend_guard::GuardReport,
     /// The refusal holds' close step ([`crate::refusal_hold::close_ended`]).
     pub holds: crate::refusal_hold::CloseReport,
@@ -805,9 +730,6 @@ impl ServedPassReport {
             && self.holds_opened == 0
             && self.feed.as_ref().is_none_or(|f| f.delivered == 0)
             && self.tracker.is_quiet()
-            && self.sweep.poison.is_empty()
-            && self.sweep.kept_announced.is_empty()
-            && self.sweep.locked.due == 0
             && self.guard.is_quiet()
     }
 
@@ -821,17 +743,10 @@ impl ServedPassReport {
             None => String::new(),
         };
         format!(
-            "served pass: {} sse event(s); {feed}{}; {} poison retirement(s), {} kept (a broadcaster took it); locked inputs: {} due, {} restored, {} spent, {} unknown; spend guard: {} held, {} released{}",
+            "served pass: {} sse event(s); {feed}{}; spend guard: {} held{}",
             self.sse_events,
             self.tracker.summary(),
-            self.sweep.poison.len(),
-            self.sweep.kept_announced.len(),
-            self.sweep.locked.due,
-            self.sweep.locked.restored,
-            self.sweep.locked.spent,
-            self.sweep.locked.unknown,
             self.guard.held.len(),
-            self.guard.released.len(),
             self.holds.clause(self.holds_opened),
         )
     }
@@ -839,12 +754,15 @@ impl ServedPassReport {
 
 /// One pass of the served loop (E3, the rulings of 2026-10-09): the SSE
 /// drain, the pull of the header service's feed, the tracker's pass, the
-/// refusal holds' close step, the sweep.
+/// refusal holds' close step, the proven replacements of an older version,
+/// the spend guard's holds. It ends no payment and frees no coin
+/// ([`crate::monitor_host`]).
 ///
-/// The close step ([`crate::refusal_hold::close_ended`]) ends an open hold
+/// The close step ([`crate::refusal_hold::close_into`]) ends an open hold
 /// on its payment's proof (the store's `completed`, or the tracker's checked
 /// `mined` word: `mined(h)`, our header at `h` carrying the stored path's
-/// root, not suspect, at the spend depth) or a competitor's checked proof,
+/// root, not suspect, at the spend depth), asks for a competitor's proof
+/// and ends nothing on it,
 /// and logs a held payment failed by another road; a store with no hold
 /// record reads none and creates none. When the holds still open hold a
 /// quarter or more of the default basket the pass logs
@@ -869,10 +787,8 @@ impl ServedPassReport {
 /// waited for was "mined", and that is a proof. The proof arrives pushed
 /// (the Arcade webhook, the SSE drain below) or is asked for by the
 /// tracker, one named transaction at a time, when a hint disagrees or its
-/// age is due (`tracker_host::tick`). A failed transaction with unproven
-/// descendants is still swept, and kept-locked inputs are still
-/// re-checked; a broadcaster's `rejected` memory row is a hint and retires
-/// nothing here.
+/// age is due (`tracker_host::tick`). A broadcaster's `rejected` memory row
+/// is a hint and retires nothing here.
 ///
 /// What is no longer routine: retiring a transaction because the chain
 /// indexes do not know it. That reading is `reconcile-broadcasts`, by hand
@@ -885,7 +801,6 @@ pub async fn run_served_pass<C: bsv_tracker::Clock>(
     tracker: &TickOptions,
     sse: Option<&ArcadeSse>,
     feed: Option<&mut crate::chain_feed::FeedPuller>,
-    absence_minutes: i64,
 ) -> Result<ServedPassReport> {
     let sse_events = match sse {
         Some(sse) => drain_sse(storage, sse).await.0,
@@ -897,13 +812,12 @@ pub async fn run_served_pass<C: bsv_tracker::Clock>(
     };
     let tick = crate::tracker_host::tick(storage, services, clock, tracker).await?;
     let holds = close_holds(storage, services, clock, tracker).await;
-    let sweep = run_sweep(storage, services, true, absence_minutes).await?;
-    let guard = crate::spend_guard::run(storage).await?;
+    crate::respend::settle_proven(storage).await?;
+    let guard = crate::spend_guard::hold(storage).await?;
     Ok(ServedPassReport {
         sse_events,
         feed,
         tracker: tick,
-        sweep,
         guard,
         holds,
         holds_opened: 0,
@@ -912,7 +826,7 @@ pub async fn run_served_pass<C: bsv_tracker::Clock>(
 
 /// The refusal holds' close step on a served pass, after the tracker's
 /// tick, then the error line at the share: a step that fails is that
-/// pass's alone, logged at warn, and the sweep runs; the report keeps the
+/// pass's alone, logged at warn, and the pass goes on; the report keeps the
 /// ends the step made before its fault, and the next pass reads every open
 /// hold again.
 async fn close_holds<C: bsv_tracker::Clock>(
@@ -923,8 +837,9 @@ async fn close_holds<C: bsv_tracker::Clock>(
 ) -> crate::refusal_hold::CloseReport {
     let now = i64::try_from(clock.now()).unwrap_or(i64::MAX);
     let mut report = crate::refusal_hold::CloseReport::default();
+    let by = crate::refusal_hold::RunBy::Timer;
     if let Err(e) =
-        crate::refusal_hold::close_into(storage, services, tracker, now, &mut report).await
+        crate::refusal_hold::close_into(storage, services, (tracker, now, by), &mut report).await
     {
         tracing::warn!(error = %e, "refusal holds: the close step failed this pass");
         return report;
@@ -982,11 +897,7 @@ pub fn spawn_served_loop(
             monitor_runs,
             "broadcast reconcile loop started"
         );
-        LoopMode::Pass(Box::new(PassParts {
-            sse,
-            feed,
-            absence_minutes: config.reconcile.absence_minutes,
-        }))
+        LoopMode::Pass(Box::new(PassParts { sse, feed }))
     } else {
         tracing::info!("broadcast reconcile loop disabled (BROADCAST_RECONCILE=0)");
         LoopMode::HoldsAlone
@@ -1012,11 +923,7 @@ async fn pass_loop(
     ticks: &mut LoopTicks,
 ) {
     let (storage, services) = (wallet.storage(), wallet.services());
-    let PassParts {
-        sse,
-        mut feed,
-        absence_minutes,
-    } = parts;
+    let PassParts { sse, mut feed } = parts;
     loop {
         ticks.next().await;
         let pass = run_served_pass(
@@ -1026,7 +933,6 @@ async fn pass_loop(
             tracker,
             sse.as_ref(),
             feed.as_mut(),
-            absence_minutes,
         );
         match pass.await {
             Ok(mut report) => {
@@ -1056,8 +962,6 @@ struct PassParts {
     sse: Option<ArcadeSse>,
     /// The chain-event feed the pass pulls before its tick.
     feed: Option<crate::chain_feed::FeedPuller>,
-    /// `BROADCAST_ABSENCE_MINUTES`.
-    absence_minutes: i64,
 }
 
 /// The served loop's interval and the holds the previous step read open.
@@ -1989,31 +1893,15 @@ mod tests {
         }
         let opts = TickOptions::default();
         let now = Utc::now().timestamp() as u64;
-        let report = run_served_pass(
-            &storage,
-            &services,
-            &At(now),
-            &opts,
-            None,
-            None,
-            DEFAULT_ABSENCE_MINUTES,
-        )
-        .await
-        .unwrap();
+        let report = run_served_pass(&storage, &services, &At(now), &opts, None, None)
+            .await
+            .unwrap();
         // The broadcaster's SEEN is 31 minutes of silence old at most by
         // the next pass: the age asks for the proof, once, by name.
         assert!(report.tracker.mined.is_empty(), "{:?}", report.tracker);
-        let report = run_served_pass(
-            &storage,
-            &services,
-            &At(now + 601),
-            &opts,
-            None,
-            None,
-            DEFAULT_ABSENCE_MINUTES,
-        )
-        .await
-        .unwrap();
+        let report = run_served_pass(&storage, &services, &At(now + 601), &opts, None, None)
+            .await
+            .unwrap();
         assert_eq!(report.tracker.mined, vec![txid.clone()]);
         assert_eq!(services.call_count("get_merkle_path"), 1);
         assert_eq!(
@@ -2346,13 +2234,13 @@ mod tests {
             ]))
             .build();
         let (markers, _guard) = crate::test_support::Markers::capture();
-        let report = run_sweep(&storage, &services, true, 30).await.unwrap();
-        assert_eq!(report.poison.len(), 1, "the second root was still read");
+        let report = crate::test_support::holds::reconcile_by_hand(&storage, &services).await;
+        assert_eq!(report.retired.len(), 1, "the second root was still read");
         assert_eq!(tx_status(&storage, &txid(0xa2)).await, "sending", "kept");
         assert_eq!(tx_status(&storage, &txid(0xa4)).await, "failed", "retired");
         let lines = markers.named("retire_status_source_unanswered");
         assert_eq!(lines.len(), 1, "{lines:?}");
-        run_sweep(&storage, &services, true, 30).await.unwrap();
+        crate::test_support::holds::reconcile_by_hand(&storage, &services).await;
         assert_eq!(
             tx_status(&storage, &txid(0xa2)).await,
             "failed",
