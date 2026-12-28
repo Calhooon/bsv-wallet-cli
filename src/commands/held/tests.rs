@@ -275,7 +275,7 @@ fn a_payment_a_broadcaster_did_not_answer_about_is_not_marked_refused() {
 #[test]
 fn a_failed_payment_that_locks_coins_with_no_hold_is_listed_with_its_cause() {
     use super::add_locked;
-    use crate::retire_guard::{Locked, MayBeMined};
+    use crate::retire_guard::{Keeper, Locked, MayBeMined};
     let none = list(&[], 0, NOW, false);
     assert_eq!(add_locked(none.clone(), &[], false), none);
     let empty = list(&[], 0, NOW, true);
@@ -286,14 +286,15 @@ fn a_failed_payment_that_locks_coins_with_no_hold_is_listed_with_its_cause() {
         satoshis: 700,
         kept_by: kept_by.to_string(),
         why,
-        keeper_failed: true,
+        keeper: Keeper::Failed,
     };
     let own = one("aa", MayBeMined::Taken);
     assert_eq!(
         add_locked(none, std::slice::from_ref(&own), false),
         "No refused payment is held.\n  aa\n      not held: 700 sats in 2 input(s) locked: it failed \
-         here, but a broadcaster took it, so it may still be mined; its coins come back once \
-         another transaction that takes one of them is mined\nlocked with no hold: 1 payment(s), \
+         here, but a broadcaster took it, so it may still be mined; if it is, these coins are \
+         spent; if another transaction that takes one of its inputs is mined instead, those it \
+         did not take come back once it is SPEND_DEPTH blocks deep\nlocked with no hold: 1 payment(s), \
          700 sats"
     );
     let shown: serde_json::Value = serde_json::from_str(&add_locked(
@@ -315,19 +316,19 @@ fn a_failed_payment_that_locks_coins_with_no_hold_is_listed_with_its_cause() {
 #[test]
 fn a_locked_payment_that_a_release_ends_names_the_act() {
     use super::add_locked;
-    use crate::retire_guard::{Locked, MayBeMined};
-    let said = |kept_by: &str, why, keeper_failed| {
+    use crate::retire_guard::{Keeper, Locked, MayBeMined};
+    let said = |kept_by: &str, why, keeper| {
         let one = Locked {
             txid: "aa".to_string(),
             inputs: 1,
             satoshis: 700,
             kept_by: kept_by.to_string(),
             why,
-            keeper_failed,
+            keeper,
         };
         add_locked(String::new(), &[one], false)
     };
-    let silent = said("aa", MayBeMined::MayBeHeld, true);
+    let silent = said("aa", MayBeMined::MayBeHeld, Keeper::Failed);
     for words in [
         "did not answer that it keeps nothing",
         "bsv-wallet reconcile-broadcasts --execute",
@@ -335,10 +336,69 @@ fn a_locked_payment_that_a_release_ends_names_the_act() {
     ] {
         assert!(silent.contains(words), "{words}: {silent}");
     }
-    let held = said("bb", MayBeMined::Held, true);
+    let held = said("bb", MayBeMined::Held, Keeper::Failed);
     let act = "bb is held; its coins come back after bsv-wallet release-held bb --execute";
     assert!(held.contains(act), "{held}");
-    let live = said("bb", MayBeMined::MayBeHeld, false);
+    let live = said("bb", MayBeMined::MayBeHeld, Keeper::Live);
     assert!(live.contains("once bb has failed"), "{live}");
     assert!(!live.contains("release-held"), "{live}");
+}
+
+/// WHAT GIVES THE COINS BACK where a broadcaster took the payment that keeps them:
+/// each case says what is true of it. The one coin of a payment comes back by no
+/// transaction that takes it; a mined one's never do; one beaten under an earlier
+/// version is held first; and the depth is said.
+#[test]
+fn each_locked_payment_says_what_gives_its_coins_back() {
+    use super::add_locked;
+    use crate::retire_guard::{Keeper, Locked, MayBeMined};
+    let said = |inputs, kept_by: &str, keeper| {
+        let one = Locked {
+            txid: "aa".to_string(),
+            inputs,
+            satoshis: 700,
+            kept_by: kept_by.to_string(),
+            why: MayBeMined::Taken,
+            keeper,
+        };
+        let all = add_locked(String::new(), &[one], false);
+        let line = all.lines().find(|line| line.contains("locked: "));
+        line.unwrap().split_once("locked: ").unwrap().1.to_string()
+    };
+    let took = "it failed here, but a broadcaster took";
+    assert_eq!(
+        said(1, "aa", Keeper::Failed),
+        format!(
+            "{took} it, so it may still be mined; if it is, this coin is spent; the coin comes \
+             back only once a transaction that takes another input of it instead is SPEND_DEPTH \
+             blocks deep"
+        )
+    );
+    assert_eq!(
+        said(2, "bb", Keeper::Live),
+        format!(
+            "{took} bb, so bb may still be mined; its coins come back once a transaction that \
+             takes an input of bb instead, and none of them, is SPEND_DEPTH blocks deep"
+        )
+    );
+    assert_eq!(
+        said(2, "bb", Keeper::Mined),
+        "it failed here, but bb, built on it, is mined, so it is mined too: its coins are spent \
+         and do not come back"
+    );
+    assert_eq!(
+        said(1, "aa", Keeper::Mined),
+        "it failed here, but a proof of it is stored, so it is mined: its coins are spent and do \
+         not come back"
+    );
+    assert_eq!(
+        said(1, "aa", Keeper::BeatenBefore),
+        format!(
+            "{took} it, so it may still be mined; it was beaten under an earlier version, and \
+             once a chain index calls one of these coins unspent it is held, by a pass of the \
+             running wallet or by bsv-wallet reconcile-broadcasts --execute; what the transaction \
+             that beat it did not take comes back once that one is SPEND_DEPTH blocks deep, or \
+             after bsv-wallet release-held aa --execute"
+        )
+    );
 }

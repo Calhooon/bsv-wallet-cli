@@ -691,8 +691,39 @@ pub struct Locked {
     pub kept_by: String,
     /// Why that one does.
     pub why: MayBeMined,
-    /// Whether that one is `failed` too: no road offers it again.
-    pub keeper_failed: bool,
+    /// How that one stands.
+    pub keeper: Keeper,
+}
+
+/// How the payment that keeps a [`Locked`] one's coins stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keeper {
+    /// It is not settled.
+    Live,
+    /// It failed: no road offers it again.
+    Failed,
+    /// It failed, beaten under an earlier version, which kept no proof of the
+    /// transaction that beat it.
+    BeatenBefore,
+    /// A proof of it is stored.
+    Mined,
+}
+
+/// The [`Keeper`] that `txid` is.
+async fn keeper(pool: &SqlitePool, txid: &str) -> Result<Keeper> {
+    let word = crate::store::refusal_hold::tx_status(pool, txid).await?;
+    if word.as_deref() == Some("completed") || proof_present(pool, txid).await? {
+        return Ok(Keeper::Mined);
+    }
+    if word.as_deref() != Some("failed") {
+        return Ok(Keeper::Live);
+    }
+    // One that a proof ended keeps nobody.
+    let end = crate::store::refusal_hold::end_of(pool, txid).await?;
+    Ok(match end.is_some_and(|end| end.by == "competitor") {
+        true => Keeper::BeatenBefore,
+        false => Keeper::Failed,
+    })
 }
 
 /// Every [`Locked`] payment: no hold of it is open, and it, one built on it or an
@@ -705,19 +736,19 @@ pub async fn locked_with_no_hold(storage: &StorageSqlx) -> Result<Vec<Locked>> {
     let mut locked = Vec::new();
     for (txid, inputs, satoshis) in crate::store::locked::locked_unheld(storage.pool()).await? {
         if let Some((kept_by, why)) = locked_coins_kept_by(storage, &txid).await? {
-            let word = crate::store::refusal_hold::tx_status(storage.pool(), &kept_by).await?;
             let held = crate::store::refusal_hold::is_held(storage.pool(), &kept_by).await?;
             let why = match held && why.ends_on_its_own() {
                 true => MayBeMined::Held,
                 false => why,
             };
+            let keeper = keeper(storage.pool(), &kept_by).await?;
             locked.push(Locked {
                 txid,
                 inputs,
                 satoshis,
                 kept_by,
                 why,
-                keeper_failed: word.as_deref() == Some("failed"),
+                keeper,
             });
         }
     }

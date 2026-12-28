@@ -952,7 +952,7 @@ a proof settles the matter. The record is `src/refusal_hold.rs`.
 - That held change is in neither sum: `balance` prints it on a line of its own, `change of beaten payment(s): S satoshis` (`--json`: `heldByBeatenPayments.changeSatoshis`), the 402 names it, and `GET /health` adds `refusalHolds.changeSatoshis` only when some is held.
 - `listOutputs` is a wire answer and is unchanged: an output of an open hold may be listed there and is never offered.
 - With `--execute`, `release-held` runs the five steps of `refusal_hold::release` (the close step, the `sending` refusal, the guard, the definitive absence asked again, the retire `release` would have run) and records `ended_by = operator` with the request's `operatorRelease` note. Every refusal exits non-zero and leaves the hold as it was.
-- The `--json` keys of `actions`' mark and of `actions --held` are `held` and `heldTotal` (`src/commands/held.rs`); the mark, and `onRecord` under `held`, say what each broadcaster is on record as having answered, and `refused` only where every one refused. `actions --held` adds `lockedByFailed` when a failed payment locks coins with no hold and waits for the network alone (`locked_for_the_network`, `src/retire_guard.rs`).
+- The `--json` keys of `actions`' mark and of `actions --held` are `held` and `heldTotal` (`src/commands/held.rs`); the mark, and `onRecord` under `held`, say what each broadcaster is on record as having answered, and `refused` only where every one refused. `actions --held` adds `lockedByFailed` when a failed payment locks coins with no hold (`locked_with_no_hold`, `src/retire_guard.rs`).
 - The stable line (`main`) does not have the hold yet.
 
 ## 11. The chain word and its repair

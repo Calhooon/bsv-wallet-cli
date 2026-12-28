@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use super::prepared::{age_seconds, age_words};
 use crate::refusal_hold::release::{may_hold_now, who_may_hold, MayHold, Why};
 use crate::refusal_hold::{OpenHold, Road};
-use crate::retire_guard::{Locked, MayBeMined};
+use crate::retire_guard::{Keeper, Locked, MayBeMined};
 
 /// An open hold with what is on record of it, in words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +54,9 @@ fn why(hold: &OpenHold, waiting: &[MayHold]) -> String {
         format!("{said}; one of the two will be mined, and it may be this one")
     } else if waiting.iter().any(|one| one.why == Why::Took) {
         let said = who_may_hold(waiting, "it");
-        format!("{said}; its hold stays until its proof")
+        format!(
+            "{said}; its hold stays until its proof"
+        )
     } else if hold.reason == crate::refusal_hold::CONTENDED_REASON
         || hold.road == Road::Upgrade.as_str()
     {
@@ -142,12 +144,21 @@ pub fn list(holds: &[Marked], sats: u64, now: i64, json_output: bool) -> String 
     lines.join("\n")
 }
 
-/// Why the coins of `locked` stay with it, in words.
+/// Why the coins of `locked` stay with it, in words, and what gives them back.
 fn cause(locked: &Locked) -> String {
     let which = match locked.kept_by == locked.txid {
         true => "it".to_string(),
         false => locked.kept_by.clone(),
     };
+    let own = locked.kept_by == locked.txid;
+    if locked.keeper == Keeper::Mined {
+        // What is built on a payment is mined after it.
+        let mined = match own {
+            true => "a proof of it is stored, so it is mined".to_string(),
+            false => format!("{which}, built on it, is mined, so it is mined too"),
+        };
+        return format!("it failed here, but {mined}: its coins are spent and do not come back");
+    }
     if locked.why.ends_on_its_own() {
         return ends_by_a_release(locked, &which);
     }
@@ -156,11 +167,32 @@ fn cause(locked: &Locked) -> String {
         _ => "took it",
     };
     let had = had.replacen("it", &which, 1);
-    format!(
-        "it failed here, but a broadcaster {had}, so {which} may still be mined; its coins come \
-         back once another transaction that takes one of them is mined"
-    )
+    let ends = match (locked.keeper, own) {
+        (Keeper::BeatenBefore, _) => format!(
+            "{which} was beaten under an earlier version, and once a chain index calls one of \
+             these coins unspent {which} is held, by a pass of the running wallet or by bsv-wallet \
+             reconcile-broadcasts --execute; what the transaction that beat {which} did not take \
+             comes back once that one is {DEEP}, or after bsv-wallet release-held {} --execute",
+            locked.kept_by
+        ),
+        (_, true) if locked.inputs == 1 => format!(
+            "if it is, this coin is spent; the coin comes back only once a transaction that takes \
+             another input of it instead is {DEEP}"
+        ),
+        (_, true) => format!(
+            "if it is, these coins are spent; if another transaction that takes one of its inputs \
+             is mined instead, those it did not take come back once it is {DEEP}"
+        ),
+        (_, false) => format!(
+            "its coins come back once a transaction that takes an input of {which} instead, and \
+             none of them, is {DEEP}"
+        ),
+    };
+    format!("it failed here, but a broadcaster {had}, so {which} may still be mined; {ends}")
 }
+
+/// How deep a transaction that beat another is before its end is one.
+const DEEP: &str = "SPEND_DEPTH blocks deep";
 
 /// The same where the payment that keeps them, `which`, waits for no word of the
 /// network, and which act ends it.
@@ -168,7 +200,7 @@ fn ends_by_a_release(locked: &Locked, which: &str) -> String {
     let release = format!("bsv-wallet release-held {} --execute", locked.kept_by);
     if locked.why == MayBeMined::Held {
         format!("it failed here, and {which} is held; its coins come back after {release}")
-    } else if locked.keeper_failed {
+    } else if locked.keeper != Keeper::Live {
         format!(
             "it failed here, and a broadcaster that was sent {which} did not answer that it keeps \
              nothing, so {which} may still be mined; once a chain index calls one of these coins \

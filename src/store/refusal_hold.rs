@@ -167,9 +167,18 @@ type HoldRow = (
 /// alive again: its transaction reads a word other than `failed`, or its
 /// request one other than `invalid` and `doubleSpend` (the filter of
 /// `refusal_hold::alive_again`, so a released hold whose payment stays
-/// failed is never fetched); by `opened_at` and txid.
+/// failed is never fetched); by `opened_at` and txid. A hold's sum counts a coin
+/// listed at 0, another payment having spent it ([`BY_BYTES`]), once that one has
+/// failed: it comes back by the end of this hold. (The road `beaten` lists its
+/// coins again at each pass.)
 pub(crate) const HOLD_ROWS: &str = "SELECT h.txid, h.opened_at, h.road, h.reason, \
-     h.held_inputs, h.held_satoshis, \
+     h.held_inputs, h.held_satoshis + (SELECT COALESCE(SUM(o.satoshis), 0) \
+       FROM refusal_hold_inputs i \
+         CROSS JOIN transactions s ON s.txid = i.source_txid AND s.status <> 'failed' \
+         CROSS JOIN outputs o ON o.transaction_id = s.transaction_id AND o.vout = i.vout \
+         LEFT JOIN transactions q ON q.transaction_id = o.spent_by \
+       WHERE i.txid = h.txid AND i.satoshis = 0 AND h.road <> 'beaten' \
+         AND (q.txid IS h.txid OR COALESCE(q.status, 'failed') = 'failed')), \
      (SELECT t.status FROM transactions t WHERE t.txid = h.txid LIMIT 1) AS tx, \
      (SELECT r.status FROM proven_tx_reqs r WHERE r.txid = h.txid LIMIT 1) AS req, \
      h.ended_at FROM refusal_holds h WHERE h.ended_at IS NULL \
@@ -682,10 +691,18 @@ impl OpenRow {
 /// Every open hold with the coins it lists, the oldest first, one that lists
 /// none among them: the one reading of what is open, for the gate
 /// ([`kept_now`]) and for every sum ([`beside::Beside`]), so the two never
-/// part on which payments are held.
+/// part on which payments are held; a coin's satoshis are as [`HOLD_ROWS`] sums
+/// them.
 async fn open_now(conn: &mut SqliteConnection) -> Result<Vec<OpenRow>> {
     Ok(sqlx::query_as(
-        "SELECT h.txid AS payment, h.road, i.source_txid AS source, i.vout, i.satoshis \
+        "SELECT h.txid AS payment, h.road, i.source_txid AS source, i.vout, \
+           CASE WHEN i.satoshis = 0 AND h.road <> 'beaten' THEN COALESCE((SELECT o.satoshis \
+             FROM transactions s \
+               CROSS JOIN outputs o ON o.transaction_id = s.transaction_id AND o.vout = i.vout \
+               LEFT JOIN transactions q ON q.transaction_id = o.spent_by \
+             WHERE s.txid = i.source_txid AND s.status <> 'failed' \
+               AND (q.txid IS h.txid OR COALESCE(q.status, 'failed') = 'failed')), 0) \
+             ELSE i.satoshis END AS satoshis \
          FROM refusal_holds h LEFT JOIN refusal_hold_inputs i ON i.txid = h.txid \
          WHERE h.ended_at IS NULL ORDER BY h.opened_at, h.txid",
     )

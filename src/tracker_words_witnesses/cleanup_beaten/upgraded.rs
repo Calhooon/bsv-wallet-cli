@@ -600,3 +600,36 @@ async fn the_preview_says_nothing_of_a_year() {
 }
 
 mod count;
+
+/// THE FIGURE: a hold counts no coin that another standing payment spends, and
+/// counts it once that one has failed, in the line of the hold and in the total,
+/// where it is one coin however many failed payments list it.
+#[tokio::test]
+async fn a_hold_counts_a_coin_again_once_the_other_that_spends_it_failed() {
+    let mut year = Year::new().await;
+    let (its, shared) = (year.coin().await, year.coin().await);
+    let (held, _) = year.payment(&[&its, &shared], ("failed", "invalid")).await;
+    let (other, _) = year.payment(&[&shared], ("sending", "sending")).await;
+    year.storage.index_inputs_again().await.unwrap();
+    let reason = ("upgrade", "a test's");
+    let opened = crate::store::refusal_hold::open_by_bytes(&year.storage, &held, reason, 1);
+    assert_eq!(opened.await.unwrap().unwrap().held_satoshis, 5_000);
+    let figures = || async {
+        let pool = year.storage.pool();
+        let rows = crate::store::refusal_hold::open_holds(pool).await.unwrap();
+        let sum = crate::store::refusal_hold::open_sum(pool).await.unwrap();
+        (rows[0].held_satoshis, sum)
+    };
+    assert_eq!(figures().await, (5_000, (1, 5_000)));
+    for word in ["completed", "unproven", "failed"] {
+        sqlx::query("UPDATE transactions SET status = ? WHERE txid = ?")
+            .bind(word)
+            .bind(&other)
+            .write_on(&year.storage)
+            .await
+            .unwrap();
+        let sats = if word == "failed" { 10_000 } else { 5_000 };
+        let sum = u64::try_from(sats).unwrap();
+        assert_eq!(figures().await, (sats, (1, sum)), "{word}");
+    }
+}

@@ -1043,10 +1043,15 @@ held sats are not in it; a beaten payment's are on a line of their own, below); 
 start, and `GET /health` lists the open holds, each with its road, and their
 share of the default basket. A payment that failed here can lock its coins with no
 hold: `actions --held` lists each after the holds, `not held: S sats in N input(s)
-locked`, with the cause (`--json`: `lockedByFailed`). Where a broadcaster took it,
-the network settles it. Where one was sent it and never answered, the running
-wallet (or `reconcile-broadcasts --execute`) holds it once a chain index calls a
-coin of it unspent, and `release-held` ends that hold.
+locked`, with the cause and what gives the coins back (`--json`: `lockedByFailed`).
+Where a broadcaster took it, there is nothing to run: it is mined and its coins
+are spent, or another transaction that takes one of its inputs is, and the coins
+that one did not take come back once it is `SPEND_DEPTH` blocks deep. Where a
+broadcaster was sent it and never answered, or it was beaten under an earlier
+version, the running wallet (or `reconcile-broadcasts --execute`) holds it once a
+chain index calls a coin of it unspent, and `release-held` ends that hold.
+A hold's figure leaves out a coin that another payment still standing spends, and
+counts it once that payment has failed.
 
 ### A beaten payment
 
