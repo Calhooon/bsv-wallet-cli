@@ -469,6 +469,11 @@ jobs:
         with:
           tool: cargo-nextest@0.9.150
 
+      # Ahead of the closed proxy: it fetches what the cache does not have.
+      - name: Build the table's tests
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cargo nextest run --bin bsv-wallet --locked --no-run
+
       - name: Drive every state of a payment over every road
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         env:
