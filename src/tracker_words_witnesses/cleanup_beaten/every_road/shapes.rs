@@ -71,7 +71,8 @@ async fn driven(bench: &mut Bench, pair: Pair) -> Vec<(Way, bool, bool)> {
 
 /// A GRANDCHILD: a broadcaster took a payment built on an ended child. It was
 /// handed the whole chain, so neither the payment nor the child gives a coin
-/// back on any road.
+/// back on any road, but where the payment is beaten at the depth: nothing built
+/// on it can be mined then, whoever took it, and the child's coin has a way back.
 #[tokio::test]
 async fn a_taken_grandchild_keeps_the_payment_under_an_ended_child() {
     for parent in PARENT_KINDS {
@@ -83,15 +84,18 @@ async fn a_taken_grandchild_keeps_the_payment_under_an_ended_child() {
             let (g, _) = bench.built_on(&[(&c, bench.output_of(&c).await)]).await;
             answered_on_record(&bench.b.storage, &g, ARCADE, "success", false).await;
             bench.keep(Snapshot::Pair).await;
+            let mut freed = false;
             for (road, ended, child) in driven(&mut bench, pair).await {
+                freed |= child;
                 let kept = matches!(rule(road, parent, Some(TAKEN)), Answer::Kept(_));
                 assert!(kept || !ended, "{road:?} | {parent:?}: no rule keeps it");
                 assert!(!ended, "{road:?} | {parent:?} | {middle:?}: ENDED");
                 assert!(
-                    !child,
+                    !child || parent.dead(),
                     "{road:?} | {parent:?} | {middle:?}: the CHILD's coin"
                 );
             }
+            assert_eq!(freed, parent.dead(), "{parent:?} | {middle:?}: freed");
         }
     }
 }

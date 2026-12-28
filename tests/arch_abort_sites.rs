@@ -55,8 +55,15 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
     (
         "src/retire_guard/door.rs",
         "retire_set",
-        "poisoned_descendants(",
+        "takes_saved(",
         "through(",
+    ),
+    // The chain that the call takes along is read there, and its takes kept.
+    (
+        "src/retire_guard/door.rs",
+        "takes_saved",
+        "poisoned_descendants(",
+        "takes::save(",
     ),
     // The dry run ahead of the guard writes nothing.
     (

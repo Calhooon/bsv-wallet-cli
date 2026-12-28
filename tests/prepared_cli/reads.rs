@@ -49,7 +49,8 @@ fn a_command_that_reads_creates_no_table_and_writes_no_row() {
         }
         let (_, out, err) = cli(&p, &["release-held", "--all", "--execute"]);
         let after = everything(&p).await;
-        let meta = ("refusal_hold_meta".to_string(), 1);
+        // The two marks of the first open: `beaten_from` and `offered_from`.
+        let meta = ("refusal_hold_meta".to_string(), 2);
         assert!(after.contains(&meta), "{after:?}: {out}{err}");
     });
 }

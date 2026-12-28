@@ -729,6 +729,9 @@ pub async fn close_into<V: WalletServices + ?Sized>(
     holds.extend(reopen_posted_after_release(storage, released, now).await?);
     report.start(&holds, open_satoshis(storage).await?);
     settle(storage, services, (opts, now), holds, report).await?;
+    // Whether or not a hold ended: a payment's proof, met since the last pass, has
+    // the wallet library turn its outputs on, and a failed one may spend them.
+    crate::retire_guard::door::on_offer::after_a_road(storage).await;
     if report.open > 0 || !report.ended.is_empty() {
         report.open_satoshis = open_satoshis(storage).await?;
     }
@@ -812,7 +815,6 @@ async fn settle<V: WalletServices + ?Sized>(
             }
         }
     }
-    crate::retire_guard::door::on_offer::after_a_road(storage).await;
     Ok(())
 }
 

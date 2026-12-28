@@ -184,7 +184,12 @@ pub async fn close_before_spend<V: WalletServices + ?Sized>(
         open(storage, now).await?;
         let holds = for_the_round(storage.pool()).await?;
         let mut report = CloseReport::default();
-        settle(storage, services, (opts, now), holds, &mut report).await
+        settle(storage, services, (opts, now), holds, &mut report).await?;
+        // Where nothing ended, the gate that this round runs ahead of asks alone.
+        if !report.ended.is_empty() {
+            crate::retire_guard::door::on_offer::after_a_road(storage).await;
+        }
+        anyhow::Ok(())
     };
     match tokio::time::timeout(BEFORE_SPEND, round).await {
         Ok(Ok(())) => {}
