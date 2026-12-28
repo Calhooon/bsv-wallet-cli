@@ -1,26 +1,26 @@
 //! A replacement an older version signed and never sent (its row
-//! `unsigned`, its link unsettled) does not stop the pass: the sweep runs to
-//! its end, the replacement is ended, and the payment it would have
-//! replaced and its coin stay as they were. At the trial's tip the first
-//! such row ended every later served pass.
+//! `unsigned`, its link unsettled) does not stop the served pass, and the
+//! pass does not end it (#746): it, the payment it would have replaced and
+//! the coin stay as they were until a person ends it.
 
+use bsv_sdk::wallet::AbortActionArgs;
+use bsv_wallet_cli::broadcast_reconcile::run_served_pass;
+use bsv_wallet_cli::tracker_host::{SystemClock, TickOptions};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::WriteOne;
-use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
+use bsv_wallet_toolbox::{AuthId, StorageSqlx, WalletServices, WalletStorageWriter};
 
 use crate::world::{
     capture_markers, coin_state, fixture, plant_replacement, status_source, words, Fixture,
     Replacement, POSTED, UNSENT,
 };
-use crate::ABSENCE;
 
-const ENDED: &str = "respend_unsent_replacement_ended";
-const KEPT: &str = "respend_unsent_replacement_kept";
-
-async fn sweep(storage: &StorageSqlx, services: &dyn WalletServices) {
-    bsv_wallet_cli::broadcast_reconcile::run_sweep(storage, services, true, ABSENCE)
+/// One pass of the served loop's timer.
+async fn pass(storage: &StorageSqlx, services: &dyn WalletServices) {
+    let (clock, tick) = (SystemClock, TickOptions::default());
+    run_served_pass(storage, services, &clock, &tick, None, None)
         .await
-        .expect("the sweep runs to its end");
+        .expect("the pass runs to its end");
 }
 
 /// The mock status sources: every one silent about `f`'s payment.
@@ -44,8 +44,8 @@ async fn state(f: &Fixture, r: &Replacement) -> (String, i64) {
     .unwrap()
 }
 
-/// A coin the sweep's last step is asked about: an input a dead action
-/// still locks. Its re-check is the proof the sweep went past the old row.
+/// A coin that waits for a person's re-check: an input a dead action still
+/// locks.
 async fn lock_by_a_dead_action(f: &Fixture) {
     let s = f.wallet.storage();
     let mut write = s.write_tx().await.unwrap();
@@ -69,44 +69,35 @@ async fn lock_by_a_dead_action(f: &Fixture) {
 }
 
 #[tokio::test]
-async fn an_unsent_replacement_is_ended_and_the_pass_runs_to_its_end() {
+async fn an_unsent_replacement_stands_and_the_pass_runs_to_its_end() {
     let f = fixture().await;
     let s = f.wallet.storage();
     let old = plant_replacement(&f, UNSENT).await;
     lock_by_a_dead_action(&f).await;
-    let before = words(&f).await;
+    let before = (words(&f).await, coin_state(&f, f.change).await);
     let services = silent(&f);
     let (lines, guard) = capture_markers();
-    let report = bsv_wallet_cli::broadcast_reconcile::run_sweep(s, &services, true, ABSENCE)
-        .await
-        .expect("the sweep runs to its end");
-    assert_eq!(report.locked.due, 1, "the sweep's last step ran");
-    bsv_wallet_cli::spend_guard::run(s).await.unwrap();
-    assert_eq!(state(&f, &old).await, ("failed".into(), 1));
-    assert_eq!(words(&f).await, before, "the payment stands as it was");
+    pass(s, &services).await;
+    drop(guard);
+    assert_eq!(state(&f, &old).await, ("unsigned".into(), 0));
+    let after = (words(&f).await, coin_state(&f, f.change).await);
+    assert_eq!(after, before, "the payment and the locked coin stand");
     assert_eq!(coin_state(&f, f.coin).await, (false, Some(f.phantom_row)));
     assert_eq!(services.call_count("post_beef"), 0, "nothing is posted");
-    // Said once: a second pass has nothing to say.
-    sweep(s, &services).await;
-    drop(guard);
-    let said: Vec<_> = lines
-        .lock()
-        .unwrap()
+    let said = lines.lock().unwrap();
+    assert!(!said
         .iter()
-        .filter(|(marker, _)| marker.starts_with("respend_"))
-        .cloned()
-        .collect();
-    assert_eq!(said, [(ENDED.to_string(), Some(old.txid))]);
+        .any(|(marker, _)| marker.starts_with("respend_")));
 }
 
-/// Once the payment itself is dead, an ended replacement holds nothing: the
+/// Once a person ended it and the payment itself is dead, a replacement holds nothing: the
 /// guard does not lock the coin to the dead payment again. While the link is
 /// open it does.
 #[tokio::test]
 async fn an_ended_replacement_reserves_nothing() {
     let f = fixture().await;
     let s = f.wallet.storage();
-    plant_replacement(&f, UNSENT).await;
+    let old = plant_replacement(&f, UNSENT).await;
     let free = || async {
         sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE output_id = ?")
             .bind(f.coin)
@@ -117,38 +108,35 @@ async fn an_ended_replacement_reserves_nothing() {
         coin_state(&f, f.coin).await
     };
     assert_eq!(free().await, (false, Some(f.phantom_row)), "open");
-    sweep(s, &silent(&f)).await;
+    pass(s, &silent(&f)).await;
+    assert_eq!(free().await, (false, Some(f.phantom_row)), "still open");
+    let (user, identity, reference): (i64, String, String) = sqlx::query_as(
+        "SELECT t.user_id, u.identity_key, t.reference FROM transactions t \
+         JOIN users u ON u.user_id = t.user_id WHERE t.txid = ?",
+    )
+    .bind(&old.txid)
+    .fetch_one(s.pool())
+    .await
+    .unwrap();
+    s.abort_action(
+        &AuthId::with_user_id(identity, user),
+        AbortActionArgs { reference },
+    )
+    .await
+    .unwrap();
+    pass(s, &silent(&f)).await;
+    assert_eq!(state(&f, &old).await, ("failed".into(), 1));
     assert_eq!(free().await, (true, None), "ended");
 }
 
-/// The library refuses to end a replacement a broadcaster took by this
-/// store's records: it is kept, said so, and the pass still ends.
-#[tokio::test]
-async fn an_unsigned_replacement_a_broadcaster_took_is_kept() {
-    let f = fixture().await;
-    let s = f.wallet.storage();
-    let old = plant_replacement(&f, UNSENT).await;
-    s.record_broadcast_status(&old.txid, "mock", "accepted")
-        .await
-        .unwrap();
-    let (lines, guard) = capture_markers();
-    sweep(s, &silent(&f)).await;
-    drop(guard);
-    assert_eq!(state(&f, &old).await, ("unsigned".into(), 0));
-    assert!(lines
-        .lock()
-        .unwrap()
-        .contains(&(KEPT.to_string(), Some(old.txid))));
-}
-
-/// A posted replacement is not touched by the ending, and one whose bytes
-/// do not read ends neither the sweep nor the guard.
+/// A posted replacement is not touched by the pass, and one whose bytes
+/// do not read ends neither the pass nor the guard.
 #[tokio::test]
 async fn a_posted_replacement_stays_and_unreadable_bytes_end_nothing() {
     let f = fixture().await;
     let s = f.wallet.storage();
     let old = plant_replacement(&f, POSTED).await;
-    sweep(s, &silent(&f)).await;
+    pass(s, &silent(&f)).await;
     assert_eq!(state(&f, &old).await, ("sending".into(), 0));
     for table in ["transactions", "proven_tx_reqs"] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -159,7 +147,7 @@ async fn a_posted_replacement_stays_and_unreadable_bytes_end_nothing() {
         .await
         .unwrap();
     }
-    sweep(s, &silent(&f)).await;
+    pass(s, &silent(&f)).await;
     // The coin is given back while the posted replacement still stands (the
     // library's rollback on an unspent hint): the payment's own bytes name
     // the coins the replacement spends, so the guard takes it out again.

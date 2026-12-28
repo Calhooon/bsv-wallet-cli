@@ -3,9 +3,10 @@
 //! proof or the operator's act ends the hold.
 //!
 //! This module opens and ends a hold and runs the close step
-//! ([`close_ended`]) that ends a hold on evidence alone, on every pass of
-//! the served loop (`serve` and `daemon` alike,
-//! [`crate::broadcast_reconcile::run_served_pass`]). Its tables and their
+//! ([`close_ended`]) that ends a hold on evidence alone. It runs on every
+//! pass of the served loop too (`serve` and `daemon` alike,
+//! [`crate::broadcast_reconcile::run_served_pass`]), where only the first of
+//! the ends below is made ([`RunBy::Timer`]). Its tables and their
 //! reads are [`crate::store::refusal_hold`]'s: the reads create no table
 //! and take no write lock, and a store written before the record gains the
 //! tables only when a writer here needs them.
@@ -568,7 +569,22 @@ async fn reopen_posted_after_release(
     Ok(reopened)
 }
 
-/// The close step: read every open hold and end it on evidence alone
+/// Who runs the close step, and so what it may end a hold on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunBy {
+    /// A person's command: every evidence of the module's list.
+    Person,
+    /// A timer: the payment's own proof alone, which frees no coin. A
+    /// competitor's proof is asked for and kept; what it frees waits for a
+    /// person ([`crate::monitor_host`]).
+    Timer,
+}
+
+/// What a round of the close step runs under: the tracker's options, the
+/// moment, and who runs it.
+type Round<'a> = (&'a TickOptions, i64, RunBy);
+
+/// The close step a person's command runs: read every open hold and end it on evidence alone
 /// (the module's list). The same read names every hold the operator ended,
 /// whenever it ended (the hold's whole life): one whose payment is alive again
 /// is opened again ahead of them ([`reopen_posted_after_release`]), and a
@@ -588,12 +604,13 @@ pub async fn close_ended<V: WalletServices + ?Sized>(
     now: i64,
 ) -> Result<CloseReport> {
     let mut report = CloseReport::default();
-    close_into(storage, services, opts, now, &mut report).await?;
+    let round = (opts, now, RunBy::Person);
+    close_into(storage, services, round, &mut report).await?;
     Ok(report)
 }
 
-/// [`close_ended`] into `report`, which keeps what the step did before a
-/// fault (the served pass's report of a step that fails part way).
+/// [`close_ended`] under `round` into `report`, which keeps what the step did
+/// before a fault (the served pass's report of a step that fails part way).
 ///
 /// # Errors
 ///
@@ -601,17 +618,17 @@ pub async fn close_ended<V: WalletServices + ?Sized>(
 pub async fn close_into<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
-    opts: &TickOptions,
-    now: i64,
+    round: Round<'_>,
     report: &mut CloseReport,
 ) -> Result<()> {
+    let (opts, now, _) = round;
     crate::competitor_depth::watch(storage, services, opts, now).await?;
     beaten::open(storage, now).await?;
     let read = crate::store::refusal_hold::holds_to_close(storage.pool());
     let (mut holds, released) = read.await?;
     holds.extend(reopen_posted_after_release(storage, released, now).await?);
     report.start(&holds, open_satoshis(storage).await?);
-    settle(storage, services, (opts, now), holds, report).await?;
+    settle(storage, services, round, holds, report).await?;
     if report.open > 0 || !report.ended.is_empty() {
         report.open_satoshis = open_satoshis(storage).await?;
     }
@@ -629,17 +646,18 @@ pub async fn close_into<V: WalletServices + ?Sized>(
 async fn settle<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
-    (opts, now): (&TickOptions, i64),
+    round: Round<'_>,
     holds: Vec<OpenHold>,
     report: &mut CloseReport,
 ) -> Result<()> {
+    let (opts, now, _) = round;
     let (mut live, mut beaten, mut breached) = (Vec::new(), Vec::new(), Vec::new());
     let mut proven = Vec::new();
     for hold in holds {
         let on_the_road = hold.road == Road::Beaten.as_str();
         let mut waits = !on_the_road && judged_first(storage.pool(), &hold.txid).await?;
         if waits {
-            if close_by(storage, services, (opts, now), &hold, &hold.txid, report).await? {
+            if close_by(storage, services, round, &hold, &hold.txid, report).await? {
                 continue;
             }
             waits = judged_first(storage.pool(), &hold.txid).await?;
@@ -672,14 +690,14 @@ async fn settle<V: WalletServices + ?Sized>(
     }
     // Ahead of the others: a payment held as refused under a beaten one is
     // let go only once that one's own hold is.
-    beaten::close(storage, services, opts, now, beaten, report).await?;
+    beaten::close(storage, services, round, beaten, report).await?;
     for (hold, by) in proven {
         if end(storage, &hold.txid, by, now).await? {
             report.ended(&hold, by);
         }
     }
     for hold in breached {
-        close_breached(storage, services, opts, now, &hold, report).await?;
+        close_breached(storage, services, round, &hold, report).await?;
     }
     if !live.is_empty() {
         let pairs: Vec<(String, Option<Vec<u8>>)> = live
@@ -715,8 +733,7 @@ async fn open_satoshis(storage: &StorageSqlx) -> Result<i64> {
 async fn close_breached<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
-    opts: &TickOptions,
-    now: i64,
+    round: Round<'_>,
     hold: &OpenHold,
     report: &mut CloseReport,
 ) -> Result<()> {
@@ -735,7 +752,7 @@ async fn close_breached<V: WalletServices + ?Sized>(
         if !beaten && is_held(pool, root).await? {
             continue;
         }
-        if close_by(storage, services, (opts, now), hold, root, report).await? {
+        if close_by(storage, services, round, hold, root, report).await? {
             break;
         }
     }
@@ -744,11 +761,11 @@ async fn close_breached<V: WalletServices + ?Sized>(
 
 /// End `hold` by the competitor of the beaten payment `beaten` (its own, or
 /// the one it is built on) where that one lets it go ([`beaten::lets_go`]).
-/// Answers whether it did.
+/// Answers whether it did; under [`RunBy::Timer`] it asks and ends nothing.
 async fn close_by<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
-    (opts, now): (&TickOptions, i64),
+    (opts, now, by): Round<'_>,
     hold: &OpenHold,
     beaten: &str,
     report: &mut CloseReport,
@@ -758,6 +775,9 @@ async fn close_by<V: WalletServices + ?Sized>(
     let Some((judged, _)) = beaten::lets_go(judge.stands(beaten).await, opts) else {
         return Ok(false);
     };
+    if by == RunBy::Timer {
+        return Ok(false);
+    }
     let ended = end_under_root(storage, &hold.txid, (beaten, &judged), now).await?;
     if ended {
         report.ended(hold, EndedBy::Competitor);

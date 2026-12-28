@@ -16,7 +16,7 @@ use super::tests::{
     answer, clock, eh, fault_kind, mined_at_900, page_of, reads, stub, word, Answer,
 };
 use super::*;
-use crate::broadcast_reconcile::{run_served_pass, ServedPassReport, DEFAULT_ABSENCE_MINUTES};
+use crate::broadcast_reconcile::{run_served_pass, ServedPassReport};
 use crate::tracker_host::feed_cursor;
 use crate::tracker_host::tests::{header, opts, FixedClock};
 
@@ -58,7 +58,6 @@ pub(super) async fn pass_at(
         &opts(),
         None,
         Some(feed),
-        DEFAULT_ABSENCE_MINUTES,
     )
     .await
     .expect("the pass runs its tick whatever the feed answered");
@@ -359,17 +358,9 @@ async fn under_serve_no_page_is_read() {
     let (storage, services, _) = mined_at_900().await;
     let (_base, shared) = stub(vec![]).await;
     for _ in 0..3 {
-        run_served_pass(
-            &storage,
-            &services,
-            &clock(),
-            &opts(),
-            None,
-            None,
-            DEFAULT_ABSENCE_MINUTES,
-        )
-        .await
-        .unwrap();
+        run_served_pass(&storage, &services, &clock(), &opts(), None, None)
+            .await
+            .unwrap();
     }
     assert!(reads(&shared).is_empty());
     assert_eq!(read_status(&storage).await.unwrap(), None);

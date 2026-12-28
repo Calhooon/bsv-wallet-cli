@@ -849,8 +849,7 @@ impl Refusal {
                     f,
                     "; {sats} sats are held by {payments} payment(s) refused or beaten, {beaten} \
                      of them beaten by another transaction that is not SPEND_DEPTH blocks deep \
-                     yet (bsv-wallet actions --held; with no daemon running, bsv-wallet \
-                     tracker-tick looks again)"
+                     yet (bsv-wallet actions --held; bsv-wallet tracker-tick looks again)"
                 )?;
             }
             if sums.change > 0 {

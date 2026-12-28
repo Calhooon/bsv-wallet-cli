@@ -97,24 +97,6 @@ pub async fn unsettled(reader: &SqlitePool) -> Result<Vec<Unsettled>> {
     .await?)
 }
 
-/// Every replacement still `unsigned`.
-///
-/// # Errors
-///
-/// The reader's fault.
-pub async fn unsent(reader: &SqlitePool) -> Result<Vec<Unsent>> {
-    if !exists(reader).await? {
-        return Ok(vec![]);
-    }
-    Ok(sqlx::query_as(
-        "SELECT t.user_id, u.identity_key, t.reference, COALESCE(t.txid, '') AS txid \
-         FROM respend_links l JOIN transactions t ON t.transaction_id = l.replacement_id \
-         JOIN users u ON u.user_id = t.user_id WHERE t.status = 'unsigned'",
-    )
-    .fetch_all(reader)
-    .await?)
-}
-
 /// Every unsettled replacement proven against a payment that reads
 /// `doubleSpend`.
 ///

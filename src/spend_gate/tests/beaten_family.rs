@@ -328,7 +328,7 @@ impl Family {
             == 1
     }
 
-    /// This wallet's sweep with the tip at `tip`, every re-check due.
+    /// A person's `reconcile-broadcasts --execute` with the tip at `tip`, every re-check due.
     async fn sweep(&self, services: &MockWalletServices) {
         write(
             &self.storage,
@@ -337,9 +337,7 @@ impl Family {
             &[],
         )
         .await;
-        crate::broadcast_reconcile::run_sweep(&self.storage, services, true, 30)
-            .await
-            .unwrap();
+        crate::test_support::holds::reconcile_by_hand(&self.storage, services).await;
     }
 
     /// The holds' close step at `SPEND_DEPTH` 2.

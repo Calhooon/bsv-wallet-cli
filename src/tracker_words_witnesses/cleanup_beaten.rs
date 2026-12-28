@@ -11,7 +11,7 @@ use bsv_wallet_toolbox::StorageSqlx;
 use bsv_wallet_toolbox::WriteOne;
 
 use super::cleanup_depth::{header, proof_of, BEATEN_AT};
-use crate::broadcast_reconcile::{retire_never_announced, run_sweep, Guarded, RetireAct};
+use crate::broadcast_reconcile::{retire_never_announced, Guarded, RetireAct};
 use crate::broadcast_verify::{BroadcastVerification, PresenceReport};
 use crate::commands::cleanup_abandoned::{reconcile_with, InputSpend, ReconcileReport};
 use crate::config::RefusedPaymentCoins;
@@ -280,7 +280,7 @@ async fn a_replaced_block_holds_again(held: bool) {
     let ran = retire_never_announced(&b.storage, &deep, &b.parent, &act).await;
     assert!(matches!(ran.unwrap(), Guarded::Ran(_)));
     assert_eq!(super::tx_status(&b.storage, &b.child).await, "failed");
-    run_sweep(&b.storage, &deep, true, 30).await.unwrap();
+    crate::test_support::holds::reconcile_by_hand(&b.storage, &deep).await;
     assert_eq!(b.offered(&deep).await, [b.coins[1].1, b.coins[2].1]);
 
     let replaced = b.services(BEATEN_AT + 60, true);

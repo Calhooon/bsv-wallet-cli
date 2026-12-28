@@ -60,7 +60,9 @@ impl Family {
         .await;
     }
 
-    /// One served pass at `depth`, `minutes` from now.
+    /// One served pass at `depth`, `minutes` from now, then the close step a
+    /// person's `tracker-tick` runs: the pass itself ends no hold on a
+    /// competitor (`refusal_hold::tests::timed`).
     async fn pass(&self, services: &dyn WalletServices, depth: u32, minutes: i64) {
         self.pass_on(services, depth, &clock(minutes), None).await;
     }
@@ -86,8 +88,23 @@ impl Family {
         clock: &FixedClock,
         feed: Option<&mut crate::chain_feed::FeedPuller>,
     ) {
+        self.timed_with(services, tick, clock, feed).await;
+        let now = i64::try_from(clock.0).unwrap();
+        crate::refusal_hold::close_ended(&self.storage, services, tick, now)
+            .await
+            .unwrap();
+    }
+
+    /// The served pass alone, as its timer runs it, no person's step after.
+    async fn timed_with(
+        &self,
+        services: &dyn WalletServices,
+        tick: &crate::tracker_host::TickOptions,
+        clock: &FixedClock,
+        feed: Option<&mut crate::chain_feed::FeedPuller>,
+    ) {
         let pass = crate::broadcast_reconcile::run_served_pass;
-        let ran = pass(&self.storage, services, clock, tick, None, feed, 30).await;
+        let ran = pass(&self.storage, services, clock, tick, None, feed).await;
         ran.unwrap();
     }
 

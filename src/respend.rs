@@ -10,8 +10,8 @@
 //! [`crate::store::respend`]). One that was posted stays as it was: its
 //! payment's inputs stay with that payment ([`reserve_inputs`]) until a
 //! checked proof decides, and the replacement's own proof moves them to it
-//! ([`settle_proven`]). One that was signed and never handed over is ended
-//! by the pass ([`settle_proven`]). A row that cannot be read or settled is
+//! ([`settle_proven`]). One that was signed and never handed over stands
+//! until a person ends it (`abort-action`). A row that cannot be read or settled is
 //! logged and left; it never ends the pass.
 
 // A sum, a height or an output number that does not fit is refused or read as nothing, never
@@ -20,8 +20,7 @@
 
 use anyhow::{Context, Result};
 use bsv_sdk::transaction::Transaction;
-use bsv_sdk::wallet::AbortActionArgs;
-use bsv_wallet_toolbox::{AuthId, ProofIngestOutcome, StorageSqlx, WalletStorageWriter};
+use bsv_wallet_toolbox::{ProofIngestOutcome, StorageSqlx};
 
 use crate::store::respend as links;
 
@@ -94,15 +93,15 @@ pub fn own_transaction(raw: &[u8], txid: &str) -> Option<Transaction> {
         .filter(|tx| tx.id().eq_ignore_ascii_case(txid))
 }
 
-/// The pass's step over the replacements an older version left: end each
-/// one that was never handed over, then settle each one whose proof the
-/// toolbox checked.
+/// The pass's step over the replacements an older version left: close the
+/// link of each one ended unsent, then settle each one whose proof the
+/// toolbox checked. It ends none and frees no coin.
 ///
 /// # Errors
 ///
 /// A fault reading the links; a single row's fault is logged.
 pub async fn settle_proven(storage: &StorageSqlx) -> Result<()> {
-    end_unsent(storage).await?;
+    links::close_unsent(storage).await?;
     for row in links::proven(storage.pool()).await? {
         if let Err(e) = settle(storage, &row).await {
             tracing::warn!(
@@ -114,35 +113,6 @@ pub async fn settle_proven(storage: &StorageSqlx) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// End every replacement still `unsigned`: an older version wrote it and
-/// stopped before its hand-over, so no broadcaster was sent it. The wallet
-/// library aborts it (it refuses one a broadcaster took), which frees no
-/// input: the payment it would have replaced holds them. Its link is then
-/// closed, so it reserves nothing.
-async fn end_unsent(storage: &StorageSqlx) -> Result<()> {
-    for row in links::unsent(storage.pool()).await? {
-        let auth = AuthId::with_user_id(row.identity_key, row.user_id);
-        let reference = row.reference;
-        match storage
-            .abort_action(&auth, AbortActionArgs { reference })
-            .await
-        {
-            Ok(_) => tracing::warn!(
-                marker = "respend_unsent_replacement_ended",
-                txid = %row.txid,
-                "an older version's respend was signed and never sent; it is ended (failed), and the payment it would have replaced stands as it was"
-            ),
-            Err(e) => tracing::warn!(
-                marker = "respend_unsent_replacement_kept",
-                txid = %row.txid,
-                error = %e,
-                "an older version's respend was signed and never sent; it could not be ended and stays as it is"
-            ),
-        }
-    }
-    links::close_unsent(storage).await
 }
 
 /// Reassign the locked inputs of `row`'s payment to its replacement, only

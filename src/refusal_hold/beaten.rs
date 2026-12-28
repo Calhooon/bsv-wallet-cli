@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::Result;
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
-use super::{open_holds, settle, CloseReport, EndedBy, OpenHold, Road};
+use super::{open_holds, settle, CloseReport, EndedBy, OpenHold, Road, Round, RunBy};
 use crate::competitor_depth::Judge;
 use crate::config::RefusedPaymentCoins;
 use crate::store::refusal_hold::beaten::which_judged_first;
@@ -43,12 +43,12 @@ pub fn log(opened: &[crate::store::refusal_hold::beaten::Beaten]) {
 /// The close step for the holds of beaten payments: each ends `competitor`
 /// once its competitor's checked proof is at the spend depth. Where no proof
 /// was found and the asking is over, it stays open for the operator, or under
-/// `REFUSED_PAYMENT_COINS=release` it ends.
+/// `REFUSED_PAYMENT_COINS=release` it ends. Under [`RunBy::Timer`] each is asked
+/// about and none ends.
 pub(super) async fn close<V: WalletServices + ?Sized>(
     storage: &StorageSqlx,
     services: &V,
-    opts: &TickOptions,
-    now: i64,
+    (opts, now, run_by): Round<'_>,
     holds: Vec<OpenHold>,
     report: &mut CloseReport,
 ) -> Result<()> {
@@ -74,6 +74,9 @@ pub(super) async fn close<V: WalletServices + ?Sized>(
         let Some((judged, why)) = lets_go(judge.stands(&hold.txid).await, opts) else {
             continue;
         };
+        if run_by == RunBy::Timer {
+            continue;
+        }
         let by = EndedBy::Competitor;
         let on = (hold.txid.as_str(), &judged);
         if crate::store::refusal_hold::end_by_competitor(storage, &hold.txid, on, now).await? {
@@ -149,7 +152,14 @@ pub async fn close_before_spend<V: WalletServices + ?Sized>(
         open(storage, now).await?;
         let holds = for_the_round(storage.pool()).await?;
         let mut report = CloseReport::default();
-        settle(storage, services, (opts, now), holds, &mut report).await
+        settle(
+            storage,
+            services,
+            (opts, now, RunBy::Person),
+            holds,
+            &mut report,
+        )
+        .await
     };
     match tokio::time::timeout(BEFORE_SPEND, round).await {
         Ok(Ok(())) => {}

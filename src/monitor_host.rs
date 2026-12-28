@@ -10,11 +10,58 @@
 //! `send_waiting` stays on, and a received payment nobody takes is never
 //! ended by the count of its offers: with `unfail` off nothing would bring it
 //! back were it mined later (bsv-wallet-toolbox-rs #1008).
+//!
+//! # What this wallet's own timers leave to a person
+//!
+//! With no person asking, this wallet starts nothing of its own that ends a
+//! payment or frees a coin (#746): the payment may yet be mined, and its coin
+//! would be spent twice. Its timers (the served pass, the holds' close step
+//! alone with the pass off, the daemon's 300 s ticker, the relay's poll) ask,
+//! announce again, hand over proofs, and hold. Off on them, each with what
+//! still does it and what brings it back:
+//!
+//! - `cleanup_abandoned::reconcile`: `cleanup-abandoned --execute`. Back with
+//!   the pull request that hands it to the wallet library.
+//! - The library's `recheck_locked_inputs`: `reconcile-broadcasts --execute`.
+//!   Back with bsv-wallet-toolbox-rs #989.
+//! - The library's `retire_poisoned_chain_from`: the same command, and
+//!   `cleanup-abandoned --execute`. Back with the library's change after #989.
+//! - The end of an older version's unsent `respend`: `abort-action`.
+//! - The spend guard's release: the next spend (`spend_guard::run`).
+//! - The end of a hold on a competitor's proof: `tracker-tick`, a spending
+//!   command or `release-held`.
+//!
+//! One call stays that no person makes at that moment: after a served
+//! `createAction` whose every broadcaster refused, the follow-up asks the
+//! library to retire that payment, and the library decides
+//! (`server::broadcast_follow_up`).
 
 use bsv_wallet_toolbox::monitor::TaskConfig;
 use bsv_wallet_toolbox::services::cadence::OfferPace;
 use bsv_wallet_toolbox::{Monitor, MonitorOptions, Result, Services, StorageSqlx};
 use std::sync::Arc;
+
+/// What `bsv-wallet config` says beside a setting of a timer that does less
+/// than its name while the list above stands.
+#[must_use]
+pub fn setting_note(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "BROADCAST_RECONCILE" => {
+            "the served pass asks for proofs, announces again and holds; it ends no payment and \
+             frees no coin (`bsv-wallet reconcile-broadcasts --execute` does)"
+        }
+        "BROADCAST_ABSENCE_MINUTES" => {
+            "read by `reconcile-broadcasts`, `cleanup-abandoned` and `release-held` alone; no \
+             timer retires on an absence"
+        }
+        "RECONCILE_ABANDONED" => {
+            "no effect in this version: the daemon does not reconcile abandoned payments (run \
+             `bsv-wallet cleanup-abandoned --execute`)"
+        }
+        "RECONCILE_ABANDONED_MIN_AGE_SECS" => "no effect in this version: see RECONCILE_ABANDONED",
+        _ => return None,
+    })
+}
 
 /// The library's default waits, and a count of offers never reached.
 fn offer_pace() -> OfferPace {
@@ -83,23 +130,82 @@ mod tests {
         );
     }
 
-    /// Each command that runs a monitor takes it from here.
+    /// The code of `source`: its comment lines and its unit tests left out.
+    fn code(source: &str) -> String {
+        let source = source.split("\n#[cfg(test)]\nmod ").next().unwrap();
+        let lines = source.lines();
+        lines
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Every `.rs` file under `dir`.
+    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
+            }
+        }
+    }
+
+    /// The one monitor `src/` builds is this module's, with the passes off. A
+    /// unit test's own (`spend_gate/tests.rs`) starts nothing of a person's.
     #[test]
     fn no_command_builds_a_monitor_of_its_own() {
-        for (file, source) in [
-            (
-                "daemon_tenant.rs",
-                include_str!("commands/daemon_tenant.rs"),
-            ),
-            ("tick.rs", include_str!("commands/tick.rs")),
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&root, &mut files);
+        let mut built = Vec::new();
+        for file in files {
+            let code = code(&std::fs::read_to_string(&file).unwrap());
+            assert!(!code.contains("Monitor as "), "{}", file.display());
+            for (at, _) in code.match_indices("Monitor::") {
+                let before = code[..at].chars().next_back();
+                if !before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                    let name = file.strip_prefix(&root).unwrap();
+                    built.push(name.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        built.sort();
+        assert_eq!(built, ["monitor_host.rs", "spend_gate/tests.rs"]);
+        let own = code(include_str!("monitor_host.rs"));
+        let call = own.split("Monitor::").nth(1).unwrap();
+        assert!(call.starts_with("with_offer_pace(storage, services, with_passes_off(options)"));
+    }
+
+    /// No timer names a call the module's list leaves to a person.
+    #[test]
+    fn no_timed_road_names_a_call_that_ends_or_frees() {
+        let host = include_str!("broadcast_reconcile.rs");
+        let from = host
+            .find("/// What one pass of the served loop did.")
+            .unwrap();
+        let to = host.find("/// What a probe report means").unwrap();
+        for (road, source) in [
+            ("the served loop", &host[from..to]),
+            ("daemon", include_str!("commands/daemon_tenant.rs")),
+            ("serve", include_str!("commands/serve.rs")),
+            ("serve-fleet", include_str!("commands/serve_fleet.rs")),
+            ("respend", include_str!("respend.rs")),
         ] {
-            assert_eq!(
-                source.matches("monitor_host::monitor(").count(),
-                1,
-                "{file}"
-            );
-            for own in ["Monitor::new(", "Monitor::with_"] {
-                assert!(!source.contains(own), "{file}: {own}");
+            let code = code(source);
+            for call in [
+                "cleanup_abandoned",
+                "recheck_locked_inputs",
+                "retire_",
+                "run_pass(",
+                "abort_action",
+                "spend_guard::run",
+                "close_ended",
+                "close_before_spend",
+                "RunBy::Person",
+            ] {
+                assert!(!code.contains(call), "{road} names `{call}`");
             }
         }
     }

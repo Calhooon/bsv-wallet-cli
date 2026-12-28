@@ -38,7 +38,7 @@ use bsv_wallet_toolbox::{
 };
 use chrono::Utc;
 
-use crate::broadcast_reconcile::{run_pass, run_sweep, ReconcileOptions, DEFAULT_ABSENCE_MINUTES};
+use crate::broadcast_reconcile::{run_pass, ReconcileOptions};
 use crate::broadcast_verify::{
     BroadcastVerification, BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
@@ -299,7 +299,7 @@ async fn the_daemon_abandons_a_transaction_no_broadcaster_took_under_release() {
 /// `rejected`, and 0.7.2's sweep retired every unproven transaction with a
 /// `rejected` row. The rule: a broadcaster took it; kept.
 #[tokio::test]
-async fn the_served_sweep_keeps_an_announced_transaction_a_broadcaster_refused_later() {
+async fn the_served_pass_keeps_an_announced_transaction_a_broadcaster_refused_later() {
     let t = "b1".repeat(32);
     let (storage, coin, _) = spent_coin_fixture(&t, "unproven", "unmined").await;
     storage
@@ -311,16 +311,7 @@ async fn the_served_sweep_keeps_an_announced_transaction_a_broadcaster_refused_l
         .await
         .unwrap();
     let services = MockWalletServices::new();
-    let sweep = run_sweep(&storage, &services, true, DEFAULT_ABSENCE_MINUTES)
-        .await
-        .unwrap();
-    assert!(
-        sweep
-            .poison
-            .iter()
-            .all(|r| r.outcome != PoisonOutcome::Retired),
-        "nothing retired"
-    );
+    crate::test_support::holds::timed_pass(&storage, &services).await;
     assert_eq!(tx_status(&storage, &t).await, "unproven");
     assert_eq!(output_state(&storage, coin).await.0, 0);
 }
@@ -1371,23 +1362,15 @@ const NO_RECORD: (StatusCode, &str) = (
     r#"{"error":"transaction not found"}"#,
 );
 
-/// The served sweep (`serve`'s pass and the daemon's ticker) with one
-/// broadcaster's `rejected` memory row on T, `unproven` and `sending`. The
-/// sweep reads no chain index, so it holds no absence: the row is a hint,
+/// The served pass with one broadcaster's `rejected` memory row on T,
+/// `unproven` and `sending`. The pass reads no chain index, so it holds no absence: the row is a hint,
 /// kept on record, and T is not a retire root. T keeps its word and G's coin
 /// stays locked by T.
 #[tokio::test]
-async fn the_served_sweep_retires_nothing_on_one_broadcasters_rejected_row() {
+async fn the_served_pass_retires_nothing_on_one_broadcasters_rejected_row() {
     for (t, status) in [("f1".repeat(32), "unproven"), ("f2".repeat(32), "sending")] {
         let (storage, coin, t_row) = refused_once(&t, status).await;
-        let sweep = run_sweep(&storage, &MockWalletServices::new(), true, 30)
-            .await
-            .unwrap();
-        let retired = sweep
-            .poison
-            .iter()
-            .filter(|r| r.outcome == PoisonOutcome::Retired);
-        assert_eq!(retired.count(), 0, "{status}: retired");
+        crate::test_support::holds::timed_pass(&storage, &MockWalletServices::new()).await;
         assert_kept(&storage, &t, status, coin, t_row).await;
         let row = storage.broadcast_status_of(&t, PROVIDER_ARCADE_V2).await;
         let kept = row.unwrap().map(|r| r.status);
