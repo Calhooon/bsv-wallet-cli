@@ -1205,6 +1205,9 @@ fn log_poison(poison: &PoisonReport, reason: &str, execute: bool) {
         PoisonOutcome::Refused { proven_txid } => {
             tracing::error!(root = %poison.root, proven = %proven_txid, reason, "reconcile-broadcasts: retire refused, a descendant is proven");
         }
+        PoisonOutcome::Held => {
+            tracing::info!(root = %poison.root, origin = %poison.origin, reason, left = ?poison.left, "reconcile-broadcasts: nothing retired, a broadcaster may hold it");
+        }
         PoisonOutcome::NotFound => {}
     }
 }

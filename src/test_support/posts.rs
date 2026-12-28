@@ -4,7 +4,7 @@
 //! offer's note (`sendWaitingHint`) in the form its pass writes. Real
 //! SQLite; nothing reaches the network.
 
-use bsv_wallet_toolbox::services::{PostBeefResult, PostTxResultForTxid};
+use bsv_wallet_toolbox::services::{Holding, PostBeefResult, PostTxResultForTxid, TakenBy};
 use bsv_wallet_toolbox::StorageSqlx;
 use bsv_wallet_toolbox::WriteOne;
 use serde_json::{json, Value};
@@ -38,6 +38,12 @@ pub(crate) fn result(name: &str, txid: &str, said: Said) -> PostBeefResult {
             data: Some("the broadcaster's words".to_string()),
             orphan_mempool: false,
             service_error,
+            holding: if service_error {
+                Holding::NotKnown
+            } else {
+                Holding::DoesNotHold
+            },
+            taken_by: TakenBy::default(),
             block_hash: None,
             block_height: None,
             notes: Vec::new(),

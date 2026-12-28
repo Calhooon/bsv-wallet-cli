@@ -234,6 +234,15 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Resul
                         }
                     }
                 }
+                PoisonOutcome::Held => {
+                    println!(
+                        "  root {}{} : nothing retired, a broadcaster may hold it",
+                        r.root, climb
+                    );
+                    for left in &r.left {
+                        println!("      left {}: {}", left.txid, left.why);
+                    }
+                }
                 PoisonOutcome::Alive => {
                     println!(
                         "  root {}{} : alive per the status service, kept",

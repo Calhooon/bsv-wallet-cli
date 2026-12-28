@@ -659,6 +659,9 @@ fn not_retired(outcome: &PoisonOutcome) -> Refusal {
         PoisonOutcome::Refused { proven_txid } => {
             Refusal::Seen(format!("{proven_txid} of its chain is proven"))
         }
+        PoisonOutcome::Held => {
+            Refusal::Taken("the wallet library holds it: a broadcaster may hold it".to_string())
+        }
         PoisonOutcome::NotFound => {
             Refusal::NotAbsent("the store holds no transaction of that txid to retire".to_string())
         }
