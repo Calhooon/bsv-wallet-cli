@@ -91,7 +91,8 @@ WITH RECURSIVE
       OR hints LIKE '%ccepted%' OR hints LIKE '%een%' OR hints LIKE '%ined%'
       OR hints LIKE '%resent%'
     UNION SELECT txid FROM proven_tx_reqs WHERE status NOT IN ('invalid', 'failed')
-      OR history LIKE '%"success"%' OR history LIKE '%"accepted"%' OR history LIKE '%oubleSpend%'),
+      OR history LIKE '%"success"%' OR history LIKE '%"accepted"%' OR history LIKE '%oubleSpend%'
+      OR history LIKE '%"orphanMempool":true%' OR history LIKE '%"outcome":"orphanMempool"%'),
   -- Never mined: a mined payment of ours spends a coin of the line, or the line is over.
   dead(txid) AS (
     SELECT l.txid FROM line l JOIN spends i ON i.txid = l.below

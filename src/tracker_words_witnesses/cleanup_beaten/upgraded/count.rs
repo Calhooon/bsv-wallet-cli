@@ -162,6 +162,9 @@ enum Shape {
     /// Built on a failed payment that gave its coin back, whose proof the store has
     /// all the same; its own coin locked.
     OnAParentWithAProof,
+    /// The same, an older version's note saying that a broadcaster keeps the parent
+    /// for want of a payment before it.
+    OnAnOrphanOfTheNotes,
     /// The same, the parent's take written down before a road wrote over it.
     OnAParentTakenOnce,
 }
@@ -169,7 +172,7 @@ enum Shape {
 /// Each shape, the failed payments that the roads hold, and how many more the
 /// count says: one that every broadcaster refused is let go, one that a broadcaster
 /// took waits for the network with no hold.
-const SHAPES: [(Shape, i64, i64); 20] = [
+const SHAPES: [(Shape, i64, i64); 21] = [
     (Shape::Hinted, 1, 0),
     (Shape::HintedAndSpentByAMinedOne, 0, 0),
     (Shape::OfferedAndSpentByAMinedOne, 0, 0),
@@ -189,6 +192,7 @@ const SHAPES: [(Shape, i64, i64); 20] = [
     (Shape::BeatenAndRewordedTwoBelowALiveOne, 1, 0),
     (Shape::BeatenAndRewordedUnderALiveOne, 1, 0),
     (Shape::OnAParentWithAProof, 1, 0),
+    (Shape::OnAnOrphanOfTheNotes, 1, 0),
     (Shape::OnAParentTakenOnce, 1, 0),
 ];
 
@@ -306,9 +310,16 @@ impl Year {
                     write.write_on(&year.storage).await.unwrap();
                 }
             }
-            Shape::OnAParentWithAProof | Shape::OnAParentTakenOnce => {
+            Shape::OnAParentWithAProof
+            | Shape::OnAnOrphanOfTheNotes
+            | Shape::OnAParentTakenOnce => {
                 let parent = year.payment(&[&mine], FAILED).await;
-                let sql = if shape == Shape::OnAParentWithAProof {
+                let sql = if shape == Shape::OnAnOrphanOfTheNotes {
+                    r#"UPDATE proven_tx_reqs SET history = '{"notes":[{"what":
+                       "immediateBroadcastHint","when":"2026-01-01T00:00:00Z","attempts":1,
+                       "outcome":"orphanMempool","words":["ArcadeV2: error [orphanMempool]"]}]}'
+                     WHERE txid = ?"#
+                } else if shape == Shape::OnAParentWithAProof {
                     "INSERT INTO proven_txs (txid, height, idx, merkle_path, raw_tx, block_hash, \
                        merkle_root, created_at, updated_at) \
                      SELECT txid, 900000, 0, x'00', raw_tx, '00', '00', datetime('now'), \
@@ -316,12 +327,12 @@ impl Year {
                 } else {
                     "INSERT INTO refusal_hold_meta (key, value) VALUES ('taken:' || ?, '1')"
                 };
+                year.back(mine.1).await;
                 year.opened().await;
                 let write = sqlx::query(sql).bind(&parent.0);
                 write.write_on(&year.storage).await.unwrap();
                 let (txid, _) = year.payment(&[&parent, &other], FAILED).await;
                 year.unanswered(&txid).await;
-                year.back(mine.1).await;
             }
             Shape::Purged | Shape::PurgedUnderALiveOne | Shape::OnAPurgedParent => {
                 let one = year.payment(&[&mine], FAILED).await;

@@ -917,8 +917,9 @@ async fn never_mined(storage: &StorageSqlx, txid: &str) -> Result<bool> {
 /// Whether the failed payment `root` is ended and kept by nobody: the coins it
 /// spent are given back, its own post is not in flight, no hold of it is open,
 /// and nobody says that they have it or anything built on it, which a live one
-/// that may still be mined says too. What an earlier version ended for silence is
-/// ended: a failed payment built on it waits for nothing.
+/// that may still be mined says too, and an older version's note that a broadcaster
+/// keeps it. What an earlier version ended for silence is ended: a failed payment
+/// built on it waits for nothing.
 async fn dead_line(storage: &StorageSqlx, root: &str) -> Result<bool> {
     use crate::refusal_hold::release::{kept_on_record, Why};
     let pool = storage.pool();
@@ -938,7 +939,12 @@ async fn dead_line(storage: &StorageSqlx, root: &str) -> Result<bool> {
             || post_in_flight(storage, &one).await?
             || still_taken(storage, &one).await?
             || forgotten(pool, &one).await?
-            || kept_on_record(storage, &one).await? == Some(Why::Contending)
+            // The notes of an older version say that a broadcaster keeps it, and not
+            // for which reason: it may be beside another that spends the same coin.
+            || matches!(
+                kept_on_record(storage, &one).await?,
+                Some(Why::Contending | Why::Silent)
+            )
         {
             return Ok(false);
         }
