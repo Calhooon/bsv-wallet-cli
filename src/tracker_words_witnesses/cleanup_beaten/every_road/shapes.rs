@@ -587,7 +587,7 @@ async fn an_earlier_failed_spender_keeps_the_coin_of_a_later_one() {
 
 /// The payments whose coin an earlier failed one spends too, for
 /// [`no_road_offers_a_coin_that_an_earlier_failed_payment_spends`].
-const LATER_KINDS: [State; 13] = [
+const LATER_KINDS: [State; 16] = [
     LIVE,
     LIVE_HELD,
     FAILED,
@@ -604,7 +604,17 @@ const LATER_KINDS: [State; 13] = [
     State::of(Status::NoSend, Hold::None, Word::None),
     State::of(Status::Sending, Hold::None, Word::None),
     State::of(Status::Unproven, Hold::None, Word::Refused),
+    // Beaten: short of the depth, at it with its hold open yet, and ended there.
+    SHORT,
+    AT_THE_DEPTH,
+    DEEP,
 ];
+
+/// Its hold is open, and the next close ends it by its competitor's proof.
+const AT_THE_DEPTH: State = State {
+    rival: Rival::Deep,
+    ..FAILED_HELD
+};
 
 /// THE SAME ON EVERY ROAD: whatever road ends the later payment, or frees its
 /// coins, the coin that an earlier failed one spends is offered to nobody while
@@ -637,6 +647,11 @@ async fn no_road_offers_a_coin_that_an_earlier_failed_payment_spends(part: usize
                     .fetch_one(s.pool())
                     .await
                     .unwrap();
+                // One ended at the depth had its other coin back: it is locked by it yet.
+                let was = match was.0 && parent.hold != Hold::Open {
+                    true => (false, Some(bench.parent_row)),
+                    false => was,
+                };
                 let (earlier, _) = bench.built_on(&[(&source, coin)]).await;
                 bench::failed(&s, &earlier).await;
                 match word {
@@ -753,6 +768,42 @@ async fn an_ending_hold_hands_its_coin_to_an_earlier_failed_payment() {
     .await
     .unwrap();
     assert_eq!(row, (false, earlier));
+}
+
+/// THE SAME WHERE A COMPETITOR'S PROOF ENDS THE HOLD, by either of the two ends that
+/// read one: that proof says nothing of the earlier payment, which spends another coin
+/// of the beaten one's.
+#[tokio::test]
+async fn a_hold_ended_by_a_proof_hands_its_coin_to_an_earlier_failed_payment() {
+    // `cleanup-abandoned` ends the hold of a live one with the payment.
+    for state in [LIVE_HELD, AT_THE_DEPTH] {
+        let (bench, earlier, coin) = beside_an_earlier_one(state).await;
+        let (s, p) = (bench.b.storage.clone(), bench.b.parent.clone());
+        // Its hold alone keeps that coin.
+        sqlx::query("UPDATE outputs SET spendable = 1, spent_by = NULL WHERE output_id = ?")
+            .bind(coin)
+            .write_on(&s)
+            .await
+            .unwrap();
+        let pair = (state, None);
+        let cell = Cell::of(&bench, pair).await;
+        if state == LIVE_HELD {
+            bench.found_beaten(&p, pair, &bench.deep(pair, &p)).await;
+        } else {
+            let net = Net::new(Some(p.clone())).await;
+            cell.drive(Way::CloseHold, &net).await;
+        }
+        assert!(cell.hold_ended("competitor").await, "{state:?}");
+        let row: (bool, Option<String>) = sqlx::query_as(
+            "SELECT o.spendable, t.txid FROM outputs o \
+             LEFT JOIN transactions t ON t.transaction_id = o.spent_by WHERE o.output_id = ?",
+        )
+        .bind(coin)
+        .fetch_one(s.pool())
+        .await
+        .unwrap();
+        assert_eq!(row, (false, Some(earlier)), "{state:?}");
+    }
 }
 
 /// THE RE-CHECK OF A PAYMENT BEATEN AT THE DEPTH: nothing keeps its own coins, and

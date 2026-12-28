@@ -106,6 +106,7 @@ pub(super) async fn end_judged(
     let txid = hold.txid.as_str();
     let (by, why) = match &stands {
         Stands::AtDepth(judged) => {
+            crate::retire_guard::door::before_its_hold_ends(storage, txid).await?;
             if !end_by_competitor(storage, txid, (beaten, judged), now).await? {
                 return Ok(false);
             }

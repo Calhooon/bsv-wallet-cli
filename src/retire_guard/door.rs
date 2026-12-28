@@ -72,8 +72,9 @@ async fn beside(storage: &StorageSqlx, ends: &[i64]) -> Result<Option<Beside>> {
     Ok(None)
 }
 
-/// Before the hold of the failed payment `held` ends on a word that is no proof:
-/// each coin that this hold alone keeps, its column reading on, and that an
+/// Before the hold of the failed payment `held` ends on a word that is no proof of
+/// its own, a competitor's among them, which says nothing of an earlier payment: each
+/// coin that this hold alone keeps, its column reading on, and that an
 /// earlier failed payment spends too, is locked under that one. It is offered to
 /// nobody at any moment, and it is that payment's to give back from then on
 /// ([`super::locked_coins_kept_by`]); the hold ends as it would.
