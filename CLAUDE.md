@@ -24,8 +24,12 @@ bsv-wallet-cli is one Rust binary that is both a command-line BSV wallet and an 
 - Never a test that leaves megabytes unread on many connections of a shared Mac: sixteen are safe, a thousand froze the machine's network buffers on 2026-12-26.
 ## No secret or key in a file, a log or a message
 - Read a key where it lives; never copy it anywhere.
-## Money, key and stored-data code is read twice
-- The second read is on another model.
+## A pull request is one concern, small, and stops at three rounds
+- Past 1,500 lines that are not fixtures, or three fix rounds, it stops: it is split, or its rule moves down a layer. A split never lands a second copy of a rule in slices.
+- A fix round patches the review's listed fixes alone; what it meets beside them is another pull request.
+- What ends a payment or frees a coin is the wallet library's rule, in the crate that owns the store. This wallet names the services, feeds what it hears, starts the passes, maps its doors one to one onto library calls and shows what the library recorded; it never guards the library with a rule of its own.
+- Money, key and stored-data code is read twice, the second read on another model. A read's fix is money lost, a secret leaked, stored data corrupted or funds stuck for good; anything else is a note.
+- A brief is two pages. A required check runs under ten minutes; an exhaustive table runs before a release.
 ## A security defect is never an issue
 - It is a private advisory, public only with its release.
 ## Changes start on `beta`; `main` takes picks
@@ -33,7 +37,6 @@ bsv-wallet-cli is one Rust binary that is both a command-line BSV wallet and an 
 - `main` takes a `beta` commit by `git cherry-pick -x` (`RELEASING.md`).
 - `main` never pins a prerelease of our own crates.
 - A pin move on `main` that changes an answer gets an issue against `beta` the same day.
-- One concern a pull request.
 - One push and one pull request a lane, and no comment on an issue or pull request unless the captain asks.
 ## One changelog fragment a behaviour
 - One file in `changelog.d/` (its `README.md` says how), never a line in `CHANGELOG.md`.
