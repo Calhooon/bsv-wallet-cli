@@ -410,9 +410,34 @@ fn marked(road: Way, state: State) -> State {
     }
 }
 
+/// `child` once `road` has looked at the coin that it keeps locked itself. As the
+/// payment that keeps that coin a failed one is kept by an orphan's word too, and the
+/// re-check of locked coins holds it; where its request names a competitor, that hold
+/// says that it may be beaten, which keeps what it is built on until its own end.
+fn held_for_its_own_coin(road: Way, child: State) -> State {
+    let checks = matches!(
+        road,
+        Way::Recheck | Way::ReconcileHold | Way::ReconcileRelease
+    );
+    let named = (child.status, child.hold, child.rival)
+        == (Status::Failed, Hold::EndedProof, Rival::LetGoHeldBefore);
+    match checks && named && child.word == Word::Orphan {
+        true => State {
+            hold: Hold::Open,
+            ..child
+        },
+        false => child,
+    }
+}
+
 /// The rule's answer for the parent.
 fn rule(road: Way, parent: State, child: Option<State>) -> Answer {
-    let child = child.map(|child| met(road, child));
+    // A live payment is judged and ended before the pass gets to locked coins.
+    let locked = parent.status == Status::Failed;
+    let child = child.map(|child| match (met(road, child), locked) {
+        (child, true) => held_for_its_own_coin(road, child),
+        (child, false) => child,
+    });
     // `release-held` opens the hold that is due first, asks for the competitor,
     // and may end that hold where none is found.
     let opens = parent.rival == Rival::Named
