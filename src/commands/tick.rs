@@ -1,7 +1,8 @@
 use anyhow::Result;
 use bsv_sdk::primitives::PrivateKey;
+use bsv_wallet_cli::monitor_host;
 use bsv_wallet_toolbox::{
-    Monitor, Services, StorageSqlx, WalletStorageProvider, WalletStorageWriter,
+    MonitorOptions, Services, StorageSqlx, WalletStorageProvider, WalletStorageWriter,
 };
 use std::sync::Arc;
 
@@ -41,7 +42,7 @@ pub async fn run(config: &Config, json: bool) -> Result<()> {
     let services_arc = Arc::new(services);
     storage_arc.set_services(services_arc.clone());
 
-    let monitor = Monitor::new(storage_arc, services_arc);
+    let monitor = monitor_host::monitor(storage_arc, services_arc, MonitorOptions::default())?;
     let results = monitor
         .run_once()
         .await

@@ -18,6 +18,7 @@
 use anyhow::{Context, Result};
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::wallet::{ListOutputsArgs, WalletInterface};
+use bsv_wallet_cli::monitor_host;
 use bsv_wallet_toolbox::{
     ArcadeMonitorConfig, Chain, Monitor, MonitorOptions, Services, StorageSqlx, Wallet,
 };
@@ -109,7 +110,7 @@ pub async fn start(
     // served pass's too (`TickOptions::monitor_runs`).
     let monitor_runs =
         monitor_opts.tasks.reorg.enabled || monitor_opts.tasks.review_proven_txs.enabled;
-    let monitor = Monitor::with_options(storage_arc.clone(), services_arc.clone(), monitor_opts);
+    let monitor = monitor_host::monitor(storage_arc.clone(), services_arc.clone(), monitor_opts)?;
     monitor
         .start()
         .await
