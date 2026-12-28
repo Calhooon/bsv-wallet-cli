@@ -8,8 +8,10 @@ use sqlx::SqlitePool;
 
 /// The failed payments that keep a coin locked which the library's re-check asks
 /// about within ten minutes, taken into its table or not. Not a coin found spent
-/// for good: nothing frees it. Not a payment whose hold a competitor's proof at
-/// the depth ended: neither it nor anything built on it can be mined.
+/// for good: nothing frees it. Of a payment whose hold a competitor's proof at the
+/// depth ended, a coin alone that another failed payment spends too: neither the
+/// first nor anything built on it can be mined, and that proof says nothing of the
+/// other.
 ///
 /// # Errors
 ///
@@ -17,7 +19,12 @@ use sqlx::SqlitePool;
 pub async fn due_soon(reader: &SqlitePool) -> Result<Vec<String>> {
     let beaten = if crate::store::refusal_hold::readable(reader).await? {
         let proven = crate::store::refusal_hold::beaten::proven_end("h");
-        format!("AND NOT EXISTS (SELECT 1 FROM refusal_holds h WHERE h.txid = t.txid AND {proven})")
+        format!(
+            "AND (NOT EXISTS (SELECT 1 FROM refusal_holds h WHERE h.txid = t.txid AND {proven}) \
+               OR EXISTS (SELECT 1 FROM tx_inputs i \
+                   CROSS JOIN transactions f ON f.txid = i.txid AND f.status = 'failed' \
+                 WHERE i.source_txid = s.txid AND i.source_vout = o.vout AND f.txid <> t.txid))"
+        )
     } else {
         String::new()
     };

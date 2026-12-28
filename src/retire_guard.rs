@@ -648,7 +648,8 @@ pub async fn coins_kept_by(
 }
 
 /// [`coins_kept_by`] of the coins that the failed payment `txid` keeps locked: an
-/// earlier failed one that spends one of them keeps it too.
+/// earlier failed one that spends one of them keeps it too. It alone does where a
+/// competitor's proof at the depth ended `txid`, on which nothing can be mined.
 ///
 /// # Errors
 ///
@@ -657,8 +658,11 @@ pub async fn locked_coins_kept_by(
     storage: &StorageSqlx,
     txid: &str,
 ) -> Result<Option<(String, MayBeMined)>> {
-    if let Some(kept) = coins_kept_by(storage, txid).await? {
-        return Ok(Some(kept));
+    let end = crate::store::refusal_hold::end_of(storage.pool(), txid).await?;
+    if !end.is_some_and(|end| end.proven()) {
+        if let Some(kept) = coins_kept_by(storage, txid).await? {
+            return Ok(Some(kept));
+        }
     }
     for beside in crate::store::locked::failed_beside(storage.pool(), txid).await? {
         if let Some(kept) = coins_kept_by(storage, &beside).await? {

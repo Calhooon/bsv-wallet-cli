@@ -755,6 +755,52 @@ async fn an_ending_hold_hands_its_coin_to_an_earlier_failed_payment() {
     assert_eq!(row, (false, earlier));
 }
 
+/// THE RE-CHECK OF A PAYMENT BEATEN AT THE DEPTH: nothing keeps its own coins, and
+/// one of them an earlier failed payment spends too, which a broadcaster took or
+/// never answered of. A chain index calls that coin unspent, and it stays off.
+#[tokio::test]
+async fn a_recheck_after_a_proven_end_keeps_the_coin_of_an_earlier_payment() {
+    for word in [Word::Took, Word::Unanswered] {
+        let mut bench = Bench::new().await;
+        bench.plant((DEEP, None)).await;
+        let s = bench.b.storage.clone();
+        let (source, coin) = bench.b.coins[1].clone();
+        let (earlier, _) = bench.built_on(&[(&source, coin)]).await;
+        bench::failed(&s, &earlier).await;
+        match word {
+            Word::Took => answered_on_record(&s, &earlier, ARCADE, "success", false).await,
+            _ => unanswered_on_record(&s, &earlier).await,
+        }
+        sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
+            .bind(bench.parent_row)
+            .bind(coin)
+            .write_on(&s)
+            .await
+            .unwrap();
+        let cell = Cell::of(&bench, (DEEP, None)).await;
+        cell.checks_at("-1 hour").await;
+        run_sweep(&s, &cell.services, true, (30, &tick()))
+            .await
+            .unwrap();
+        let on: bool = sqlx::query_scalar("SELECT spendable FROM outputs WHERE output_id = ?")
+            .bind(coin)
+            .fetch_one(s.pool())
+            .await
+            .unwrap();
+        assert!(!on, "{word:?}: offered");
+        // The library picks its coins itself: this one was not due when it asked.
+        let due: bool = sqlx::query_scalar(
+            "SELECT datetime(next_check_at) <= datetime('now') FROM locked_input_checks \
+             WHERE output_id = ?",
+        )
+        .bind(coin)
+        .fetch_one(s.pool())
+        .await
+        .unwrap();
+        assert!(!due, "{word:?}: not put off");
+    }
+}
+
 /// What an earlier failed payment keeps from an abort, it keeps no longer than it
 /// may be mined: once a broadcaster's refusal is its last word, the abort goes
 /// through and the coin comes back.
