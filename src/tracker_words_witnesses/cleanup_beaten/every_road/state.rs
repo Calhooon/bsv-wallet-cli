@@ -317,6 +317,11 @@ impl State {
             )
     }
 
+    /// Whether that release holds of what a broadcaster said of it before.
+    pub(super) fn let_go(self) -> bool {
+        self.let_go_by_a_word()
+    }
+
     /// Whether its competitor, recorded before its hold of another road was opened,
     /// is its request's word no more: a broadcaster's take is, and that hold waits
     /// for the network as any other of a taken payment.

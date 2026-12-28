@@ -13,14 +13,17 @@
 //! THE PAIRS. Every state of the payment asked about is driven under each of
 //! [`CHILD_KINDS`], one for each arm of the guard that a child's answer comes
 //! from; every state of the child over each of [`PARENT_KINDS`], one for each
-//! way a road reaches the question. What more than two payments add is a shape
+//! way a road reaches the question. A failed payment keeps its own coin locked, as
+//! every road leaves it; and one on a failed payment is driven a second time over
+//! one that gave its coins back ([`wrong_over_one_given_back`]). What more than two payments add is a shape
 //! ([`shapes`]).
 //!
 //! THE WHOLE TABLE IS LONG: two hours of four threads. The check of its own
-//! (`rule-table` in `.github/workflows/ci.yml`) drives EVERY state three times:
-//! alone, and built on a failed payment and on a live one that keep it from
-//! nothing, so that no state is left out or seen only under a payment that hides
-//! it; and each kind over each kind ([`NAMED`]). The whole of it runs before a
+//! (`rule-table` in `.github/workflows/ci.yml`) drives EVERY state five times:
+//! alone; built on a failed payment and on a live one that keep it from nothing, so
+//! that none is seen only under a payment that hides it; and with a failed payment
+//! and a live one built on it that may still be mined ([`BUILT_ON_EVERY`]). It
+//! drives each kind over each kind too ([`NAMED`], [`NAMED_BEFORE`]). The whole of it runs before a
 //! change of `retire_guard.rs`, of a hold or of a road lands, and on a release's
 //! commit:
 //!
@@ -28,8 +31,9 @@
 //! EVERY_ROAD=0/1 cargo nextest run --bin bsv-wallet the_table_part
 //! ```
 //!
-//! (`EVERY_ROAD=0/3`, `1/3` and `2/3` are its thirds; `EVERY_ROAD_ONLY=Hint` drives
-//! the pairs that name that fact, or one of several with a comma between.)
+//! (`EVERY_ROAD=0/3`, `1/3` and `2/3` are its thirds; `EVERY_ROAD_ONLY=Hint` beside it
+//! drives the pairs of them that name that fact, or one of several with a comma
+//! between, and alone those of the check.)
 //!
 //! Not built here: the library's own passes under its monitor (its review pass
 //! and the re-check its un-fail pass ends with), which are not this wallet's
@@ -184,6 +188,22 @@ const NAMED: [State; 6] = [
     State::of(Status::Failed, Hold::None, Word::Took),
     State::of(Status::Failed, Hold::None, Word::Unanswered),
 ];
+
+/// What the check builds on EVERY state of a payment: a failed one that a
+/// broadcaster may still have, and a live one that a broadcaster took.
+const BUILT_ON_EVERY: [State; 2] = [
+    State::of(Status::Failed, Hold::None, Word::Unanswered),
+    TAKEN,
+];
+
+/// A payment beaten under an earlier version, whose competitor nobody has looked
+/// for and which a broadcaster took: no `release-held` of it ends it, so the road
+/// that it keeps from an end has to hold it. The check builds it on each of
+/// [`PARENT_KINDS`], a held one among them.
+const NAMED_BEFORE: State = State {
+    rival: Rival::Named,
+    ..State::of(Status::Failed, Hold::EndedUnproven, Word::Took)
+};
 
 /// What lets a payment end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -649,8 +669,7 @@ impl<'a> Cell<'a> {
 
     /// The rows as `road` meets them, where that is a fact of the coin alone.
     async fn stage(&self, road: Way) {
-        let coin = self.bench.b.coins[1].1;
-        let sql = match road {
+        match road {
             Way::CleanupNoInput if self.pair.0.live() => {
                 write(
                     self.storage(),
@@ -659,15 +678,21 @@ impl<'a> Cell<'a> {
                     &self.bench.b.parent,
                 )
                 .await;
-                return;
             }
             Way::BackOn if self.pair.0.status == Status::Failed => {
-                "UPDATE outputs SET spendable = 0, spent_by = NULL \
-                 WHERE output_id = ? AND spendable = 0"
+                self.nobodys(self.bench.b.coins[1].1).await;
             }
-            _ => return,
-        };
-        for sql in [sql, "DELETE FROM locked_input_checks WHERE output_id = ?"] {
+            _ => {}
+        }
+    }
+
+    /// The locked `coin` reads off, and no row names its spender.
+    async fn nobodys(&self, coin: i64) {
+        for sql in [
+            "UPDATE outputs SET spendable = 0, spent_by = NULL \
+             WHERE output_id = ? AND spendable = 0",
+            "DELETE FROM locked_input_checks WHERE output_id = ?",
+        ] {
             let write = sqlx::query(sql).bind(coin);
             write.write_on(self.storage()).await.unwrap();
         }
@@ -1051,6 +1076,82 @@ async fn wrong(bench: &mut Bench, pair: Pair, nets: &Nets) -> Vec<String> {
     wrong
 }
 
+/// The roads that ask of a failed payment's locked coin: the re-check, each pass that
+/// makes it, and `reconcile-outputs`.
+const ASK_OF_A_COIN: [Way; 4] = [
+    Way::Recheck,
+    Way::ReconcileHold,
+    Way::ReconcileRelease,
+    Way::BackOn,
+];
+
+/// Whether a failed payment that GAVE ITS COINS BACK, `parent`, is over, so that a
+/// failed one built on it waits for nothing: `Some(false)` where a broadcaster may
+/// still have it, or nobody can say; `Some(true)` where all that is known of it is a
+/// refusal or a silence that an end judged; `None` where a competitor is recorded,
+/// whose hold and whose depth decide, or where a release let a word go.
+fn over_and_done(parent: State) -> Option<bool> {
+    if parent.dead() || parent.let_go() {
+        return None;
+    }
+    let had = matches!(parent.word, Word::Took | Word::Contends | Word::InFlight)
+        // Old notes do not tell it from a contention.
+        || parent.word == Word::Orphan && matches!(parent.place, Place::Notes | Place::Hint);
+    match had || parent.hold == Hold::Open || parent.place == Place::Purged {
+        true => Some(false),
+        false => (parent.rival == Rival::None).then_some(true),
+    }
+}
+
+/// The wrong cells of a failed payment built on a failed one that gave its coins
+/// back, as every end of a payment does: the coin that the later one keeps locked is
+/// freed where the earlier is over, and by no road where it is not.
+async fn wrong_over_one_given_back(bench: &mut Bench, pair: Pair, nets: &Nets) -> Vec<String> {
+    let (parent, Some(child)) = pair else {
+        return Vec::new();
+    };
+    if parent.status != Status::Failed || child != BUILT_ON_EVERY[0] {
+        return Vec::new();
+    }
+    bench.plant(pair).await;
+    bench::flipped(&bench.b.storage, &bench.b.parent).await;
+    bench.first_opened_now().await;
+    bench.keep(Snapshot::Pair).await;
+    let mut wrong = Vec::new();
+    for road in ASK_OF_A_COIN {
+        bench.put_back(Snapshot::Pair).await;
+        let cell = Cell::of(bench, pair).await;
+        if road == Way::BackOn {
+            cell.nobodys(bench.b.coins[2].1).await;
+        }
+        let before = cell.seen().await;
+        assert!(!before.childs_coin, "{pair:?}: its coin is locked");
+        let knew = cell.known().await;
+        cell.checks_at("-1 hour").await;
+        cell.go(road, &nets.parent).await;
+        let after = cell.seen().await;
+        let knows = cell.known().await;
+        let mut say = |what: String| {
+            wrong.push(format!(
+                "{road:?} | {parent:?} GAVE BACK | {child:?}: {what}"
+            ));
+        };
+        if over_and_done(parent).is_some_and(|over| over != after.childs_coin) {
+            let did = if after.childs_coin { "FREED" } else { "KEPT" };
+            say(format!("the CHILD's coin {did}"));
+        }
+        for at in [0, 1] {
+            for word in knew[at].lost(knows[at], parent.dead()) {
+                say(format!("{word} LOST"));
+            }
+        }
+        for coin in cell.wrongly_on_offer().await {
+            say(coin);
+        }
+    }
+    wrong
+}
+
 /// Whether the table drives `road` on this pair. Each on every state of the
 /// payment asked about; on every state of the child, each road that can end
 /// that kind of parent or that child, starts at the child, or looks at what is
@@ -1097,36 +1198,35 @@ fn asked_for() -> Vec<Pair> {
         let (at, of) = asked.split_once('/').expect("EVERY_ROAD is at/of");
         (at.parse::<usize>().unwrap(), of.parse::<usize>().unwrap())
     });
-    // The pairs that name a fact, whatever is drawn: `EVERY_ROAD_ONLY=Hint`.
-    if let Ok(only) = std::env::var("EVERY_ROAD_ONLY") {
-        let names = |(_, pair): &(usize, Pair)| {
-            let pair = format!("{pair:?}");
-            only.split(',').any(|fact| pair.contains(fact))
-        };
-        let named = every
-            .filter(names)
-            .filter(|(i, _)| whole.is_none_or(|(at, of)| i % of == at));
-        return named.map(|(_, pair)| pair).collect();
-    }
     let mine = every.filter(|(i, pair)| match whole {
         Some((at, of)) => i % of == at,
         None => checked(*pair),
     });
-    mine.map(|(_, pair)| pair).collect()
+    // Of those, the pairs that name a fact: `EVERY_ROAD_ONLY=Hint`.
+    let only = std::env::var("EVERY_ROAD_ONLY").ok();
+    let names = |pair: &Pair| {
+        let pair = format!("{pair:?}");
+        let named = |only: &String| only.split(',').any(|fact| pair.contains(fact));
+        only.as_ref().is_none_or(named)
+    };
+    mine.map(|(_, pair)| pair).filter(names).collect()
 }
 
-/// Whether the check drives `pair`: every state alone, on a failed payment and on
-/// a live one, and the kinds over the kinds.
+/// Whether the check drives `pair`: every state alone, on a failed payment, on a
+/// live one, and under a failed one and a live one; and the kinds over the kinds.
 fn checked((parent, child): Pair) -> bool {
     let bare = [FAILED, LIVE].contains(&parent) || child.is_some_and(State::ended_with_its_parent);
+    let under = child.is_none_or(|child| BUILT_ON_EVERY.contains(&child));
     let kinds = PARENT_KINDS.contains(&parent) || NAMED.contains(&parent);
-    child.is_none() || bare || kinds && CHILD_KINDS.contains(&child)
+    let named = PARENT_KINDS.contains(&parent) && child == Some(NAMED_BEFORE);
+    under || bare || named || kinds && CHILD_KINDS.contains(&child)
 }
 
-/// NO STATE IS LEFT OUT OF THE CHECK: each is driven alone and on both payments
-/// that hide nothing of it, one that has no such place on the one it can stand on.
+/// NO STATE IS LEFT OUT OF THE CHECK: each is driven alone, on both payments that
+/// hide nothing of it, and under both that may still be mined; one that has no such
+/// place on the one it can stand on.
 #[test]
-fn the_check_drives_every_state_alone_and_on_both() {
+fn the_check_drives_every_state_alone_on_both_and_under_both() {
     let pairs: std::collections::HashSet<Pair> =
         pairs().into_iter().filter(|p| checked(*p)).collect();
     for state in state::every() {
@@ -1140,6 +1240,14 @@ fn the_check_drives_every_state_alone_and_on_both() {
             over(FAILED) && over(LIVE),
             "{state:?} as what is built on another"
         );
+        let under = |child| pairs.contains(&(state, Some(child)));
+        assert!(
+            state.status == Status::Unsigned || BUILT_ON_EVERY.into_iter().all(under),
+            "{state:?} as what another is built on"
+        );
+    }
+    for parent in PARENT_KINDS {
+        assert!(pairs.contains(&(parent, Some(NAMED_BEFORE))), "{parent:?}");
     }
 }
 
@@ -1168,6 +1276,7 @@ async fn wrong_cells(part: usize) -> Vec<String> {
                         return all;
                     };
                     all.extend(Box::pin(wrong(&mut bench, pair, &nets)).await);
+                    all.extend(Box::pin(wrong_over_one_given_back(&mut bench, pair, &nets)).await);
                 }
             })
         })
@@ -1222,7 +1331,10 @@ fn the_axes_are_the_product_of_the_facts() {
         .sum();
     assert_eq!((states, out.len(), cells), (2_137, 20, 693_820), "{out:#?}");
     let named = PARENT_KINDS.iter().chain(&NAMED);
-    for kind in named.chain(CHILD_KINDS.iter().flatten()) {
+    for kind in named
+        .chain(CHILD_KINDS.iter().flatten())
+        .chain([&NAMED_BEFORE])
+    {
         assert!(state::every().contains(kind), "{kind:?}");
     }
 }

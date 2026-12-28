@@ -347,8 +347,12 @@ impl Bench {
             self.state(&c, self.child_row, child, (parent, Some(child)))
                 .await;
             if child.status == Status::Failed && child.hold != Hold::EndedCompetitor {
-                // Only its bytes say what it is built on.
-                flipped(&self.b.storage, &c).await;
+                // Only its bytes say what it is built on; its own coin it keeps locked.
+                let sql = "UPDATE outputs SET spendable = 1, spent_by = NULL WHERE spent_by = \
+                             (SELECT transaction_id FROM transactions WHERE txid = ?) \
+                             AND output_id <> ?";
+                let write = sqlx::query(sql).bind(&c).bind(self.b.coins[2].1);
+                write.write_on(&self.b.storage).await.unwrap();
             }
         }
         self.first_opened_now().await;

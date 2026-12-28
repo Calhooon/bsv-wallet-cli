@@ -480,7 +480,7 @@ jobs:
           HTTPS_PROXY: http://127.0.0.1:9
           HTTP_PROXY: http://127.0.0.1:9
           NO_PROXY: 127.0.0.1,localhost
-        run: cargo nextest run --bin bsv-wallet --locked --no-fail-fast the_table_part
+        run: cargo nextest run --bin bsv-wallet --locked --no-fail-fast --run-ignored all the_table_part
 
   # The hermetic e2e suite (#74, docs/E2E-HERMETIC.md): the scenarios of
   # tests/e2e against a local stub of the header service, the three explorers
