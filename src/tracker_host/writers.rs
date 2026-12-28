@@ -1,0 +1,200 @@
+//! Two writers of one row. The pass, the spend guard and the doors each load
+//! a row, ask services, step its state and store it, from different tasks. A
+//! row therefore keeps what it was loaded as, and the one writer of a row
+//! reads it again inside its own write: where another task wrote since, both
+//! writes are joined and the state is the replay of the joined row, so
+//! neither loses the other's.
+
+use anyhow::Result;
+use bsv_tracker::{CheckError, Headers, Params, State, Word};
+use bsv_wallet_toolbox::StorageSqlx;
+use sqlx::SqliteConnection;
+
+use super::{row_of, TrackedRow, ROW_COLUMNS};
+
+/// The row a [`TrackedRow`] was loaded as; none on a new one. Two rows are
+/// equal by what they hold, whatever they were loaded as.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Loaded(Option<Box<TrackedRow>>);
+
+impl Loaded {
+    pub(super) fn of(row: &TrackedRow) -> Self {
+        Self(Some(Box::new(row.clone())))
+    }
+}
+
+impl PartialEq for Loaded {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Loaded {}
+
+/// The row of `txid` as `conn` reads it now; `None` with no row.
+///
+/// # Errors
+///
+/// A failed read, or a row whose hints do not read: it is held as stored.
+pub(super) async fn read_now(
+    conn: &mut SqliteConnection,
+    txid: &str,
+) -> Result<Option<TrackedRow>> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {ROW_COLUMNS} FROM tracker_states WHERE txid = ?"
+    )))
+    .bind(txid)
+    .fetch_optional(conn)
+    .await?;
+    row.map(|row| row_of(&row).map_err(|held| anyhow::anyhow!(held.fault_line())))
+        .transpose()
+}
+
+/// A row another task wrote to since it was loaded, with what both wrote.
+pub(super) struct Joined {
+    pub(super) row: TrackedRow,
+    /// The replay of `row`.
+    pub(super) state: State,
+    /// The word the other task stored.
+    pub(super) word: Option<String>,
+    /// The headers this task read do not reach the path the other one stored:
+    /// that task's word stands, and only what this one heard is written.
+    pub(super) unread: bool,
+}
+
+/// `row` joined with what another task stored since it was loaded; `None`
+/// where none did, and `row` is written as it is.
+///
+/// # Errors
+///
+/// [`read_now`]'s, or a failed read of the transaction's bytes.
+pub(super) async fn joined<H: Headers>(
+    storage: &StorageSqlx,
+    conn: &mut SqliteConnection,
+    (row, state): (&TrackedRow, &State),
+    (params, headers): (&Params, &H),
+) -> Result<Option<Joined>> {
+    let Some(theirs) = read_now(conn, &row.txid).await? else {
+        return Ok(None);
+    };
+    let fresh = TrackedRow::new(&row.txid);
+    let base = row.loaded.0.as_deref().unwrap_or(&fresh);
+    if same_inputs(&theirs, base) {
+        return Ok(None);
+    }
+    let word = theirs.stored_word.clone();
+    let mut row = join(base, row, theirs, state);
+    row.read_subject(storage).await?;
+    let (state, fault) = row.replay(params, headers);
+    let unread = matches!(
+        fault,
+        Some(CheckError::Headers(_) | CheckError::Unavailable(_))
+    );
+    Ok(Some(Joined {
+        row,
+        state,
+        word,
+        unread,
+    }))
+}
+
+/// Whether two rows as stored replay alike: all but the word last written.
+fn same_inputs(one: &TrackedRow, other: &TrackedRow) -> bool {
+    let inputs = |row: &TrackedRow| TrackedRow {
+        stored_word: None,
+        subject: None,
+        ..row.clone()
+    };
+    inputs(one) == inputs(other)
+}
+
+/// Write what this task heard and kept on `row`, whose word another task's
+/// proof gave ([`Joined::unread`]).
+pub(super) async fn store_heard(conn: &mut SqliteConnection, row: &TrackedRow) -> Result<()> {
+    sqlx::query(
+        "UPDATE tracker_states SET hints = ?, reannounce_beef = ?, reannounce_at = ?, \
+            on_accept = ? WHERE txid = ?",
+    )
+    .bind(serde_json::to_string(&row.hints)?)
+    .bind(&row.reannounce_beef)
+    .bind(row.reannounce_at.map(i64::try_from).transpose()?)
+    .bind(&row.on_accept)
+    .bind(&row.txid)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// `mine` where this task changed it since `base`, else `theirs`.
+fn pick<T: PartialEq + Clone>(base: &T, mine: &T, theirs: T) -> T {
+    if mine == base {
+        theirs
+    } else {
+        mine.clone()
+    }
+}
+
+/// What of `all` is not in `known`.
+fn beyond<T: PartialEq>(all: Vec<T>, known: &[T]) -> impl Iterator<Item = T> + use<'_, T> {
+    all.into_iter().filter(|one| !known.contains(one))
+}
+
+fn join(base: &TrackedRow, mine: &TrackedRow, theirs: TrackedRow, state: &State) -> TrackedRow {
+    // The hints of both, theirs first: they were stored first.
+    let mut hints = theirs.hints;
+    for hint in &mine.hints {
+        if !hints.iter().any(|h| h.source == hint.source) {
+            hints.push(hint.clone());
+        }
+    }
+    // A path goes with the header it was checked against.
+    let checked = match state.word() {
+        Word::Mined(mined) => Some(mined.checked().header().hash.clone()),
+        _ => None,
+    };
+    let (bump, header_hash) = if mine.bump == base.bump {
+        (theirs.bump, theirs.header_hash)
+    } else {
+        (mine.bump.clone(), checked)
+    };
+    // An event delivered meanwhile is still to be judged, by a new path too.
+    let chain = if mine.chain == base.chain {
+        theirs.chain
+    } else {
+        let mut chain = mine.chain.clone();
+        chain.extend(beyond(theirs.chain, &base.chain));
+        chain
+    };
+    // A re-ask made due at once meanwhile stays due.
+    let pace = |row: &TrackedRow| (row.asks, row.next_ask_at);
+    let theirs_pace = (theirs.asks, theirs.next_ask_at);
+    let (asks, next_ask_at) = if theirs_pace == (0, None) && theirs_pace != pace(base) {
+        theirs_pace
+    } else {
+        pick(&pace(base), &pace(mine), theirs_pace)
+    };
+    let again = |row: &TrackedRow| (row.reannounce_beef.clone(), row.reannounce_at);
+    let (reannounce_beef, reannounce_at) = pick(
+        &again(base),
+        &again(mine),
+        (theirs.reannounce_beef, theirs.reannounce_at),
+    );
+    TrackedRow {
+        txid: mine.txid.clone(),
+        built: pick(&base.built, &mine.built, theirs.built),
+        stored_word: mine.stored_word.clone(),
+        hints,
+        bump,
+        header_hash,
+        asks,
+        next_ask_at,
+        reannounce_beef,
+        reannounce_at,
+        on_accept: pick(&base.on_accept, &mine.on_accept, theirs.on_accept),
+        chain,
+        verdict: pick(&base.verdict, &mine.verdict, theirs.verdict),
+        follow_up: pick(&base.follow_up, &mine.follow_up, theirs.follow_up),
+        subject: None,
+        loaded: Loaded::default(),
+    }
+}

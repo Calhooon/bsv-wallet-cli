@@ -428,7 +428,7 @@ async fn a_row_without_a_kept_proof_is_written_without_a_read_of_the_holds() {
         async move {
             let headers = HeaderSnapshot::take(services, row.heights()).await;
             let (state, _) = row.replay(&opts().params(), &headers);
-            store_row(storage, &row, &state, NOW).await
+            store_row(storage, &row, &state, NOW, (&opts().params(), &headers)).await
         }
     };
     write(TrackedRow::new(&payment)).await.unwrap();

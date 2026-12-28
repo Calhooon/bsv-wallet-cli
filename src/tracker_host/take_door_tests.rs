@@ -61,10 +61,15 @@ impl Live {
         heard
     }
 
-    async fn store(&self, storage: &StorageSqlx) {
-        store_row(storage, &self.row, &self.state, NOW)
+    /// Store the row, and take what is stored as what it was loaded as: the
+    /// next store finds no other task's write.
+    async fn store(&mut self, storage: &StorageSqlx) {
+        let view = (&self.params, &HeaderSnapshot::unread());
+        store_row(storage, &self.row, &self.state, NOW, view)
             .await
             .unwrap();
+        let stored = load_row(storage, &self.row.txid).await.unwrap();
+        self.row.loaded = stored.expect("the row just stored").loaded;
     }
 
     /// The word in the state and in the stored row, which must agree.
