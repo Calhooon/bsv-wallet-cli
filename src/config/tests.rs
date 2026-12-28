@@ -695,7 +695,8 @@ fn the_json_carries_null_for_no_value_and_booleans_for_switches() {
     assert_eq!(rows.len(), Config::default().knobs().len());
     for row in &rows {
         let mut keys: Vec<_> = row.as_object().unwrap().keys().cloned().collect();
-        // A timer's setting says what it leaves to a person, and no other row.
+        // A timer's setting says what it leaves to a person, SPEND_DEPTH that
+        // the wallet library does not read it, and no other row says anything.
         let note = crate::monitor_host::setting_note(row["name"].as_str().unwrap());
         assert_eq!(row.get("note").and_then(|n| n.as_str()), note, "{row}");
         keys.retain(|key| key != "note");
@@ -706,6 +707,7 @@ fn the_json_carries_null_for_no_value_and_booleans_for_switches() {
     assert_eq!(
         names,
         [
+            "SPEND_DEPTH",
             "BROADCAST_RECONCILE",
             "BROADCAST_ABSENCE_MINUTES",
             "RECONCILE_ABANDONED",

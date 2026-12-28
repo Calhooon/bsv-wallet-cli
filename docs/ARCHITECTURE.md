@@ -854,7 +854,7 @@ not a variable.
   - discovery answers no overlay certificate (the local and configured records still answer; #372);
   - no chain feed is read (section 8).
 - `BREAK_GLASS_EXPLORER_HEADERS` (off by default): `1`, `true` or `yes` lets the toolbox ask WhatsOnChain, then Bitails, for headers when the header service gives no answer, each call logged at warn.
-- `SPEND_DEPTH` (default 1, the floor: below 1 reads as 1): the gate holds a coin until its block is that deep, and a competitor's proof ends a hold only at that depth (section 10).
+- `SPEND_DEPTH` (default 1, the floor: below 1 reads as 1): the gate holds a coin until its block is that deep, and a competitor's proof ends a hold of this wallet only at that depth (section 10). The wallet library does not read it yet: the depth at which a competitor's proof ends a payment is one block on this line (bsv-wallet-toolbox-rs #1083).
 - `SPEND_OWN_CHANGE` (default 1): `0`, `false`, `no` or `off` holds our own unmined change.
 - `TRUST_SETTINGS`: discovery's trusted certifiers and threshold, the reference's trust settings JSON; unset is the chain's default certifiers (#331).
 - `RUST_LOG`: the tracing filter. Without it, `bsv_wallet=info,tower_http=info`; one that does not parse reads as that default. `--verbose` is `debug` for every crate. Logs go to stderr.
