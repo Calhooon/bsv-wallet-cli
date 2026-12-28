@@ -4,6 +4,8 @@ Two lines. Every change is born on `beta`. `main` is the stable line and takes o
 
 ## The two lines and the direction rule
 
+**The rule in force (the owner's ruling of 2026-11-29).** A stable release is an emergency's, and nothing else. An emergency is a fault by which a stranger can, cheaply and today, take money from a user or a host, or end a service that runs in production; it is sized by a count and agreed before it is built, and its patch is the smallest fix and carries nothing else. Every other fix, however real, lands on `beta` and ships in the next minor's cut. There are no roll-ups. A class below says what a pick is; it never says that a pick may go.
+
 - **Into `beta`**: a pull request, through the merge queue (a rebase: `gh pr merge <n>`, never `--admin`), once `Build (ubuntu-latest)`, `Test`, `e2e-hermetic`, `lint` and `main-in-beta` are green.
 - **Into `main`**: every commit is a `git cherry-pick -x` of a `beta` commit, with its test. The `-x` line, `(cherry picked from commit <sha>)`, is what the checks read, so the pull request lands by rebase merge, never by squash. Its required checks: `Build (ubuntu-latest)`, `Test`, `vectors`, `Rustfmt`, `Clippy`, `deny`, `locks` and `beta-born`.
 - **What `main` takes**: a pick of one of six classes, named in one line of the pull request's body: `Class: security advisory`, `panic on input`, `wrong verdict` (a wrong consensus or BEEF verdict, or a coin credited, offered or spent wrongly), `break in a live dependent`, `front pages` (`README.md`, cut to what `main`'s tree proves) or `toolchain mend` (what a required check demands after a new toolchain, with no change in behaviour).
@@ -15,11 +17,13 @@ Two lines. Every change is born on `beta`. `main` is the stable line and takes o
 
 ## A stable patch
 
-1. Each fix lands on `beta`, with its test and its changelog fragment.
-2. On a branch from `origin/main`: `git cherry-pick -x <beta sha>` for each, in `beta`'s order. Run each pick's test.
-3. If a pin moves, one hop commit a crate: the `=X.Y.Z` requirement and `cargo update -p <crate> --precise X.Y.Z`. One release a roll-up, never one for each fix of a crate below.
+One emergency, one fix, one release.
+
+1. The fix lands on `beta`, with its test and its changelog fragment.
+2. On a branch from `origin/main`: `git cherry-pick -x <beta sha>` for each commit of that fix, in `beta`'s order. Run its test.
+3. If the fix is in a crate below and moves a pin, one hop commit a crate: the `=X.Y.Z` requirement and `cargo update -p <crate> --precise X.Y.Z`. No other change of that crate's rides along.
 4. The version commit. `main` has no `tools/`, so borrow the assembler: `mkdir -p tools && git show origin/beta:tools/changelog > tools/changelog && python3 -B tools/changelog --assemble X.Y.Z && rm tools/changelog && rmdir tools`. With no fragment (a hop alone), write `## [X.Y.Z] - YYYY-MM-DD` and its sentences by hand under `## [Unreleased]`.
-5. The pull request into `main`: its body carries the class line and each pick's `beta` sha.
+5. The pull request into `main`: its body carries the class line, the emergency's count and the `beta` sha of each pick.
 6. The mainnet e2e gate, once, on the landed commit (below).
 7. The tag, on the landed version commit: `git tag vX.Y.Z <sha> && git push origin vX.Y.Z`.
 8. The link, in the same sitting. A version commit has no source on `beta`, so `main-in-beta` holds `beta` until a `beta` commit carries its cherry-pick line. That commit is one docs-only pull request into `beta`: `CHANGELOG.md` gains the released section as `main` words it, above the previous stable section. Its subject: `link: X.Y.Z into beta: the version commit linked; the released section added above <previous>'s`. An empty commit is not a link: the queue's rebase drops it. Until it lands, nothing else joins `beta`'s queue.
@@ -48,6 +52,7 @@ Behind the bar: the milestone's issues closed, and what runs before a minor's ta
 
 - **Every tag, by itself.** A tag runs the `release.yml` of the line it is on. Both refuse a tag that is not `Cargo.toml`'s version and a commit that is not on its line (a plain `vX.Y.Z` on `main`, a `vX.Y.Z-beta.N` on `beta`), run CI's jobs again (cargo-deny with all four checks, advisories among them) and build the binaries for Linux and both Macs. `beta`'s also refuses a committed lock that holds a git source, fuzzes the five targets ten minutes each, and publishes only when the build and the fuzz jobs are green. `main`'s copy has none of those three until the cut (or until `release.yml` is picked to it, without the fuzz step while `main` has no `fuzz/`): a stable patch's tag publishes on `version` and `ci` alone.
 - **Once a release, by hand: the mainnet e2e gate.** Real satoshis, the funder on port 3320, on the landed commit (`tests/e2e/README.md`).
+- **Once a release, by hand: the whole table of what ends a payment** (#746), on its commit, nothing red: `EVERY_ROAD=0/1 cargo nextest run --locked --bin bsv-wallet the_table_part` (hours; `EVERY_ROAD=0/8` to `7/8` are its eighths). `rule-table` in CI drives every state, not every pair.
 - **Before a minor's tag, by hand:**
   - `tools/mutation-floors`: `cargo mutants` on the five files that decide what is offered, each at its floor (cargo-mutants must be installed). A surviving mutant becomes a test; a floor is never lowered to pass (the owner, 2026-11-01).
   - The differential against `main`: `gh workflow run differential.yml --ref beta -f base=main`. It names the scenarios `main` lacks (NEW), those `main` fails (FAILED) and each differing field (COMPARED); see `docs/DIFFERENTIAL.md`, "A base older than the suite". The cut's pull request carries a table: a row for each FAILED scenario and each differing field, with the line as the tool printed it and the changelog entry that states it. A difference with no entry gets one, or it is a regression and is cured first.
