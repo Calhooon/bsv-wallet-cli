@@ -852,6 +852,48 @@ async fn a_recheck_after_a_proven_end_keeps_the_coin_of_an_earlier_payment() {
     }
 }
 
+/// A TAKE THAT THE BROADCAST MEMORY ALONE RECORDS outlives a retire of what is built
+/// on the payment. The payment was refused in its post record, found beaten and failed
+/// under its hold; that competitor's block is gone and it is asked for no more. The
+/// sweep ends what is built on it, and the wallet library writes the payment's own
+/// row `rejected` with that. Under `REFUSED_PAYMENT_COINS=release` the hold then ends
+/// where nothing says that it may be mined: a broadcaster took it, and it is kept.
+#[tokio::test]
+async fn a_take_in_the_memory_alone_outlives_a_retire_from_a_failed_payment() {
+    let taken = State {
+        place: Place::SeenRefused,
+        rival: Rival::LetGo,
+        ..State::of(Status::Failed, Hold::Open, Word::Took)
+    };
+    let mut bench = Bench::new().await;
+    let pair = (taken, Some(LIVE));
+    bench.plant(pair).await;
+    let (s, p) = (bench.b.storage.clone(), bench.b.parent.clone());
+    let net = Net::new(Some(p.clone())).await;
+    let cell = Cell::of(&bench, pair).await;
+    cell.drive(Way::Sweep, &net).await;
+    assert_eq!(bench.status(&bench.b.child).await, "failed");
+    let memory: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM broadcast_seen WHERE txid = ?")
+            .bind(&p)
+            .fetch_all(s.pool())
+            .await
+            .unwrap();
+    let over = memory.iter().all(|word| word == "rejected");
+    assert!(
+        over && !memory.is_empty(),
+        "the library's retire: {memory:?}"
+    );
+
+    cell.drive(Way::CloseRelease, &net).await;
+
+    let seen = cell.seen().await;
+    assert!(!seen.parents_coin, "offered: {seen:?}");
+    assert!(seen.parents_hold_open, "{seen:?}");
+    let took = crate::retire_guard::broadcaster_took(s.pool(), &p).await;
+    assert!(took.unwrap(), "the take is forgotten");
+}
+
 /// What an earlier failed payment keeps from an abort, it keeps no longer than it
 /// may be mined: once a broadcaster's refusal is its last word, the abort goes
 /// through and the coin comes back.
