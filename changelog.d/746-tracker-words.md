@@ -1,0 +1,2 @@
+- **`GET /tx/{txid}` and a held coin's `word` read `seen` as soon as a node's word answers the post (#746).** They read `announced` until a later status said so. `announced` is now a broadcaster's receipt of the bytes alone.
+- **After a reorganisation `reask` names the height the transaction was mined at (#746).** `reorg@<height>` named the height of the fork. A word stored before the upgrade keeps the number it has.

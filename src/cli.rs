@@ -301,7 +301,7 @@ pub enum Commands {
         #[arg(long)]
         reconcile_spent: bool,
     },
-    /// Run all monitor tasks once and exit (one-shot equivalent of `daemon`). The
+    /// Run the monitor's tasks once and exit (one-shot equivalent of `daemon`). The
     /// header task's state and the proof gate persist in the wallet database, so
     /// the FIRST run queues the chain tip and the SECOND run (one that still sees
     /// that tip) processes it and opens the proof gate: no proof is stored before

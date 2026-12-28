@@ -271,7 +271,7 @@ pub(super) async fn chain_feed_status(
 /// (the toolbox's `proven_txs` row the spend gate reads), else `null`. A
 /// `stale` word adds `tier`, the word its hints alone give (`announced`,
 /// `seen`: the status before its proof, read as "confirming"), and its
-/// `reask` carries the re-ask the reorg left (`reorg@<forkHeight>`). Ruling 7b (b) of 2026-10-20 20:1xZ
+/// `reask` carries the re-ask the reorg left (`reorg@<height>`, the word's own height). Ruling 7b (b) of 2026-10-20 20:1xZ
 /// (bsv-stack-lean `docs/DECISIONS-2026-10-19.md` section 8c). A view for
 /// a person or an agent; nothing is decided from it. A held refused payment
 /// (its refusal hold open, `crate::refusal_hold`) adds `held`: `{since, road,

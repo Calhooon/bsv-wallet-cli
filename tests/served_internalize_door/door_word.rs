@@ -39,9 +39,10 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use bsv_wallet_cli::tracker_host::{self, SystemClock, TickOptions};
 use bsv_wallet_toolbox::services::mock::{
-    error_post_beef_result, MockErrorKind, MockResponse, MockWalletServices,
+    error_post_beef_result, success_post_beef_result, MockErrorKind, MockResponse,
+    MockWalletServices,
 };
-use bsv_wallet_toolbox::services::BlockHeader;
+use bsv_wallet_toolbox::services::{BlockHeader, TakenBy};
 use bsv_wallet_toolbox::{MonitorStorage, WalletServices};
 use serde_json::{json, Value};
 
@@ -187,10 +188,10 @@ async fn reads(wallet: &WalletState, app: &axum::Router, txid: &str, word: &str)
 
 /// The mock broadcaster takes the door's post: the answer is `accepted`
 /// with no `broadcast` word, the broadcast memory holds the broadcaster's
-/// acceptance, and the creator reads `announced`, served and at the gate,
+/// acceptance as a node's word, and the creator reads `seen`, served and at the gate,
 /// its row built by the host with one accepting hint naming the provider.
 #[tokio::test]
-async fn a_payment_a_broadcaster_took_reads_announced() {
+async fn a_payment_a_node_took_reads_seen() {
     let paid = Paid::new();
     let (wallet, app, posts) = served_taking(&paid).await;
     let body = taken_in(&app, &paid.tx, &paid).await;
@@ -201,25 +202,25 @@ async fn a_payment_a_broadcaster_took_reads_announced() {
     );
     assert_eq!(posts.call_count("post_beef"), 1, "the door posted once");
 
-    reads(&wallet, &app, &paid.txid, "announced").await;
+    reads(&wallet, &app, &paid.txid, "seen").await;
     let (built, hints, word) = tracked(&wallet, &paid.txid).await.expect("a row");
-    assert_eq!((built, word.as_str()), (1, "announced"));
+    assert_eq!((built, word.as_str()), (1, "seen"));
     assert_eq!(hints.as_array().map(Vec::len), Some(1), "{hints}");
-    assert_eq!(hints[0]["status"], "accepted", "{hints}");
-    assert_eq!(hints[0]["source"], "arc|accepted", "the provider: {hints}");
+    assert_eq!(hints[0]["status"], "seen", "{hints}");
+    assert_eq!(hints[0]["source"], "arc|seen", "the provider: {hints}");
     assert_eq!(
         memory(&wallet, &paid.txid).await,
-        vec![("arc".to_string(), "accepted".to_string())]
+        vec![("arc".to_string(), "seen".to_string())]
     );
 }
 
 /// The door's post taken over a service that keeps no broadcast memory of
 /// its own (the toolbox's plain mock): the door writes the acceptance it
 /// heard itself, so the take is on record and the creator reads
-/// `announced`. Until the 0.14 line the record was the service's alone, and
+/// `seen`. Until the 0.14 line the record was the service's alone, and
 /// this case read `built`.
 #[tokio::test]
-async fn a_post_taken_over_a_service_with_no_memory_reads_announced() {
+async fn a_post_taken_over_a_service_with_no_memory_reads_seen() {
     let paid = Paid::new();
     let (wallet, app, posts) = paid.served().await;
     taken_in(&app, &paid.tx, &paid).await;
@@ -230,8 +231,39 @@ async fn a_post_taken_over_a_service_with_no_memory_reads_announced() {
     );
     assert_eq!(
         memory(&wallet, &paid.txid).await,
-        vec![("arc".to_string(), "accepted".to_string())]
+        vec![("arc".to_string(), "seen".to_string())]
     );
+    reads(&wallet, &app, &paid.txid, "seen").await;
+}
+
+/// A broadcaster that has only received the bytes takes no received payment
+/// (the library's rule, #1010): it is held, the first time and when it is
+/// presented again, and no sat of it is in the balance.
+#[tokio::test]
+async fn a_broadcasters_receipt_alone_holds_the_payment() {
+    let paid = Paid::new();
+    let mut receipt = success_post_beef_result("arc", &[&paid.txid]);
+    receipt.txid_results[0].taken_by = TakenBy::Broadcaster;
+    // The status sources do not know it (the mock's own word is `known`).
+    let absent = serde_json::from_value(json!({
+        "name": "mock", "status": "success",
+        "results": [{ "txid": paid.txid, "status": "unknown" }],
+    }))
+    .unwrap();
+    let mock = MockWalletServices::builder()
+        .post_beef_response(MockResponse::Success(vec![receipt]))
+        .get_status_for_txids_response(MockResponse::Success(absent))
+        .build();
+    let posts = Arc::new(Remembering::new(mock));
+    let (wallet, app) = served_with(&paid.root, Some(&paid.parent), posts).await;
+    for time in ["first", "again"] {
+        let (status, body) = internalize(&app, &paid.tx, paid.payment()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{time}: {body}");
+        assert_eq!(body["code"], 5, "{time}: {body}");
+        let sent = &body["sendWithResults"][0]["status"];
+        assert_eq!(sent, "sending", "{time}: {body}");
+        assert_eq!(balance(&wallet).await, 0, "{time}");
+    }
     reads(&wallet, &app, &paid.txid, "announced").await;
 }
 
@@ -304,26 +336,31 @@ async fn the_key_librarys_client_reads_a_held_payment_as_its_typed_review() {
     server.abort();
 }
 
-/// The repeat of a held payment says what the store holds of its post: where
-/// every broadcaster said no, `invalidTx`, as the first answer did, and not
-/// the `serviceError` of a post nobody answered.
+/// The first answer says what the post drew: where every broadcaster said no,
+/// `invalidTx`. The repeat of a held payment is posted to nobody (#1010): the
+/// library asks the status sources, and where they cannot say it answers
+/// `serviceError`.
 #[tokio::test]
-async fn a_repeat_says_what_the_first_answer_said_of_the_post() {
+async fn a_repeat_of_a_held_payment_is_posted_to_nobody() {
     let paid = Paid::new();
     let mut no = error_post_beef_result("arc", "refused");
     no.txid_results = vec![serde_json::from_value(json!({
-        "txid": paid.txid, "status": "rejected",
+        "txid": paid.txid, "status": "rejected", "holding": "doesNotHold",
     }))
     .unwrap()];
     let posts = posting(MockResponse::Success(vec![no]));
-    let (_wallet, app) = served_with(&paid.root, Some(&paid.parent), posts).await;
+    let (_wallet, app) = served_with(&paid.root, Some(&paid.parent), posts.clone()).await;
     let first = held(&app, &paid).await;
     assert_eq!(
         first["reviewActionResults"][0]["status"], "invalidTx",
         "{first}"
     );
     let again = held(&app, &paid).await;
-    assert_eq!(again["reviewActionResults"], first["reviewActionResults"]);
+    assert_eq!(
+        again["reviewActionResults"][0]["status"], "serviceError",
+        "{again}"
+    );
+    assert_eq!(posts.call_count("post_beef"), 1, "the first answer's alone");
 }
 
 /// The payment's two words in the store: the transaction's, the request's.
@@ -475,7 +512,7 @@ async fn a_second_internalize_of_the_same_body_leaves_the_row_as_it_was() {
         posts.call_count("post_beef")
     );
 
-    reads(&wallet, &app, &paid.txid, "announced").await;
+    reads(&wallet, &app, &paid.txid, "seen").await;
     let twice = tracked(&wallet, &paid.txid).await;
     assert_eq!(twice, once, "the row is unchanged");
     let (_, hints, _) = twice.expect("a row");
@@ -530,11 +567,11 @@ async fn a_body_that_arrives_with_its_proof_reads_mined() {
 /// A store holding a received, unproven payment and no tracker row for it
 /// (as every store written before this door's word): one pass gives it its
 /// row. The payment a broadcaster took (its acceptance in the broadcast
-/// memory) reads `announced`; the one every broadcaster refused reads
+/// memory) reads `seen`; the one every broadcaster refused reads
 /// `built`. A second pass changes neither.
 #[tokio::test]
 async fn a_pass_gives_a_received_payment_with_no_row_its_word() {
-    for (taken, word) in [(true, "announced"), (false, "built")] {
+    for (taken, word) in [(true, "seen"), (false, "built")] {
         let paid = Paid::new();
         let posts = if taken { taking() } else { refusing() };
         let (wallet, app) = served_with(&paid.root, Some(&paid.parent), posts).await;

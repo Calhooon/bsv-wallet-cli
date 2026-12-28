@@ -952,12 +952,24 @@ async fn lose(storage: &impl Hand, id: i64) {
     storage.write(lost).await;
 }
 
-/// A received coin whose transaction the toolbox marks failed, through its
-/// own `mark_internalized_tx_failed` (0.13.0: the transaction `failed`, its
-/// outputs `spendable = 0`, no spender), so a change in what the toolbox
-/// writes at the failure shows here.
+/// A coin whose transaction reads `failed` in the store, as the library ends
+/// one: the transaction `failed`, its outputs `spendable = 0`, no spender. By
+/// SQL: the library's own call leaves a payment a broadcaster may hold (#944),
+/// and every one here reads as taken.
 async fn fail(storage: &StorageSqlx, txid: &str) {
-    storage.mark_internalized_tx_failed(txid).await.unwrap();
+    set_status(storage, txid, "failed").await;
+    let closed = sqlx::query("UPDATE outputs SET spendable = 0 WHERE txid = ?").bind(txid);
+    storage.write(closed).await;
+}
+
+/// A node's word on `txid`, on record: from it on the library offers a
+/// received payment's coin under the received rule (#1010).
+async fn node_holds(storage: &StorageSqlx, txid: &str) {
+    use bsv_wallet_toolbox::services::broadcast_memory::BROADCAST_STATUS_SEEN;
+    storage
+        .record_broadcast_status(txid, "arc", BROADCAST_STATUS_SEEN)
+        .await
+        .unwrap();
 }
 
 /// A transaction's stored status.
@@ -1742,6 +1754,7 @@ async fn a_template_under_the_word_carries_its_label_and_keeps_it_aborted() {
         .write_on(&storage)
         .await
         .unwrap();
+    node_holds(&storage, &received).await;
     let services = headers_with(&parent_id, 800, 900);
     let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
     let mut args = pay(1_000);

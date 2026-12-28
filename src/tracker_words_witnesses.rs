@@ -1446,12 +1446,19 @@ async fn assert_no_hold(storage: &StorageSqlx, t: &str) {
 /// `hold` the same T is held).
 #[tokio::test]
 async fn the_by_hand_pass_retires_on_the_definitive_absence_and_keeps_the_bytes_under_release() {
-    for (t, status) in [("f5".repeat(32), "unproven"), ("f6".repeat(32), "sending")] {
-        let (storage, coin, _) = refused_once(&t, status).await;
-        let report = by_hand(&storage, RELEASE_COINS, REJECTED_WORD, Some(NO_RECORD)).await;
-        assert_eq!(report.retired_txids(), vec![t.clone()], "{status}");
-        assert_retired_with_its_bytes(&storage, &t, (coin, 1)).await;
-    }
+    // `unproven` is a take on record: the library ends none on an absence
+    // (its #944), so T and G's coin stand.
+    let t = "f5".repeat(32);
+    let (storage, coin, t_row) = refused_once(&t, "unproven").await;
+    let report = by_hand(&storage, RELEASE_COINS, REJECTED_WORD, Some(NO_RECORD)).await;
+    assert_eq!(report.retired_txids(), Vec::<String>::new());
+    assert_kept(&storage, &t, "unproven", coin, t_row).await;
+
+    let t = "f6".repeat(32);
+    let (storage, coin, _) = refused_once(&t, "sending").await;
+    let report = by_hand(&storage, RELEASE_COINS, REJECTED_WORD, Some(NO_RECORD)).await;
+    assert_eq!(report.retired_txids(), vec![t.clone()]);
+    assert_retired_with_its_bytes(&storage, &t, (coin, 1)).await;
 }
 
 /// The served control: under `release` the follow-up's definitive absence

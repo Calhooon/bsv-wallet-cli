@@ -563,9 +563,9 @@ async fn the_sums_count_a_coin_two_holds_list_once() {
     assert!(balance(&family.storage).await <= before);
 }
 
-/// The served follow-up writes `invalid` over the word that a payment was
-/// beaten: when it is the first to act after that word, the hold is opened
-/// ahead of it, so the family is held all the same.
+/// The served follow-up on a payment that was beaten: the library keeps the
+/// word `doubleSpend` (#944), and when the follow-up is the first to act after
+/// it the family is held all the same.
 #[tokio::test]
 async fn the_follow_up_does_not_hide_a_beaten_family() {
     let family = Family::of(Shape::Ours).await;
@@ -578,7 +578,7 @@ async fn the_follow_up_does_not_hide_a_beaten_family() {
     )
     .await;
     let words = family.words(&family.parent).await;
-    assert_eq!(words, ("failed".into(), "invalid".into()), "overwritten");
+    assert_eq!(words, ("failed".into(), "doubleSpend".into()), "kept");
     family.open_the_columns().await;
     assert_eq!(family.offered_at(&short, 2).await, Vec::<i64>::new());
     let deep = family.services(BEATEN_AT + 1, false);

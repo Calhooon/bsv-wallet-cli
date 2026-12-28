@@ -15,7 +15,7 @@
 //! answered 500 `INTERNAL_ERROR` (or the abort's 400 `ERROR`).
 //!
 //! The store is a file in a temp dir, served in this process by the router
-//! `serve` builds; the second wallet is one row written by SQL on a
+//! `serve` builds; the second wallet is a user and a row it holds, written by SQL on a
 //! connection of its own. "Nothing written" is read off the file by a
 //! third connection that cannot write: every row of every table, before the
 //! calls and after. The wallet is paid 4,500 sats through its door first,
@@ -99,8 +99,8 @@ async fn every_row(db: &Path) -> String {
     all
 }
 
-/// Another program adds a wallet to the file at `db`: one `users` row, on
-/// a connection of its own.
+/// Another program adds a wallet to the file at `db`: one `users` row and
+/// one row it holds, on a connection of its own.
 async fn another_program_adds_a_wallet(db: &Path) {
     let mut conn = SqliteConnectOptions::new()
         .filename(db)
@@ -115,6 +115,14 @@ async fn another_program_adds_a_wallet(db: &Path) {
     .await
     .expect("the second wallet");
     assert_eq!(added.rows_affected(), 1);
+    // A user that holds nothing is no wallet to the library (its #1016).
+    sqlx::query(
+        "INSERT INTO sync_states (user_id, storage_name, ref_num, sync_map) \
+         SELECT MAX(user_id), 'held', 'held', '{}' FROM users",
+    )
+    .execute(&mut conn)
+    .await
+    .expect("what it holds");
     conn.close().await.expect("close");
 }
 

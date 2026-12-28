@@ -419,7 +419,7 @@ beta's unchanged behaviour for an unrelated hash; it is not evidence of
 the invalidation fix. On a new header: the same root, the word stands
 (`a_reorg_whose_new_block_carries_the_root_moves_nothing_and_fetches_nothing`,
 `src/chain_feed_tests.rs:716`); the root gone, `stale` with the re-ask
-`reorg@<forkHeight>` (`a_reorg_on_the_feed_stales_the_word_and_the_new_proof_mines_it`,
+`reorg@<height>`, the word's own (`a_reorg_on_the_feed_stales_the_word_and_the_new_proof_mines_it`,
 `src/chain_feed_tests.rs:192`); no header, suspect until the next tip
 (`step_3_a_reorg_before_the_service_moves_leaves_the_word_suspect_until_the_next_tip`,
 `src/chain_feed_tests.rs:679`).
@@ -745,7 +745,7 @@ files of this pinned map.
 | `src/commands/daemon_tenant.rs` | 403 | The daemon composition: one store, the monitor, the feed, the wallet, the served pass, the abandoned ticker and sweep, the relay poller, the server | wallet host, tracker host, repair |
 | `src/commands/serve.rs` | 51 | The server and the served pass, no monitor | wallet host |
 | `src/commands/serve_fleet.rs` | 383 | Many wallets in one process, each its own port and `.env` | wallet host |
-| `src/commands/tick.rs` | 95 | One run of the toolbox's monitor tasks; refused with no header service | tracker host |
+| `src/commands/tick.rs` | 95 | One run of the monitor tasks `src/monitor_host.rs` leaves on; refused with no header service | tracker host |
 | `src/commands/tracker_tick.rs` | 51 | One pass of the tracker host | tracker host |
 | `src/commands/reconcile_broadcasts.rs` | 271 | The by-hand broadcast reconcile (`run_pass`), dry by default | repair |
 | `src/commands/reconcile_outputs.rs` | 710 | Inputs of live transactions the store shows unspent: re-link, then the spend probe per outpoint: a coin that reads off with nothing keeping it off is offered again on two clean "unspent" answers (#755), a spendable one a mined stranger spent is turned off | repair, explorers (C7) |
@@ -895,7 +895,10 @@ not a variable.
 server and the served pass: use it for production. `serve` is the HTTP
 server and the served pass (every 60 s: the broadcasters' events, the
 tracker's pass, the sweep), with no monitor and no coin-count warning: use
-it for development. The header service publishes a feed of chain events (a
+it for development. Four of the monitor's passes are off, `unfail`, `purge`,
+`review_status` and `fail_abandoned`, and it never ends a received payment by
+the count of its offers: `src/monitor_host.rs` says why, once, for `daemon` and
+`tick`. The header service publishes a feed of chain events (a
 new tip, a reorganisation). This is how the wallet reads it.
 
 - The daemon reads the feed by its page endpoint alone, pulled by the served pass before each tick: one `GET /events` from the stored cursor, more only while `hasMore`, at most 20 pages, none between passes (#618). No stream, no timer of its own.
