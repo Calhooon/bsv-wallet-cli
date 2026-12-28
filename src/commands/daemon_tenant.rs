@@ -210,6 +210,7 @@ pub async fn start(
     let reconcile_enabled = config.daemon.reconcile_abandoned;
     let reconcile_min_age_secs = config.daemon.reconcile_abandoned_min_age_secs;
     tokio::spawn(async move {
+        let stale_asks = crate::commands::cleanup_abandoned::StaleAsks::default();
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
         loop {
             interval.tick().await;
@@ -254,8 +255,8 @@ pub async fn start(
                     reconcile_chain,
                     &reconcile_config,
                     crate::refusal_hold::Road::Daemon,
-                    reconcile_min_age_secs,
-                    true,
+                    (reconcile_min_age_secs, true),
+                    &stale_asks,
                 )
                 .await
                 {

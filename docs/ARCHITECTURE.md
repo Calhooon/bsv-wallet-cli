@@ -564,7 +564,7 @@ guards.
 
 ```mermaid
 flowchart TD
-    T["Trigger<br/>daemon_tenant.rs:228 every 300 s (RECONCILE_ABANDONED)<br/>or cleanup-abandoned --execute"] --> R["cleanup_abandoned.rs reconcile, reconcile_with"]
+    T["Trigger<br/>daemon_tenant.rs:228 every 300 s (RECONCILE_ABANDONED)<br/>or cleanup-abandoned --execute"] --> R["cleanup_abandoned.rs reconcile, reconcile_asking"]
     R --> C["Candidates from our own rows<br/>select_stale_unproven, tracked_inputs"]
     C --> P["Per input: the spend probe<br/>probe_input_spend"]
     P -->|"who spent it (rotating start)"| E["explorers.rs spender<br/>WoC /spent, BananaBlocks /txo"]
@@ -590,7 +590,7 @@ chain sweep (`run_sweep`, `src/broadcast_reconcile.rs:490`). By hand the
 same pass is `cleanup-abandoned` (`run`, `src/commands/cleanup_abandoned.rs:834`),
 a dry run unless `--execute`.
 
-**Hop 2, the candidates.** `reconcile_with`
+**Hop 2, the candidates.** `reconcile_asking`
 (`src/commands/cleanup_abandoned.rs:526`) reads the default basket's
 spendable sum before anything else (`default_basket_sats`, `src/commands/balance.rs`), then
 the wallet's own `unproven` transactions older than the minimum age

@@ -54,9 +54,7 @@ fn why(hold: &OpenHold, waiting: &[MayHold]) -> String {
         format!("{said}; one of the two will be mined, and it may be this one")
     } else if waiting.iter().any(|one| one.why == Why::Took) {
         let said = who_may_hold(waiting, "it");
-        format!(
-            "{said}; its hold stays until its proof"
-        )
+        format!("{said}; its hold stays until its proof")
     } else if hold.reason == crate::refusal_hold::CONTENDED_REASON
         || hold.road == Road::Upgrade.as_str()
     {

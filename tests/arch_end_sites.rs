@@ -118,7 +118,7 @@ const SITES: &[(&str, &str, usize, Is)] = &[
     ("src/broadcast_reconcile.rs", "run_pass", 2, Roads(&["ReconcileHold", "ReconcileRelease"])),
     ("src/broadcast_reconcile.rs", "run_sweep", 2, Roads(&["Sweep", "Recheck"])),
     ("src/commands/cleanup_abandoned.rs", "mark_failed", 2, Roads(&["CleanupHold", "CleanupRelease", "CleanupNoInput"])),
-    ("src/commands/cleanup_abandoned.rs", "reconcile_with", 6, Roads(&["CleanupHold", "CleanupRelease", "CleanupNoInput"])),
+    ("src/commands/cleanup_abandoned.rs", "reconcile_asking", 6, Roads(&["CleanupHold", "CleanupRelease", "CleanupNoInput"])),
     ("src/commands/cleanup_abandoned.rs", "retire_stale_reqs", 1, Roads(&["CleanupHold", "CleanupRelease", "CleanupNoInput"])),
     ("src/commands/cleanup_abandoned.rs", "run", 1, Roads(&["CleanupSet", "Climb"])),
     ("src/commands/drain.rs", "run", 1, No("a new payment, made behind the spend gate of coins that it offers", "a_drain_and_a_split_are_sized_beside_a_held_coin")),
@@ -505,9 +505,9 @@ const ENTRIES: [(&str, &str); 18] = [
     ("Recheck", "run_sweep"),
     ("ReconcileHold", "run_pass"),
     ("ReconcileRelease", "run_pass"),
-    ("CleanupHold", "reconcile_with"),
-    ("CleanupRelease", "reconcile_with"),
-    ("CleanupNoInput", "reconcile_with"),
+    ("CleanupHold", "reconcile_asking"),
+    ("CleanupRelease", "reconcile_asking"),
+    ("CleanupNoInput", "reconcile_asking"),
     ("CleanupSet", "retire_never_announced"),
     ("Climb", "retire_never_announced"),
     ("ReleaseHeld", "release"),
@@ -761,7 +761,12 @@ fn each_road_named_beside_a_place_reaches_it() {
     let entry = |road: &str| ENTRIES.iter().find(|(name, _)| *name == road);
     for (road, enters) in ENTRIES {
         assert!(calls.contains_key(enters), "A12: no function {enters}");
-        let driven = table.contains(&format!("{enters}(")) || enters == "reconcile_with";
+        // The table's own way into that one, with no age between two asks.
+        let by = match enters {
+            "reconcile_asking" => "reconcile_with",
+            other => other,
+        };
+        let driven = table.contains(&format!("{by}("));
         assert!(driven, "A12: the table drives {road} by another door");
     }
     for (file, function, _, is) in SITES {

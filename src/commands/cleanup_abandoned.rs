@@ -138,8 +138,9 @@ pub struct ReconcileReport {
     /// suspect one, so the req is left to the proof pass and the unfail
     /// path. txids.
     pub stale_reqs_known: Vec<String>,
-    /// Those neither absent for certain nor known: kept, asked again next
-    /// pass. txids.
+    /// Those kept: a broadcaster took the transaction or may still have it by
+    /// the wallet's own records, so no provider is asked; or nothing decided
+    /// it, and it is asked again ([`StaleAsks`]). txids.
     pub stale_reqs_kept: Vec<String>,
     /// Whether `execute` actually applied the cleanup.
     pub applied: bool,
@@ -259,29 +260,31 @@ pub async fn reconcile<V: WalletServices>(
     chain: Chain,
     config: &crate::config::Config,
     road: crate::refusal_hold::Road,
-    min_age_secs: i64,
-    execute: bool,
+    (min_age_secs, execute): (i64, bool),
+    asks: &StaleAsks,
 ) -> Result<ReconcileReport> {
     let verifier = BroadcastVerifier::single_pass(chain, config);
     let pool = storage.pool();
     let tick = &crate::tracker_host::TickOptions::from_config(config);
-    reconcile_with(
+    reconcile_asking(
         storage,
         crate::refusal_hold::HoldingAt(
             crate::refusal_hold::Holding::new(config.host.refused_payment_coins, road),
             Some((services, tick)),
         ),
-        min_age_secs,
-        config.reconcile.absence_minutes,
+        (min_age_secs, config.reconcile.absence_minutes),
         execute,
-        |txid: String| {
-            let v = verifier.clone();
-            async move { v.verify_report(&txid).await }
-        },
-        |src: String, vout: u32| async move {
-            let script = stored_locking_script(pool, &src, vout).await;
-            probe_input_spend(services, &src, vout, script.as_deref()).await
-        },
+        asks,
+        (
+            |txid: String| {
+                let v = verifier.clone();
+                async move { v.verify_report(&txid).await }
+            },
+            |src: String, vout: u32| async move {
+                let script = stored_locking_script(pool, &src, vout).await;
+                probe_input_spend(services, &src, vout, script.as_deref()).await
+            },
+        ),
     )
     .await
 }
@@ -574,12 +577,48 @@ fn has_shallow_conflict(our_txid: &str, inputs: &[InputWord]) -> bool {
     )
 }
 
-/// [`reconcile`] with both chain probes injected — the seam the cells drive
+/// When each stale proof request that no record keeps and no answer decided is
+/// asked about again: five minutes after the first ask, then twice as long each
+/// time, up to once a day. One for the life of a process that runs the pass on a
+/// timer; a command has a new one, and asks at once.
+#[derive(Default)]
+pub struct StaleAsks(std::sync::Mutex<std::collections::HashMap<String, (i64, i64)>>);
+
+impl StaleAsks {
+    const FIRST: i64 = 300;
+    const LONGEST: i64 = 86_400;
+
+    fn asks(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, (i64, i64)>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether `txid` is asked about at `now`; the next ask is counted from it.
+    fn due(&self, txid: &str, now: i64) -> bool {
+        let mut asks = self.asks();
+        let wait = match asks.get(txid) {
+            Some((at, _)) if now < *at => return false,
+            Some((_, wait)) => (wait * 2).min(Self::LONGEST),
+            None => Self::FIRST,
+        };
+        asks.insert(txid.to_string(), (now + wait, wait));
+        true
+    }
+
+    /// Forget every request but `stale`, the ones the pass still finds.
+    fn keep(&self, stale: &[String]) {
+        self.asks().retain(|txid, _| stale.contains(txid));
+    }
+}
+
+/// [`reconcile`] with both chain probes injected and nothing asked before — the seam the cells drive
 /// (the real probes hit four networks; the RULE is what is under test). A
 /// bare [`crate::refusal_hold::Holding`] asks no tracker reading: a hold
 /// that ended on a proof is opened again on the definitive absence unless
 /// the store's transaction is `completed`
 /// ([`crate::refusal_hold::hold_on_absence`]).
+#[cfg(test)]
 pub async fn reconcile_with<'a, P, PF, I, IF>(
     storage: &StorageSqlx,
     holding: impl Into<crate::refusal_hold::HoldingAt<'a>>,
@@ -588,6 +627,28 @@ pub async fn reconcile_with<'a, P, PF, I, IF>(
     execute: bool,
     probe: P,
     input_spend: I,
+) -> Result<ReconcileReport>
+where
+    P: Fn(String) -> PF,
+    PF: Future<Output = PresenceReport>,
+    I: Fn(String, u32) -> IF,
+    IF: Future,
+    IF::Output: Into<InputWord>,
+{
+    let asks = StaleAsks::default();
+    let ages = (min_age_secs, absence_minutes);
+    reconcile_asking(storage, holding, ages, execute, &asks, (probe, input_spend)).await
+}
+
+/// [`reconcile`] over the two probes it is handed; a stale request is asked
+/// about when `asks` says.
+async fn reconcile_asking<'a, P, PF, I, IF>(
+    storage: &StorageSqlx,
+    holding: impl Into<crate::refusal_hold::HoldingAt<'a>>,
+    (min_age_secs, absence_minutes): (i64, i64),
+    execute: bool,
+    asks: &StaleAsks,
+    (probe, input_spend): (P, I),
 ) -> Result<ReconcileReport>
 where
     P: Fn(String) -> PF,
@@ -744,22 +805,23 @@ where
     // Proof requests an earlier verdict left polled: (req id, txid, status).
     let stale = select_stale_reqs(pool, min_age_secs).await?;
     report.stale_reqs_checked = stale.len();
+    let still: Vec<String> = stale.iter().map(|row| row.get("txid")).collect();
+    asks.keep(&still);
     let mut retire_reqs: Vec<(i64, String, String)> = Vec::new();
     for row in &stale {
         let req_id: i64 = row.get("proven_tx_req_id");
         let txid: String = row.get("txid");
         let req_status: String = row.get("req_status");
         let age_minutes: i64 = row.get("age_minutes");
+        // One a broadcaster took or keeps may still be mined: its proof is asked,
+        // and the request may be all that says so. A post in flight is waited
+        // for. No answer about its presence changes that, so none is asked for.
+        if stale_req_kept(storage, &txid).await? || !asks.due(&txid, now) {
+            report.stale_reqs_kept.push(txid);
+            continue;
+        }
         let presence = probe(txid.clone()).await;
         match presence_verdict(&presence, age_minutes, absence_minutes) {
-            // One a broadcaster took or keeps may still be mined: its proof is
-            // asked, and the request may be all that says so. A post in flight is
-            // waited for.
-            Verdict::DeadAbsent | Verdict::AbsentPastThreshold
-                if stale_req_kept(storage, &txid).await? =>
-            {
-                report.stale_reqs_kept.push(txid);
-            }
             Verdict::DeadAbsent | Verdict::AbsentPastThreshold => {
                 report.stale_reqs_retired.push(txid.clone());
                 retire_reqs.push((req_id, req_status, txid));
@@ -1166,8 +1228,8 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
         ctx.chain,
         &ctx.config,
         crate::refusal_hold::Road::CleanupAbandoned,
-        0,
-        execute,
+        (0, execute),
+        &StaleAsks::default(),
     )
     .await?;
 
@@ -1248,7 +1310,7 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
 
     if report.stale_reqs_checked > 0 {
         println!(
-            "Proof requests still polled for {} failed transaction(s): retire {}, chain index knows {}, undecided {}.",
+            "Proof requests still polled for {} failed transaction(s): retire {}, chain index knows {}, kept {}.",
             report.stale_reqs_checked,
             report.stale_reqs_retired.len(),
             report.stale_reqs_known.len(),
@@ -1265,7 +1327,7 @@ pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
         }
         for txid in &report.stale_reqs_kept {
             println!(
-                "    keep proof request (undecided, asked again next pass): {}",
+                "    keep proof request (a broadcaster may still have the transaction, or nothing decided it): {}",
                 txid
             );
         }
@@ -2480,8 +2542,8 @@ mod tests {
         assert!(!dry.applied, "a dry run writes nothing");
         assert_eq!(
             probed.borrow().len(),
-            4,
-            "each req is probed, never retired blind"
+            3,
+            "each req that no record keeps is probed, never retired blind"
         );
         for (prefix, attempts, _) in june {
             let txid = format!("{prefix}{}", "0".repeat(64 - prefix.len()));
@@ -2629,8 +2691,9 @@ mod tests {
         ])
         .await;
         let pool = store.pool().clone();
-        insert_req(&store, &"11".repeat(32), "unmined", 3).await;
-        insert_req(&store, &"22".repeat(32), "callback", 0).await;
+        // A request that says a broadcaster took it is asked about by nobody here.
+        insert_req(&store, &"11".repeat(32), "unknown", 3).await;
+        insert_req(&store, &"22".repeat(32), "unsent", 0).await;
         let report = reconcile_with(
             &store,
             RELEASE,
@@ -2655,11 +2718,57 @@ mod tests {
         assert!(!report.has_work() && !report.applied);
         assert_eq!(
             req_state(&pool, &"11".repeat(32)).await,
-            ("unmined".into(), 3)
+            ("unknown".into(), 3)
         );
         assert_eq!(
             req_state(&pool, &"22".repeat(32)).await,
-            ("callback".into(), 0)
+            ("unsent".into(), 0)
+        );
+    }
+
+    /// HOW OFTEN a provider is asked of the requests of failed payments, with the
+    /// pass every five minutes: never of one that the wallet's own records keep,
+    /// and of one that no answer decides nine times the first day and once a day
+    /// from then on.
+    #[tokio::test]
+    async fn a_kept_request_is_never_probed_and_an_undecided_one_ever_less() {
+        let store = store_with(&[
+            (
+                "11".repeat(32).leak(),
+                "failed",
+                "2026-01-01T00:00:00+00:00",
+            ),
+            (
+                "22".repeat(32).leak(),
+                "failed",
+                "2026-01-01T00:00:00+00:00",
+            ),
+        ])
+        .await;
+        insert_req(&store, &"11".repeat(32), "unmined", 0).await;
+        insert_req(&store, &"22".repeat(32), "unknown", 0).await;
+        let (asks, asked) = (StaleAsks::default(), std::sync::Mutex::new(Vec::new()));
+        for _ in 0..3 {
+            let probe = |txid: String| {
+                asked.lock().unwrap().push(txid);
+                async { presence(BroadcastVerification::Inconclusive) }
+            };
+            let spend = |_src: String, _vout: u32| async { InputSpend::Unknown };
+            let report = reconcile_asking(&store, RELEASE, (0, 30), true, &asks, (probe, spend));
+            assert_eq!(report.await.unwrap().stale_reqs_kept.len(), 2);
+        }
+        assert_eq!(*asked.lock().unwrap(), ["22".repeat(32)]);
+
+        let asks = StaleAsks::default();
+        let a_day = |day: i64| {
+            let passes = (0..288).map(|n| day * 86_400 + n * 300);
+            passes.filter(|now| asks.due("a", *now)).count()
+        };
+        assert_eq!([a_day(0), a_day(1), a_day(2), a_day(3)], [9, 1, 1, 1]);
+        asks.keep(&[]);
+        assert!(
+            asks.due("a", 4 * 86_400),
+            "one that is stale again is asked"
         );
     }
 

@@ -149,13 +149,13 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
     // `cleanup-abandoned` ends a payment by its own writes, not the library's.
     (
         "src/commands/cleanup_abandoned.rs",
-        "reconcile_with",
+        "reconcile_asking",
         "kept_above(",
         "write_tx(",
     ),
     (
         "src/commands/cleanup_abandoned.rs",
-        "reconcile_with",
+        "reconcile_asking",
         "kept_above(",
         "mark_failed(",
     ),

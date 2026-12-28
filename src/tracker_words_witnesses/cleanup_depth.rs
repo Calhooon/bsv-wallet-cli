@@ -84,8 +84,8 @@ async fn cleanup(storage: &StorageSqlx, competitor: &str, tip: u32) -> Reconcile
         Chain::Main,
         &config,
         Road::CleanupAbandoned,
-        0,
-        true,
+        (0, true),
+        &crate::commands::cleanup_abandoned::StaleAsks::default(),
     )
     .await
     .unwrap()
