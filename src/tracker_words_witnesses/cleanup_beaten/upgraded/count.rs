@@ -150,12 +150,26 @@ enum Shape {
     PurgedUnderALiveOne,
     /// Built on such a one that gave its coin back; its own coin locked.
     OnAPurgedParent,
+    /// Beaten under an earlier version, its coin given back and its request purged since; a failed
+    /// payment that was never posted is built on it, and on that one that a
+    /// broadcaster has.
+    BeatenAndPurgedTwoBelowALiveOne,
+    /// The same, its request looked at again since and given up as `invalid`.
+    BeatenAndRewordedTwoBelowALiveOne,
+    /// Beaten under an earlier version and given up so, the one that a broadcaster
+    /// has built on it.
+    BeatenAndRewordedUnderALiveOne,
+    /// Built on a failed payment that gave its coin back, whose proof the store has
+    /// all the same; its own coin locked.
+    OnAParentWithAProof,
+    /// The same, the parent's take written down before a road wrote over it.
+    OnAParentTakenOnce,
 }
 
 /// Each shape, the failed payments that the roads hold, and how many more the
 /// count says: one that every broadcaster refused is let go, one that a broadcaster
 /// took waits for the network with no hold.
-const SHAPES: [(Shape, i64, i64); 15] = [
+const SHAPES: [(Shape, i64, i64); 20] = [
     (Shape::Hinted, 1, 0),
     (Shape::HintedAndSpentByAMinedOne, 0, 0),
     (Shape::OfferedAndSpentByAMinedOne, 0, 0),
@@ -171,6 +185,11 @@ const SHAPES: [(Shape, i64, i64); 15] = [
     (Shape::Purged, 1, 0),
     (Shape::PurgedUnderALiveOne, 1, 0),
     (Shape::OnAPurgedParent, 1, 0),
+    (Shape::BeatenAndPurgedTwoBelowALiveOne, 1, 0),
+    (Shape::BeatenAndRewordedTwoBelowALiveOne, 1, 0),
+    (Shape::BeatenAndRewordedUnderALiveOne, 1, 0),
+    (Shape::OnAParentWithAProof, 1, 0),
+    (Shape::OnAParentTakenOnce, 1, 0),
 ];
 
 const FAILED: (&str, &str) = ("failed", "invalid");
@@ -253,6 +272,57 @@ impl Year {
                     .record_broadcast_status(&top.0, "arcade", "accepted");
                 took.await.unwrap();
             }
+            Shape::BeatenAndPurgedTwoBelowALiveOne
+            | Shape::BeatenAndRewordedTwoBelowALiveOne
+            | Shape::BeatenAndRewordedUnderALiveOne => {
+                let beaten = year.payment(&[&mine], ("failed", "doubleSpend")).await;
+                let mut below = beaten.clone();
+                if shape != Shape::BeatenAndRewordedUnderALiveOne {
+                    below = year.payment(&[&beaten], FAILED).await;
+                }
+                let (top, _) = year
+                    .payment(&[&below, &other], ("unproven", "unmined"))
+                    .await;
+                let took = year
+                    .storage
+                    .record_broadcast_status(&top, "arcade", "accepted");
+                took.await.unwrap();
+                if shape == Shape::BeatenAndPurgedTwoBelowALiveOne {
+                    year.back(mine.1).await;
+                }
+                // This version opened the store, and the library's passes came after.
+                year.opened().await;
+                let since = if shape == Shape::BeatenAndPurgedTwoBelowALiveOne {
+                    "DELETE FROM proven_tx_reqs WHERE txid = ?"
+                } else {
+                    "UPDATE proven_tx_reqs SET status = 'invalid', history = '{}' WHERE txid = ?"
+                };
+                for write in [
+                    since,
+                    "UPDATE transactions SET created_at = datetime('now', '-60 days') \
+                     WHERE txid = ?",
+                ] {
+                    let write = sqlx::query(write).bind(&beaten.0);
+                    write.write_on(&year.storage).await.unwrap();
+                }
+            }
+            Shape::OnAParentWithAProof | Shape::OnAParentTakenOnce => {
+                let parent = year.payment(&[&mine], FAILED).await;
+                let sql = if shape == Shape::OnAParentWithAProof {
+                    "INSERT INTO proven_txs (txid, height, idx, merkle_path, raw_tx, block_hash, \
+                       merkle_root, created_at, updated_at) \
+                     SELECT txid, 900000, 0, x'00', raw_tx, '00', '00', datetime('now'), \
+                       datetime('now') FROM transactions WHERE txid = ?"
+                } else {
+                    "INSERT INTO refusal_hold_meta (key, value) VALUES ('taken:' || ?, '1')"
+                };
+                year.opened().await;
+                let write = sqlx::query(sql).bind(&parent.0);
+                write.write_on(&year.storage).await.unwrap();
+                let (txid, _) = year.payment(&[&parent, &other], FAILED).await;
+                year.unanswered(&txid).await;
+                year.back(mine.1).await;
+            }
             Shape::Purged | Shape::PurgedUnderALiveOne | Shape::OnAPurgedParent => {
                 let one = year.payment(&[&mine], FAILED).await;
                 year.answered(&one.0, Said::Refused).await;
@@ -284,9 +354,13 @@ impl Year {
                 }
             }
         }
-        year.storage.index_inputs_again().await.unwrap();
-        crate::store::first_open(&year.storage).await.unwrap();
+        year.opened().await;
         year
+    }
+
+    async fn opened(&self) {
+        self.storage.index_inputs_again().await.unwrap();
+        crate::store::first_open(&self.storage).await.unwrap();
     }
 }
 
@@ -316,8 +390,22 @@ where
 
 #[tokio::test]
 async fn the_owners_count_is_never_under_what_the_roads_hold() {
+    never_under(&SHAPES[..8]).await;
+}
+
+#[tokio::test]
+async fn the_owners_count_is_never_under_what_the_roads_hold_of_a_purged_or_a_taken_one() {
+    never_under(&SHAPES[8..15]).await;
+}
+
+#[tokio::test]
+async fn the_owners_count_is_never_under_what_the_roads_hold_of_a_request_gone_since() {
+    never_under(&SHAPES[15..]).await;
+}
+
+async fn never_under(shapes: &[(Shape, i64, i64)]) {
     let mut wrong = Vec::new();
-    for (shape, holds, more) in SHAPES {
+    for (shape, holds, more) in shapes.iter().copied() {
         let (counted, held) = Box::pin(counted_and_held(|| Year::shaped(shape))).await;
         let held = i64::try_from(held).unwrap();
         println!("{shape:?}: the count says {counted}, the roads hold {held}");
@@ -328,7 +416,7 @@ async fn the_owners_count_is_never_under_what_the_roads_hold() {
     assert_eq!(wrong, [""; 0]);
 }
 
-/// The two tables that the file makes on a store with none are the wallet's own,
+/// The three tables that the file makes on a store with none are the wallet's own,
 /// column for column, so a copy it was run on is a store as before.
 #[tokio::test]
 async fn the_owners_count_makes_no_table_of_its_own() {
@@ -338,7 +426,8 @@ async fn the_owners_count_makes_no_table_of_its_own() {
             let sql = "SELECT m.name || '.' || c.name || ' ' || c.type || ' ' || c.'notnull' \
                          || ' ' || COALESCE(c.dflt_value, '') || ' ' || c.pk \
                        FROM sqlite_master m JOIN pragma_table_info(m.name) c \
-                       WHERE m.name IN ('refusal_holds', 'tracker_states') ORDER BY 1";
+                       WHERE m.name IN ('refusal_holds', 'refusal_hold_meta', 'tracker_states') \
+                       ORDER BY 1";
             let read = sqlx::query_scalar::<_, String>(sql).fetch_all(&pool);
             read.await.unwrap()
         }

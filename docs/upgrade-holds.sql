@@ -2,12 +2,13 @@
 -- where a road of this version would end or free something of theirs, under
 -- REFUSED_PAYMENT_COINS=hold (#746). Run it on a COPY of the store that a command
 -- of this version has opened once: it needs the wallet library's tables tx_inputs
--- and broadcast_seen, and makes the two of the wallet's own that it reads where a
--- store has none. At most: one that every broadcaster refused is counted and is let
+-- and broadcast_seen, and makes the three of the wallet's own that it reads where
+-- a store has none. At most: one that every broadcaster refused is counted and is let
 -- go, and one that a broadcaster took is counted and waits for the network with no
 -- hold. `src/tracker_words_witnesses/cleanup_beaten/upgraded/count.rs` runs this file
 -- beside every road.
 CREATE TABLE IF NOT EXISTS refusal_holds (txid TEXT PRIMARY KEY, opened_at INTEGER NOT NULL, road TEXT NOT NULL, reason TEXT NOT NULL, held_inputs INTEGER NOT NULL, held_satoshis INTEGER NOT NULL, ended_at INTEGER, ended_by TEXT, CHECK (ended_by IS NULL OR ended_by IN ('proof','competitor','operator')));
+CREATE TABLE IF NOT EXISTS refusal_hold_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tracker_states (txid TEXT PRIMARY KEY, built INTEGER NOT NULL DEFAULT 1, hints TEXT NOT NULL DEFAULT '[]', bump TEXT, word TEXT NOT NULL DEFAULT 'unknown', height INTEGER, header_hash TEXT, reask TEXT, asks INTEGER NOT NULL DEFAULT 0, next_ask_at INTEGER, reannounce_beef BLOB, reannounce_at INTEGER, on_accept TEXT, updated_at INTEGER NOT NULL DEFAULT 0, chain TEXT NOT NULL DEFAULT '[]', verdict TEXT, follow_up TEXT);
 WITH RECURSIVE
   -- What each payment spends, by its bytes or by the coin's own row.
@@ -84,6 +85,8 @@ WITH RECURSIVE
        AND COALESCE(julianday(t.created_at), 0) < julianday('now') - 29
     UNION SELECT txid FROM refusal_holds WHERE ended_at IS NULL
     UNION SELECT txid FROM broadcast_seen WHERE status <> 'rejected'
+    UNION SELECT txid FROM proven_txs
+    UNION SELECT substr(key, 7) FROM refusal_hold_meta WHERE key LIKE 'taken:%'
     UNION SELECT txid FROM tracker_states WHERE word IN ('handed', 'announced', 'seen', 'mined', 'stale')
       OR hints LIKE '%ccepted%' OR hints LIKE '%een%' OR hints LIKE '%ined%'
       OR hints LIKE '%resent%'
@@ -104,8 +107,13 @@ SELECT COUNT(*) FROM (
   SELECT h.txid FROM refusal_holds h
     JOIN transactions t ON t.txid = h.txid AND t.status = 'failed' WHERE h.ended_at IS NULL
   UNION
-  -- A beaten payment under one that is not over, which waits for what beat it.
+  -- A beaten payment under one that is not over, which waits for what beat it: by
+  -- its request, or, once that was purged or given up, by the row the first open wrote.
   SELECT l.below FROM line l
-    JOIN proven_tx_reqs r ON r.txid = l.below AND r.status = 'doubleSpend'
+    LEFT JOIN proven_tx_reqs r ON r.txid = l.below
+    LEFT JOIN refusal_holds h ON h.txid = l.below
    WHERE l.txid <> l.below
+     AND (r.status = 'doubleSpend' OR h.ended_by = 'competitor' AND h.reason IN
+       ('beaten under an earlier version: left as it was',
+        'beaten, and neither it nor what is built on it spent a coin of this wallet or left it unspent change'))
      AND (l.txid IN (SELECT txid FROM live) OR l.txid NOT IN (SELECT txid FROM dead)));
