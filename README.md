@@ -1012,7 +1012,9 @@ payment that failed before and that the next pass would hold, where a chain
 index calls a coin it locks unspent, and their sum (`reconcile-broadcasts
 --json`: `wouldHold`), none included, so an upgrade can be read
 on a copy of a store before it is made. An upgrade withholds no coin that was on
-offer. `docs/upgrade-holds.sql` counts the same over a copy, at most.
+offer. `docs/upgrade-holds.sql`, run on
+a copy, counts every failed payment that any command or pass could come to hold,
+or keep for the network: that number or fewer will wait.
 
 The served `createAction` holds too. When its post draws no accepting word and
 the payment is then found absent, it is retired at once (502

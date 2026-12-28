@@ -493,10 +493,9 @@ async fn a_hold_opens_where_a_coin_would_be_freed_and_lists_no_coin_on_offer() {
                 vec![]
             }
         );
+        // Those of the year and this one: the count is of `hold`.
         let counted = year.would_hold_by_the_query().await;
-        if left == Left::Post {
-            assert_eq!(counted, 1, "the owner's count is of `hold`");
-        }
+        assert_eq!(counted, 10, "{left:?}");
 
         year.first_passes(coins, false).await;
         assert_eq!(year.on_offer().await, offered, "{coins:?}");
@@ -588,11 +587,10 @@ async fn an_old_payments_locked_coin_comes_back_by_a_pass_and_a_release() {
     }
 }
 
-/// U5's preview and U6's count on the store of a year: nothing.
+/// U5's preview on the store of a year: nothing.
 #[tokio::test]
-async fn the_preview_and_the_owners_count_say_nothing_of_a_year() {
+async fn the_preview_says_nothing_of_a_year() {
     let year = Year::full().await;
-    assert_eq!(year.would_hold_by_the_query().await, 0);
     let preview = |coins| crate::refusal_hold::hold_preview(&year.storage, coins);
     let held = preview(RefusedPaymentCoins::Hold).await.unwrap().unwrap();
     assert_eq!(held.would_hold, []);
@@ -601,13 +599,4 @@ async fn the_preview_and_the_owners_count_say_nothing_of_a_year() {
     assert_eq!(released, None);
 }
 
-impl Year {
-    /// The owner's count, `docs/upgrade-holds.sql`, on this store.
-    async fn would_hold_by_the_query(&self) -> i64 {
-        let sql = include_str!("../../../docs/upgrade-holds.sql");
-        sqlx::query_scalar(sql)
-            .fetch_one(self.storage.pool())
-            .await
-            .unwrap()
-    }
-}
+mod count;
