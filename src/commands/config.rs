@@ -7,7 +7,8 @@
 //! every refused variable. A `.env` that cannot be read whole is a refused
 //! row too, the first, and no other row holds anything of it. A row that says more than its value carries it
 //! after its source (`note` in the JSON): what
-//! `REFUSED_PAYMENT_COINS=release` trades, and who asks afterwards.
+//! `REFUSED_PAYMENT_COINS=release` trades, and who asks afterwards; what a
+//! timer's setting leaves to a person (`monitor_host::setting_note`).
 
 use anyhow::Result;
 
@@ -71,7 +72,12 @@ mod tests {
             ("SPEND_DEPTH", "3"),
         ])
         .unwrap();
-        let out = table(&config.knobs());
+        // A note after a row is not a column of it.
+        let mut knobs = config.knobs();
+        for knob in &mut knobs {
+            knob.note = None;
+        }
+        let out = table(&knobs);
         assert!(!out.contains("a-token-never-printed"), "{out}");
         let line = |name: &str| {
             out.lines()

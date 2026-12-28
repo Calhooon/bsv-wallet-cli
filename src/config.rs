@@ -497,11 +497,12 @@ impl HostSettings {
 #[derive(Debug, Clone)]
 pub struct ReconcileSettings {
     /// `BROADCAST_RECONCILE`: `0` or `false` (any case) turn the served
-    /// loop off; on otherwise.
+    /// loop off; on otherwise. The loop ends no payment and frees no coin
+    /// ([`crate::monitor_host`]).
     pub enabled: bool,
     /// `BROADCAST_RECONCILE_INTERVAL_SECS`, default 60, at least 5.
     pub interval_secs: u64,
-    /// `BROADCAST_ABSENCE_MINUTES`, default 30.
+    /// `BROADCAST_ABSENCE_MINUTES`, default 30: the by-hand commands' alone.
     pub absence_minutes: i64,
 }
 
@@ -599,9 +600,10 @@ pub struct DaemonSettings {
     /// `MIN_UTXOS`, default 3: below it the daemon warns.
     pub min_utxos: usize,
     /// `RECONCILE_ABANDONED`: `0` or `false` (any case) turn the abandoned
-    /// reconcile off; on otherwise.
+    /// reconcile off; on otherwise. No effect in this version: no timer runs
+    /// it ([`crate::monitor_host`]).
     pub reconcile_abandoned: bool,
-    /// `RECONCILE_ABANDONED_MIN_AGE_SECS`, default 3600.
+    /// `RECONCILE_ABANDONED_MIN_AGE_SECS`, default 3600. No effect either.
     pub reconcile_abandoned_min_age_secs: i64,
     /// `RELAY_URL`, when not empty: a `bsv-wallet-relay` to drain.
     pub relay_url: Option<String>,
