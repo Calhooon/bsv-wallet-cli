@@ -113,6 +113,19 @@ async fn kept_by(storage: &StorageSqlx, txid: &str) -> Result<Option<Beside>> {
     Ok(held.then(|| (txid.to_string(), MayBeMined::Held)))
 }
 
+/// `txid` and what is built on it, whose takes the library's call erases from its
+/// broadcast memory, written down first ([`crate::store::takes`]): the rows of them
+/// all.
+async fn takes_saved(storage: &StorageSqlx, txid: &str) -> Result<Vec<i64>> {
+    let mut rows = beside_failed::rows_of(storage.pool(), txid).await?;
+    let above = storage.poisoned_descendants(txid).await?;
+    rows.extend(above.iter().map(|tx| tx.transaction_id));
+    let mut txids: Vec<String> = above.into_iter().map(|tx| tx.txid).collect();
+    txids.push(txid.to_string());
+    crate::store::takes::save(storage, &txids).await?;
+    Ok(rows)
+}
+
 /// The judgment of an abort of `reference`: [`abort_refused`], and the rows that
 /// the abort may end, for [`through`].
 async fn abort_judged(
@@ -134,6 +147,7 @@ async fn abort_judged(
                 false => Ok(Vec::new()),
             });
         }
+        takes_saved(storage, &txid).await?;
     }
     Ok(Ok(rows))
 }
@@ -198,6 +212,7 @@ pub async fn retire_absent(
     services: &dyn WalletServices,
     txid: &str,
 ) -> Result<Option<RetireOutcome>> {
+    takes_saved(storage, txid).await?;
     let call = storage.retire_undeliverable_txid(services, txid, "invalid");
     let done = match through(storage, &[], call).await? {
         Ok(done) => done?,
@@ -262,9 +277,7 @@ pub async fn retire_set(
     word: &str,
     judged: Option<&str>,
 ) -> Result<std::result::Result<PoisonReport, Beside>> {
-    let mut ends = beside_failed::rows_of(storage.pool(), root).await?;
-    let above = storage.poisoned_descendants(root).await?;
-    ends.extend(above.iter().map(|tx| tx.transaction_id));
+    let ends = takes_saved(storage, root).await?;
     let call = storage.retire_poisoned_chain(services, root, word, true);
     let done = match through(storage, &ends, call).await? {
         Ok(done) => done?,

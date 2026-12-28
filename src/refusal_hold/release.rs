@@ -989,6 +989,7 @@ fn taker(posts: &PostRecord) -> Option<&str> {
 ///
 /// A failed read or write.
 async fn claim(storage: &StorageSqlx, txid: &str) -> Result<Result<Option<String>, Refusal>> {
+    crate::store::takes::save(storage, &[txid.to_string()]).await?;
     Ok(
         match crate::store::refusal_hold::claim_request(storage, txid).await? {
             Claim::Sending => Err(Refusal::Sending),

@@ -593,6 +593,15 @@ impl<'a> Cell<'a> {
         wrongly_on_offer(self.storage()).await
     }
 
+    /// What the store knows of who has the payment, and what is built on it.
+    async fn known(&self) -> [Known; 2] {
+        let b = &self.bench.b;
+        [
+            Known::of(&b.storage, &b.parent).await,
+            Known::of(&b.storage, &b.child).await,
+        ]
+    }
+
     /// `cleanup-abandoned`'s own verdict, `txid` found absent everywhere.
     async fn cleanup_absent(&self, txid: &str, holding: Holding) {
         let tick = tick();
@@ -840,6 +849,66 @@ impl Net {
     }
 }
 
+/// What the store knows of who has a payment: that a broadcaster took it, that one
+/// keeps it beside another that spends the same coin, that one may still hold it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Known {
+    taken: bool,
+    contended: bool,
+    may_be_held: bool,
+}
+
+impl Known {
+    async fn of(storage: &StorageSqlx, txid: &str) -> Self {
+        use crate::refusal_hold::release::{kept_on_record, may_hold_now, Why};
+        let kept = kept_on_record(storage, txid).await.unwrap();
+        // As the guard asks it: of one that was posted.
+        let history = crate::store::history_of(storage.pool(), txid).await;
+        let noted = history.unwrap().is_some_and(|history| {
+            !crate::server::post_word::answers::posts(&history, txid).is_empty()
+        });
+        let record = crate::retire_guard::post_record(storage, txid).await;
+        let posted = noted || record.unwrap().is_some_and(|one| one.written_as_leaving);
+        let holding = match posted {
+            true => may_hold_now(storage, txid, None).await.unwrap(),
+            false => Vec::new(),
+        };
+        Self {
+            taken: crate::retire_guard::broadcaster_took(storage.pool(), txid)
+                .await
+                .unwrap(),
+            contended: kept == Some(Why::Contending),
+            may_be_held: !holding.is_empty(),
+        }
+    }
+
+    /// What `self` knew and `after` does not, in words, where nothing `decided` who
+    /// has the payment. A take is a take whatever decides it since: it is forgotten
+    /// by no road.
+    fn lost(self, after: Self, decided: bool) -> Vec<&'static str> {
+        let lost = [
+            (self.taken && !after.taken, "TAKE"),
+            (self.contended && !after.contended && !decided, "CONTENTION"),
+            (
+                self.may_be_held && !after.may_be_held && !decided,
+                "SILENCE",
+            ),
+        ];
+        lost.into_iter()
+            .filter_map(|(lost, word)| lost.then_some(word))
+            .collect()
+    }
+}
+
+/// THE FEW THAT MAY DECIDE who has a payment in `state`, which is or is built on
+/// `parent`: a competitor's checked proof at the depth, of it or of what it is built
+/// on. (Its own checked proof is a take. A broadcaster's refusal is a later word of
+/// the network's, and no road's. The operator's release and the setting's leave the
+/// record as it is and say beside it that it was judged.)
+fn decided(state: State, parent: State) -> bool {
+    state.dead() || parent.dead()
+}
+
 /// What the road did to the parent, `before` and `after` it. A beaten one
 /// failed under its own open hold is not ended: the hold keeps its coins, and
 /// its own proof takes it back.
@@ -892,6 +961,7 @@ async fn wrong(bench: &mut Bench, pair: Pair, nets: &Nets) -> Vec<String> {
             let cell = Cell::of(bench, pair).await;
             cell.stage(road).await;
             let before = cell.seen().await;
+            let knew = cell.known().await;
             cell.go(road, &nets.parent).await;
             let after = cell.seen().await;
             let ended = parent_ended(parent, &before, &after);
@@ -922,6 +992,20 @@ async fn wrong(bench: &mut Bench, pair: Pair, nets: &Nets) -> Vec<String> {
                 let says = word == Some("unmined") || word == Some("doubleSpend") && !kept_by;
                 if says && after.request.as_deref() == Some("invalid") {
                     say(format!("its request's {word:?} OVERWRITTEN"));
+                }
+            }
+            // WHO HAS A PAYMENT IS NOT FORGOTTEN by a road, whatever it did.
+            let knows = cell.known().await;
+            for (whose, at, over) in [
+                ("payment", 0, decided(parent, parent)),
+                (
+                    "CHILD",
+                    1,
+                    child.is_some_and(|child| decided(child, parent)),
+                ),
+            ] {
+                for word in knew[at].lost(knows[at], over) {
+                    say(format!("the {whose}'s {word} LOST"));
                 }
             }
             // THE FACT OF THE STORE, whatever the cell's own answer is.

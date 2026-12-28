@@ -28,26 +28,9 @@ use bsv_wallet_toolbox::storage::PostRecord;
 use bsv_wallet_toolbox::{AuthId, StorageSqlx, WalletStorageReader};
 use sqlx::SqlitePool;
 
+use crate::store::takes;
+
 pub mod door;
-
-/// Request statuses the toolbox writes only once a broadcaster accepted the
-/// transaction or a status source held it (`unmined`; the legacy `callback`
-/// and `unconfirmed`), or a proof landed (`completed`).
-/// `unfail` is a request the library is looking at again. That was once
-/// always a proof in hand; it no longer is (a payment presented again, a
-/// coin's re-check). It stays listed: a guard keeps what it cannot rule out,
-/// so a payment being looked at again is never retired under the look.
-const TAKEN_REQ_STATUSES: [&str; 5] = ["unmined", "callback", "unconfirmed", "completed", "unfail"];
-
-/// Broadcast-memory rows that are an accepting word (`accepted`) or more
-/// (`seen`, `mined`), from any provider or the chain index. `handed` counts
-/// too: the wallet library renames every `accepted` row an older version
-/// wrote to `handed` the first time it opens the store, so for a payment
-/// made before the upgrade `handed` may be the only record of the take.
-/// Since then it says a broadcaster took the post without naming this
-/// transaction. Either way the bytes are out there, and retiring the payment
-/// could spend its coins twice.
-const TAKEN_MEMORY_STATUSES: [&str; 4] = ["accepted", "handed", "seen", "mined"];
 
 /// Tracker words past `built` (`maps/tracker.json`: the hint tier upward,
 /// and `stale`, which was `mined`).
@@ -96,7 +79,7 @@ async fn proof_present_with_request(
 /// proof request past the post (`unfail` included), acceptance in its post
 /// history, or a proof link, a
 /// `proven_txs` row, a completed transaction, a broadcast-memory row with an
-/// accepting word, or the tracker's stored word past `built` or a take among the
+/// accepting word or what the door kept of one ([`takes`]), or the tracker's stored word past `built` or a take among the
 /// hints of its row, which an older release's `conflicted` or `rejected`, written
 /// with no proof, can stand before. A missing
 /// request row or optional proof, memory or tracker table says nothing.
@@ -109,7 +92,7 @@ async fn proof_present_with_request(
 pub async fn broadcaster_took(pool: &SqlitePool, txid: &str) -> Result<bool> {
     let req = proof_request(pool, txid).await?;
     if req.as_ref().is_some_and(|(s, _, history)| {
-        TAKEN_REQ_STATUSES.contains(&s.as_str())
+        takes::REQUEST.contains(&s.as_str())
             || serde_json::from_str(history)
                 .is_ok_and(|value| history_has_acceptance(&value, txid) || a_post_took(&value))
     }) || proof_present_with_request(pool, txid, req.as_ref()).await?
@@ -131,12 +114,12 @@ pub async fn broadcaster_took(pool: &SqlitePool, txid: &str) -> Result<bool> {
                 .bind(txid)
                 .fetch_all(pool)
                 .await?;
-        if rows
-            .iter()
-            .any(|s| TAKEN_MEMORY_STATUSES.contains(&s.as_str()))
-        {
+        if rows.iter().any(|s| takes::MEMORY.contains(&s.as_str())) {
             return Ok(true);
         }
+    }
+    if takes::saved(pool, txid).await?.is_some() {
+        return Ok(true);
     }
     if table_exists(pool, "tracker_states").await? {
         let row: Option<(String, String)> =
@@ -360,7 +343,7 @@ async fn forgotten(pool: &SqlitePool, txid: &str) -> Result<bool> {
 /// A failed read.
 pub async fn who_has_it(pool: &SqlitePool, txid: &str) -> Result<Option<String>> {
     let word = crate::store::refusal_hold::request_word(pool, txid).await?;
-    Ok(word.filter(|word| word == "doubleSpend" || TAKEN_REQ_STATUSES.contains(&word.as_str())))
+    Ok(word.filter(|word| word == "doubleSpend" || takes::REQUEST.contains(&word.as_str())))
 }
 
 /// Whether a broadcaster took `txid` ([`broadcaster_took`]) and nobody let it go
@@ -378,7 +361,7 @@ async fn still_taken(storage: &StorageSqlx, txid: &str) -> Result<bool> {
         return Ok(true);
     }
     let word = crate::store::refusal_hold::request_word(pool, txid).await?;
-    if word.is_some_and(|word| TAKEN_REQ_STATUSES.contains(&word.as_str())) {
+    if word.is_some_and(|word| takes::REQUEST.contains(&word.as_str())) {
         return Ok(true);
     }
     let released = end_of(pool, txid).await?.filter(|end| end.by == "operator");
@@ -393,7 +376,7 @@ async fn still_taken(storage: &StorageSqlx, txid: &str) -> Result<bool> {
 
 /// Whether a record says that `txid` was taken at `at` or later: a proof of it,
 /// whenever it came; the post record's word, written after the release; a post's
-/// note; the broadcast memory's row; or a hint on the tracker's row. In the same
+/// note; the broadcast memory's row, or what was kept of one; or a hint on the tracker's row. In the same
 /// second it is taken for later. (A release leaves no take on the request, so one
 /// that reads there is later too: [`still_taken`] asks that first.)
 async fn taken_since(pool: &SqlitePool, txid: &str, at: i64) -> Result<bool> {
@@ -423,10 +406,16 @@ async fn taken_since(pool: &SqlitePool, txid: &str, at: i64) -> Result<bool> {
         .bind(at)
         .fetch_all(pool)
         .await?;
-        let took = |word: &String| TAKEN_MEMORY_STATUSES.contains(&word.as_str());
+        let took = |word: &String| takes::MEMORY.contains(&word.as_str());
         if rows.iter().any(took) {
             return Ok(true);
         }
+    }
+    if takes::saved(pool, txid)
+        .await?
+        .is_some_and(|then| then >= at)
+    {
+        return Ok(true);
     }
     if !table_exists(pool, "tracker_states").await? {
         return Ok(false);

@@ -34,6 +34,7 @@ pub mod respend;
 pub mod send_with;
 pub mod shared;
 pub mod subject;
+pub mod takes;
 pub mod unvouched;
 
 /// The table `table` has the column `column`, read on the reader. The
