@@ -931,8 +931,9 @@ pub fn word_label(word: &Word) -> &'static str {
 fn reask_label(reask: &Reask) -> String {
     let word = reask.label();
     match reask {
-        Reask::Reorg { fork_height } => format!("{word}@{fork_height}"),
-        Reask::Fork { height } | Reask::ProofFailed { height } => format!("{word}@{height}"),
+        Reask::Reorg { height } | Reask::Fork { height } | Reask::ProofFailed { height } => {
+            format!("{word}@{height}")
+        }
         Reask::Hint(hint) => format!("{word}:{}", hint.source),
         _ => word.to_string(),
     }

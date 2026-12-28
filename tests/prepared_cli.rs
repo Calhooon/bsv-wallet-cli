@@ -734,7 +734,7 @@ fn abort_action_refuses_a_payment_a_broadcaster_took() {
 /// The post of `txid` as the wallet library records it on the payment's
 /// request: one broadcaster, its definitive refusal.
 async fn posted(storage: &StorageSqlx, txid: &str) {
-    use bsv_wallet_toolbox::services::{PostBeefResult, PostTxResultForTxid};
+    use bsv_wallet_toolbox::services::{Holding, PostBeefResult, PostTxResultForTxid, TakenBy};
     let refusal = PostBeefResult {
         name: "ArcadeV2".to_string(),
         status: "error".to_string(),
@@ -746,6 +746,8 @@ async fn posted(storage: &StorageSqlx, txid: &str) {
             data: None,
             orphan_mempool: false,
             service_error: false,
+            holding: Holding::DoesNotHold,
+            taken_by: TakenBy::default(),
             block_hash: None,
             block_height: None,
             notes: Vec::new(),

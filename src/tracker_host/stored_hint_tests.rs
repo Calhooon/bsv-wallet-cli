@@ -413,7 +413,7 @@ async fn a_held_row_is_read_as_stored_and_offered_nothing_by_every_other_reader(
 #[test]
 fn every_reask_is_shown_opening_with_the_crates_word_and_every_kind_is_covered() {
     let cases = [
-        (Reask::Reorg { fork_height: 900 }, "reorg@900"),
+        (Reask::Reorg { height: 900 }, "reorg@900"),
         (Reask::Fork { height: 901 }, "fork@901"),
         (
             Reask::Hint(Hint::new("arcade|seen", HintStatus::Seen, OBSERVED)),
