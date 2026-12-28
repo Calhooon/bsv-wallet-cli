@@ -69,6 +69,9 @@ pub(super) enum Place {
     Masked,
     /// The notes of a version from before the library kept a post record.
     Notes,
+    /// The one note that the releases before those left of a first post that
+    /// nobody took: its outcome in a word (`immediateBroadcastHint`).
+    Hint,
     /// What its request reads.
     Request,
     /// This wallet's tracker.
@@ -130,12 +133,13 @@ const WORDS: [Word; 7] = [
     Word::Refused,
     Word::Orphan,
 ];
-const PLACES: [Place; 9] = [
+const PLACES: [Place; 10] = [
     Place::Record,
     Place::BesideRefusal,
     Place::BesideSilence,
     Place::Masked,
     Place::Notes,
+    Place::Hint,
     Place::Request,
     Place::Tracker,
     Place::Seen,
@@ -292,10 +296,13 @@ impl State {
         } = self;
         // Where a word is known.
         match (word, place) {
+            (W::Took, P::Hint) => {
+                return Some("the library left that note only of a post that nobody took")
+            }
             (W::Took, _) | (_, P::Record) => {}
             (W::Contends | W::Orphan, P::BesideRefusal | P::BesideSilence | P::Masked) => {}
             (W::Unanswered, P::BesideRefusal) => {}
-            (W::Contends | W::Orphan | W::Unanswered | W::Refused, P::Notes) => {}
+            (W::Contends | W::Orphan | W::Unanswered | W::Refused, P::Notes | P::Hint) => {}
             (W::Contends | W::Orphan, _) => {
                 return Some("its posts' records alone keep a contention or an orphan's word")
             }
@@ -313,7 +320,7 @@ impl State {
             }
             let its_own = matches!(
                 (word, place),
-                (_, P::BesideRefusal | P::BesideSilence | P::Notes)
+                (_, P::BesideRefusal | P::BesideSilence | P::Notes | P::Hint)
                     | (W::Refused | W::Took | W::Contends | W::Orphan, P::Record)
             );
             if its_own {
@@ -399,7 +406,9 @@ impl State {
         match self.word {
             Word::Contends => Some(Exit::Network),
             // Old notes do not tell it from a contention.
-            Word::Orphan if before && self.place == Place::Notes => Some(Exit::Network),
+            Word::Orphan if before && matches!(self.place, Place::Notes | Place::Hint) => {
+                Some(Exit::Network)
+            }
             // Left as it was when this version came: nobody waits for it.
             Word::Unanswered | Word::Orphan if before => None,
             // A failed one is never offered again: it is held, and released.

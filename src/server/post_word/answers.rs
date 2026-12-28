@@ -21,6 +21,15 @@
 //! an entry is read as the payment's only when it names the payment's
 //! `txid`; one that names none is silence about it.
 //!
+//! The releases of the library before `processActionPost` left another note of
+//! that first post, and only where nobody took the payment:
+//! `immediateBroadcastHint`, whose `outcome` is the one word of the whole post and
+//! whose `words` are texts, `name: status [what it said]`. It is read as the post
+//! ([`hinted`]) unless a `processActionPost` stands just before it, which is the
+//! same post in full. `lostProofAnnounce` and `broadcasterRefusalHint` say that
+//! the bytes were out and not what was answered: each is a post nobody answered,
+//! where a history records no other.
+//!
 //! A broadcaster's answer is one of three ([`Answer`]). Only a definitive
 //! refusal says it keeps nothing. A fault, a timeout, a word about another
 //! transaction, an orphan word (it holds the bytes and waits for a parent)
@@ -36,6 +45,9 @@ pub const PROCESS_POST: &str = "processActionPost";
 
 /// The note of the library's later offer of a payment still waiting.
 pub const SEND_WAITING: &str = "sendWaitingHint";
+
+/// The notes that say a payment's bytes went out and hold no post's answers.
+const BYTES_WERE_OUT: [&str; 2] = ["lostProofAnnounce", "broadcasterRefusalHint"];
 
 /// The name a post nobody answered is kept under when no note names a
 /// broadcaster at all.
@@ -74,12 +86,79 @@ pub fn posts(history: &str, txid: &str) -> Vec<Post> {
     let Ok(history) = serde_json::from_str::<Value>(history) else {
         return Vec::new();
     };
-    let notes = history.get("notes").and_then(Value::as_array);
-    notes
+    let Some(notes) = history.get("notes").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let what = |note: &Value| note.get("what").and_then(Value::as_str).map(str::to_string);
+    let mut before = None;
+    let mut posts = Vec::new();
+    for note in notes {
+        let kind = what(note);
+        // The library writes both of one post, the hint last.
+        let again = kind.as_deref() == Some(super::IMMEDIATE_HINT)
+            && before.as_deref() == Some(PROCESS_POST);
+        if !again {
+            posts.extend(post_of(note, txid));
+        }
+        before = kind;
+    }
+    if posts.is_empty() {
+        let out = |note: &&Value| what(note).is_some_and(|w| BYTES_WERE_OUT.contains(&w.as_str()));
+        posts.extend(notes.iter().filter(out).map(|note| Post {
+            at: written_at(note),
+            answers: Vec::new(),
+            holds: Vec::new(),
+        }));
+    }
+    posts
+}
+
+/// When `note` was written (unix seconds).
+fn written_at(note: &Value) -> Option<i64> {
+    let when = note.get("when")?.as_str()?;
+    let read = chrono::DateTime::parse_from_rfc3339(when).ok()?;
+    Some(read.timestamp())
+}
+
+/// The post that an `immediateBroadcastHint` records. The library wrote one only
+/// where no broadcaster took the payment, with one `outcome` for them all, so a
+/// broadcaster refused where the outcome is a refusal and the text says so of it, or
+/// it is the only one there; whose word it was among several cannot be told, and
+/// each of those is silent. A double spend or an orphan word is a word that the
+/// payment is kept.
+fn hinted(note: &Value) -> Post {
+    let outcome = note.get("outcome").and_then(Value::as_str).unwrap_or("");
+    let entries: Vec<&str> = note
+        .get("words")
+        .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|note| post_of(note, txid))
-        .collect()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut post = Post {
+        at: written_at(note),
+        answers: Vec::new(),
+        holds: Vec::new(),
+    };
+    for entry in &entries {
+        let Some((name, said)) = entry.split_once(": ") else {
+            continue;
+        };
+        let status = said.split(" [").next().unwrap_or(said);
+        let one = json!({"txid": "", "status": status, "service_error": false});
+        let definitive = serde_json::from_value::<PostTxResultForTxid>(one)
+            .is_ok_and(|one| bsv_wallet_toolbox::storage::is_definitive_rejection(&one));
+        let refused = outcome == "invalidTx" && (definitive || entries.len() == 1);
+        let answer = match refused {
+            true => Answer::Refused,
+            false => Answer::Silent,
+        };
+        post.answers.push((name.to_string(), answer));
+        if matches!(outcome, "doubleSpend" | "orphanMempool") {
+            post.holds.push(name.to_string());
+        }
+    }
+    post
 }
 
 /// The post `note` records, if it records one that handed the bytes over.
@@ -90,13 +169,10 @@ fn post_of(note: &Value, txid: &str) -> Option<Post> {
             .get("words")
             .and_then(|words| serde_json::from_value::<Vec<PostBeefResult>>(words.clone()).ok()),
         SEND_WAITING => note.get("words").and_then(offered),
+        super::IMMEDIATE_HINT => return Some(hinted(note)),
         _ => return None,
     };
-    let at = note
-        .get("when")
-        .and_then(Value::as_str)
-        .and_then(|when| chrono::DateTime::parse_from_rfc3339(when).ok())
-        .map(|when| when.timestamp());
+    let at = written_at(note);
     // A post that failed, or a note that does not read: nobody answered.
     let Some(results) = results else {
         return Some(Post {
@@ -679,10 +755,98 @@ mod tests {
     #[test]
     fn other_notes_record_no_post() {
         let notes = [
-            json!({"what": "immediateBroadcastHint", "when": when(0), "outcome": "invalidTx"}),
             json!({"what": "doorPost", "user": 1, "instance": "arcade", "word": "465"}),
+            json!({"what": "aLaterName", "when": when(0)}),
         ];
         assert!(posts(&history(&notes), T).is_empty());
         assert!(unanswered(&history(&notes), T).is_empty());
+    }
+
+    /// An `immediateBroadcastHint` at minute 0, as the releases 0.13.1 to 0.13.10
+    /// of the library wrote it.
+    fn hint(outcome: &str, words: Value) -> Value {
+        json!({"what": "immediateBroadcastHint", "when": when(0), "outcome": outcome,
+            "attempts": 1, "words": words, "nextReaskMinutes": 2})
+    }
+
+    /// The first post of an earlier release, which left no other note of it.
+    #[test]
+    fn the_hint_of_an_earlier_release_is_the_post_it_tells_of() {
+        let one = |outcome: &str, words: Value| {
+            let read = posts(&history(&[hint(outcome, words)]), T);
+            assert_eq!(read.len(), 1, "{outcome}");
+            assert_eq!(read[0].at, at(0), "{outcome}");
+            read.into_iter().next().unwrap()
+        };
+        let named = |name: &str, answer| (name.to_string(), answer);
+
+        let silent = one("serviceError", json!(["ArcadeV2: error [timed out]"]));
+        assert_eq!(silent.answers, [named("ArcadeV2", Answer::Silent)]);
+        // The post itself failed, in either form the library wrote.
+        assert!(one("serviceError", json!([])).answers.is_empty());
+        let failed = one("serviceError", json!([{"error": "connection reset"}]));
+        assert!(failed.answers.is_empty());
+
+        // One broadcaster was asked, and refused; or each text says so of its own.
+        let refused = one(
+            "invalidTx",
+            json!(["ArcadeV2: error [REJECTED: fee too low]"]),
+        );
+        assert_eq!(refused.answers, [named("ArcadeV2", Answer::Refused)]);
+        assert!(refused.holds.is_empty());
+        let each = one(
+            "invalidTx",
+            json!(["TAAL: 465 [fee]", "ArcadeV2: error [timed out]"]),
+        );
+        let expected = [
+            named("TAAL", Answer::Refused),
+            named("ArcadeV2", Answer::Silent),
+        ];
+        assert_eq!(each.answers, expected);
+        // Which of two refused is not written: neither is known to have.
+        let two = one(
+            "invalidTx",
+            json!(["TAAL: error [fee]", "ArcadeV2: error [timed out]"]),
+        );
+        assert!(two
+            .answers
+            .iter()
+            .all(|(_, answer)| *answer == Answer::Silent));
+
+        for keeps in ["doubleSpend", "orphanMempool"] {
+            let kept = one(keeps, json!(["ArcadeV2: error [x]"]));
+            assert_eq!(kept.answers, [named("ArcadeV2", Answer::Silent)], "{keeps}");
+            assert_eq!(kept.holds, ["ArcadeV2"], "{keeps}");
+        }
+    }
+
+    /// Beside the note that holds the whole post, the hint is that post again, and
+    /// changes nothing that is read; after a later offer it is one of its own.
+    #[test]
+    fn a_hint_beside_the_whole_post_is_that_post_and_no_other() {
+        let whole = process_post(0, &[refused("arcade"), refused("bitails")]);
+        let hinted = hint(
+            "invalidTx",
+            json!(["arcade: error [x]", "bitails: error [y]"]),
+        );
+        let both = history(&[whole.clone(), hinted.clone()]);
+        assert_eq!(posts(&both, T), posts(&history(&[whole.clone()]), T));
+        assert!(every_broadcaster_refused(&both, T));
+        let offer = offer_naming(5, &[("arcade", "465", false)]);
+        assert_eq!(posts(&history(&[whole, offer, hinted]), T).len(), 3);
+    }
+
+    /// The notes that say the bytes were out, and nothing of an answer, are posts
+    /// nobody answered; beside a post's own note they say nothing new.
+    #[test]
+    fn a_note_that_the_bytes_were_out_is_a_post_where_there_is_no_other() {
+        for what in BYTES_WERE_OUT {
+            let note = json!({"what": what, "when": when(0)});
+            let read = posts(&history(&[note.clone()]), T);
+            assert_eq!((read.len(), read[0].at), (1, at(0)), "{what}");
+            assert!(read[0].answers.is_empty(), "{what}");
+            let whole = process_post(0, &[refused("arcade")]);
+            assert!(every_broadcaster_refused(&history(&[whole, note]), T));
+        }
     }
 }

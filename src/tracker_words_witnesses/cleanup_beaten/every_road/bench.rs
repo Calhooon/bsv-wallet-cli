@@ -139,9 +139,31 @@ async fn noted(storage: &StorageSqlx, txid: &str, word: Word) {
         Word::Orphan => (one.status, one.orphan_mempool) = ("error".to_string(), true),
         _ => {}
     }
-    let at = chrono::Utc::now() - chrono::Duration::hours(2);
-    let note = serde_json::json!({"what": "processActionPost", "when": at.to_rfc3339(),
+    let note = serde_json::json!({"what": "processActionPost", "when": two_hours_ago(),
         "reqStatus": "sending", "attempts": 0, "words": [answer]});
+    only_note(storage, txid, &note).await;
+}
+
+fn two_hours_ago() -> String {
+    (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339()
+}
+
+/// The same as the releases 0.13.1 to 0.13.10 of the library left it.
+async fn hinted(storage: &StorageSqlx, txid: &str, word: Word) {
+    let outcome = match word {
+        Word::Refused => "invalidTx",
+        Word::Contends => "doubleSpend",
+        Word::Orphan => "orphanMempool",
+        _ => "serviceError",
+    };
+    let note = serde_json::json!({"what": "immediateBroadcastHint", "when": two_hours_ago(),
+        "outcome": outcome, "attempts": 1, "words": [format!("{ARCADE}: error [{outcome}]")],
+        "nextReaskMinutes": 2});
+    only_note(storage, txid, &note).await;
+}
+
+/// `note` alone on the request of `txid`, with no post record.
+async fn only_note(storage: &StorageSqlx, txid: &str, note: &serde_json::Value) {
     sqlx::query(
         "UPDATE proven_tx_reqs SET history = json_set(json_remove(history, '$.posts'), \
            '$.notes', json_array(json(?))) WHERE txid = ?",
@@ -435,6 +457,7 @@ impl Bench {
             (Word::None, _) => {}
             (Word::Took, Place::Request) => unanswered_on_record(s, txid).await,
             (word, Place::Notes) => noted(s, txid, word).await,
+            (word, Place::Hint) => hinted(s, txid, word).await,
             (word, Place::BesideRefusal | Place::BesideSilence) => {
                 let answer = match word {
                     Word::Took => Some("success"),

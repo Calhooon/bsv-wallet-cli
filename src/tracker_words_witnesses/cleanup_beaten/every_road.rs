@@ -25,7 +25,8 @@
 //! EVERY_ROAD=0/1 cargo nextest run --bin bsv-wallet the_table_part
 //! ```
 //!
-//! (`EVERY_ROAD=0/3`, `1/3` and `2/3` are its thirds.)
+//! (`EVERY_ROAD=0/3`, `1/3` and `2/3` are its thirds; `EVERY_ROAD_ONLY=Hint` drives
+//! the pairs that name that fact.)
 //!
 //! Not built here: the library's own passes under its monitor (its review pass
 //! and the re-check its un-fail pass ends with), which are not this wallet's
@@ -361,7 +362,7 @@ fn marked(road: Way, state: State) -> State {
         Way::FollowUpRelease | Way::ReconcileRelease | Way::CleanupRelease | Way::CloseRelease
     );
     let by_notes = state.status == Status::Failed
-        && state.place == Place::Notes
+        && matches!(state.place, Place::Notes | Place::Hint)
         && state.word == Word::Unanswered;
     // Not one that was held once, or beaten: another road's.
     match release && by_notes && state.hold == Hold::None && state.rival == Rival::None {
@@ -958,6 +959,14 @@ fn asked_for() -> Vec<Pair> {
         let (at, of) = asked.split_once('/').expect("EVERY_ROAD is at/of");
         (at.parse::<usize>().unwrap(), of.parse::<usize>().unwrap())
     });
+    // The pairs that name a fact, whatever is drawn: `EVERY_ROAD_ONLY=Hint`.
+    if let Ok(only) = std::env::var("EVERY_ROAD_ONLY") {
+        let names = |(_, pair): &(usize, Pair)| format!("{pair:?}").contains(&only);
+        let named = every
+            .filter(names)
+            .filter(|(i, _)| whole.is_none_or(|(at, of)| i % of == at));
+        return named.map(|(_, pair)| pair).collect();
+    }
     let kinds = |(parent, child): Pair| {
         CHILD_KINDS.contains(&child) && (PARENT_KINDS.contains(&parent) || NAMED.contains(&parent))
     };
@@ -1045,7 +1054,7 @@ fn the_axes_are_the_product_of_the_facts() {
         .into_iter()
         .map(|pair| ROADS.iter().filter(|road| driven_on(**road, pair)).count())
         .sum();
-    assert_eq!((states, out.len(), cells), (1_621, 16, 535_029), "{out:#?}");
+    assert_eq!((states, out.len(), cells), (1_869, 17, 617_065), "{out:#?}");
     let named = PARENT_KINDS.iter().chain(&NAMED);
     for kind in named.chain(CHILD_KINDS.iter().flatten()) {
         assert!(state::every().contains(kind), "{kind:?}");
