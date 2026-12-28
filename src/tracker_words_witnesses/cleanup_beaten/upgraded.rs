@@ -57,9 +57,12 @@ enum Old {
     /// Beaten by a transaction of somebody else's, and a broadcaster had taken
     /// it: the coin that one took is gone, the other came back.
     BeatenAndTaken,
+    /// Nobody answered its first post, which the releases 0.13.1 to 0.13.10 of
+    /// the library noted in a word alone; its coin came back.
+    KnownByItsHint,
 }
 
-const KINDS: [Old; 10] = [
+const KINDS: [Old; 11] = [
     Old::Unanswered,
     Old::OfferedAgain,
     Old::BelowAFailedParent,
@@ -70,7 +73,17 @@ const KINDS: [Old; 10] = [
     Old::SpentForGood,
     Old::OnALiveParent,
     Old::BeatenAndTaken,
+    Old::KnownByItsHint,
 ];
+
+/// The note an old release left of a post that nobody answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// The post, with each broadcaster's answer.
+    Post,
+    /// Its outcome in a word (`immediateBroadcastHint`).
+    Hint,
+}
 
 /// The store, and the next coin's seed.
 struct Year {
@@ -196,6 +209,23 @@ impl Year {
         posted(&self.storage, txid, at, &[("WoC", Said::Silent)]).await;
     }
 
+    /// The same, as `left` says it.
+    async fn unanswered_as(&self, txid: &str, left: Left) {
+        if left == Left::Post {
+            return self.unanswered(txid).await;
+        }
+        let at = chrono::Utc::now() - chrono::Duration::seconds(A_YEAR);
+        let note = serde_json::json!({"what": "immediateBroadcastHint", "when": at.to_rfc3339(),
+            "outcome": "serviceError", "attempts": 1, "words": ["WoC: no answer"],
+            "nextReaskMinutes": 2});
+        sqlx::query("UPDATE proven_tx_reqs SET history = ? WHERE txid = ?")
+            .bind(serde_json::json!({"notes": [note]}).to_string())
+            .bind(txid)
+            .write_on(&self.storage)
+            .await
+            .unwrap();
+    }
+
     /// One payment of `kind`; its txid.
     async fn plant(&mut self, kind: Old) -> String {
         const FAILED: (&str, &str) = ("failed", "invalid");
@@ -222,6 +252,12 @@ impl Year {
                     let at = chrono::Utc::now().timestamp() - A_YEAR + 600;
                     offered_again(&s, &txid, at, &[("WoC", Said::Silent)]).await;
                 }
+                txid
+            }
+            Old::KnownByItsHint => {
+                let (txid, _) = self.payment(&[&mine], FAILED).await;
+                self.unanswered_as(&txid, Left::Hint).await;
+                self.back(mine.1).await;
                 txid
             }
             Old::BelowAFailedParent | Old::BelowAFailedParentLocked => {
@@ -312,6 +348,14 @@ impl Year {
         open.map(|hold| (hold.txid, hold.reason)).collect()
     }
 
+    /// Every locked coin is due to be asked about.
+    async fn due_again(&self) {
+        sqlx::query("UPDATE locked_input_checks SET next_check_at = datetime('now', '-1 hour')")
+            .write_on(&self.storage)
+            .await
+            .unwrap();
+    }
+
     /// The first passes after the upgrade, `daemon`'s or `serve`'s, two of
     /// each: no chain index answers, so none frees a coin.
     async fn first_passes(&self, coins: RefusedPaymentCoins, daemon: bool) {
@@ -336,7 +380,6 @@ impl Year {
             ..tick()
         };
         crate::store::first_open(s).await.unwrap();
-        crate::refusal_hold::upgrade_at_start(s, coins).await;
         let _ = crate::refusal_hold::log_open_at_start(s).await;
         for _ in 0..2 {
             if daemon {
@@ -419,19 +462,21 @@ async fn a_dead_payments_locked_coin_comes_back_after_an_upgrade() {
 /// dry run's preview names it, and writes nothing.
 #[tokio::test]
 async fn a_hold_opens_where_a_coin_would_be_freed_and_lists_no_coin_on_offer() {
-    for (coins, holds) in [
-        (RefusedPaymentCoins::Hold, true),
-        (RefusedPaymentCoins::Release, false),
+    for (coins, holds, left) in [
+        (RefusedPaymentCoins::Hold, true, Left::Post),
+        (RefusedPaymentCoins::Hold, true, Left::Hint),
+        (RefusedPaymentCoins::Release, false, Left::Post),
+        (RefusedPaymentCoins::Release, false, Left::Hint),
     ] {
         let mut year = Year::full().await;
         let (locked, back) = (year.coin().await, year.coin().await);
         let (txid, _) = year.payment(&[&locked, &back], ("failed", "invalid")).await;
-        year.unanswered(&txid).await;
+        year.unanswered_as(&txid, left).await;
         year.back(back.1).await;
         year.storage.index_inputs_again().await.unwrap();
         let (balance, offered) = (year.balance().await, year.on_offer().await);
         assert!(offered.contains(&back.1));
-        let preview = crate::refusal_hold::upgrade_preview(&year.storage, coins).await;
+        let preview = crate::refusal_hold::hold_preview(&year.storage, coins).await;
         let named = preview
             .unwrap()
             .map(|one| one.would_hold)
@@ -449,18 +494,21 @@ async fn a_hold_opens_where_a_coin_would_be_freed_and_lists_no_coin_on_offer() {
             }
         );
         let counted = year.would_hold_by_the_query().await;
-        assert_eq!(counted, 1, "the owner's count is of `hold`");
+        if left == Left::Post {
+            assert_eq!(counted, 1, "the owner's count is of `hold`");
+        }
 
         year.first_passes(coins, false).await;
         assert_eq!(year.on_offer().await, offered, "{coins:?}");
         assert_eq!(year.balance().await, balance, "{coins:?}");
-        assert_eq!(year.holds().await, [], "{coins:?}: no index answers");
+        assert_eq!(
+            year.holds().await,
+            [],
+            "{coins:?}, {left:?}: no index answers"
+        );
 
         // The index answers, once the coin is due again.
-        sqlx::query("UPDATE locked_input_checks SET next_check_at = datetime('now', '-1 hour')")
-            .write_on(&year.storage)
-            .await
-            .unwrap();
+        year.due_again().await;
         let tick = TickOptions {
             refused_coins: coins,
             ..tick()
@@ -496,12 +544,56 @@ async fn a_hold_opens_where_a_coin_would_be_freed_and_lists_no_coin_on_offer() {
     }
 }
 
+/// THE WAY OUT of an old payment that nobody answered of and that locks a coin
+/// with no hold, under `serve` and under `daemon`: both run the served pass, which
+/// asks a chain index of the coin when it is due and holds the payment where the
+/// coin is called unspent; `release-held` ends the hold, and the next re-check
+/// gives the coin back. Until then `actions --held` lists it and names the acts.
+#[tokio::test]
+async fn an_old_payments_locked_coin_comes_back_by_a_pass_and_a_release() {
+    let hold = RefusedPaymentCoins::Hold;
+    for daemon in [false, true] {
+        for left in [Left::Post, Left::Hint] {
+            let at = format!("daemon {daemon}, {left:?}");
+            let mut year = Year::new().await;
+            let locked = year.coin().await;
+            let (txid, _) = year.payment(&[&locked], ("failed", "invalid")).await;
+            year.unanswered_as(&txid, left).await;
+            year.storage.index_inputs_again().await.unwrap();
+            year.first_passes(hold, daemon).await;
+            assert_eq!(year.holds().await, [], "{at}");
+            let listed = crate::retire_guard::locked_with_no_hold(&year.storage).await;
+            let listed = listed.unwrap();
+            assert_eq!(listed.len(), 1, "{at}: {listed:?}");
+            let said = crate::commands::held::add_locked(String::new(), &listed, false);
+            for act in ["reconcile-broadcasts --execute", "release-held"] {
+                assert!(said.contains(act), "{at}: {said}");
+            }
+
+            year.due_again().await;
+            let answers = MockWalletServices::new();
+            year.passes(&answers, hold, daemon).await;
+            assert_eq!(year.holds().await.len(), 1, "{at}: not held");
+            assert!(!year.on_offer().await.contains(&locked.1), "{at}: offered");
+
+            let said = crate::tracker_words_witnesses::release_held::release(&year.storage, &txid);
+            let said = said.await;
+            let released = matches!(said, crate::refusal_hold::release::Verdict::Released(_));
+            assert!(released, "{at}: {said:?}");
+            year.due_again().await;
+            year.passes(&answers, hold, daemon).await;
+            assert_eq!(year.on_offer().await, [locked.1], "{at}: not back");
+            assert_eq!(year.holds().await, [], "{at}: held again");
+        }
+    }
+}
+
 /// U5's preview and U6's count on the store of a year: nothing.
 #[tokio::test]
 async fn the_preview_and_the_owners_count_say_nothing_of_a_year() {
     let year = Year::full().await;
     assert_eq!(year.would_hold_by_the_query().await, 0);
-    let preview = |coins| crate::refusal_hold::upgrade_preview(&year.storage, coins);
+    let preview = |coins| crate::refusal_hold::hold_preview(&year.storage, coins);
     let held = preview(RefusedPaymentCoins::Hold).await.unwrap().unwrap();
     assert_eq!(held.would_hold, []);
     assert!(held.lines()[0].contains("would hold 0 payment(s)"));

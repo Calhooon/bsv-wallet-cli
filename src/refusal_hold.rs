@@ -35,7 +35,7 @@
 //! stays open and the pass logs `refusal_hold_breach` at error, once a hold
 //! a process and again only when the payment's words change
 //! ([`crate::log_once`]).
-//! A row the upgrade pass held (road `upgrade`) was `failed` before it was
+//! A row of road `upgrade` was `failed` before it was
 //! held, so that word alone is no breach for it. One whose payment has been
 //! recorded beaten since (its request `doubleSpend`) is judged as any other
 //! road's: it waits for its competitor and ends with it at the depth. And so
@@ -52,12 +52,9 @@ pub use crate::store::refusal_hold::{is_held, open_holds, OpenHold, Opened, Open
 use crate::tracker_host::TickOptions;
 
 pub mod beaten;
+mod preview;
 pub mod release;
-mod upgrade;
-pub use upgrade::{
-    preview_when, upgrade_at_start, upgrade_pass, upgrade_preview, upgrade_when, UpgradePreview,
-    UpgradeReport, UPGRADE_REASON,
-};
+pub use preview::{hold_preview, preview_when, HoldPreview};
 #[cfg(test)]
 mod tests;
 
@@ -344,7 +341,9 @@ pub enum Road {
     CleanupAbandoned,
     /// The daemon's abandoned-transaction ticker.
     Daemon,
-    /// The upgrade pass, over a row retired before the hold setting.
+    /// The guard's own opener, over a payment that had failed already
+    /// ([`crate::retire_guard::hold_the_keeper`]); an earlier prerelease's upgrade
+    /// pass, whose word it is.
     Upgrade,
     /// Another transaction beat the payment.
     Beaten,

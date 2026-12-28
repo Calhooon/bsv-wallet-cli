@@ -335,7 +335,7 @@ type LineageTuple = (
 /// wallet than `identity_key`'s is refused as soon as it is open
 /// ([`shared::require_wallet_of`]): before it is made available, before
 /// this version's first-open marker, and before anything its caller starts
-/// on it (the holds' upgrade pass, the monitor, the feed).
+/// on it (the monitor, the feed).
 pub async fn open_shared(
     db: &str,
     identity_key: &str,

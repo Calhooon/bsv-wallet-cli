@@ -720,7 +720,7 @@ async fn recheck_locked(
             }
         }
     }
-    door::recheck_coins(storage, services, limit, execute).await
+    Box::pin(door::recheck_coins(storage, services, limit, execute)).await
 }
 
 /// What [`retire_never_announced`] did.
@@ -830,7 +830,7 @@ pub(crate) async fn retire_never_announced(
     act: &RetireAct<'_>,
 ) -> Result<Guarded> {
     let since = Utc::now();
-    match guarded_retire(storage, services, origin, act).await {
+    match Box::pin(guarded_retire(storage, services, origin, act)).await {
         Ok(done) => Ok(done),
         Err(e) => match unanswered(services, since, &e) {
             Some(why) => Ok(Guarded::Unanswered(why)),
@@ -1331,7 +1331,13 @@ pub async fn run_served_pass<C: bsv_tracker::Clock>(
     };
     let tick = crate::tracker_host::tick(storage, services, clock, tracker).await?;
     let holds = close_holds(storage, services, clock, tracker).await;
-    let sweep = run_sweep(storage, services, true, (absence_minutes, tracker)).await?;
+    let sweep = Box::pin(run_sweep(
+        storage,
+        services,
+        true,
+        (absence_minutes, tracker),
+    ))
+    .await?;
     let guard = crate::spend_guard::run(storage).await?;
     Ok(ServedPassReport {
         sse_events,

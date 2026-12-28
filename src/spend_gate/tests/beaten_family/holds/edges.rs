@@ -237,7 +237,7 @@ async fn a_refused_payment_beaten_before_the_first_open_keeps_its_hold_as_it_was
 }
 
 /// A store only a beta build could leave: a
-/// hold the upgrade pass opened (road `upgrade`), its payment recorded beaten
+/// hold its upgrade pass opened (road `upgrade`), its payment recorded beaten
 /// (`failed`, its request `doubleSpend`) before this version first opened
 /// the store, so the first open wrote it down as beaten before and left the
 /// hold as it stood. The family and the store's identity.
@@ -247,10 +247,10 @@ async fn upgrade_hold_beaten_before() -> Family {
     let now = chrono::Utc::now().timestamp();
     let (road, reason) = (
         crate::refusal_hold::Road::Upgrade,
-        crate::refusal_hold::UPGRADE_REASON,
+        crate::retire_guard::FAILED_UNANSWERED,
     );
     let opened = crate::refusal_hold::open(&storage, &family.parent, road, reason, now).await;
-    assert!(opened.unwrap().is_some(), "the upgrade pass's hold");
+    assert!(opened.unwrap().is_some(), "its hold");
     // A broadcaster never answered its post: nothing offers a failed payment
     // again, so that silence must not keep the hold.
     let silent = [("Bitails", crate::test_support::posts::Said::Faulted)];

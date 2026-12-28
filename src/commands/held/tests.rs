@@ -9,7 +9,8 @@ use serde_json::json;
 use super::{add_to_listing, list, mark, total, why, Marked};
 use crate::commands::balance::answer;
 use crate::refusal_hold::release::{MayHold, Why};
-use crate::refusal_hold::{OpenHold, Road, UPGRADE_REASON};
+use crate::refusal_hold::{OpenHold, Road};
+use crate::retire_guard::FAILED_UNANSWERED;
 use crate::server::post_word::answers::Unanswered;
 use crate::store::refusal_hold::beaten::Sums;
 
@@ -73,7 +74,7 @@ fn balance_and_actions_show_the_hold_only_when_open() {
 
     let reason = "refused by the broadcaster, absent from every chain index";
     let a = marked(hold("aa", Road::Daemon, reason, 4_000), &[]);
-    let b = marked(hold("bb", Road::Upgrade, UPGRADE_REASON, 5_000), &[]);
+    let b = marked(hold("bb", Road::Upgrade, FAILED_UNANSWERED, 5_000), &[]);
     assert_eq!(
         mark(&a, NOW),
         "      held: 4000 sats in 2 input(s) since 1h 5m: refused by every broadcaster that \
@@ -81,7 +82,7 @@ fn balance_and_actions_show_the_hold_only_when_open() {
     );
     assert_eq!(
         mark(&b, NOW),
-        format!("      held: 5000 sats in 2 input(s) since 1h 5m: {UPGRADE_REASON}; bsv-wallet release-held bb")
+        format!("      held: 5000 sats in 2 input(s) since 1h 5m: {FAILED_UNANSWERED}; bsv-wallet release-held bb")
     );
     let holds = [a, b];
     assert_eq!(
@@ -285,6 +286,7 @@ fn a_failed_payment_that_locks_coins_with_no_hold_is_listed_with_its_cause() {
         satoshis: 700,
         kept_by: kept_by.to_string(),
         why,
+        keeper_failed: true,
     };
     let own = one("aa", MayBeMined::Taken);
     assert_eq!(
@@ -306,4 +308,37 @@ fn a_failed_payment_that_locks_coins_with_no_hold_is_listed_with_its_cause() {
     assert_eq!(row["keptBy"], "bb");
     let cause = row["cause"].as_str().unwrap();
     assert!(cause.contains("keeps bb beside another"), "{cause}");
+}
+
+/// The same where the network has no word to say: the act that ends it is named,
+/// whichever payment keeps the coins, held already or not.
+#[test]
+fn a_locked_payment_that_a_release_ends_names_the_act() {
+    use super::add_locked;
+    use crate::retire_guard::{Locked, MayBeMined};
+    let said = |kept_by: &str, why, keeper_failed| {
+        let one = Locked {
+            txid: "aa".to_string(),
+            inputs: 1,
+            satoshis: 700,
+            kept_by: kept_by.to_string(),
+            why,
+            keeper_failed,
+        };
+        add_locked(String::new(), &[one], false)
+    };
+    let silent = said("aa", MayBeMined::MayBeHeld, true);
+    for words in [
+        "did not answer that it keeps nothing",
+        "bsv-wallet reconcile-broadcasts --execute",
+        "bsv-wallet release-held aa --execute",
+    ] {
+        assert!(silent.contains(words), "{words}: {silent}");
+    }
+    let held = said("bb", MayBeMined::Held, true);
+    let act = "bb is held; its coins come back after bsv-wallet release-held bb --execute";
+    assert!(held.contains(act), "{held}");
+    let live = said("bb", MayBeMined::MayBeHeld, false);
+    assert!(live.contains("once bb has failed"), "{live}");
+    assert!(!live.contains("release-held"), "{live}");
 }

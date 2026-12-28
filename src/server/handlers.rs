@@ -1460,9 +1460,9 @@ fn abort_refusal_text(refused: &crate::retire_guard::AbortRefusal, road: Option<
             )
         }
         crate::retire_guard::AbortRefusal::Held(txid) if road == Some(Road::Upgrade.as_str()) => format!(
-            "Invalid operation: transaction {txid} is held since the upgrade: retired before the \
-             hold setting; its inputs were waiting for the re-check; it is not aborted. It stays \
-             until bsv-wallet release-held, or its own proof"
+            "Invalid operation: transaction {txid} is held: it failed here, and a broadcaster \
+             may still have it; it is not aborted. It stays until bsv-wallet release-held, or its \
+             own proof"
         ),
         crate::retire_guard::AbortRefusal::Held(txid) => format!(
             "Invalid operation: transaction {txid} is held: a broadcaster refused it and no chain \

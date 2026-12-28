@@ -830,7 +830,10 @@ mod tests {
             json!(["arcade: error [x]", "bitails: error [y]"]),
         );
         let both = history(&[whole.clone(), hinted.clone()]);
-        assert_eq!(posts(&both, T), posts(&history(&[whole.clone()]), T));
+        assert_eq!(
+            posts(&both, T),
+            posts(&history(std::slice::from_ref(&whole)), T)
+        );
         assert!(every_broadcaster_refused(&both, T));
         let offer = offer_naming(5, &[("arcade", "465", false)]);
         assert_eq!(posts(&history(&[whole, offer, hinted]), T).len(), 3);
@@ -842,7 +845,7 @@ mod tests {
     fn a_note_that_the_bytes_were_out_is_a_post_where_there_is_no_other() {
         for what in BYTES_WERE_OUT {
             let note = json!({"what": what, "when": when(0)});
-            let read = posts(&history(&[note.clone()]), T);
+            let read = posts(&history(std::slice::from_ref(&note)), T);
             assert_eq!((read.len(), read[0].at), (1, at(0)), "{what}");
             assert!(read[0].answers.is_empty(), "{what}");
             let whole = process_post(0, &[refused("arcade")]);

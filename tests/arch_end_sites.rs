@@ -432,7 +432,7 @@ fn the_librarys_ends_are_called_through_the_one_door() {
     let sources = sources();
     let file = sources.iter().find(|one| one.file == DOOR).expect(DOOR);
     let (_, bare) = apart(file);
-    for ((name, call), _) in &door {
+    for (name, call) in door.keys() {
         let from = bare.find(&format!("fn {name}")).expect("the function");
         let body = &bare[from..];
         let body = &body[..body.find("\n}").unwrap_or(body.len())];

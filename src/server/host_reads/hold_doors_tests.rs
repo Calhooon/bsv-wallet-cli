@@ -103,15 +103,15 @@ where
 }
 
 /// Row 7: the abort of a held payment of road `upgrade` (already `failed`
-/// before the hold setting) is refused 409 with the upgrade's words: it
+/// before the hold setting) is refused 409 with words of its own: it
 /// ends by `bsv-wallet release-held` or its own proof, and this host never
 /// asked the broadcaster or the chain indexes of it.
 #[tokio::test]
-async fn abort_of_an_upgrade_row_is_refused_409_with_the_upgrade_words() {
+async fn abort_of_an_upgrade_row_is_refused_409_with_words_of_its_own() {
     let root = PrivateKey::random();
     let (storage, txid, input) = refused(&root.public_key().to_hex(), 0xc4, false).await;
     let road = crate::refusal_hold::Road::Upgrade;
-    let reason = crate::refusal_hold::UPGRADE_REASON;
+    let reason = crate::retire_guard::FAILED_UNANSWERED;
     crate::refusal_hold::open(&storage, &txid, road, reason, 1_800_000_000)
         .await
         .unwrap()
@@ -122,9 +122,9 @@ async fn abort_of_an_upgrade_row_is_refused_409_with_the_upgrade_words() {
     assert_eq!(
         body["message"],
         format!(
-            "Invalid operation: transaction {txid} is held since the upgrade: retired before the \
-             hold setting; its inputs were waiting for the re-check; it is not aborted. It stays \
-             until bsv-wallet release-held, or its own proof"
+            "Invalid operation: transaction {txid} is held: it failed here, and a broadcaster \
+             may still have it; it is not aborted. It stays until bsv-wallet release-held, or its \
+             own proof"
         )
     );
     assert_eq!(state(wallet.storage(), &txid, input).await, before);

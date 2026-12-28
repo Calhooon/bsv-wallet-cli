@@ -37,9 +37,9 @@ pub async fn on_record(storage: &StorageSqlx, holds: Vec<OpenHold>) -> Result<Ve
     Ok(marked)
 }
 
-/// Why the hold stands: that its payment was beaten, the upgrade pass's label
-/// for a row of road `upgrade`, or what the broadcasters answered, `waiting`
-/// those that may still hold it. Refused is said only of a payment every one
+/// Why the hold stands: that its payment was beaten, or what the broadcasters
+/// answered, `waiting` those that may still hold it; of road `upgrade`, whose
+/// payment had failed before it was held, else the reason it was opened with. Refused is said only of a payment every one
 /// of them refused.
 fn why(hold: &OpenHold, waiting: &[MayHold]) -> String {
     let contended = waiting.iter().any(|one| one.why == Why::Contending);
@@ -49,15 +49,15 @@ fn why(hold: &OpenHold, waiting: &[MayHold]) -> String {
             .to_string()
     } else if hold.road == Road::Beaten.as_str() {
         "another transaction beat it and is not SPEND_DEPTH blocks deep yet".to_string()
-    } else if hold.road == Road::Upgrade.as_str() {
-        crate::refusal_hold::UPGRADE_REASON.to_string()
     } else if contended {
         let said = who_may_hold(waiting, "it");
         format!("{said}; one of the two will be mined, and it may be this one")
     } else if waiting.iter().any(|one| one.why == Why::Took) {
         let said = who_may_hold(waiting, "it");
         format!("{said}; its hold stays until its proof")
-    } else if hold.reason == crate::refusal_hold::CONTENDED_REASON {
+    } else if hold.reason == crate::refusal_hold::CONTENDED_REASON
+        || hold.road == Road::Upgrade.as_str()
+    {
         hold.reason.clone()
     } else if waiting.is_empty() {
         "refused by every broadcaster that received it, and absent everywhere".to_string()
@@ -148,6 +148,9 @@ fn cause(locked: &Locked) -> String {
         true => "it".to_string(),
         false => locked.kept_by.clone(),
     };
+    if locked.why.ends_on_its_own() {
+        return ends_by_a_release(locked, &which);
+    }
     let had = match locked.why {
         MayBeMined::Contended => "keeps it beside another that spends the same coin",
         _ => "took it",
@@ -159,8 +162,29 @@ fn cause(locked: &Locked) -> String {
     )
 }
 
+/// The same where the payment that keeps them, `which`, waits for no word of the
+/// network, and which act ends it.
+fn ends_by_a_release(locked: &Locked, which: &str) -> String {
+    let release = format!("bsv-wallet release-held {} --execute", locked.kept_by);
+    if locked.why == MayBeMined::Held {
+        format!("it failed here, and {which} is held; its coins come back after {release}")
+    } else if locked.keeper_failed {
+        format!(
+            "it failed here, and a broadcaster that was sent {which} did not answer that it keeps \
+             nothing, so {which} may still be mined; once a chain index calls one of these coins \
+             unspent {which} is held, by a pass of the running wallet or by bsv-wallet \
+             reconcile-broadcasts --execute, and they come back after {release}"
+        )
+    } else {
+        format!(
+            "it failed here, but {which} is not settled and may still be mined; its coins come \
+             back once {which} has failed"
+        )
+    }
+}
+
 /// What `actions --held` adds of the failed payments that lock coins with no hold
-/// to end (`locked`): nothing where there is none.
+/// of their own (`locked`): nothing where there is none.
 #[must_use]
 pub fn add_locked(listing: String, locked: &[Locked], json_output: bool) -> String {
     if locked.is_empty() {

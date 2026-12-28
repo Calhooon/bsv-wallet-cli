@@ -53,7 +53,7 @@ pub(super) async fn held_unposted(
 ) -> (StorageSqlx, i64, i64) {
     let (storage, coin, t_row) = spent_coin_fixture(t, t_status, req_status).await;
     let reason = if road == Road::Upgrade {
-        crate::refusal_hold::UPGRADE_REASON
+        crate::retire_guard::FAILED_UNANSWERED
     } else {
         ABSENT
     };

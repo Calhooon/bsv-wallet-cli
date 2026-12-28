@@ -903,7 +903,7 @@ async fn wrong(bench: &mut Bench, pair: Pair, nets: &Nets) -> Vec<String> {
         bench.keep(Snapshot::Driven).await;
         for by in exits::ways_of(pair) {
             bench.put_back(Snapshot::Driven).await;
-            if let Some(why) = exits::walk(bench, pair, by, nets).await {
+            if let Some(why) = Box::pin(exits::walk(bench, pair, by, nets)).await {
                 wrong.push(format!(
                     "{road:?} | {parent:?} | {child:?}: STUCK, {by:?}: {why}"
                 ));
@@ -1001,7 +1001,7 @@ async fn wrong_cells(part: usize) -> Vec<String> {
                     let Some(pair) = next else {
                         return all;
                     };
-                    all.extend(wrong(&mut bench, pair, &nets).await);
+                    all.extend(Box::pin(wrong(&mut bench, pair, &nets)).await);
                 }
             })
         })

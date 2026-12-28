@@ -108,7 +108,7 @@ async fn held(parent: Parent) -> (tempfile::TempDir, Family, (String, Vec<String
 /// [`held`], and then the competitor at the depth: no hold is open, X is
 /// offered, and nothing that would turn X on passes the watch.
 async fn let_go_with(parent: Parent) -> (tempfile::TempDir, Family, (String, Vec<String>)) {
-    let (dir, family, was) = held(parent).await;
+    let (dir, family, was) = Box::pin(held(parent)).await;
     let deep = family.services(BEATEN_AT + 1, false);
     passes(&family, &deep, [0, 1]).await;
     offered_again(&family, parent).await;
@@ -141,7 +141,7 @@ async fn a_replaced_block_opens_the_childs_hold_again_as_it_was() {
     for parent in PARENTS {
         for by in [By::Event, By::Pass, By::Spend] {
             let case = format!("{parent:?}, {by:?}");
-            let (_dir, family, was) = let_go_with(parent).await;
+            let (_dir, family, was) = Box::pin(let_go_with(parent)).await;
             let ended = hold_of(&family.storage, &family.parent).await;
             let (markers, _guard) = crate::test_support::Markers::capture();
             by.finds(&family, &replaced(&family, true)).await;
@@ -173,7 +173,7 @@ async fn a_replaced_block_opens_the_childs_hold_again_as_it_was() {
 async fn once_the_parent_is_proven_the_childs_hold_waits_for_its_own_end() {
     for parent in PARENTS {
         let case = format!("{parent:?}");
-        let (_dir, family, was) = let_go_with(parent).await;
+        let (_dir, family, was) = Box::pin(let_go_with(parent)).await;
         let gone = replaced(&family, true);
         passes(&family, &gone, [2, 13]).await;
         assert!(!proof_kept(&family).await, "{case}");
@@ -195,7 +195,7 @@ async fn once_the_parent_is_proven_the_childs_hold_waits_for_its_own_end() {
 /// alive again does, by the close step's own rule for a released hold.
 #[tokio::test]
 async fn a_childs_hold_the_operator_released_is_not_opened_by_a_replaced_block() {
-    let (_dir, family, _) = held(Parent::Before(Road::Daemon)).await;
+    let (_dir, family, _) = Box::pin(held(Parent::Before(Road::Daemon))).await;
     let now = chrono::Utc::now().timestamp();
     let release = crate::store::refusal_hold::end_by_operator;
     let released = release(&family.storage, &family.child, now, true).await;
@@ -218,7 +218,7 @@ async fn a_childs_hold_the_operator_released_is_not_opened_by_a_replaced_block()
 /// go opens it whatever the wait, and so does a block replaced after a look.
 #[tokio::test]
 async fn a_replaced_block_told_again_opens_a_childs_hold_once() {
-    let (_dir, family, was) = let_go_with(Parent::Released).await;
+    let (_dir, family, was) = Box::pin(let_go_with(Parent::Released)).await;
     let t0 = chrono::Utc::now().timestamp();
     let child = std::slice::from_ref(&family.child);
     assert_eq!(replaced_at(&family, t0).await, child);
@@ -423,7 +423,7 @@ async fn a_hold_under_two_beaten_payments_comes_to_rest() {
     for farther in [None, Some(0), Some(1)] {
         for replaced in [0, 1] {
             for (coins, released) in [(Hold, false), (Hold, true), (Release, false)] {
-                let rests = comes_to_rest((farther, replaced), coins, released).await;
+                let rests = Box::pin(comes_to_rest((farther, replaced), coins, released)).await;
                 // Of the other's competitor no proof was found: the setting's end.
                 let by = match coins {
                     Hold => "competitor",
@@ -445,7 +445,7 @@ async fn a_hold_under_two_beaten_payments_comes_to_rest() {
 /// the one replaced: that one ended C's hold, and P's opens it not.
 #[tokio::test]
 async fn a_childs_hold_its_own_competitor_ended_is_left_to_that_one() {
-    let (_dir, family, _) = let_go_with(Parent::Before(Road::Daemon)).await;
+    let (_dir, family, _) = Box::pin(let_go_with(Parent::Before(Road::Daemon))).await;
     super::write(
         &family.storage,
         "INSERT INTO tracker_states (txid, word, verdict) \

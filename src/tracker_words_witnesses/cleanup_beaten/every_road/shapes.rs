@@ -249,7 +249,7 @@ async fn a_hold_ended_without_a_proof_is_not_taken_for_one() {
             all: Net::new(None).await,
         };
         bench.keep(Snapshot::Driven).await;
-        let stuck = exits::walk(&bench, pair, exits::By::Network, &nets).await;
+        let stuck = Box::pin(exits::walk(&bench, pair, exits::By::Network, &nets)).await;
         assert_eq!(stuck, None, "{reason}");
     }
 }
@@ -563,16 +563,17 @@ async fn an_earlier_failed_spender_keeps_the_coin_of_a_later_one() {
                 "{road:?}: its hold does not list the coin"
             );
         }
-        let locked = crate::retire_guard::locked_for_the_network(&s)
-            .await
-            .unwrap();
+        let locked = crate::retire_guard::locked_with_no_hold(&s).await.unwrap();
         let of = |one: &crate::retire_guard::Locked| {
             (one.txid == bench.b.parent, one.kept_by == earlier, one.why)
         };
         let shown = locked.iter().map(of).next();
         // `BackOn` meets a coin that no row names the spender of.
-        let expected = word == Word::Took && road != Way::BackOn;
-        let expected = expected.then_some((true, true, MayBeMined::Taken));
+        let why = match word {
+            Word::Took => MayBeMined::Taken,
+            _ => MayBeMined::Held,
+        };
+        let expected = (road != Way::BackOn).then_some((true, true, why));
         assert_eq!(shown, expected, "{road:?} | {word:?}: {locked:?}");
     }
 }
@@ -672,22 +673,34 @@ async fn no_road_offers_a_coin_that_an_earlier_failed_payment_spends(part: usize
 
 #[tokio::test]
 async fn no_road_offers_the_coin_of_an_earlier_one_0() {
-    no_road_offers_a_coin_that_an_earlier_failed_payment_spends(0).await;
+    Box::pin(no_road_offers_a_coin_that_an_earlier_failed_payment_spends(
+        0,
+    ))
+    .await;
 }
 
 #[tokio::test]
 async fn no_road_offers_the_coin_of_an_earlier_one_1() {
-    no_road_offers_a_coin_that_an_earlier_failed_payment_spends(1).await;
+    Box::pin(no_road_offers_a_coin_that_an_earlier_failed_payment_spends(
+        1,
+    ))
+    .await;
 }
 
 #[tokio::test]
 async fn no_road_offers_the_coin_of_an_earlier_one_2() {
-    no_road_offers_a_coin_that_an_earlier_failed_payment_spends(2).await;
+    Box::pin(no_road_offers_a_coin_that_an_earlier_failed_payment_spends(
+        2,
+    ))
+    .await;
 }
 
 #[tokio::test]
 async fn no_road_offers_the_coin_of_an_earlier_one_3() {
-    no_road_offers_a_coin_that_an_earlier_failed_payment_spends(3).await;
+    Box::pin(no_road_offers_a_coin_that_an_earlier_failed_payment_spends(
+        3,
+    ))
+    .await;
 }
 
 /// A bench whose `parent` spends a coin that an earlier failed payment, recorded

@@ -15,7 +15,6 @@ use crate::tracker_host::tests::{
 
 mod received;
 mod released;
-mod upgrade;
 
 const REASON: &str = "refused by the broadcaster, absent from every chain index";
 const NOW: i64 = 1_800_000_000;

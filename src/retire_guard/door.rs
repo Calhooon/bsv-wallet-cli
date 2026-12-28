@@ -103,7 +103,7 @@ async fn would_keep(storage: &StorageSqlx, ends: &[i64]) -> Result<bool> {
 /// What keeps the coins of the failed payment `txid`: its own open hold too,
 /// which lists none of a coin that it was opened before.
 async fn kept_by(storage: &StorageSqlx, txid: &str) -> Result<Option<Beside>> {
-    if let Some(kept) = coins_kept_by(storage, txid).await? {
+    if let Some(kept) = Box::pin(coins_kept_by(storage, txid)).await? {
         return Ok(Some(kept));
     }
     let held = crate::store::refusal_hold::is_held(storage.pool(), txid).await?;

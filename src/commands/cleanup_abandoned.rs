@@ -1152,10 +1152,10 @@ fn print_descendants(poison: &bsv_wallet_toolbox::PoisonReport, execute: bool) -
 
 pub async fn run(ctx: &WalletContext, execute: bool) -> Result<()> {
     let preview =
-        crate::refusal_hold::upgrade_when(execute, ctx.wallet.storage(), &ctx.config).await;
+        crate::refusal_hold::preview_when(execute, ctx.wallet.storage(), &ctx.config).await;
     for line in preview
         .iter()
-        .flat_map(crate::refusal_hold::UpgradePreview::lines)
+        .flat_map(crate::refusal_hold::HoldPreview::lines)
     {
         println!("{line}");
     }

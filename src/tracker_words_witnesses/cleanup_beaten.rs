@@ -310,12 +310,12 @@ async fn a_replaced_block_holds_again(held: bool) {
 
 #[tokio::test]
 async fn a_held_payment_cleanup_ended_is_held_again_when_the_block_is_replaced() {
-    a_replaced_block_holds_again(true).await;
+    Box::pin(a_replaced_block_holds_again(true)).await;
 }
 
 #[tokio::test]
 async fn a_payment_never_held_that_cleanup_ended_is_held_when_the_block_is_replaced() {
-    a_replaced_block_holds_again(false).await;
+    Box::pin(a_replaced_block_holds_again(false)).await;
 }
 
 /// The payment is ended by its competitor's checked proof at the depth: what

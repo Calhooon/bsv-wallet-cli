@@ -53,7 +53,7 @@ use tracing_subscriber::{EnvFilter, Layer};
 async fn main() -> Result<std::process::ExitCode> {
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    match command(&cli, &matches).await {
+    match Box::pin(command(&cli, &matches)).await {
         Ok(()) => Ok(std::process::ExitCode::SUCCESS),
         Err(fault) => bsv_wallet_cli::not_settled::exit_code(fault, cli.json)
             .map(std::process::ExitCode::from),

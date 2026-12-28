@@ -1467,9 +1467,8 @@ fn refusal_held_reason((holder, road): &(String, String)) -> String {
         )
     } else if *road == Road::Upgrade.as_str() {
         format!(
-            "held: an input of refused payment {holder}, held since the upgrade (retired before \
-             the hold setting; its inputs were waiting for the re-check), until bsv-wallet \
-             release-held or its own proof"
+            "held: an input of payment {holder}, which failed here and a broadcaster may still \
+             have, until bsv-wallet release-held or its own proof"
         )
     } else {
         format!(

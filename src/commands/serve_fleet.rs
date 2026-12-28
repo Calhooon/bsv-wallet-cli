@@ -310,7 +310,7 @@ pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>
     // Then EVERY tenant's store is asked whose wallet it holds, each opened,
     // read once and closed, BEFORE any tenant's store is opened to serve:
     // one tenant's wrong key must not leave another's store written (its
-    // marker, its upgrade pass) or its monitor started.
+    // marker) or its monitor started.
     for (e, key) in entries.iter().zip(&keys) {
         let db = e.db()?;
         let identity = super::daemon_tenant::identity_of(key)?;

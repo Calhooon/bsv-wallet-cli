@@ -24,13 +24,9 @@ use sqlx::{SqliteConnection, SqlitePool};
 pub mod beaten;
 pub mod beside;
 mod released;
-mod upgrade;
 #[cfg(test)]
 pub use released::seam;
 pub use released::{holds_to_close, payment_words, reopen_released};
-pub use upgrade::{
-    hold_upgraded, retired_awaiting_recheck, upgrade_marked, would_hold_upgraded, Retired,
-};
 
 /// The three tables, as the writers create them.
 const SCHEMA: [&str; 3] = [
@@ -65,7 +61,7 @@ pub struct OpenHold {
     pub opened_at: i64,
     /// The road that opened it.
     pub road: String,
-    /// The words for the absence, or the upgrade pass's label.
+    /// Why it was opened, in words.
     pub reason: String,
     /// How many inputs it holds.
     pub held_inputs: i64,

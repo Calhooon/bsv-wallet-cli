@@ -11,7 +11,7 @@ use crate::context::WalletContext;
 
 pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Result<()> {
     let preview =
-        crate::refusal_hold::upgrade_when(execute, ctx.wallet.storage(), &ctx.config).await;
+        crate::refusal_hold::preview_when(execute, ctx.wallet.storage(), &ctx.config).await;
     let verifier = BroadcastVerifier::single_pass(ctx.chain, &ctx.config);
     let opts = ReconcileOptions::for_command(
         execute,
@@ -115,7 +115,7 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Resul
             answer["heldOpen"] = serde_json::json!(report.held_open);
         }
         if let Some(preview) = &preview {
-            answer["upgradePass"] = preview.json();
+            answer["wouldHold"] = preview.json();
         }
         println!("{answer}");
         return Ok(());
@@ -123,7 +123,7 @@ pub async fn run(ctx: &WalletContext, execute: bool, max_probes: usize) -> Resul
 
     for line in preview
         .iter()
-        .flat_map(crate::refusal_hold::UpgradePreview::lines)
+        .flat_map(crate::refusal_hold::HoldPreview::lines)
     {
         println!("{line}");
     }

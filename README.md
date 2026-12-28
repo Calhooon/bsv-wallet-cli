@@ -1007,11 +1007,10 @@ payment a broadcaster keeps beside another transaction of the same coin is not
 absent: `hold` holds it, `release` leaves it as it stands. An
 open hold is never retired by either command or the ticker under either
 value: `release` governs new absences alone. Both commands' dry runs say what
-`--execute` would hold, and write nothing; on a store the upgrade pass has not
-run on, they also list the payments it would hold and their sum
-(`reconcile-broadcasts --json`: `upgradePass`), none included, with each failed
-payment the re-check of locked coins would hold for a coin that a chain index
-calls unspent, so an upgrade can be read
+`--execute` would hold, and write nothing; under `hold` they also list each
+payment that failed before and that the next pass would hold, where a chain
+index calls a coin it locks unspent, and their sum (`reconcile-broadcasts
+--json`: `wouldHold`), none included, so an upgrade can be read
 on a copy of a store before it is made. An upgrade withholds no coin that was on
 offer. `docs/upgrade-holds.sql` counts the same over a copy, at most.
 
@@ -1040,11 +1039,12 @@ open hold, from the oldest) and `bsv-wallet balance` (`held by M refused
 payment(s): S satoshis (bsv-wallet actions --held)` after the balance; the
 held sats are not in it; a beaten payment's are on a line of their own, below); `serve` and `daemon` warn `refusal_holds_open` at
 start, and `GET /health` lists the open holds, each with its road, and their
-share of the default basket. A payment that failed here though a broadcaster took
-it has no hold and locks its coins all the same, until the network settles it:
-`actions --held` lists each after the holds, `not held: S sats in N input(s)
-locked`, with the cause (`--json`: `lockedByFailed`). There is nothing to run for
-one of those.
+share of the default basket. A payment that failed here can lock its coins with no
+hold: `actions --held` lists each after the holds, `not held: S sats in N input(s)
+locked`, with the cause (`--json`: `lockedByFailed`). Where a broadcaster took it,
+the network settles it. Where one was sent it and never answered, the running
+wallet (or `reconcile-broadcasts --execute`) holds it once a chain index calls a
+coin of it unspent, and `release-held` ends that hold.
 
 ### A beaten payment
 
@@ -1161,7 +1161,7 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
    every one has answered, and the hold stands;
 5. the payment is retired as `release` would have retired it, its coins
    back on the retire's rules (a hold of road `upgrade`, a payment already
-   failed before the hold setting, is closed and the locked-input re-check
+   failed before it was held, is closed and the locked-input re-check
    returns its coins). Just before the retire writes, the request is
    claimed: a post that started since step 2 is refused `sending` there.
    When the retire returns, the payment is read again: the hold ends only
