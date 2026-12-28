@@ -532,9 +532,12 @@ reads from the wallet changes with how the feed is read.
 `run_served_pass`) every `BROADCAST_RECONCILE_INTERVAL_SECS` (default 60, at least 5;
 `BROADCAST_RECONCILE=0` turns it off, and then the same loop runs the refusal
 holds' close step alone at that interval, nothing else of the pass): the
-tracker's pass, the poisoned-chain sweep and the spend guard. The sweep retires a failed transaction's unproven
-descendants; it reads no chain index, so a broadcaster's `rejected` row in the
-broadcast memory is a hint, kept on record, and retires nothing. A transaction
+tracker's pass, the refusal holds' close step and the spend guard's holds. With
+no person asking the wallet ends no payment and frees no coin of its own:
+[src/monitor_host.rs](src/monitor_host.rs) lists what is off, what still does
+it (`bsv-wallet cleanup-abandoned`, `reconcile-broadcasts`, `tracker-tick`,
+each run by a person) and what brings it back. A broadcaster's `rejected` row
+in the broadcast memory is a hint, kept on record. A transaction
 is retired only on the definitive absence (the broadcaster's own negative and
 every voting chain index's clean 404), which the follow-up after a served
 broadcast and `reconcile-broadcasts` read; a chain index that could not be
@@ -549,8 +552,7 @@ rows at or above a header that moved. Beyond that it asks only when a row is
 due: a merkle path for a re-ask that is due (at most `TRACKER_MAX_ASKS`,
 default 20, per pass, the words whose root moved ahead of the rest and at most
 four of them, through the toolbox's couriers, below), a re-announce to the
-broadcasters at a lock time, the follow-up of a `stale` word (below), and the
-sweep's re-check of an input held locked past its due time.
+broadcasters at a lock time, and the follow-up of a `stale` word (below).
 
 A reorg is absorbed below the user (the stack's ruling 7 of 2026-10-20,
 `docs/DECISIONS-2026-10-19.md` section 8c). Once per `stale` episode one
@@ -963,10 +965,10 @@ answers the review-actions error, 400 `code` 5 with `sending`; `GET /tx/{txid}` 
 Under `REFUSED_PAYMENT_COINS=hold` (the default) a payment of ours no
 broadcaster took, refused by the broadcaster and absent from every chain index
 (the definitive absence), is not retired by `reconcile-broadcasts --execute`,
-`cleanup-abandoned --execute` or the daemon's ticker: they open a hold, and
+`cleanup-abandoned --execute`: they open a hold, and
 its inputs stay spent by it until its proof, a competitor's checked proof or
 the operator's act ends the hold. Under `release` they retire as before. An
-open hold is never retired by either command or the ticker under either
+open hold is never retired by either command under either
 value: `release` governs new absences alone. Both commands' dry runs say what
 `--execute` would hold, and write nothing; on a store the upgrade pass has not
 run on, they also list the payments it would hold and their sum
@@ -1008,7 +1010,8 @@ is less than `SPEND_DEPTH` blocks deep, a hold of road `beaten` keeps every coin
 of yours that the payment, and everything built on it, spent. None of them is
 offered to a spend or counted in `balance`, the `ui` page, the MCP's
 `wallet_balance` or what `drain` and `split` size, whatever else in the wallet
-marks them spendable. At the depth the hold ends by itself.
+marks them spendable. At the depth `bsv-wallet tracker-tick`, a spending command
+or `release-held` ends the hold; `serve` and `daemon` end none on a competitor.
 
 While that hold is open your change is held too: what the beaten payment, if you
 made it, and every payment you made that is built on it produced, whoever made
@@ -1040,12 +1043,12 @@ the depth. The coin of a payment you received is never held for this.
   after all, the refused one's hold stays open until its own proof or
   `release-held`. A hold you released stays released.
 - In a wallet that only runs spending commands, a spend's own look opens the
-  refused payment's hold again but does not end it: `bsv-wallet tracker-tick`,
-  a pass of `serve` or `daemon`, or `release-held` does.
+  refused payment's hold again but does not end it: `bsv-wallet tracker-tick`
+  or `release-held` does.
 - When your own payment is mined after all, its hold ends, and a coin that a
   failed payment built on it spent is given back only by the locked-input
   re-check.
-- With no daemon running, `send`, `split`, `drain` and `gift-send` look once at
+- `send`, `split`, `drain` and `gift-send` look once at
   these holds before they size the spend or choose coins, for five seconds at
   most; what was not settled by then stays held. `bsv-wallet tracker-tick` looks
   without spending.

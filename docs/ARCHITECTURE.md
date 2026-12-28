@@ -555,15 +555,15 @@ The passes that write the store outside a door are `cleanup-abandoned`
 (`src/commands/reconcile_outputs.rs`), `reconcile-broadcasts`
 (`src/commands/reconcile_broadcasts.rs` over `broadcast_reconcile::run_pass`,
 `src/broadcast_reconcile.rs:358`), `reproof` (`src/commands/reproof.rs`),
-`sync` (`src/commands/sync.rs`), and the served pass's sweep
-(`run_sweep`, `src/broadcast_reconcile.rs:490`). They share the evidence
-reads #79 names; the one followed here is the daemon's abandoned-transaction
-ticker, because it touches money and runs every pass through the two
-guards.
+`sync` (`src/commands/sync.rs`), each run by a person: no timer of this
+wallet's ends a payment or frees a coin (`src/monitor_host.rs` lists what is
+off). They share the evidence reads #79 names; the one followed here is
+`cleanup-abandoned`, because it touches money and runs every pass through the
+two guards.
 
 ```mermaid
 flowchart TD
-    T["Trigger<br/>daemon_tenant.rs:228 every 300 s (RECONCILE_ABANDONED)<br/>or cleanup-abandoned --execute"] --> R["cleanup_abandoned.rs reconcile, reconcile_with"]
+    T["Trigger<br/>cleanup-abandoned --execute, by a person"] --> R["cleanup_abandoned.rs reconcile, reconcile_with"]
     R --> C["Candidates from our own rows<br/>select_stale_unproven, tracked_inputs"]
     C --> P["Per input: the spend probe<br/>probe_input_spend"]
     P -->|"who spent it (rotating start)"| E["explorers.rs spender<br/>WoC /spent, BananaBlocks /txo"]
@@ -580,14 +580,10 @@ flowchart TD
     V -->|"Kept / Inconclusive / on the clock"| K
 ```
 
-**Hop 1, the trigger.** `daemon_tenant::start` spawns the ticker
-(`tokio::spawn`, `src/commands/daemon_tenant.rs:189-307`): every 300 s, when
-`RECONCILE_ABANDONED` is not off, `cleanup_abandoned::reconcile`
-(`src/commands/cleanup_abandoned.rs:187`) runs with `execute` true and the
-minimum age `RECONCILE_ABANDONED_MIN_AGE_SECS`, followed by the poisoned
-chain sweep (`run_sweep`, `src/broadcast_reconcile.rs:490`). By hand the
-same pass is `cleanup-abandoned` (`run`, `src/commands/cleanup_abandoned.rs:834`),
-a dry run unless `--execute`.
+**Hop 1, the trigger.** A person runs `cleanup-abandoned` (`run`,
+`src/commands/cleanup_abandoned.rs`), a dry run unless `--execute`. The
+daemon's 300 s ticker ran it too under `RECONCILE_ABANDONED`; it does not in
+this version.
 
 **Hop 2, the candidates.** `reconcile_with`
 (`src/commands/cleanup_abandoned.rs:526`) reads the default basket's
@@ -668,7 +664,7 @@ The tests are named by their function; `cargo test <name>` runs each.
 
 Two more the code keeps, beside the seven asked: **a retire is the host's
 act on `built` alone** (tracker charter sections 1 and 5; `broadcaster_took`, `src/retire_guard.rs:47`;
-`the_served_sweep_keeps_an_announced_transaction_a_broadcaster_refused_later`,
+`the_served_pass_keeps_an_announced_transaction_a_broadcaster_refused_later`,
 `src/tracker_words_witnesses.rs:295`) and **a broadcaster's word is a hint**
 (broadcaster charter B1; `immediateBroadcastHint`, `src/server/post_word.rs:1-12`;
 `ArcadeEventsTask::apply_event`, `src/arc_ingest.rs:11-21`;
@@ -705,9 +701,9 @@ files of this pinned map.
 | `src/chain_feed.rs` | 474 | The header service's chain-event feed: replay, stream, the cursor, the status, the fault that stops the loop | tracker host |
 | `src/chain_feed_tests.rs` | 941 | Tests: the feed against a scripted header service (reorg, fork, split, decode fault, reconnect, the `stale` follow-up) | tracker host |
 | `src/broadcast_verify.rs` | 2477 | The presence probe after a post: the broadcaster, then the chain indexes as one question, absence only on two clean answers | broadcaster client, explorers (C1) |
-| `src/broadcast_reconcile.rs` | 1793 | The served pass (SSE drain, the tracker's pass, the sweep, the guard), the by-hand `run_pass`, the poisoned-chain sweep | repair, tracker host |
+| `src/broadcast_reconcile.rs` | 1793 | The served pass (SSE drain, the tracker's pass, the holds' close step, the guard's holds), the by-hand `run_pass` with its poisoned-chain retires and re-checks | repair, tracker host |
 | `src/retire_guard.rs` | 225 | Whether a broadcaster ever took a transaction, by the wallet's own records; every retire asks it before it writes | tracker host |
-| `src/respend.rs` | 557 | Rewritten after the pin, a third of the length: `respend`'s refusal (the command opens no store), and what a replacement an earlier version signed still needs: its payment's inputs reserved, a posted one settled on its proof, one never sent ended by the pass | wallet host |
+| `src/respend.rs` | 557 | Rewritten after the pin, a third of the length: `respend`'s refusal (the command opens no store), and what a replacement an earlier version signed still needs: its payment's inputs reserved, a posted one settled on its proof, one never sent left to a person's `abort-action` | wallet host |
 | `src/arc_ingest.rs` | 131 | One ingestion of an Arcade callback payload (webhook or relay) into the toolbox's judgment | broadcaster client |
 | `src/relay.rs` | 587 | The store-and-forward callback receiver's router and queue (one public receiver, many daemons pulling) | broadcaster client |
 | `src/serving.rs` | 1146 | The one loop that serves every listener here (the wallet's server, `serve-fleet`'s, the inspector's, the relay's): the places, the clock, who gives way (section 12, Connections) | plumbing |
@@ -742,7 +738,7 @@ files of this pinned map.
 | `src/commands/receive.rs` | 611 | A payment's BEEF through the courier ladder, then `fund`'s internalize | wallet host, explorers (C2) |
 | `src/commands/sync.rs` | 978 | Leads for payments to the deposit address through the toolbox's `get_utxo_leads`, each received only after its bytes and proof check; `--reconcile-spent` | repair, explorers (C4) |
 | `src/commands/daemon.rs` | 32 | One tenant, ctrl-c | plumbing |
-| `src/commands/daemon_tenant.rs` | 403 | The daemon composition: one store, the monitor, the feed, the wallet, the served pass, the abandoned ticker and sweep, the relay poller, the server | wallet host, tracker host, repair |
+| `src/commands/daemon_tenant.rs` | 403 | The daemon composition: one store, the monitor, the feed, the wallet, the served pass, the coin-count ticker, the relay poller, the server | wallet host, tracker host, repair |
 | `src/commands/serve.rs` | 51 | The server and the served pass, no monitor | wallet host |
 | `src/commands/serve_fleet.rs` | 383 | Many wallets in one process, each its own port and `.env` | wallet host |
 | `src/commands/tick.rs` | 95 | One run of the monitor tasks `src/monitor_host.rs` leaves on; refused with no header service | tracker host |
@@ -894,7 +890,7 @@ not a variable.
 `daemon` is the toolbox's monitor (its background sync tasks) plus the HTTP
 server and the served pass: use it for production. `serve` is the HTTP
 server and the served pass (every 60 s: the broadcasters' events, the
-tracker's pass, the sweep), with no monitor and no coin-count warning: use
+tracker's pass, the holds' close step), with no monitor and no coin-count warning: use
 it for development. Four of the monitor's passes are off, `unfail`, `purge`,
 `review_status` and `fail_abandoned`, and it never ends a received payment by
 the count of its offers: `src/monitor_host.rs` says why, once, for `daemon` and
@@ -935,8 +931,8 @@ answer that they do not hold it; `is_definitive`, `src/broadcast_verify.rs`), us
 offered again. Under `hold`, the default, its coins stay spent by it until
 a proof settles the matter. The record is `src/refusal_hold.rs`.
 
-- `REFUSED_PAYMENT_COINS` says what a refused payment's coins do: `hold`, the default, or `release`, any case; blank reads as unset; any other value refused at start by name; `bsv-wallet config` prints `hold (default)` or `release`; under `hold`, at `reconcile-broadcasts --execute`, `cleanup-abandoned --execute` and the daemon's ticker, the definitive absence of a payment no broadcaster took opens a hold instead of retiring it: the payment keeps its word and its inputs stay spent by it until its proof or a competitor's checked proof at `SPEND_DEPTH` ends the hold; under either value those three never retire a payment whose hold is open, and the ticker asks it no presence probe; under `release` with no open hold they retire as before.
-- The record is `src/refusal_hold.rs` with its tables in `src/store/refusal_hold.rs`, created by a writer when it needs them and never by a read; the served pass's close step ends a hold on its proof (the store's `completed`, or the tracker's checked `mined` word: `mined(h)`, our header at `h` carrying the stored path's root, not suspect, at the spend depth) or a competitor's checked proof, adds `; refusal holds: ...` to its line when a hold is open, opened or ended, and logs `refusal_holds_share` at error when the open holds reach a quarter of the default basket, once when they cross it and then once an hour while they stay past it.
+- `REFUSED_PAYMENT_COINS` says what a refused payment's coins do: `hold`, the default, or `release`, any case; blank reads as unset; any other value refused at start by name; `bsv-wallet config` prints `hold (default)` or `release`; under `hold`, at `reconcile-broadcasts --execute` and `cleanup-abandoned --execute`, the definitive absence of a payment no broadcaster took opens a hold instead of retiring it: the payment keeps its word and its inputs stay spent by it until its proof or a competitor's checked proof at `SPEND_DEPTH` ends the hold; under either value those two never retire a payment whose hold is open; under `release` with no open hold they retire as before.
+- The record is `src/refusal_hold.rs` with its tables in `src/store/refusal_hold.rs`, created by a writer when it needs them and never by a read; the served pass's close step ends a hold on its proof (the store's `completed`, or the tracker's checked `mined` word: `mined(h)`, our header at `h` carrying the stored path's root, not suspect, at the spend depth), and on a competitor's checked proof only when a person runs it (`tracker-tick`, a spending command, `release-held`), adds `; refusal holds: ...` to its line when a hold is open, opened or ended, and logs `refusal_holds_share` at error when the open holds reach a quarter of the default basket, once when they cross it and then once an hour while they stay past it.
 - The served doors read the record, never the setting, and honour an open hold under either value (the served `createAction`'s follow-up alone reads the setting: a post some broadcaster did not answer, found absent, is held by the road `createAction` under `hold` and answered `broadcast.held`, retired at once only when every broadcaster refused it, #746): the spend gate never offers an input of an open hold, whatever its `spendable` column reads (the reason `held: an input of refused payment <txid> ...`); the 402 names the held sum; `abortAction` and `abort-action` of a held payment are 409 `CONFLICT`; `GET /tx/{txid}` adds `held`; the host read `GET /health` names the open holds, their sum, the basket and `pastShare`; with no hold on record every answer is as before.
 - Once a store, under `hold` alone, at `serve` and `daemon` start and at `cleanup-abandoned --execute` and `reconcile-broadcasts --execute`, the upgrade pass holds each payment retired before the hold setting whose inputs wait for the re-check (road `upgrade`) and writes its marker, which creates the record's tables.
 - A held payment an older binary retired stays an open row on the record, its sats counted in the served pass's clause and at the share, until one of its ends.
