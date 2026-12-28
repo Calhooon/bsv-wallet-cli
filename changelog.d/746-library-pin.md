@@ -1,1 +1,1 @@
-- **The wallet library is taken at `fb7acbe0`, the tracker at `04d21abb`, and `bsv-rs` is 0.12.0 (#746).** Building needs Rust 1.89 or later. A payment to a coin made before Genesis is refused as before.
+- **The wallet library is taken at `fb7acbe0`, the tracker at `04d21abb`, and `bsv-rs` is 0.12.0 (#746).** Building needs Rust 1.89 or later. A spend of a coin made before Genesis is refused as before.
