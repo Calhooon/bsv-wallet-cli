@@ -677,7 +677,7 @@ impl<'a> Cell<'a> {
             Way::AbortServed => self.abort(reference).await,
             Way::AbortOnStore => {
                 let auth = AuthId::with_user_id(key().public_key().to_hex(), self.bench.b.user);
-                let _ = crate::retire_guard::abort_on_store(s, &auth, reference).await;
+                let _ = crate::retire_guard::door::abort_on_store(s, &auth, reference).await;
             }
             Way::FollowUpHold | Way::FollowUpRelease => {
                 crate::server::broadcast_follow_up::apply_presence_report(

@@ -477,10 +477,7 @@ pub async fn retire_rejected_broadcast(
             return None;
         }
     }
-    match storage
-        .retire_undeliverable_txid(services, txid, "invalid")
-        .await
-    {
+    match crate::retire_guard::door::retire_absent(storage, services, txid).await {
         Ok(Some(outcome @ RetireOutcome::Retired { restored, kept })) => {
             tracing::warn!(
                 txid = %txid,

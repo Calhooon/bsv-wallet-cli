@@ -103,7 +103,7 @@ use crate::broadcast_verify::{
     BroadcastVerification, BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
 use crate::config::RefusedPaymentCoins;
-use crate::retire_guard::{ended_kept_above, root_kept, MayBeMined};
+use crate::retire_guard::{door, ended_kept_above, root_kept, MayBeMined};
 use crate::tracker_host::{SystemClock, TickOptions, TickReport};
 
 /// Default minutes an unproven transaction must be old before a chain-index
@@ -704,9 +704,7 @@ async fn recheck_locked(
         if !unheld.is_empty() {
             // Held where a coin would be freed now, and nowhere else: the
             // library says which, and writes nothing.
-            let asked = storage
-                .recheck_locked_inputs(services, limit, false)
-                .await?;
+            let asked = door::recheck_coins(storage, services, limit, false).await?;
             for (payment, by) in unheld {
                 let mut coins = asked.checks.iter().filter(|one| one.locked_by == payment);
                 if coins
@@ -722,8 +720,7 @@ async fn recheck_locked(
             }
         }
     }
-    let checked = storage.recheck_locked_inputs(services, limit, execute);
-    Ok(checked.await?)
+    door::recheck_coins(storage, services, limit, execute).await
 }
 
 /// What [`retire_never_announced`] did.
@@ -891,9 +888,7 @@ async fn guarded_retire(
             why,
         });
     }
-    let mut dry = storage
-        .retire_poisoned_chain_from(services, origin, "invalid", false, absence_minutes)
-        .await?;
+    let mut dry = door::set_from(storage, services, origin, absence_minutes).await?;
     // The root, the climb (each a descendant of the root) and the
     // descendants: every transaction of the set that is still retirable.
     let mut members = dry.retirable_txids();
@@ -959,8 +954,13 @@ async fn guarded_retire(
         };
         if kept.is_some() || !retired {
             for root in &roots {
-                let went = storage.retire_poisoned_chain(services, root, "invalid", execute);
-                ended.push(went.await?);
+                if !execute {
+                    ended.push(door::set_of(storage, services, root).await?);
+                } else if let Ok(went) =
+                    door::retire_set(storage, services, root, "invalid").await?
+                {
+                    ended.push(went);
+                }
             }
         }
         let waits = match &kept {
@@ -977,8 +977,7 @@ async fn guarded_retire(
         if waits && !dry.climbed.is_empty() {
             // The climb brought in payments that wait for their own end: the
             // newest goes first, by what is built on it alone.
-            let own = storage.retire_poisoned_chain(services, origin, "invalid", false);
-            let own = own.await?;
+            let own = door::set_of(storage, services, origin).await?;
             kept = match own.outcome {
                 PoisonOutcome::Retired => {
                     let mut asked = own.retirable_txids();
@@ -1026,7 +1025,22 @@ async fn guarded_retire(
         }
         return Ok(parted(ended, Guarded::Ran(dry)));
     }
-    let ran = retire_judged(storage, services, dry).await?;
+    let ran = match retire_judged(storage, services, dry).await? {
+        Ok(ran) => ran,
+        // An earlier failed payment keeps a coin of the set: nothing of it ends.
+        Err((taken, why)) => {
+            if why.ends_on_its_own() {
+                members.clear();
+            }
+            members.push(origin.to_string());
+            let kept = Guarded::Kept {
+                members,
+                taken,
+                why,
+            };
+            return Ok(parted(ended, kept));
+        }
+    };
     if ran.outcome == PoisonOutcome::Retired && live && under_release(act.tick) {
         crate::store::refusal_hold::mark_judged(storage, &[origin]).await?;
     }
@@ -1043,20 +1057,22 @@ fn under_release(tick: &TickOptions) -> bool {
 /// judged in this pass, the one place it is made: only when `dry` says that
 /// the set goes (else `dry` is the answer), and from the root that was judged,
 /// with no second climb: a parent gone absent since would bring in a set
-/// nobody judged.
+/// nobody judged. `Err` where an earlier failed payment keeps a coin of the set
+/// ([`door::beside`]): nothing is written.
 pub(crate) async fn retire_judged(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
     dry: PoisonReport,
-) -> Result<PoisonReport> {
+) -> Result<std::result::Result<PoisonReport, door::Beside>> {
     if dry.outcome != PoisonOutcome::Retired {
-        return Ok(dry);
+        return Ok(Ok(dry));
     }
     let word = crate::store::refusal_hold::tx_status(storage.pool(), &dry.root).await?;
     let said = crate::retire_guard::who_has_it(storage.pool(), &dry.root).await?;
-    let mut ran = storage
-        .retire_poisoned_chain(services, &dry.root, "invalid", true)
-        .await?;
+    let mut ran = match door::retire_set(storage, services, &dry.root, "invalid").await? {
+        Ok(ran) => ran,
+        Err(kept) => return Ok(Err(kept)),
+    };
     if let (Some("failed"), Some(said)) = (word.as_deref(), said) {
         // It failed before: what goes is built on it, and what its request says
         // of who has it is no less so.
@@ -1065,7 +1081,7 @@ pub(crate) async fn retire_judged(
     log_unjudged(&dry, &ran);
     ran.origin = dry.origin;
     ran.climbed = dry.climbed;
-    Ok(ran)
+    Ok(Ok(ran))
 }
 
 /// The real run derives its set again, so a payment built on a member since the
@@ -1882,6 +1898,38 @@ mod tests {
     use bsv_wallet_toolbox::WalletStorageWriter;
     use bsv_wallet_toolbox::WriteOne;
     use std::net::SocketAddr;
+
+    /// A refusal on the broadcaster's own stream is a hint for the pass that
+    /// follows: it ends no payment.
+    #[tokio::test]
+    async fn a_refusal_on_the_stream_ends_no_payment() {
+        crate::test_support::seal_network();
+        let store = storage_with_chain().await;
+        let txid = crate::test_support::fixture_txid(0x5e);
+        crate::test_support::seed_arc_requests(&store, std::slice::from_ref(&txid)).await;
+        let raw = crate::test_support::fixture_raw(&txid);
+        crate::test_support::seed_arc_transaction(&store, &txid, &raw).await;
+        let word = format!(
+            "id: 1\nevent: status\ndata: {{\"txid\":\"{txid}\",\"txStatus\":\"REJECTED\"}}\n\n"
+        );
+        let app = Router::new().route("/events", get(move || async move { word }));
+        let (url, server) = crate::test_support::serve_router(app).await;
+        let sse = ArcadeSse {
+            url,
+            token: "t".to_string(),
+        };
+
+        let (applied, fatal) = drain_sse(&store, &sse).await;
+
+        server.abort();
+        assert_eq!((applied, fatal), (1, vec![txid.clone()]));
+        let word: String = sqlx::query_scalar("SELECT status FROM transactions WHERE txid = ?")
+            .bind(&txid)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_ne!(word, "failed");
+    }
 
     fn rec(txid: &str, provider: &str, status: &str, age_secs: i64) -> BroadcastSeenRecord {
         BroadcastSeenRecord {

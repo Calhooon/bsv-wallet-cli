@@ -122,6 +122,7 @@ pub(super) async fn end_judged(
                 crate::retire_guard::hold_the_keeper(storage, &kept, now).await?;
                 return Ok(false);
             }
+            crate::retire_guard::door::before_its_hold_ends(storage, txid).await?;
             if !end_by_setting(storage, txid, (beaten, judged), now).await? {
                 return Ok(false);
             }

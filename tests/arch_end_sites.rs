@@ -19,45 +19,82 @@
 //! own that says that a payment is over ([`DOORS`]). The library's own passes
 //! under its monitor are not this wallet's calls; the one call that runs them is.
 //!
+//! THE ONE DOOR. The library's own calls that end a payment or give a coin back
+//! ([`LIBRARY`]) stand in `src/retire_guard/door.rs` alone, found by their names:
+//! it asks first whether an earlier failed payment, which may still be mined,
+//! spends a coin that the call would free.
+//!
 //! A road named beside a place reaches it, by the calls of the shipped code
-//! ([`ENTRIES`]); a reason that a place is no road names the test that holds it.
+//! ([`ENTRIES`]); a reason that a place is no road names the test that holds it,
+//! and that test comes to the place by the calls of the code.
 
 mod arch_support;
 
 use arch_support::{calls, root, sources};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The wallet library's calls that write what a payment or a coin is, and this
-/// wallet's own functions that end or free what they are handed, or that say of
-/// a payment that it is over, known to the network or to be looked at later: a
-/// new caller of one is a new place.
-const DOORS: [&str; 26] = [
+/// The wallet library's calls, at the pin, that end a payment or give a coin of
+/// one back, by name: a call of one of them stands in [`DOOR`] alone. The last
+/// seven are its own passes', which this wallet makes no call of.
+const LIBRARY: [&str; 13] = [
+    "abort_action",
+    "retire_poisoned_chain",
+    "retire_poisoned_chain_from",
+    "retire_undeliverable_txid",
+    "recheck_locked_inputs",
+    "retire_undeliverable_tx",
+    "abort_abandoned",
+    "mark_transaction_rejected",
+    "mark_internalized_tx_failed",
+    "review_status",
+    "purge_data",
+    "unfail",
+    "ask_queued_competitor_proofs",
+];
+
+/// The one file that calls them.
+const DOOR: &str = "src/retire_guard/door.rs";
+
+/// The wallet library's other calls that write what a payment or a coin is, the
+/// functions of [`DOOR`], and this wallet's own functions that end or free what
+/// they are handed, or that say of a payment that it is over, known to the
+/// network or to be looked at later: a new caller of one is a new place.
+const DOORS: [&str; 35] = [
     "ingest_merkle_proof",
     "apply_event",
     "relinquish_output",
     "internalize_action",
     "create_action",
+    "create_action_offering",
     "sign_action",
     "run_once",
-    "end(storage",
+    "Monitor::new",
+    "Monitor::with_options",
+    "end_hold",
+    "end_hold_in",
     "mark_judged",
     "put_off",
+    "put_off_again",
     "raise_seen_root",
-    "abort_action",
-    "abort_abandoned",
-    "retire_poisoned_chain",
-    "retire_poisoned_chain_from",
-    "retire_undeliverable_txid",
-    "recheck_locked_inputs",
+    "abort_by_wallet",
+    "abort_on_store",
+    "retire_absent",
+    "retire_set",
+    "recheck_coins",
+    "before_its_hold_ends",
+    "lock_under",
+    "heal_holds",
     "turn_on",
     "end_by_operator",
     "end_by_competitor",
     "end_by_setting",
     "end_under_root",
     "claim_request",
+    "unclaim_request",
     "retire_never_announced",
     "retire_judged",
     "recheck_locked",
+    "abort_guarded",
 ];
 
 /// What a place is.
@@ -74,10 +111,10 @@ use Is::{No, Roads};
 #[rustfmt::skip]
 const SITES: &[(&str, &str, usize, Is)] = &[
     ("src/arc_ingest.rs", "ingest_arc_payload", 1, No("a broadcaster's pushed word: it raises a payment to taken or asks for a proof; a refusal is a hint and writes no end", "every_arcade_webhook_body_gets_the_toolbox_verdict")),
-    ("src/broadcast_reconcile.rs", "drain_sse", 1, No("the same word, replayed by the broadcaster's stream and read by the same library call", "every_arcade_webhook_body_gets_the_toolbox_verdict")),
-    ("src/broadcast_reconcile.rs", "guarded_retire", 6, Roads(&["Sweep", "ReconcileHold", "ReconcileRelease", "CleanupSet", "Climb", "ReleaseHeld"])),
-    ("src/broadcast_reconcile.rs", "recheck_locked", 4, Roads(&["Recheck", "Sweep", "ReconcileHold", "ReconcileRelease"])),
-    ("src/broadcast_reconcile.rs", "retire_judged", 1, Roads(&["Sweep", "ReconcileHold", "ReconcileRelease", "CleanupSet", "Climb", "ReleaseHeld"])),
+    ("src/broadcast_reconcile.rs", "drain_sse", 1, No("the same word, replayed by the broadcaster's stream and read by the same library call", "a_refusal_on_the_stream_ends_no_payment")),
+    ("src/broadcast_reconcile.rs", "guarded_retire", 4, Roads(&["Sweep", "ReconcileHold", "ReconcileRelease", "CleanupSet", "Climb", "ReleaseHeld"])),
+    ("src/broadcast_reconcile.rs", "recheck_locked", 5, Roads(&["Recheck", "Sweep", "ReconcileHold", "ReconcileRelease"])),
+    ("src/broadcast_reconcile.rs", "retire_judged", 2, Roads(&["Sweep", "ReconcileHold", "ReconcileRelease", "CleanupSet", "Climb", "ReleaseHeld"])),
     ("src/broadcast_reconcile.rs", "run_pass", 2, Roads(&["ReconcileHold", "ReconcileRelease"])),
     ("src/broadcast_reconcile.rs", "run_sweep", 2, Roads(&["Sweep", "Recheck"])),
     ("src/commands/cleanup_abandoned.rs", "mark_failed", 2, Roads(&["CleanupHold", "CleanupRelease", "CleanupNoInput"])),
@@ -89,34 +126,45 @@ const SITES: &[(&str, &str, usize, Is)] = &[
     ("src/commands/reconcile_outputs.rs", "link_spent", 1, No("a coin on offer that a confirmed transaction spends is turned off under its spender: locked, none freed", "phase_b_relinks_when_the_confirmed_spender_is_ours")),
     ("src/commands/reconcile_outputs.rs", "phase_a", 2, No("a coin on offer that a live payment of ours spends is turned off under it: locked, none freed", "phase_a_relinks_an_input_of_a_live_tx_the_db_shows_unspent")),
     ("src/commands/reconcile_outputs.rs", "phase_c", 1, Roads(&["BackOn"])),
-    ("src/commands/sync.rs", "sync_leads", 1, No("a coin on offer that a proven transaction spends is taken off offer: none freed", "the_reconcile_relinquishes_only_on_a_spender_bound_by_bytes_outpoint_and_root")),
-    ("src/commands/tick.rs", "run", 1, No("the wallet library's own passes under its monitor, once: no call of this wallet's", "the_tick_a_dry_run_and_three_monitor_passes_raise_no_seen_root")),
+    ("src/commands/sync.rs", "sync_leads", 1, No("a coin on offer that a proven transaction spends is taken off offer: none freed", "missing_from_one_explorers_set_is_could_not_decide_never_spent")),
+    ("src/commands/daemon_tenant.rs", "start", 1, No("the wallet library's own passes under its monitor: no call of this wallet's", "a_tenant_starts_the_librarys_passes_and_a_payment_out_stands")),
+    ("src/commands/tick.rs", "run", 2, No("the wallet library's own passes under its monitor, once: no call of this wallet's", "tick_runs_the_librarys_passes_and_a_payment_out_stands")),
     ("src/receive_door.rs", "take_in", 1, No("a payment received: its outputs come in, and no payment of ours is ended", "a_valid_beef_over_the_old_body_cap_is_internalized")),
-    ("src/refusal_hold.rs", "end", 1, Roads(&["CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
+    ("src/refusal_hold.rs", "end_hold", 1, Roads(&["CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
     ("src/refusal_hold.rs", "end_under_root", 1, Roads(&["CleanupHold", "CleanupRelease", "CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
     ("src/refusal_hold.rs", "settle", 3, Roads(&["CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
-    ("src/refusal_hold/beaten.rs", "end_judged", 2, Roads(&["CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
+    ("src/refusal_hold/beaten.rs", "end_judged", 3, Roads(&["CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
     ("src/refusal_hold/release.rs", "claim", 1, Roads(&["ReleaseHeld"])),
     ("src/refusal_hold/release.rs", "library_retire", 1, Roads(&["ReleaseHeld"])),
-    ("src/refusal_hold/release.rs", "release_open", 1, Roads(&["ReleaseHeld"])),
+    ("src/refusal_hold/release.rs", "release_open", 2, Roads(&["ReleaseHeld"])),
     ("src/refusal_hold/release.rs", "retire", 1, Roads(&["ReleaseHeld"])),
+    ("src/refusal_hold/release.rs", "retire_claimed", 3, Roads(&["ReleaseHeld"])),
+    ("src/respend.rs", "end_unsent", 1, Roads(&["AbortOnStore"])),
     ("src/respend.rs", "settle", 1, No("the checked proof of a transaction that replaced one of ours: it is mined", "settle_the_replacements_own_bytes_and_root_move_its_input")),
-    ("src/retire_guard.rs", "abort_on_store", 1, Roads(&["AbortOnStore"])),
     ("src/retire_guard.rs", "judge_by_the_setting", 1, Roads(&["FollowUpRelease", "ReconcileRelease", "CleanupRelease", "CloseRelease"])),
+    ("src/retire_guard/door.rs", "before_its_hold_ends", 1, Roads(&["ReleaseHeld", "CloseRelease", "CloseBeforeSpend"])),
     ("src/server/broadcast_follow_up.rs", "retire_rejected_broadcast", 2, Roads(&["FollowUpHold", "FollowUpRelease"])),
+    ("src/server/handlers.rs", "abort_action", 1, Roads(&["AbortServed"])),
     ("src/server/handlers.rs", "abort_guarded", 1, Roads(&["AbortServed"])),
-    ("src/server/handlers.rs", "create_action", 2, No("a new payment, made behind the spend gate of coins that it offers", "a_named_input_the_gate_would_hold_is_refused")),
+    ("src/server/handlers.rs", "create_action", 2, No("a new payment, made behind the spend gate of coins that it offers", "a_spend_the_toolbox_refuses_leaves_no_row_and_the_next_spend_is_admitted")),
     ("src/server/handlers.rs", "relinquish_output", 1, No("a coin that its owner takes off offer: none of a payment's inputs is freed", "record_funded_relinquish_and_caller_input")),
     ("src/server/handlers.rs", "sign_action", 1, No("a payment built already, signed: it spends the coins that it locked", "the_deferred_path_tallies_its_reference_then_sign_action_fills_the_txid")),
-    ("src/spend_gate/from.rs", "create_action_from", 1, No("the gate's own door for coins named by their transaction", "a_named_input_the_gate_would_hold_is_refused")),
-    ("src/spend_guard.rs", "run", 1, No("the change of a payment that a status source holds: a coin that payment made, none that it spends", "the_heal_at_start_restores_the_holds_a_015_process_left")),
+    ("src/spend_gate.rs", "heal_if_held", 1, No("a coin that a 0.15 process held back is change again: it was on offer before, and no payment spends it", "the_commands_heal_reads_first_and_heals_only_a_hold")),
+    ("src/spend_gate.rs", "run_offered", 1, No("a new payment, made of the coins that the gate offers", "a_named_input_the_gate_would_hold_is_refused")),
+    ("src/spend_gate/from.rs", "create_action_from", 2, No("the gate's own door for coins named by their transaction", "named_coins_refuse_foreign_duplicate_and_unmanaged_without_writes")),
+    ("src/spend_gate/send_with.rs", "send", 1, No("payments built already, handed over: no coin is given back", "a_send_admits_only_the_coins_the_prepare_named")),
+    ("src/spend_guard.rs", "run", 1, No("the change of a payment that a status source holds: a coin that payment made, none that it spends", "a_received_coin_the_spend_guard_holds_is_refused_under_the_received_word")),
     ("src/store/back_on.rs", "turn_on", 1, Roads(&["BackOn"])),
+    ("src/store/beside_failed.rs", "lock_under", 1, No("a coin that an ending hold would offer is locked under the earlier failed payment that spends it: none is freed", "an_ending_hold_hands_its_coin_to_an_earlier_failed_payment")),
     ("src/store/refusal_hold.rs", "claim_request", 1, Roads(&["ReleaseHeld"])),
+    ("src/store/refusal_hold.rs", "end_by_competitor", 1, Roads(&["CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
+    ("src/store/refusal_hold.rs", "end_by_setting", 1, Roads(&["CloseRelease", "CloseBeforeSpend"])),
+    ("src/store/refusal_hold.rs", "end_hold", 1, Roads(&["CloseHold", "CloseRelease", "ReleaseHeld"])),
     ("src/store/refusal_hold.rs", "end_by_operator", 1, Roads(&["ReleaseHeld"])),
-    ("src/store/refusal_hold.rs", "end_in", 1, Roads(&["CleanupHold", "CleanupRelease", "CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
+    ("src/store/refusal_hold.rs", "end_hold_in", 1, Roads(&["CleanupHold", "CleanupRelease", "CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
     ("src/store/refusal_hold.rs", "open_by_bytes", 1, No("a hold that opens, or opens again on its row: its coins are locked, none is let go", "a_hold_opens_where_a_coin_would_be_freed_and_lists_no_coin_on_offer")),
     ("src/store/refusal_hold.rs", "reopen", 1, No("the coins of a hold that opens again, listed anew in the same write: none is let go", "a_hold_ended_on_a_proof_is_opened_again_when_its_payment_is_definitively_absent")),
-    ("src/store/refusal_hold.rs", "unclaim_request", 1, No("a request given back the word that the claim took from it, after a retire that wrote nothing", "release_held_gives_the_claimed_request_back_when_the_retire_faults")),
+    ("src/store/refusal_hold.rs", "unclaim_request", 1, No("a request given back the word that the claim took from it, where the retire wrote nothing", "release_held_gives_the_claimed_request_back_when_the_retire_faults")),
     ("src/store/refusal_hold/beaten.rs", "mark_first_open", 2, No("the first open of a store: a payment an earlier version ended gets the row of an ended hold; no coin moves", "an_upgrade_opens_no_hold_and_withholds_no_coin")),
     ("src/store/refusal_hold/beaten.rs", "open_in", 1, No("a beaten payment's hold that has no coin of ours to keep is written ended: no coin moves", "a_hold_with_nothing_to_keep_is_written_ended")),
     ("src/store/refusal_hold/beaten/replaced.rs", "lock_the_failed", 1, No("coins on offer that failed payments spend are locked again under them: none freed", "our_own_proof_locks_again_what_a_failed_child_spends")),
@@ -300,6 +348,21 @@ fn apart(source: &arch_support::Source) -> (String, String) {
     (strings, bare)
 }
 
+/// The byte of each call of `name` in `bare`, and of each path that ends in it as
+/// a value (`.map(StorageSqlx::abort_action)`): by the name, whatever it is given.
+fn called_at(bare: &str, name: &str) -> Vec<usize> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let named = bare.match_indices(name).filter(|(at, _)| {
+        let (before, after) = (&bare[..*at], &bare[at + name.len()..]);
+        let whole = !before.ends_with(word) && !after.starts_with(word);
+        let made = before.trim_end().ends_with("fn");
+        let bound = after.trim_start().starts_with("::<");
+        let called = after.starts_with('(') || bound;
+        whole && !made && (called || before.ends_with("::") && !after.starts_with("::"))
+    });
+    named.map(|(at, _)| at).collect()
+}
+
 /// Every place of the shipped code: how many in each function.
 fn found() -> BTreeMap<(String, String), usize> {
     let mut out = BTreeMap::new();
@@ -307,16 +370,9 @@ fn found() -> BTreeMap<(String, String), usize> {
         let (strings, bare) = apart(&source);
         let mut at = written_at(&strings);
         for name in DOORS {
-            // A name with its first argument is the hold's end, one word of many.
-            let call = match name.contains('(') {
-                true => name.to_string(),
-                false => format!("{name}("),
-            };
-            let sites = bare.match_indices(&call).filter(|(i, _)| {
-                let line = bare[..*i].rfind('\n').map_or(0, |n| n + 1);
-                calls(&bare[line..i + call.len()], &call) > calls(&bare[line..*i], &call)
-            });
-            at.extend(sites.map(|(i, _)| i));
+            // The router names this wallet's own handler of that name.
+            let calls = called_at(&bare, name).into_iter();
+            at.extend(calls.filter(|at| !bare[..*at].ends_with("handlers::")));
         }
         for at in at {
             let place = (source.file.clone(), function(&bare, at));
@@ -336,6 +392,54 @@ fn roads() -> Vec<String> {
         .skip(1)
         .map(|road| road.split(',').next().unwrap().trim().to_string())
         .collect()
+}
+
+/// No other file calls the library's ends, whatever the call is given, and in the
+/// door's own file each stands behind [`through`]'s question or is a dry run.
+#[test]
+fn the_librarys_ends_are_called_through_the_one_door() {
+    let mut outside = Vec::new();
+    let mut door = BTreeMap::new();
+    for source in sources() {
+        let (_, bare) = apart(&source);
+        for name in LIBRARY {
+            for at in called_at(&bare, name) {
+                let place = function(&bare, at);
+                // The router names this wallet's own handler of that name.
+                let route = bare[..at].ends_with("handlers::");
+                if source.file == DOOR {
+                    *door.entry((place, name)).or_insert(0) += 1;
+                } else if !route {
+                    outside.push(format!("{}: {place}: {name}", source.file));
+                }
+            }
+        }
+    }
+    assert!(outside.is_empty(), "A12: outside the door: {outside:#?}");
+    let whole = [
+        (("abort_by_wallet".to_string(), "abort_action"), 1),
+        (("abort_on_store".to_string(), "abort_action"), 1),
+        (("recheck_coins".to_string(), "recheck_locked_inputs"), 1),
+        (
+            ("retire_absent".to_string(), "retire_undeliverable_txid"),
+            1,
+        ),
+        (("retire_set".to_string(), "retire_poisoned_chain"), 1),
+        (("set_from".to_string(), "retire_poisoned_chain_from"), 1),
+        (("set_of".to_string(), "retire_poisoned_chain"), 1),
+    ];
+    assert_eq!(door, BTreeMap::from(whole), "A12: the door's calls");
+    let sources = sources();
+    let file = sources.iter().find(|one| one.file == DOOR).expect(DOOR);
+    let (_, bare) = apart(file);
+    for ((name, call), _) in &door {
+        let from = bare.find(&format!("fn {name}")).expect("the function");
+        let body = &bare[from..];
+        let body = &body[..body.find("\n}").unwrap_or(body.len())];
+        let asks = calls(body, "through(") == 1;
+        let dry = body[body.find(call).unwrap()..].contains("false");
+        assert!(asks || dry, "A12: {name} calls {call} and asks nothing");
+    }
 }
 
 #[test]
@@ -444,6 +548,195 @@ fn comes_to(calls: &BTreeMap<String, BTreeSet<String>>, from: &str, to: &str) ->
         }
     }
     false
+}
+
+/// The served doors that a place stands in, each with the path it is posted to: a
+/// test that posts there calls it.
+const ROUTES: [(&str, &str, &str); 6] = [
+    ("/createAction", HANDLERS, "create_action"),
+    ("/signAction", HANDLERS, "sign_action"),
+    ("/relinquishOutput", HANDLERS, "relinquish_output"),
+    ("/abortAction", HANDLERS, "abort_action"),
+    ("/internalizeAction", HANDLERS, "internalize_action"),
+    ("/arc-callback", "src/server/mod.rs", "arc_callback"),
+];
+
+/// The served doors' file.
+const HANDLERS: &str = "src/server/handlers.rs";
+
+/// One function: its file and its name.
+type Fn = (String, String);
+
+/// The files that have a function of each name, the shipped ones marked.
+type Made = BTreeMap<String, BTreeMap<String, bool>>;
+
+/// The last part of the module that `file` is.
+fn module(file: &str) -> &str {
+    let stem = file.trim_end_matches(".rs").trim_end_matches("/mod");
+    stem.rsplit('/').next().unwrap_or(stem)
+}
+
+/// The function that a call in `file` of `name` is, said to be of the module `of`
+/// where the call says one: the named module's, the file's own, the one shipped,
+/// or the only one. A call that could be of several is of none.
+fn resolved(made: &Made, file: &str, of: Option<&str>, name: &str) -> Option<Fn> {
+    let files = made.get(name)?;
+    let only = |mut found: Vec<&String>| match found.len() {
+        1 => found.pop().cloned(),
+        _ => None,
+    };
+    let own = files.contains_key(file) && matches!(of, None | Some("self" | "Self"));
+    // A module's tests, and what it is made of, have its names (`use super::*`).
+    let above = || {
+        let mut at = file.trim_end_matches(".rs");
+        while let Some((up, _)) = at.rsplit_once('/') {
+            let home = format!("{up}.rs");
+            if files.contains_key(&home) {
+                return Some(home);
+            }
+            at = up;
+        }
+        None
+    };
+    let to = match own {
+        true => Some(file.to_string()),
+        // Two files may be of one module's name: the caller names the other one.
+        false => matches!(of, None | Some("super"))
+            .then(above)
+            .flatten()
+            .or_else(|| {
+                only(
+                    files
+                        .keys()
+                        .filter(|at| Some(module(at)) == of && *at != file)
+                        .collect(),
+                )
+            })
+            .or_else(|| {
+                only(
+                    files
+                        .iter()
+                        .filter(|(_, s)| **s)
+                        .map(|(at, _)| at)
+                        .collect(),
+                )
+            })
+            .or_else(|| only(files.keys().collect())),
+    };
+    Some((to?, name.to_string()))
+}
+
+/// The last word of `text`.
+fn last_word(text: &str) -> &str {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    &text[text.rfind(|c| !word(c)).map_or(0, |i| i + 1)..]
+}
+
+/// The calls of every function of the crate and of its tests; a string that is a
+/// served path is a call of its door.
+fn every_call() -> BTreeMap<Fn, BTreeSet<Fn>> {
+    let shipped: BTreeSet<String> = sources().into_iter().map(|one| one.file).collect();
+    let every: Vec<_> = arch_support::every_source()
+        .into_iter()
+        .filter(|one| !one.file.starts_with("mcp/"))
+        .map(|one| (one.file.clone(), apart(&one)))
+        .collect();
+    let opened = |bare: &str| -> Vec<(usize, String)> {
+        let at = bare.match_indices("fn ").map(|(at, _)| at);
+        at.filter(|at| last_word(&bare[..*at]).is_empty())
+            .map(|at| (at, name_at(&bare[at + 3..])))
+            .collect()
+    };
+    // A method is called of a value, and nothing else is.
+    let (mut made, mut methods) = (Made::new(), Made::new());
+    for (file, (_, bare)) in &every {
+        for (at, name) in opened(bare) {
+            let taken = bare[at..].split_once('(').map_or("", |(_, after)| after);
+            let first = taken.split([',', ')']).next().unwrap_or_default();
+            let kind = match first.split(':').next().map(last_word) {
+                Some("self") => &mut methods,
+                _ => &mut made,
+            };
+            let files = kind.entry(name).or_default();
+            files.insert(file.clone(), shipped.contains(file));
+        }
+    }
+    let mut out: BTreeMap<Fn, BTreeSet<Fn>> = BTreeMap::new();
+    for (file, (strings, bare)) in &every {
+        // A module that the file imports by another name.
+        let renamed: BTreeMap<String, &str> = bare
+            .match_indices(" as ")
+            .map(|(at, _)| (name_at(&bare[at + 4..]), last_word(&bare[..at])))
+            .collect();
+        let opened = opened(bare);
+        let within = |at: usize| {
+            let n = opened.partition_point(|(from, _)| *from <= at);
+            n.checked_sub(1)
+                .map(|n| (file.clone(), opened[n].1.clone()))
+        };
+        for (at, _) in bare.match_indices('(') {
+            let name = last_word(&bare[..at]);
+            let before = &bare[..at - name.len()];
+            if name.is_empty() || before.ends_with("fn ") {
+                continue;
+            }
+            let of = before.strip_suffix("::").map(last_word);
+            let of = of.map(|of| renamed.get(of).copied().unwrap_or(of));
+            // `Type::method(value)` names one by its type.
+            let to = match (before.ends_with('.'), of) {
+                (true, _) => resolved(&methods, file, None, name),
+                (false, None) => resolved(&made, file, of, name),
+                (false, _) => {
+                    resolved(&made, file, of, name).or_else(|| resolved(&methods, file, of, name))
+                }
+            };
+            if let (Some(from), Some(to)) = (within(at), to) {
+                out.entry(from).or_default().insert(to);
+            }
+        }
+        // The router itself names every door, and calls none.
+        for (route, home, door) in ROUTES.iter().filter(|_| file != "src/server/mod.rs") {
+            for (at, _) in strings.match_indices(&format!("{route} ")) {
+                let door = (home.to_string(), door.to_string());
+                if let Some(from) = within(at) {
+                    out.entry(from).or_default().insert(door);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The name that `text` starts with.
+fn name_at(text: &str) -> String {
+    let word = |c: &char| c.is_alphanumeric() || *c == '_';
+    text.chars().take_while(word).collect()
+}
+
+/// A test that holds a reason comes to the place that it excuses by the calls of
+/// the code ([`every_call`]): one that drives another door says nothing of it.
+#[test]
+fn each_reason_is_held_by_a_test_that_calls_the_place() {
+    let calls = every_call();
+    let mut idle = Vec::new();
+    for (file, place, _, is) in SITES {
+        let No(_, held_by) = is else { continue };
+        let place = (file.to_string(), place.to_string());
+        let tests = calls.keys().filter(|(_, name)| name == held_by);
+        let (mut seen, mut next) = (BTreeSet::new(), tests.cloned().collect::<Vec<Fn>>());
+        while let Some(at) = next.pop() {
+            if seen.insert(at.clone()) {
+                next.extend(calls.get(&at).into_iter().flatten().cloned());
+            }
+        }
+        if !seen.contains(&place) {
+            idle.push(format!("{file}: {}: {held_by}", place.1));
+        }
+    }
+    assert!(
+        idle.is_empty(),
+        "A12: tests that do not call the place: {idle:#?}"
+    );
 }
 
 /// A road's NAME beside a place is no word alone: the road comes to the place by

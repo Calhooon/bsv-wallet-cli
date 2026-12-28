@@ -50,6 +50,7 @@ mod back_on_replaced;
 mod cleanup_above;
 mod cleanup_beaten;
 mod cleanup_depth;
+mod library_passes;
 // A header at a height with a merkle root, for the tests of phase (c).
 pub(crate) use cleanup_depth::header;
 mod release_held;
@@ -1643,7 +1644,7 @@ async fn a_hold_ended_on_a_proof(storage: &StorageSqlx, t: &str, ended: i64) {
     let opened = crate::refusal_hold::open(storage, t, Road::Daemon, ABSENT, ended - 60).await;
     assert!(opened.unwrap().is_some());
     let by = crate::refusal_hold::EndedBy::Proof;
-    assert!(crate::refusal_hold::end(storage, t, by, ended)
+    assert!(crate::refusal_hold::end_hold(storage, t, by, ended)
         .await
         .unwrap());
 }
@@ -1714,7 +1715,7 @@ async fn a_hold_ended_on_a_proof_is_not_opened_again_under_release() {
     let opened = crate::refusal_hold::open(&storage, &t, Road::Daemon, ABSENT, ended - 60).await;
     assert!(opened.unwrap().is_some());
     let by = crate::refusal_hold::EndedBy::Operator;
-    assert!(crate::refusal_hold::end(&storage, &t, by, ended)
+    assert!(crate::refusal_hold::end_hold(&storage, &t, by, ended)
         .await
         .unwrap());
     let report = absent_pass(&storage, HOLD).await;

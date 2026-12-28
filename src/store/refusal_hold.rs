@@ -471,7 +471,7 @@ pub async fn dead_roots_of(reader: &SqlitePool, txid: &str) -> Result<Vec<String
 /// # Errors
 ///
 /// A failed write, or an `ended_by` the table's check refuses.
-pub async fn end(storage: &StorageSqlx, txid: &str, ended_by: &str, now: i64) -> Result<bool> {
+pub async fn end_hold(storage: &StorageSqlx, txid: &str, ended_by: &str, now: i64) -> Result<bool> {
     ensure_schema(storage).await?;
     let mut tx = storage.write_tx().await?;
     if ended_by == "proof" {
@@ -480,7 +480,7 @@ pub async fn end(storage: &StorageSqlx, txid: &str, ended_by: &str, now: i64) ->
             return Ok(false);
         }
     }
-    let ended = end_in(&mut tx, txid, ended_by, now).await?;
+    let ended = end_hold_in(&mut tx, txid, ended_by, now).await?;
     if ended && ended_by == "proof" {
         let coins = beaten::lock_the_failed(&mut tx, txid).await?;
         if coins > 0 {
@@ -498,7 +498,12 @@ pub async fn end(storage: &StorageSqlx, txid: &str, ended_by: &str, now: i64) ->
 }
 
 /// The end's one statement, in the caller's write.
-async fn end_in(conn: &mut SqliteConnection, txid: &str, ended_by: &str, now: i64) -> Result<bool> {
+async fn end_hold_in(
+    conn: &mut SqliteConnection,
+    txid: &str,
+    ended_by: &str,
+    now: i64,
+) -> Result<bool> {
     let ended = sqlx::query(
         "UPDATE refusal_holds SET ended_at = ?, ended_by = ? WHERE txid = ? AND ended_at IS NULL",
     )
@@ -532,7 +537,7 @@ pub async fn end_by_competitor(
     if crate::tracker_host::beaten::read_on(&mut tx, beaten).await? != *judged {
         return Ok(false);
     }
-    let ended = end_in(&mut tx, txid, "competitor", now).await?;
+    let ended = end_hold_in(&mut tx, txid, "competitor", now).await?;
     tx.commit().await?;
     Ok(ended)
 }
@@ -558,7 +563,7 @@ pub async fn end_by_setting(
     if crate::tracker_host::beaten::read_on(&mut tx, of).await? != *judged {
         return Ok(false);
     }
-    let ended = end_in(&mut tx, txid, "operator", now).await?;
+    let ended = end_hold_in(&mut tx, txid, "operator", now).await?;
     if ended {
         // A beaten one is of the road from now on, whatever road held it first:
         // none opens another hold of it for the competitor just let go.

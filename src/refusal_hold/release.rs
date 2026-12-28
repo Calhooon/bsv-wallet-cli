@@ -63,7 +63,7 @@ use crate::broadcast_reconcile::{
 use crate::broadcast_verify::{
     BroadcastVerification, BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
-use crate::retire_guard::MayBeMined;
+use crate::retire_guard::{door, MayBeMined};
 use crate::server::post_word::answers::{self, Unanswered, NOBODY};
 use crate::store::refusal_hold::Claim;
 use crate::tracker_host::TickOptions;
@@ -450,9 +450,22 @@ pub enum Refusal {
     /// This payment, which is built on it, may still be mined with it, and has
     /// an end of its own that comes first.
     MayBeMinedAbove(String),
+    /// An earlier failed payment, this one or one it is built on, spends a coin
+    /// of it too and may still be mined, and why.
+    KeptBeside(String, MayBeMined),
 }
 
 impl Refusal {
+    /// The payment that has to end first, where it has an end of its own.
+    #[must_use]
+    pub fn waits_for(&self) -> Option<&str> {
+        match self {
+            Self::MayBeMinedAbove(newer) => Some(newer),
+            Self::KeptBeside(keeper, why) if why.ends_on_its_own() => Some(keeper),
+            _ => None,
+        }
+    }
+
     /// The refusal's code, as `--json` carries it.
     #[must_use]
     pub const fn code(&self) -> &'static str {
@@ -465,6 +478,8 @@ impl Refusal {
             Self::BelowDepth(_) => "below_depth",
             Self::Unanswered(_) | Self::NotAsked => "not_answered",
             Self::PostUnanswered(..) | Self::MayBeMinedAbove(_) => "post_unanswered",
+            Self::KeptBeside(_, why) if why.ends_on_its_own() => "post_unanswered",
+            Self::KeptBeside(..) => "taken",
         }
     }
 
@@ -533,6 +548,23 @@ impl Refusal {
                  its hold stays; end {newer} first (bsv-wallet release-held {newer} --execute, \
                  once it is held), then run release-held again"
             ),
+            Self::KeptBeside(keeper, why) => {
+                let first = match why.ends_on_its_own() {
+                    true => format!(
+                        "end {keeper} first (bsv-wallet release-held {keeper} --execute, once it \
+                         is held), then run release-held again"
+                    ),
+                    false => format!(
+                        "only the network's word ends {keeper}: its proof, or that of a \
+                         transaction that takes a coin of it"
+                    ),
+                };
+                format!(
+                    "release-held refused: a coin of {txid} is spent by an earlier failed payment \
+                     too, and {keeper} may still be mined. Nothing is released and its hold \
+                     stays; {first}"
+                )
+            }
         }
     }
 }
@@ -676,6 +708,7 @@ impl Releaser<'_> {
             }
             return Ok(Verdict::Refused(refusal));
         }
+        door::before_its_hold_ends(self.storage, &txid).await?;
         let made = already && hold.road != Road::Upgrade.as_str();
         let store = crate::store::refusal_hold::end_by_operator(self.storage, &txid, now, made);
         if !store.await? {
@@ -877,7 +910,13 @@ impl Releaser<'_> {
         let storage = self.storage;
         let since = chrono::Utc::now();
         let poison = match self.library_retire(judged).await {
-            Ok(poison) => poison,
+            Ok(Ok(poison)) => poison,
+            Ok(Err((keeper, why))) => {
+                if let Some(prior) = &prior {
+                    crate::store::refusal_hold::unclaim_request(storage, txid, prior).await?;
+                }
+                return Ok(Some(Refusal::KeptBeside(keeper, why)));
+            }
             Err(e) => {
                 let back = prior.as_deref().unwrap_or("as it was");
                 if let Some(prior) = &prior {
@@ -904,7 +943,10 @@ impl Releaser<'_> {
     /// The library's retire of the set the guard `judged`
     /// ([`retire_judged`]; in test builds, the seam's fault in its place when
     /// one is set).
-    async fn library_retire(&self, judged: PoisonReport) -> Result<PoisonReport> {
+    async fn library_retire(
+        &self,
+        judged: PoisonReport,
+    ) -> Result<Result<PoisonReport, door::Beside>> {
         #[cfg(test)]
         if crate::store::refusal_hold::seam::take(&judged.origin, |at| {
             at == crate::store::refusal_hold::seam::At::RetireFaults

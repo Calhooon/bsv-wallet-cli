@@ -391,7 +391,8 @@ async fn taken_from_the_root(
             let owner = crate::store::owner_of(storage.pool(), root).await.unwrap();
             let (identity, user) = owner.unwrap();
             let auth = bsv_wallet_toolbox::AuthId::with_user_id(identity, user);
-            let done = crate::retire_guard::abort_on_store(storage, &auth, root.clone()).await;
+            let done =
+                crate::retire_guard::door::abort_on_store(storage, &auth, root.clone()).await;
             answered = done.unwrap();
         }
         Road::Set => retired_from(storage, &services, root).await,

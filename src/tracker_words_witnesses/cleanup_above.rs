@@ -200,7 +200,7 @@ async fn cleanup_under_hold_ends_no_parent_it_opens_no_hold_for() {
     let set = Set::new(Word::Took, true).await;
     hold_open(&set.storage, PARENT).await;
     let now = Utc::now().timestamp();
-    let end = crate::refusal_hold::end(&set.storage, PARENT, EndedBy::Operator, now).await;
+    let end = crate::refusal_hold::end_hold(&set.storage, PARENT, EndedBy::Operator, now).await;
     assert!(end.unwrap());
     let report = absent_pass(&set.storage, HOLD).await;
     if !set.parent_stands(&report).await {

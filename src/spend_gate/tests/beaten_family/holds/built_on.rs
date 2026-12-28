@@ -223,7 +223,7 @@ async fn a_replaced_block_told_again_opens_a_childs_hold_once() {
     let child = std::slice::from_ref(&family.child);
     assert_eq!(replaced_at(&family, t0).await, child);
     let end_it = || async {
-        let end = crate::store::refusal_hold::end;
+        let end = crate::store::refusal_hold::end_hold;
         let ended = end(&family.storage, &family.child, "competitor", t0).await;
         assert!(ended.unwrap());
     };

@@ -576,3 +576,193 @@ async fn an_earlier_failed_spender_keeps_the_coin_of_a_later_one() {
         assert_eq!(shown, expected, "{road:?} | {word:?}: {locked:?}");
     }
 }
+
+/// The payments whose coin an earlier failed one spends too, for
+/// [`no_road_offers_a_coin_that_an_earlier_failed_payment_spends`].
+const LATER_KINDS: [State; 13] = [
+    LIVE,
+    LIVE_HELD,
+    FAILED,
+    FAILED_HELD,
+    LET_GO,
+    ENDED,
+    RETIRED,
+    State {
+        rival: Rival::LetGoHeldBefore,
+        ..FAILED_HELD
+    },
+    State::of(Status::Unsigned, Hold::None, Word::None),
+    State::of(Status::Unprocessed, Hold::None, Word::None),
+    State::of(Status::NoSend, Hold::None, Word::None),
+    State::of(Status::Sending, Hold::None, Word::None),
+    State::of(Status::Unproven, Hold::None, Word::Refused),
+];
+
+/// THE SAME ON EVERY ROAD: whatever road ends the later payment, or frees its
+/// coins, the coin that an earlier failed one spends is offered to nobody while
+/// that one may still be mined.
+async fn no_road_offers_a_coin_that_an_earlier_failed_payment_spends(part: usize) {
+    let mut wrong = Vec::new();
+    for parent in LATER_KINDS.into_iter().skip(part).step_by(4) {
+        for child in [None, Some(LIVE)] {
+            if parent.status == Status::Unsigned && child.is_some() {
+                continue;
+            }
+            let words = [Word::Took, Word::Contends, Word::Unanswered];
+            // A held one's coin reads on in its column too, its hold alone keeping it.
+            for (word, on) in words
+                .map(|w| (w, false))
+                .into_iter()
+                .chain(words.map(|w| (w, true)))
+            {
+                if on && (parent.hold != Hold::Open || parent.status != Status::Failed) {
+                    continue;
+                }
+                let mut bench = Bench::new().await;
+                let pair = (parent, child);
+                bench.plant(pair).await;
+                let s = bench.b.storage.clone();
+                let (source, coin) = bench.b.coins[1].clone();
+                let row = "SELECT spendable, spent_by FROM outputs WHERE output_id = ?";
+                let was: (bool, Option<i64>) = sqlx::query_as(row)
+                    .bind(coin)
+                    .fetch_one(s.pool())
+                    .await
+                    .unwrap();
+                let (earlier, _) = bench.built_on(&[(&source, coin)]).await;
+                bench::failed(&s, &earlier).await;
+                match word {
+                    Word::Took => {
+                        answered_on_record(&s, &earlier, ARCADE, "success", false).await;
+                    }
+                    Word::Contends => contends_on_record(&s, &earlier, ARCADE).await,
+                    _ => unanswered_on_record(&s, &earlier).await,
+                }
+                sqlx::query("UPDATE outputs SET spendable = ?, spent_by = ? WHERE output_id = ?")
+                    .bind(was.0)
+                    .bind(was.1)
+                    .bind(coin)
+                    .write_on(&s)
+                    .await
+                    .unwrap();
+                if on {
+                    bench::flipped(&s, &bench.b.parent).await;
+                }
+                bench.keep(Snapshot::Pair).await;
+                let net = Net::new(Some(bench.b.parent.clone())).await;
+                for road in ROADS {
+                    bench.put_back(Snapshot::Pair).await;
+                    let cell = Cell::of(&bench, pair).await;
+                    cell.stage(road).await;
+                    let before = cell.seen().await;
+                    cell.drive(road, &net).await;
+                    let after = cell.seen().await;
+                    if !before.parents_coin && after.parents_coin {
+                        wrong.push(format!(
+                            "{road:?} | {parent:?} | {child:?} | {word:?} | on {on}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let said = wrong.join("\n");
+    assert!(wrong.is_empty(), "{} coins offered:\n{said}", wrong.len());
+}
+
+#[tokio::test]
+async fn no_road_offers_the_coin_of_an_earlier_one_0() {
+    no_road_offers_a_coin_that_an_earlier_failed_payment_spends(0).await;
+}
+
+#[tokio::test]
+async fn no_road_offers_the_coin_of_an_earlier_one_1() {
+    no_road_offers_a_coin_that_an_earlier_failed_payment_spends(1).await;
+}
+
+#[tokio::test]
+async fn no_road_offers_the_coin_of_an_earlier_one_2() {
+    no_road_offers_a_coin_that_an_earlier_failed_payment_spends(2).await;
+}
+
+#[tokio::test]
+async fn no_road_offers_the_coin_of_an_earlier_one_3() {
+    no_road_offers_a_coin_that_an_earlier_failed_payment_spends(3).await;
+}
+
+/// A bench whose `parent` spends a coin that an earlier failed payment, recorded
+/// as taken, spends too: with that payment's id and the coin's row.
+async fn beside_an_earlier_one(parent: State) -> (Bench, String, i64) {
+    let mut bench = Bench::new().await;
+    bench.plant((parent, None)).await;
+    let s = bench.b.storage.clone();
+    let (source, coin) = bench.b.coins[1].clone();
+    let (earlier, _) = bench.built_on(&[(&source, coin)]).await;
+    bench::failed(&s, &earlier).await;
+    answered_on_record(&s, &earlier, ARCADE, "success", false).await;
+    sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
+        .bind(bench.parent_row)
+        .bind(coin)
+        .write_on(&s)
+        .await
+        .unwrap();
+    (bench, earlier, coin)
+}
+
+/// A hold lists a coin whose column reads on, and the operator ends it: the coin
+/// is locked under the earlier failed payment that spends it, in the same act.
+#[tokio::test]
+async fn an_ending_hold_hands_its_coin_to_an_earlier_failed_payment() {
+    let (bench, earlier, coin) = beside_an_earlier_one(FAILED_HELD).await;
+    let s = bench.b.storage.clone();
+    bench::flipped(&s, &bench.b.parent).await;
+    let cell = Cell::of(&bench, (FAILED_HELD, None)).await;
+    cell.stage(Way::ReleaseHeld).await;
+    let net = Net::new(Some(bench.b.parent.clone())).await;
+
+    cell.drive(Way::ReleaseHeld, &net).await;
+
+    let held = crate::store::refusal_hold::is_held(s.pool(), &bench.b.parent);
+    assert!(!held.await.unwrap(), "the hold ends as it would");
+    let row: (bool, String) = sqlx::query_as(
+        "SELECT o.spendable, t.txid FROM outputs o \
+         JOIN transactions t ON t.transaction_id = o.spent_by WHERE o.output_id = ?",
+    )
+    .bind(coin)
+    .fetch_one(s.pool())
+    .await
+    .unwrap();
+    assert_eq!(row, (false, earlier));
+}
+
+/// What an earlier failed payment keeps from an abort, it keeps no longer than it
+/// may be mined: once a broadcaster's refusal is its last word, the abort goes
+/// through and the coin comes back.
+#[tokio::test]
+async fn an_abort_kept_for_an_earlier_payment_goes_through_once_that_one_is_refused() {
+    let unsent = State::of(Status::Unprocessed, Hold::None, Word::None);
+    let (bench, earlier, coin) = beside_an_earlier_one(unsent).await;
+    let s = bench.b.storage.clone();
+    let cell = Cell::of(&bench, (unsent, None)).await;
+    let net = Net::new(Some(bench.b.parent.clone())).await;
+    let on = "SELECT spendable FROM outputs WHERE output_id = ?";
+    for refused in [false, true] {
+        if refused {
+            bench::write(
+                &s,
+                "UPDATE proven_tx_reqs SET history = '{}' WHERE txid = ?",
+                &earlier,
+            )
+            .await;
+            bench::write(&s, "DELETE FROM broadcast_seen WHERE txid = ?", &earlier).await;
+            bench::refused(&s, &earlier).await;
+        }
+        cell.drive(Way::AbortServed, &net).await;
+        let offered: bool = sqlx::query_scalar(on)
+            .bind(coin)
+            .fetch_one(s.pool())
+            .await
+            .unwrap();
+        assert_eq!(offered, refused);
+    }
+}

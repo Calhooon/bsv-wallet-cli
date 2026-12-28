@@ -1338,8 +1338,9 @@ pub async fn abort_action(
 /// abort, which frees the inputs it holds and writes it `failed`; it refuses
 /// one a broadcaster may still hold (a post of it in flight, or one some
 /// broadcaster has not refused: [`crate::retire_guard::post_record`], #746).
-/// This and [`crate::retire_guard::abort_on_store`] are the wallet's only
-/// two calls of the library's abort, each behind the guard (rule A11).
+/// Not one either whose coin an earlier failed payment, which may still be
+/// mined, spends too. The library's abort is called in
+/// [`crate::retire_guard::door`] alone, behind the guard (rule A12).
 ///
 /// # Errors
 ///
@@ -1353,29 +1354,30 @@ pub async fn abort_guarded<V: WalletServices + Send + Sync + 'static>(
     args: AbortActionArgs,
     originator: &str,
 ) -> Result<AbortActionResult, AppError> {
-    if let Some(refused) = crate::retire_guard::abort_refused(wallet.storage(), &args.reference)
-        .await
-        .map_err(abort_pre_check_fault)?
-    {
-        let road = match &refused {
-            crate::retire_guard::AbortRefusal::Held(txid) => {
-                crate::store::refusal_hold::open_hold_of(wallet.storage().pool(), txid)
-                    .await
-                    .map_err(abort_pre_check_fault)?
-                    .map(|(_, road, _)| road)
-            }
-            crate::retire_guard::AbortRefusal::Taken(_)
-            | crate::retire_guard::AbortRefusal::KeptAbove(..)
-            | crate::retire_guard::AbortRefusal::MayBeHeld(_) => None,
-        };
-        let text = abort_refusal_text(&refused, road.as_deref());
-        let refusal = AppError::new(Kind::Conflict, text);
-        return Err(match refused {
-            crate::retire_guard::AbortRefusal::MayBeHeld(_) => refusal.with_hint(MAY_STILL_BE_HELD),
-            _ => refusal,
-        });
-    }
-    let refused = match wallet.abort_action(args, Some(originator)).await {
+    let done = crate::retire_guard::door::abort_by_wallet(wallet, args, originator).await;
+    let done = match done.map_err(abort_pre_check_fault)? {
+        Ok(done) => done,
+        Err(refused) => {
+            let road = match &refused {
+                crate::retire_guard::AbortRefusal::Held(txid) => {
+                    crate::store::refusal_hold::open_hold_of(wallet.storage().pool(), txid)
+                        .await
+                        .map_err(abort_pre_check_fault)?
+                        .map(|(_, road, _)| road)
+                }
+                _ => None,
+            };
+            let text = abort_refusal_text(&refused, road.as_deref());
+            let refusal = AppError::new(Kind::Conflict, text);
+            return Err(match refused {
+                crate::retire_guard::AbortRefusal::MayBeHeld(_) => {
+                    refusal.with_hint(MAY_STILL_BE_HELD)
+                }
+                _ => refusal,
+            });
+        }
+    };
+    let refused = match done {
         Ok(done) => return Ok(done),
         Err(bsv_sdk::Error::AbortAccepted(refused)) => refused,
         Err(e) => return Err(AppError::from(e)),
@@ -1435,6 +1437,21 @@ fn abort_refusal_text(refused: &crate::retire_guard::AbortRefusal, road: Option<
             "Invalid operation: a broadcaster took, or may still hold, transaction {txid}, which is \
              built on this one, and an abort would end both; this one is not aborted"
         ),
+        crate::retire_guard::AbortRefusal::KeptBeside(txid, why) => {
+            let ends = match why.ends_on_its_own() {
+                true => format!(
+                    "`bsv-wallet release-held {txid} --execute` ends that one, once it is held"
+                ),
+                false => "only the network's word ends that one: its proof, or that of a \
+                          transaction that takes a coin of it"
+                    .to_string(),
+            };
+            format!(
+                "Invalid operation: a coin of this transaction is spent by an earlier failed \
+                 payment too, and {txid} may still be mined; an abort would offer that coin \
+                 again, so this one is not aborted. {ends}"
+            )
+        }
         crate::retire_guard::AbortRefusal::Held(txid) if road == Some(Road::Beaten.as_str()) => {
             format!(
                 "Invalid operation: transaction {txid} is held: another transaction beat it and is \

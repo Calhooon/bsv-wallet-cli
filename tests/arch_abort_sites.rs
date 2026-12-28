@@ -21,26 +21,42 @@ const ENDS: [&str; 5] = [
 
 #[rustfmt::skip]
 const ALLOWED: &[(&str, usize, &str)] = &[
-    ("src/broadcast_reconcile.rs", 4, "guarded_retire: the dry runs that name the set and what is built on its origin alone, and the retire of what is built on a payment beaten at the depth; retire_judged: the set's, once no member was taken"),
-    ("src/retire_guard.rs", 1, "abort_on_store: the abort of a pass that has no wallet at hand"),
-    ("src/server/broadcast_follow_up.rs", 1, "retire_rejected_broadcast, reached once broadcaster_took said no"),
-    ("src/server/handlers.rs", 1, "abort_guarded: the served abortAction and the CLI's abort-action"),
+    ("src/retire_guard/door.rs", 6, "the one door: the abort of the wallet and of the store, the retire of one found absent, the two dry runs that name a set, and the retire of a judged one"),
 ];
 
 /// `(file, function, the guard, what it stands ahead of)`: the guard is
 /// asked in the function's body before the first of what follows it.
 const GUARDED: &[(&str, &str, &str, &str)] = &[
     (
-        "src/server/handlers.rs",
-        "abort_guarded",
-        "abort_refused(",
+        "src/retire_guard/door.rs",
+        "abort_by_wallet",
+        "abort_judged(",
         "abort_action(",
     ),
     (
-        "src/retire_guard.rs",
+        "src/retire_guard/door.rs",
         "abort_on_store",
-        "abort_refused(",
+        "abort_judged(",
         "abort_action(",
+    ),
+    (
+        "src/retire_guard/door.rs",
+        "abort_judged",
+        "abort_refused(",
+        "rows_named(",
+    ),
+    // The earlier failed payments that spend the coins: asked, then the call.
+    (
+        "src/retire_guard/door.rs",
+        "through",
+        "beside(",
+        "call.await",
+    ),
+    (
+        "src/retire_guard/door.rs",
+        "retire_set",
+        "poisoned_descendants(",
+        "through(",
     ),
     // The dry run ahead of the guard writes nothing.
     (
@@ -53,7 +69,7 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
         "src/broadcast_reconcile.rs",
         "retire_judged",
         "dry.outcome != PoisonOutcome::Retired",
-        "retire_poisoned_chain(",
+        "retire_set(",
     ),
     (
         "src/retire_guard.rs",
@@ -65,13 +81,13 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
         "src/server/broadcast_follow_up.rs",
         "retire_rejected_broadcast",
         "kept_above(",
-        "retire_undeliverable_txid(",
+        "retire_absent(",
     ),
     (
         "src/broadcast_reconcile.rs",
         "guarded_retire",
         "built_on_beaten(",
-        "retire_poisoned_chain(",
+        "set_of(",
     ),
     (
         "src/retire_guard.rs",
@@ -103,20 +119,20 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
         "src/broadcast_reconcile.rs",
         "guarded_retire",
         "root_stands(",
-        "retire_poisoned_chain_from(",
+        "set_from(",
     ),
     (
         "src/server/broadcast_follow_up.rs",
         "retire_rejected_broadcast",
         "root_stands(",
-        "retire_undeliverable_txid(",
+        "retire_absent(",
     ),
     // The re-check frees a coin and asks nothing itself.
     (
         "src/broadcast_reconcile.rs",
         "recheck_locked",
         "coins_kept_by(",
-        "recheck_locked_inputs(",
+        "recheck_coins(",
     ),
     (
         "src/retire_guard.rs",
@@ -166,8 +182,9 @@ const GUARDED: &[(&str, &str, &str, &str)] = &[
 /// The functions between a guard and the library's call: each is called from
 /// one place, so no road goes round the guard. A call whose last argument reads
 /// `false` is a dry run, which writes nothing: it is not one of them.
-const ONCE: [&str; 6] = [
+const ONCE: [&str; 7] = [
     "recheck_locked_inputs(",
+    "recheck_coins(",
     "mark_failed(",
     "retire_claimed(",
     "library_retire(",
@@ -266,7 +283,7 @@ fn arguments<'a>(bare: &'a str, name: &str) -> Vec<&'a str> {
 /// The two halves of the retire's rule: the library's real run is made only
 /// behind a dry run that was judged, and from the root that one named. So the
 /// entry that climbs is only ever a dry run, and the real run of a judged set
-/// is one call, in `retire_judged`, from its report's root.
+/// is one call, `retire_judged`'s of the door, from its report's root.
 ///
 /// What the text cannot show: that the report handed to `retire_judged` is
 /// the one the guard judged, in the same pass (the tests of
@@ -277,6 +294,7 @@ fn arguments<'a>(bare: &'a str, name: &str) -> Vec<&'a str> {
 fn a_set_is_retired_from_its_judged_root_and_never_by_a_climb() {
     let mut climbs = 0;
     let mut real = Vec::new();
+    let mut sets = Vec::new();
     let mut judged = Vec::new();
     for source in sources() {
         for asked in arguments(&source.bare, "retire_poisoned_chain_from") {
@@ -286,8 +304,11 @@ fn a_set_is_retired_from_its_judged_root_and_never_by_a_climb() {
         }
         for asked in arguments(&source.bare, "retire_poisoned_chain") {
             if asked.split(',').any(|word| word.trim() == "true") {
-                real.push((source.file.clone(), asked.contains("&dry.root")));
+                real.push(source.file.clone());
             }
+        }
+        for asked in arguments(&source.bare, "door::retire_set") {
+            sets.push((source.file.clone(), asked.contains("&dry.root")));
         }
         let calls = source
             .bare
@@ -297,7 +318,12 @@ fn a_set_is_retired_from_its_judged_root_and_never_by_a_climb() {
     }
     assert_eq!(climbs, 1, "A11: the dry run that names the set");
     let home = "src/broadcast_reconcile.rs".to_string();
-    assert_eq!(real, [(home.clone(), true)], "A11: from the judged root");
+    assert_eq!(real, ["src/retire_guard/door.rs"], "A11: the door's alone");
+    // The other one takes what is built on a payment beaten at the depth, each
+    // root of it judged by `built_on_beaten`.
+    sets.sort();
+    let whole = [(home.clone(), false), (home.clone(), true)];
+    assert_eq!(sets, whole, "A11: from the judged root");
     judged.sort();
     let release = "src/refusal_hold/release.rs".to_string();
     assert_eq!(judged, [home, release], "A11: each behind the guard");

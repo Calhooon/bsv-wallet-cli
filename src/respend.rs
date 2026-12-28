@@ -118,13 +118,13 @@ pub async fn settle_proven(storage: &StorageSqlx) -> Result<()> {
 /// End every replacement still `unsigned`: an older version wrote it and
 /// stopped before its hand-over, so no broadcaster was sent it. The wallet
 /// library aborts it behind this wallet's own guard
-/// ([`crate::retire_guard::abort_on_store`]: one a broadcaster took is
+/// ([`crate::retire_guard::door::abort_on_store`]: one a broadcaster took is
 /// kept), which frees no input: the payment it would have replaced holds
 /// them. Its link is then closed, so it reserves nothing.
 async fn end_unsent(storage: &StorageSqlx) -> Result<()> {
     for row in links::unsent(storage.pool()).await? {
         let auth = AuthId::with_user_id(row.identity_key, row.user_id);
-        let ended = crate::retire_guard::abort_on_store(storage, &auth, row.reference).await;
+        let ended = crate::retire_guard::door::abort_on_store(storage, &auth, row.reference).await;
         let kept = match ended {
             Ok(Ok(())) => None,
             Ok(Err(refused)) => Some(format!("{refused:?}")),

@@ -45,6 +45,10 @@ const WRITERS: &[(&str, &str)] = &[
         "outputs: a coin that reads off with nothing keeping it off, put back",
     ),
     (
+        "src/store/beside_failed.rs",
+        "outputs: a coin that an ending hold would offer, locked under the earlier failed payment that spends it",
+    ),
+    (
         "src/store/refusal_hold.rs",
         "proven_tx_reqs: a held payment's request, its history and its status",
     ),

@@ -22,6 +22,7 @@ use anyhow::Result;
 use sqlx::SqlitePool;
 
 pub mod back_on;
+pub mod beside_failed;
 pub mod chain;
 pub use chain::{require_chain, ChainMismatch};
 pub mod competitors;

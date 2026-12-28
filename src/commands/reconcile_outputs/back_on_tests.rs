@@ -388,7 +388,7 @@ async fn a_coin_under_an_open_refusal_hold_is_never_turned_on() {
     );
 
     let now = chrono::Utc::now().timestamp();
-    let ended = crate::store::refusal_hold::end(&storage, &payment, "operator", now).await;
+    let ended = crate::store::refusal_hold::end_hold(&storage, &payment, "operator", now).await;
     assert!(ended.unwrap());
     pass(&storage, true, 10, UNSPENT).await;
     assert_eq!(

@@ -218,7 +218,7 @@ pub async fn answers_each(
 
 /// `release-held --all --execute`: the close step, then each of `holds`. One that
 /// is built on another held one is released first, so a hold refused for the
-/// newer payment built on it is asked again once that one is released: one run
+/// newer payment built on it, or for an earlier one that spends its coin, is asked again once that one is released: one run
 /// ends a chain of any length, in whatever order its holds were opened, and
 /// each hold is answered once. The run is over when a round releases nothing
 /// that another waited for.
@@ -230,7 +230,7 @@ async fn release_all(
 ) -> Result<()> {
     let closed = releaser.close(now).await?;
     let mut asked = holds;
-    let mut waiting: Vec<(String, String)> = Vec::new();
+    let mut waiting: Vec<(String, String, Verdict)> = Vec::new();
     loop {
         let mut released = false;
         for txid in std::mem::take(&mut asked) {
@@ -238,17 +238,19 @@ async fn release_all(
                 Some(by) => Verdict::Closed(by),
                 None => releaser.release_open(&txid, now).await?,
             };
-            if let Verdict::Refused(Refusal::MayBeMinedAbove(newer)) = verdict {
-                waiting.push((txid, newer));
-                continue;
+            if let Verdict::Refused(refusal) = &verdict {
+                if let Some(first) = refusal.waits_for() {
+                    waiting.push((txid, first.to_string(), verdict));
+                    continue;
+                }
             }
             released |= matches!(verdict, Verdict::Released(_));
             each(executed_answer(&txid, &verdict));
         }
         if released {
-            for (txid, newer) in std::mem::take(&mut waiting) {
-                match crate::refusal_hold::is_held(releaser.storage.pool(), &newer).await? {
-                    true => waiting.push((txid, newer)),
+            for (txid, first, verdict) in std::mem::take(&mut waiting) {
+                match crate::refusal_hold::is_held(releaser.storage.pool(), &first).await? {
+                    true => waiting.push((txid, first, verdict)),
                     false => asked.push(txid),
                 }
             }
@@ -257,8 +259,8 @@ async fn release_all(
             break;
         }
     }
-    for (txid, newer) in waiting {
-        each(refused(&txid, &Refusal::MayBeMinedAbove(newer)));
+    for (txid, _, verdict) in waiting {
+        each(executed_answer(&txid, &verdict));
     }
     Ok(())
 }

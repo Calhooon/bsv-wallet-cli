@@ -7,7 +7,7 @@ use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{StorageSqlx, WalletStorageWriter};
 use sqlx::{ConnectOptions, Connection};
 
-use super::{close_ended, end, is_held, open, open_holds, EndedBy, Road};
+use super::{close_ended, end_hold, is_held, open, open_holds, EndedBy, Road};
 use crate::test_support::{fixture_txid, holds, Markers};
 use crate::tracker_host::tests::{
     header, header_with_hash, insert_tx, mined_at_900, opts, wallet_storage,
@@ -189,7 +189,7 @@ async fn a_later_hold_of_an_outpoint_an_ended_hold_listed_is_recorded() {
         held_outpoints(storage.pool()).await.unwrap(),
         [(source.clone(), 0)]
     );
-    assert!(end(&storage, &first, EndedBy::Operator, NOW + 2)
+    assert!(end_hold(&storage, &first, EndedBy::Operator, NOW + 2)
         .await
         .unwrap());
     assert!(held_outpoints(storage.pool()).await.unwrap().is_empty());
@@ -771,7 +771,9 @@ async fn a_dry_run_over_a_hold_ended_on_a_proof_creates_no_table() {
     let (storage, _) = wallet_storage().await;
     let txid = payment(&storage, 0x73, "sending", "unsent", 2_400).await;
     held(&storage, &txid).await;
-    assert!(end(&storage, &txid, EndedBy::Proof, NOW).await.unwrap());
+    assert!(end_hold(&storage, &txid, EndedBy::Proof, NOW)
+        .await
+        .unwrap());
     let before = schema(&storage).await;
     let services = silent();
     let tick = opts();

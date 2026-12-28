@@ -15,7 +15,7 @@ use bsv_wallet_toolbox::StorageSqlx;
 use super::{ended, held, locked_input, opts, payment, row_of, set_req, set_tx, user_of, NOW};
 use crate::broadcast_verify::BroadcastVerifier;
 use crate::refusal_hold::release::{Refusal, Releaser, Verdict};
-use crate::refusal_hold::{close_ended, end, CloseReport, EndedBy};
+use crate::refusal_hold::{close_ended, end_hold, CloseReport, EndedBy};
 use crate::store::refusal_hold::seam::{self, At};
 use crate::test_support::holds::beaten;
 use crate::test_support::{fixture_txid, Fixture, Markers};
@@ -445,7 +445,7 @@ async fn the_close_step_leaves_a_released_hold_that_stays_failed_and_other_ends(
         if by == EndedBy::Operator {
             released(&storage, &t).await;
         } else {
-            assert!(end(&storage, &t, by, NOW).await.unwrap());
+            assert!(end_hold(&storage, &t, by, NOW).await.unwrap());
         }
         if live {
             posted(&storage, &t).await;

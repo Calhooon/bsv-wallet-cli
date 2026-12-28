@@ -516,8 +516,13 @@ pub async fn open_or_say(
 /// # Errors
 ///
 /// A failed write.
-pub async fn end(storage: &StorageSqlx, txid: &str, ended_by: EndedBy, now: i64) -> Result<bool> {
-    let ended = crate::store::refusal_hold::end(storage, txid, ended_by.as_str(), now).await?;
+pub async fn end_hold(
+    storage: &StorageSqlx,
+    txid: &str,
+    ended_by: EndedBy,
+    now: i64,
+) -> Result<bool> {
+    let ended = crate::store::refusal_hold::end_hold(storage, txid, ended_by.as_str(), now).await?;
     if ended {
         tracing::warn!(
             marker = "refusal_hold_ended",
@@ -757,7 +762,7 @@ async fn settle<V: WalletServices + ?Sized>(
         }
         match word_of(&hold) {
             Word::Ends(by) => {
-                if end(storage, &hold.txid, by, now).await? {
+                if end_hold(storage, &hold.txid, by, now).await? {
                     report.ended(&hold, by);
                 } else if on_the_road {
                     // Its row keeps a competitor's proof and does not say
@@ -784,7 +789,7 @@ async fn settle<V: WalletServices + ?Sized>(
     // let go only once that one's own hold is.
     beaten::close(storage, services, opts, now, beaten, report).await?;
     for (hold, by) in proven {
-        if end(storage, &hold.txid, by, now).await? {
+        if end_hold(storage, &hold.txid, by, now).await? {
             report.ended(&hold, by);
         }
     }
@@ -801,7 +806,7 @@ async fn settle<V: WalletServices + ?Sized>(
             let mined = readings
                 .get(&hold.txid.to_ascii_lowercase())
                 .is_some_and(|r| r.word == "mined" && r.fault.is_none() && r.offered());
-            if mined && end(storage, &hold.txid, EndedBy::Proof, now).await? {
+            if mined && end_hold(storage, &hold.txid, EndedBy::Proof, now).await? {
                 report.ended(&hold, EndedBy::Proof);
             }
         }

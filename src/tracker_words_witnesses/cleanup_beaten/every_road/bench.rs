@@ -389,7 +389,9 @@ impl Bench {
             _ => None,
         };
         if let Some(by) = ended {
-            assert!(crate::refusal_hold::end(s, txid, by, now).await.unwrap());
+            assert!(crate::refusal_hold::end_hold(s, txid, by, now)
+                .await
+                .unwrap());
         }
         if state.hold == Hold::Retired {
             marked_retired(s, txid).await;
