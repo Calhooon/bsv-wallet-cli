@@ -36,7 +36,8 @@
 //! row and field, in `tests/vectors/wallet_gate_divergences.json` with the
 //! finding it belongs to, and the list is exact (a new difference fails, a
 //! listed one that no longer differs fails). Rows the CLI cannot hold are
-//! in [`UNEXPRESSED`], exact too. docs/GATE-VECTORS.md is the page.
+//! in [`CANNOT_BE_HELD`] and rows not run in [`NOT_RUN`], exact too, and the
+//! four classes sum to the rows. docs/GATE-VECTORS.md is the page.
 
 mod gate_vectors_store;
 
@@ -55,37 +56,77 @@ use serde_json::Value;
 const VECTORS: &[u8] = include_bytes!("vectors/wallet_gate_vectors.json");
 const PIN: &str = include_str!("vectors/wallet_gate_vectors.pin");
 const DIVERGENCES: &str = include_str!("vectors/wallet_gate_divergences.json");
-const ROWS: usize = 490;
+const ROWS: usize = 1330;
 
-/// The rows the CLI cannot hold, by key, with why. Exact: a row that leaves
-/// this class, or a listed key no row has, fails the test.
-const UNEXPRESSED: &[(&str, &str)] = &[
+/// A reason and the rows it covers, each `case | step | coin`: the rows
+/// under both values of the action's word (`allow_received`).
+type Rows = (&'static str, &'static [&'static str]);
+
+/// The rows whose state this door cannot hold, by reason. Exact: a row that
+/// leaves this class, or a listed row the file does not have, fails the test.
+const CANNOT_BE_HELD: &[Rows] = &[
     (
-        "WalletGate.contendedSteps | step 5 | T1.0 | allow_received false",
         ABANDONED,
+        &[
+            "WalletGate.contendedSteps | step 5 | T1.0",
+            "Wallet.Check.heldGivenUp | step 2 | B.0",
+            "Wallet.Default.Check.abortedParentChild | step 4 | T.0",
+        ],
     ),
     (
-        "WalletGate.contendedSteps | step 5 | T1.0 | allow_received true",
-        ABANDONED,
+        HANDED,
+        &[
+            "Wallet.Forms (cancel at handed) | step 6 | T.0",
+            "Wallet.Forms (cancel at handed) | step 7 | T.0",
+            "Wallet.Forms (cancel at handed) | step 8 | T.0",
+            "Wallet.Forms (same seller at handed) | step 6 | T.0",
+            "Wallet.Forms (same seller at handed) | step 7 | T.0",
+            "Wallet.Handed (our own change) | step 3 | T.0",
+            "Wallet.Handed (a received coin) | step 2 | B.0",
+        ],
     ),
     (
-        "Wallet.Check.depth_floor | step 1 | F.0 | allow_received false",
-        ABOVE_TIP,
-    ),
-    (
-        "Wallet.Check.depth_floor | step 1 | F.0 | allow_received true",
-        ABOVE_TIP,
+        HELD_DOOR,
+        &[
+            "Wallet.Check.heldSeen (the word, mined) | step 1 | B.0",
+            "Wallet.Check.heldSeen (the word, mined) | step 2 | B.0",
+            "Wallet.Check.heldSeen (the word, mined) | step 3 | B.0",
+            "Wallet.Check.heldSeen (the word, mined) | step 4 | B.0",
+            "Wallet.Check.heldProofThenReorg | step 1 | B.0",
+            "Wallet.Check.heldProofThenReorg | step 2 | B.0",
+            "Wallet.Check.heldProofThenReorg | step 3 | B.0",
+            "Wallet.Check.heldProofThenReorg | step 4 | B.0",
+            "Wallet.Check.heldGivenUp | step 1 | B.0",
+        ],
     ),
 ];
 
-const ABANDONED: &str = "the creator's word is abandoned: the CLI's tracker row stores no \
-     abandon (HostAction::Abandon is never kept or replayed by tracker_host), so no store \
-     reads `abandoned`; an action the host gives up is the toolbox's `failed` status, which \
-     the allocation never reads as a candidate";
+/// The rows not run, by reason, with what ends it. Exact, as
+/// [`CANNOT_BE_HELD`] is. No row of this pin is computed at a spend depth
+/// above one, so [`DEPTH`] lists none.
+const NOT_RUN: &[Rows] = &[
+    (ABOVE_TIP, &["Wallet.Check.depth_floor | step 1 | F.0"]),
+    (DEPTH, &[]),
+];
 
-const ABOVE_TIP: &str = "the creator is mined at a height above the headers' tip: the CLI \
-     checks the stored proof against the headers on every read and the tracker refuses a proof \
-     above the tip, so no store reads `mined` there (the reading is `unknown`)";
+const ABANDONED: &str = "the creator's word is abandoned: no store this wallet opens keeps that \
+     word. An action given up before it was announced is the wallet library's `failed`, the \
+     status every other ended payment has";
+
+const HANDED: &str = "the creator's word is handed: this host feeds its tracker no hand-over, so \
+     no row of it reads `handed`; the library's memory of one is read as no word \
+     (`MemoryHints`)";
+
+const HELD_DOOR: &str = "the creator came through the held door (a body the reader's place rule \
+     holds): neither this wallet nor the wallet library keeps that mark on a payment";
+
+const ABOVE_TIP: &str = "the creator is mined at a height above the headers' tip: this door \
+     refuses that state by design (a stored proof is checked against the headers on every read, \
+     and one above the tip is refused). Ends: only if that design changes";
+
+const DEPTH: &str =
+    "the row is computed at a spend depth above one, which the wallet library does \
+     not read yet. Ends: with Calhooon/bsv-wallet-toolbox-rs#1083";
 
 /// The answer columns the CLI's gate gives no value for, with why. The rows'
 /// inputs they read still drive the replay.
@@ -96,17 +137,47 @@ const COLUMNS_NOT_ANSWERED: &[(&str, &str)] = &[
     ("host_answer, host_answer_data", "a row names its door (createAction, internalizeAction, ...) but carries none of its arguments (no BEEF, no outputs), so the host's answer at that door cannot be replayed from the row"),
 ];
 
-/// Why the CLI cannot hold this row, or `None`.
-fn unexpressed(row: &Value) -> Option<&'static str> {
-    if s(row, "creator_word") == Some("abandoned") {
-        return Some(ABANDONED);
+/// The file's other columns this replay does not read, with why. Every column
+/// is read, in [`COLUMNS_NOT_ANSWERED`] or here (`every_column_is_accounted_for`).
+const COLUMNS_NOT_READ: &[(&str, &str)] = &[
+    ("offerable_hold, offerable_hold_clause, offerable_cut, offerable_cut_clause, offerable_cut_named, offerable_machine, offerable_one", "answers of the model's later machines (a received coin offered at `seen` with no word, own change under no setting); this replay compares offerable, the guard under the row's own host rules and word"),
+    ("creator_over_unproven, coin_contested", "marks offerable does not read; they are not planted, so a row that carries one agrees on offerable alone (offerable_cut and offerable_one read them)"),
+    ("machine, params, host_rules, host_rule_made_allows, host_rule_received, headers, store_contended, store_wait_ms", "names and settings the replay does not take: SPEND_OWN_CHANGE is on where host_rule_made names a rule, whatever words that rule allows"),
+    ("creator_under_received_rule", "the label of the action that made the creator; the gate judges the creator by its word"),
+];
+
+/// The columns the replay reads, as inputs or as answers it compares.
+const COLUMNS_READ: &str = "case, scenario, step, coin, allow_received, door, spend_depth, \
+     headers_tip, host_rule_made, coin_held, coin_satoshis, coin_frozen, coin_lock, \
+     coin_lock_txid, creator, creator_held, creator_origin, creator_word, creator_word_data, \
+     creator_suspect, creator_proof_height, creator_proof_root, header_root_at_proof_height, \
+     dead_lineage, guard_depth, door_spendable, offerable, offerable_clause, creator_no_send, \
+     creator_held_door, label";
+
+/// Why the row is not replayed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unreplayed {
+    CannotBeHeld(&'static str),
+    NotRun(&'static str),
+}
+
+/// Why this row is not replayed, or `None`. Read from the row alone.
+fn unreplayed(row: &Value) -> Option<Unreplayed> {
+    use Unreplayed::{CannotBeHeld, NotRun};
+    let word = s(row, "creator_word");
+    if n(row, "spend_depth") > Some(1) {
+        Some(NotRun(DEPTH))
+    } else if word == Some("mined") && n(row, "creator_proof_height") > n(row, "headers_tip") {
+        Some(NotRun(ABOVE_TIP))
+    } else if word == Some("abandoned") {
+        Some(CannotBeHeld(ABANDONED))
+    } else if word == Some("handed") {
+        Some(CannotBeHeld(HANDED))
+    } else if b(row, "creator_held_door") == Some(true) {
+        Some(CannotBeHeld(HELD_DOOR))
+    } else {
+        None
     }
-    if s(row, "creator_word") == Some("mined")
-        && n(row, "creator_proof_height") > n(row, "headers_tip")
-    {
-        return Some(ABOVE_TIP);
-    }
-    None
 }
 
 /// The Lean clause a hold's reason names.
@@ -142,7 +213,7 @@ fn clause_of(reason: Option<&str>) -> String {
     clause.to_string()
 }
 
-/// A free received coin whose creator is unknown in the pinned vectors.
+/// A free received coin whose creator is built in the pinned vectors.
 async fn free_received_coin() -> (Built, u32) {
     let rows: Value = serde_json::from_slice(VECTORS).unwrap();
     let row = rows["rows"]
@@ -154,9 +225,10 @@ async fn free_received_coin() -> (Built, u32) {
                 && s(row, "coin_lock") == Some("free")
                 && b(row, "coin_frozen") == Some(false)
                 && s(row, "creator_origin") == Some("received")
-                && s(row, "creator_word") == Some("unknown")
+                && s(row, "creator_word") == Some("built")
+                && unreplayed(row).is_none()
         })
-        .expect("a free received coin with an unknown creator");
+        .expect("a free received coin with a built creator");
     (build(row).await, height(row, "spend_depth").unwrap())
 }
 
@@ -450,6 +522,11 @@ fn recorded() -> Recorded {
         "tests/vectors/wallet_gate_divergences.json was recorded against another copy"
     );
     let catalogue = doc["findings"].as_object().unwrap();
+    for (name, finding) in catalogue {
+        let whose = finding["whose"].as_str().unwrap();
+        assert!(WHOSE.contains(&whose), "{name} says it is {whose:?}'s");
+        assert!(finding["what"].is_string(), "{name} says nothing");
+    }
     doc["divergences"]
         .as_array()
         .unwrap()
@@ -469,8 +546,15 @@ fn recorded() -> Recorded {
         .collect()
 }
 
-/// Every difference found is recorded, every recorded one found; the
-/// counts by finding printed.
+/// Whose a finding is.
+const WHOSE: [&str; 3] = [
+    "this wallet's gate",
+    "the wallet library's record or rule",
+    "the row",
+];
+
+/// Every difference found is recorded, every recorded one found; each
+/// differing row and the counts by finding printed.
 fn check_divergences(found: &[Divergence]) {
     let recorded = recorded();
     let mut rows_by_finding: BTreeMap<&str, (usize, BTreeSet<&str>, BTreeSet<&str>)> =
@@ -490,6 +574,11 @@ fn check_divergences(found: &[Divergence]) {
                 seen.insert(k);
             }
             _ => unlisted.push(d),
+        }
+    }
+    for (finding, (_, rows, _)) in &rows_by_finding {
+        for row in rows {
+            println!("gate vectors: differs: {row}: {finding}");
         }
     }
     let gone: Vec<_> = recorded.keys().filter(|k| !seen.contains(*k)).collect();
@@ -530,35 +619,108 @@ async fn every_row_is_the_gates_answer() {
     let rows = doc["rows"].as_array().unwrap();
 
     let mut keys = BTreeSet::new();
-    let mut unexpressed_now = BTreeMap::new();
+    let mut cannot = BTreeMap::new();
+    let mut not_run = BTreeMap::new();
+    let mut agrees = 0;
     let mut found = Vec::new();
+    let mut differs = 0;
     for row in rows {
         let key = key_of(row);
         assert!(keys.insert(key.clone()), "two rows share the key {key}");
-        if let Some(why) = unexpressed(row) {
-            unexpressed_now.insert(key, why);
-            continue;
+        match unreplayed(row) {
+            Some(Unreplayed::CannotBeHeld(why)) => drop(cannot.insert(key, why)),
+            Some(Unreplayed::NotRun(why)) => drop(not_run.insert(key, why)),
+            None => {
+                let before = found.len();
+                replay(row, &mut found).await;
+                if found.len() == before {
+                    agrees += 1;
+                } else {
+                    differs += 1;
+                }
+            }
         }
-        replay(row, &mut found).await;
     }
 
-    let listed: BTreeMap<String, &str> = UNEXPRESSED
-        .iter()
-        .map(|(k, why)| (k.to_string(), *why))
-        .collect();
     println!(
-        "gate vectors: {} rows, {} expressed, {} unexpressed",
+        "gate vectors: {} rows: {agrees} agree, {differs} differ, {} cannot be held at this \
+         door, {} not run",
         rows.len(),
-        rows.len() - unexpressed_now.len(),
-        unexpressed_now.len()
+        cannot.len(),
+        not_run.len()
     );
+    assert_eq!(
+        agrees + differs + cannot.len() + not_run.len(),
+        rows.len(),
+        "a row is in no class"
+    );
+    for (class, lists) in [("cannot be held", CANNOT_BE_HELD), ("not run", NOT_RUN)] {
+        for (why, names) in lists {
+            println!("gate vectors: {class}: {} rows: {why}", 2 * names.len());
+            for name in *names {
+                println!("gate vectors: {class}: {name}, under both words");
+            }
+        }
+    }
     for (columns, why) in COLUMNS_NOT_ANSWERED {
         println!("gate vectors: not answered by the gate: {columns}: {why}");
     }
+    for (columns, why) in COLUMNS_NOT_READ {
+        println!("gate vectors: not read: {columns}: {why}");
+    }
     assert_eq!(
-        unexpressed_now, listed,
-        "UNEXPRESSED is not exact: a listed row has become expressible, or a row the CLI \
-         cannot hold is not listed"
+        cannot,
+        listed(CANNOT_BE_HELD),
+        "CANNOT_BE_HELD is not exact"
     );
+    assert_eq!(not_run, listed(NOT_RUN), "NOT_RUN is not exact");
     check_divergences(&found);
+}
+
+/// A class's list by row key, each row under both values of the word.
+fn listed(class: &[Rows]) -> BTreeMap<String, &'static str> {
+    let mut out = BTreeMap::new();
+    for (why, names) in class {
+        for name in *names {
+            for allow in [false, true] {
+                out.insert(format!("{name} | allow_received {allow}"), *why);
+            }
+        }
+    }
+    out
+}
+
+/// A row at a spend depth above one is not run, whatever else it says; no
+/// row of this pin is one.
+#[test]
+fn a_row_above_depth_one_is_not_run() {
+    let doc: Value = serde_json::from_slice(VECTORS).unwrap();
+    let rows = doc["rows"].as_array().unwrap();
+    assert!(rows.iter().all(|row| n(row, "spend_depth") <= Some(1)));
+    let mut row = rows[0].clone();
+    assert_eq!(unreplayed(&row), None);
+    row["spend_depth"] = 2.into();
+    assert_eq!(unreplayed(&row), Some(Unreplayed::NotRun(DEPTH)));
+    assert!(DEPTH.contains("bsv-wallet-toolbox-rs#1083"));
+}
+
+/// No column of the file is passed over in silence.
+#[test]
+fn every_column_is_accounted_for() {
+    let doc: Value = serde_json::from_slice(VECTORS).unwrap();
+    let not = COLUMNS_NOT_ANSWERED.iter().chain(COLUMNS_NOT_READ);
+    let said: BTreeSet<&str> = not
+        .map(|(columns, _)| *columns)
+        .chain([COLUMNS_READ])
+        .flat_map(|columns| columns.split(", "))
+        .collect();
+    for row in doc["rows"].as_array().unwrap() {
+        let columns: BTreeSet<&str> = row
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(columns, said, "{}", key_of(row));
+    }
 }

@@ -199,15 +199,7 @@ pub(crate) async fn build(row: &Value) -> Built {
     };
     if b(row, "coin_held") == Some(true) {
         let made = s(row, "creator_origin") == Some("made");
-        let mined = s(row, "creator_word") == Some("mined");
-        let tx_row = insert_action(
-            &built,
-            creator,
-            &built.txid,
-            made,
-            if mined { "completed" } else { "unproven" },
-        )
-        .await;
+        let tx_row = insert_action(&built, creator, &built.txid, made, creator_status(row)).await;
         evidence(row, &mut built, made).await;
         if b(row, "dead_lineage") == Some(true) {
             dead_parent(&built, creator, tx_row).await;
@@ -216,6 +208,24 @@ pub(crate) async fn build(row: &Value) -> Built {
         built.origin = Some(if made { Origin::Made } else { Origin::Received });
     }
     built
+}
+
+/// The creator's status as the wallet library writes it: `completed` with its
+/// proof, `nosend` for an action not to be sent, and `sending` for a received
+/// payment no node has spoken of, which the library holds (its
+/// `held_receipts.rs`, `write_by_definition_on`); `unproven` for the rest.
+fn creator_status(row: &Value) -> &'static str {
+    let word = s(row, "creator_word").unwrap();
+    let received = s(row, "creator_origin") == Some("received");
+    if word == "mined" {
+        "completed"
+    } else if b(row, "creator_no_send") == Some(true) {
+        "nosend"
+    } else if received && matches!(word, "unknown" | "built" | "announced") {
+        "sending"
+    } else {
+        "unproven"
+    }
 }
 
 /// An action of the toolbox's `transactions`: its row id.
