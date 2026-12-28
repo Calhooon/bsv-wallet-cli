@@ -279,6 +279,12 @@ impl Way {
             // The round before a spend looks at another road's hold only where
             // a competitor's proof stands.
             CloseBeforeSpend if parent.rival == Rival::LetGoHeldBefore => None,
+            // Its request alone said that this one was beaten.
+            CloseRelease
+                if (parent.rival, parent.place) == (Rival::LetGoHeldBefore, Place::Purged) =>
+            {
+                None
+            }
             CloseRelease | CloseBeforeSpend
                 if held && matches!(parent.rival, Rival::LetGo | Rival::LetGoHeldBefore) =>
             {
@@ -1096,7 +1102,7 @@ fn the_axes_are_the_product_of_the_facts() {
         .into_iter()
         .map(|pair| ROADS.iter().filter(|road| driven_on(**road, pair)).count())
         .sum();
-    assert_eq!((states, out.len(), cells), (2_115, 18, 687_053), "{out:#?}");
+    assert_eq!((states, out.len(), cells), (2_137, 20, 693_820), "{out:#?}");
     let named = PARENT_KINDS.iter().chain(&NAMED);
     for kind in named.chain(CHILD_KINDS.iter().flatten()) {
         assert!(state::every().contains(kind), "{kind:?}");

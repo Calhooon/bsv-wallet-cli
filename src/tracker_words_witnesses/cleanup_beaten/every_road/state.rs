@@ -79,6 +79,9 @@ pub(super) enum Place {
     /// A hint on the tracker's row, behind a present word `conflicted` that an
     /// older release wrote with no proof.
     TrackerBehind,
+    /// Nowhere any more: the library's purge deleted its request, and with it every
+    /// word of its posts.
+    Purged,
     /// `broadcast_seen`, beside a post nobody answered.
     Seen,
     /// `broadcast_seen`, beside a refusal.
@@ -143,7 +146,7 @@ const WORDS: [Word; 7] = [
     Word::Refused,
     Word::Orphan,
 ];
-const PLACES: [Place; 14] = [
+const PLACES: [Place; 15] = [
     Place::Record,
     Place::BesideRefusal,
     Place::BesideSilence,
@@ -153,6 +156,7 @@ const PLACES: [Place; 14] = [
     Place::Request,
     Place::Tracker,
     Place::TrackerBehind,
+    Place::Purged,
     Place::Seen,
     Place::SeenRefused,
     Place::SinceRecord,
@@ -320,6 +324,12 @@ impl State {
         (self.rival, self.place) == (Rival::LetGoHeldBefore, Place::Request)
     }
 
+    /// Whether its competitor was named on its request alone, which was purged: it is
+    /// held as beaten, and nobody can look for what beat it.
+    pub(super) fn name_forgotten(self) -> bool {
+        (self.rival, self.place) == (Rival::Named, Place::Purged)
+    }
+
     /// Whether a broadcaster took it after it was released.
     pub(super) fn taken_since(self) -> bool {
         let on_the_request = self.place == Place::Request;
@@ -345,6 +355,10 @@ impl State {
             (W::Took, P::Hint) => {
                 return Some("the library left that note only of a post that nobody took")
             }
+            (W::Unanswered, P::Purged) => {}
+            (_, P::Purged) => {
+                return Some("a word that its request alone kept is gone with it, whatever it was")
+            }
             (W::Took, _) | (_, P::Record) => {}
             (W::Contends | W::Orphan, P::BesideRefusal | P::BesideSilence | P::Masked) => {}
             (W::Unanswered, P::BesideRefusal) => {}
@@ -353,6 +367,9 @@ impl State {
                 return Some("its posts' records alone keep a contention or an orphan's word")
             }
             _ => return Some("a silence, a refusal or a post in flight is the same one there"),
+        }
+        if place == P::Purged && (status != S::Failed || self.unopened()) {
+            return Some("the library purges a failed payment's request, and the name on it");
         }
         let asked_for = matches!(rival, R::Asked | R::LetGo | R::LetGoHeldBefore);
         let let_go = (status, hold) == (S::Failed, H::EndedOperator) && asked_for;
@@ -469,16 +486,25 @@ impl State {
         let failed = self.status == Status::Failed;
         let before = self.hold == Hold::EndedUnproven;
         let asked_for = self.hold == Hold::Open
+            && !self.name_forgotten()
             && matches!(self.rival, Rival::Named | Rival::Asked | Rival::Replaced);
         if !before && (self.unopened() || asked_for) {
             // Its competitor is still to be looked for.
             return Some(Exit::Network);
         }
-        // The operator, or the setting, judged every word a release waits for.
-        if failed && matches!(self.hold, Hold::EndedOperator | Hold::Retired) {
+        // The operator, or the setting, judged every word a release waits for; the
+        // setting's mark is gone with the request.
+        let judged = match self.hold {
+            Hold::EndedOperator => true,
+            Hold::Retired => self.place != Place::Purged,
+            _ => false,
+        };
+        if failed && judged {
             return None;
         }
         match self.word {
+            // Nothing tells its silence from a contention.
+            Word::Unanswered if before && self.place == Place::Purged => Some(Exit::Network),
             Word::Contends => Some(Exit::Network),
             // Old notes do not tell it from a contention.
             Word::Orphan if before && matches!(self.place, Place::Notes | Place::Hint) => {

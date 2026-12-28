@@ -998,3 +998,23 @@ async fn a_competitor_named_before_a_later_take_changes_no_road() {
         }
     }
 }
+
+/// THE LIBRARY'S PURGE deletes the request of a payment that failed a month ago, and
+/// every answer with it. What was said is not known any more, so the payment may
+/// still be mined; one of this month with no request never had one.
+#[tokio::test]
+async fn a_purged_payment_reads_as_one_nobody_answered() {
+    use crate::retire_guard::{may_be_mined, MayBeMined};
+    let mut bench = Bench::new().await;
+    let purged = State {
+        place: Place::Purged,
+        ..State::of(Status::Failed, Hold::None, Word::Unanswered)
+    };
+    bench.plant((purged, None)).await;
+    let (s, p) = (&bench.b.storage, bench.b.parent.as_str());
+    let kept = may_be_mined(s, p).await.unwrap();
+    assert_eq!(kept, Some(MayBeMined::MayBeHeld));
+    let sql = "UPDATE transactions SET created_at = datetime('now', '-2 days') WHERE txid = ?";
+    write(s, sql, p).await;
+    assert_eq!(may_be_mined(s, p).await.unwrap(), None);
+}

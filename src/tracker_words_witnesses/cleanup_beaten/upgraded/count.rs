@@ -144,12 +144,18 @@ enum Shape {
     Refused,
     /// A broadcaster took it; its coin locked.
     Taken,
+    /// Every broadcaster refused it and its request was purged; its coin locked.
+    Purged,
+    /// The same, its coin came back; a payment built on it stands.
+    PurgedUnderALiveOne,
+    /// Built on such a one that gave its coin back; its own coin locked.
+    OnAPurgedParent,
 }
 
 /// Each shape, the failed payments that the roads hold, and how many more the
 /// count says: one that every broadcaster refused is let go, one that a broadcaster
 /// took waits for the network with no hold.
-const SHAPES: [(Shape, i64, i64); 12] = [
+const SHAPES: [(Shape, i64, i64); 15] = [
     (Shape::Hinted, 1, 0),
     (Shape::HintedAndSpentByAMinedOne, 0, 0),
     (Shape::OfferedAndSpentByAMinedOne, 0, 0),
@@ -162,6 +168,9 @@ const SHAPES: [(Shape, i64, i64); 12] = [
     (Shape::BeatenTwoBelowALiveOne, 1, 0),
     (Shape::Refused, 0, 1),
     (Shape::Taken, 0, 1),
+    (Shape::Purged, 1, 0),
+    (Shape::PurgedUnderALiveOne, 1, 0),
+    (Shape::OnAPurgedParent, 1, 0),
 ];
 
 const FAILED: (&str, &str) = ("failed", "invalid");
@@ -243,6 +252,26 @@ impl Year {
                     .storage
                     .record_broadcast_status(&top.0, "arcade", "accepted");
                 took.await.unwrap();
+            }
+            Shape::Purged | Shape::PurgedUnderALiveOne | Shape::OnAPurgedParent => {
+                let one = year.payment(&[&mine], FAILED).await;
+                year.answered(&one.0, Said::Refused).await;
+                for old in [
+                    "UPDATE transactions SET created_at = datetime('now', '-60 days')",
+                    "UPDATE proven_tx_reqs SET updated_at = datetime('now', '-60 days')",
+                ] {
+                    sqlx::query(old).write_on(&year.storage).await.unwrap();
+                }
+                year.purge().await;
+                if shape != Shape::Purged {
+                    year.back(mine.1).await;
+                }
+                if shape == Shape::PurgedUnderALiveOne {
+                    year.payment(&[&one], ("sending", "unsent")).await;
+                } else if shape == Shape::OnAPurgedParent {
+                    let (txid, _) = year.payment(&[&one, &other], FAILED).await;
+                    year.unanswered(&txid).await;
+                }
             }
             Shape::Refused | Shape::Taken => {
                 let (txid, _) = year.payment(&[&mine], FAILED).await;
@@ -334,9 +363,16 @@ async fn the_owners_count_makes_no_table_of_its_own() {
 /// ([`Old::SpentAgainLive`], [`Old::OnALiveParent`]). No road ends that one while the
 /// broadcaster has it, and once it is mined it leaves the first of them dead and
 /// the second with nothing to keep.
+///
+/// Purged, those built on a failed payment are held for the coin they lock, and
+/// those beaten and taken wait for the network with no hold: the name of what beat
+/// them went with the request.
 #[tokio::test]
 async fn the_owners_count_on_a_store_of_a_year() {
     let (counted, held) = Box::pin(counted_and_held(Year::full)).await;
     println!("a year: the count says {counted}, the roads hold {held}");
     assert_eq!((counted, held), (9, EACH));
+    let (counted, held) = Box::pin(counted_and_held(Year::full_and_purged)).await;
+    println!("a year, purged: the count says {counted}, the roads hold {held}");
+    assert_eq!((counted, held), (12, EACH));
 }

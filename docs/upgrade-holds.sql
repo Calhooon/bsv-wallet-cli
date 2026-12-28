@@ -49,12 +49,13 @@ WITH RECURSIVE
     SELECT f.txid FROM asked a JOIN spends i ON i.txid = a.txid
       JOIN spends j ON j.source = i.source AND j.vout = i.vout
       JOIN transactions f ON f.txid = j.txid AND f.status = 'failed'),
-  -- The failed ones of them that were posted, or beaten.
+  -- The failed ones of them that were posted, or beaten, or whose request the wallet
+  -- library purged a month after they failed: nobody knows what those were answered.
   posted(txid) AS (
     SELECT a.txid FROM asked a
       JOIN transactions t ON t.txid = a.txid AND t.status = 'failed'
-      JOIN proven_tx_reqs r ON r.txid = a.txid
-     WHERE r.status = 'doubleSpend' OR r.history LIKE '%"posts"%'
+      LEFT JOIN proven_tx_reqs r ON r.txid = a.txid
+     WHERE r.txid IS NULL AND COALESCE(julianday(t.created_at), 0) < julianday('now') - 29 OR r.status = 'doubleSpend' OR r.history LIKE '%"posts"%'
         OR r.history LIKE '%"processActionPost"%' OR r.history LIKE '%"sendWaitingHint"%'
         OR r.history LIKE '%"immediateBroadcastHint"%' OR r.history LIKE '%"lostProofAnnounce"%'
         OR r.history LIKE '%"broadcasterRefusalHint"%'),
@@ -78,6 +79,9 @@ WITH RECURSIVE
   -- Where somebody has, or may have, one of the line, that line is not over.
   had(txid) AS MATERIALIZED (
     SELECT txid FROM live
+    UNION SELECT t.txid FROM transactions t LEFT JOIN proven_tx_reqs r ON r.txid = t.txid
+     WHERE t.status = 'failed' AND r.txid IS NULL
+       AND COALESCE(julianday(t.created_at), 0) < julianday('now') - 29
     UNION SELECT txid FROM refusal_holds WHERE ended_at IS NULL
     UNION SELECT txid FROM broadcast_seen WHERE status <> 'rejected'
     UNION SELECT txid FROM tracker_states WHERE word IN ('handed', 'announced', 'seen', 'mined', 'stale')

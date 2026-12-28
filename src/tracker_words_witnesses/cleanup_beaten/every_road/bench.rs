@@ -467,7 +467,38 @@ impl Bench {
             let sql = "UPDATE proven_tx_reqs SET status = 'unmined' WHERE txid = ?";
             write(s, sql, txid).await;
         }
+        if state.place == Place::Purged {
+            self.purged(txid).await;
+        }
         self.as_planned(txid, row, state).await;
+    }
+
+    /// The hourly purge of the library's monitor, `txid` failed two months ago.
+    async fn purged(&self, txid: &str) {
+        let s = &self.b.storage;
+        write(
+            s,
+            "UPDATE transactions SET created_at = datetime('now', '-60 days') WHERE txid = ?",
+            txid,
+        )
+        .await;
+        write(
+            s,
+            // Of the two payments the other failed today.
+            "UPDATE proven_tx_reqs SET updated_at = \
+               datetime('now', CASE txid WHEN ? THEN '-60 days' ELSE '-1 hour' END)",
+            txid,
+        )
+        .await;
+        let old = bsv_wallet_toolbox::storage::PurgeParams {
+            max_age_days: 30,
+            purge_completed: true,
+            purge_failed: true,
+        };
+        let purge = bsv_wallet_toolbox::MonitorStorage::purge_data(s, old);
+        purge.await.unwrap();
+        let left = crate::store::history_of(s.pool(), txid).await.unwrap();
+        assert_eq!(left, None, "{txid}: its request stands");
     }
 
     /// The broadcasters' word of `txid`, where it is known.
@@ -479,7 +510,9 @@ impl Bench {
             (_, Place::SinceRecord | Place::SinceSeen | Place::SinceTracker) => {
                 refused(s, txid).await;
             }
-            (Word::Took, Place::Request) => unanswered_on_record(s, txid).await,
+            (_, Place::Purged) | (Word::Took, Place::Request) => {
+                unanswered_on_record(s, txid).await;
+            }
             (word, Place::Notes) => noted(s, txid, word).await,
             (word, Place::Hint) => hinted(s, txid, word).await,
             (word, Place::BesideRefusal | Place::BesideSilence) => {
@@ -717,6 +750,11 @@ impl Bench {
             }),
         );
         self.chain(BEATEN_AT + 1, whole, asked, [false, false])
+    }
+
+    /// The chain sixty blocks on, each competitor where it stood.
+    pub(super) fn much_later(&self, pair: Pair, asked: &str) -> MockWalletServices {
+        self.chain(BEATEN_AT + 60, pair, asked, [false, false])
     }
 
     /// `txid` found beaten by `cleanup-abandoned`, its competitor's proof kept

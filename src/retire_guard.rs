@@ -309,6 +309,9 @@ pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
     let noted = history.is_some_and(|history| !answers::posts(&history, txid).is_empty());
     let record = post_record(storage, txid).await?;
     let posted = noted || record.as_ref().is_some_and(|one| one.written_as_leaving);
+    if !held && forgotten(pool, txid).await? {
+        return Ok(Some(MayBeMined::MayBeHeld));
+    }
     let holding = match posted {
         true => may_hold_now(storage, txid, None).await?,
         false => Vec::new(),
@@ -327,6 +330,26 @@ pub async fn may_be_mined(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
     } else {
         (left || !holding.is_empty()).then_some(MayBeMined::MayBeHeld)
     })
+}
+
+/// Whether the store has no word any more of what `txid`, a `failed` payment, was
+/// answered: the wallet library's monitor deletes the request of one that failed
+/// thirty days ago (its `PurgeTask`, each hour), and with it the post record, the
+/// notes and the mark of a judged end. What was forgotten is no refusal: such a one
+/// is kept as one nobody answered of, and `release-held` ends it.
+async fn forgotten(pool: &SqlitePool, txid: &str) -> Result<bool> {
+    // One made since never had a request: it was handed to nobody. (A day less than
+    // the purge's own age, for the clocks.)
+    let since = bsv_wallet_toolbox::monitor::tasks::PurgeConfig::default().max_age_days - 1;
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM transactions t WHERE t.txid = ?1 AND t.status = 'failed' \
+           AND COALESCE(julianday(t.created_at), 0) < julianday('now') - ?2 \
+           AND NOT EXISTS (SELECT 1 FROM proven_tx_reqs r WHERE r.txid = t.txid))",
+    )
+    .bind(txid)
+    .bind(since)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// The word of `txid`'s request where it says that a broadcaster or a competitor
@@ -448,8 +471,11 @@ pub async fn judged(storage: &StorageSqlx, txid: &str) -> Result<bool> {
         }
         // One beaten before its hold was kept is left as it was, but where a
         // broadcaster keeps it beside the other: notes alone do not tell that
-        // word from an orphan's.
+        // word from an orphan's, and with no request nothing tells it.
         Some(end) if end.by == "competitor" => {
+            if !end.proven() && forgotten(pool, txid).await? {
+                return Ok(false);
+            }
             use crate::refusal_hold::release::{kept_on_record, Why};
             let kept = kept_on_record(storage, txid).await?;
             return Ok(!matches!(kept, Some(Why::Contending | Why::Silent)));
@@ -817,6 +843,9 @@ pub async fn by_its_words(storage: &StorageSqlx, txid: &str) -> Result<Option<Ma
     if judged(storage, txid).await? || never_mined(storage, txid).await? {
         return Ok(None);
     }
+    if forgotten(pool, txid).await? {
+        return Ok(Some(MayBeMined::MayBeHeld));
+    }
     let history = crate::store::history_of(pool, txid).await?;
     let noted = history.is_some_and(|history| !answers::posts(&history, txid).is_empty());
     let record = post_record(storage, txid).await?;
@@ -911,6 +940,7 @@ async fn dead_line(storage: &StorageSqlx, root: &str) -> Result<bool> {
         if crate::store::refusal_hold::is_held(pool, &one).await?
             || post_in_flight(storage, &one).await?
             || still_taken(storage, &one).await?
+            || forgotten(pool, &one).await?
             || kept_on_record(storage, &one).await? == Some(Why::Contending)
         {
             return Ok(false);
@@ -989,6 +1019,11 @@ pub async fn abort_refused(storage: &StorageSqlx, reference: &str) -> Result<Opt
     let Some(txid) = txid_named(pool, reference).await? else {
         return Ok(None);
     };
+    // The library aborts no failed payment and says so: nothing of one that was purged
+    // is ended here, so nothing is held for it.
+    if forgotten(pool, &txid).await? {
+        return Ok(None);
+    }
     // A post on the library's record, or in flight, its own abort refuses.
     let recorded = post_record(storage, &txid).await?;
     if !recorded.is_some_and(|record| record.written_as_leaving || record.in_flight)

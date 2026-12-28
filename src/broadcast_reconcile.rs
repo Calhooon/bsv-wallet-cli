@@ -2808,6 +2808,16 @@ mod tests {
             let r = insert_tx(&storage, user_id, &txid(root), "failed", old).await;
             let c = insert_tx(&storage, user_id, &txid(child), "sending", old).await;
             insert_output(&storage, user_id, basket, r, &txid(root), false, Some(c)).await;
+            // Each root's request stands: a month old with none, it may still be mined.
+            sqlx::query(
+                "INSERT INTO proven_tx_reqs (txid, status, attempts, history, notify, raw_tx, \
+                   created_at, updated_at) VALUES (?1, 'invalid', 0, '{}', '{}', x'00', ?2, ?2)",
+            )
+            .bind(txid(root))
+            .bind(old)
+            .write_on(&storage)
+            .await
+            .unwrap();
         }
         let services = MockWalletServices::builder()
             .get_status_for_txids_response(MockResponse::Sequence(vec![

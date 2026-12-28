@@ -58,6 +58,7 @@ fn looked_for(state: State) -> bool {
         state.rival,
         Rival::Short | Rival::Deep | Rival::Replaced | Rival::Named
     ) && state.hold != Hold::EndedUnproven
+        && !state.name_forgotten()
 }
 
 /// Whether its competitor is asked for no more, or was never named, so that none
@@ -165,6 +166,22 @@ impl Cell<'_> {
         // One that was never sent by itself is its owner's to end.
         if self.pair.1.is_some_and(State::unsent) {
             self.abort_the_child().await;
+        }
+    }
+
+    /// The same word of what is built on the parent alone.
+    async fn child_beaten_at_the_depth(&self) {
+        let (s, c) = (self.storage(), self.bench.b.child.as_str());
+        if !self.pair.1.is_some_and(looked_for) {
+            self.bench.recorded_beaten(c).await;
+        }
+        let childs = self.bench.much_later(self.pair, c);
+        let now = chrono::Utc::now().timestamp();
+        crate::refusal_hold::beaten::open(s, now).await.unwrap();
+        for at in [now + 6 * LATER, now + 7 * LATER, now + 8 * LATER] {
+            crate::refusal_hold::close_ended(s, &childs, &tick(), at)
+                .await
+                .unwrap();
         }
     }
 
@@ -320,6 +337,12 @@ pub(super) async fn walk(bench: &Bench, pair: Pair, by: By, nets: &Nets) -> Opti
             return (!over).then(|| format!("its own proof does not end it: {now:?}"));
         }
         cell.beaten_at_the_depth().await;
+        let stands = child.is_some() && cell.seen().await.child.as_deref() != Some("failed");
+        if parent.place == Place::Purged && (stands || cell.held(p).await) {
+            // With no request nothing of its own is looked for: what it is held
+            // for goes by a competitor of that one's.
+            cell.child_beaten_at_the_depth().await;
+        }
         let now = cell.seen().await;
         if parent.status == Status::Completed {
             return now
@@ -327,6 +350,14 @@ pub(super) async fn walk(bench: &Bench, pair: Pair, by: By, nets: &Nets) -> Opti
                 .then(|| format!("its hold stays: {now:?}"));
         }
         let left = now.childs_hold_open;
+        // The library ends what is built on a beaten payment by that one's request,
+        // and a purged one names nobody that beat it: each is the operator's.
+        if left && (parent.place == Place::Purged || child.is_some_and(State::name_forgotten)) {
+            cell.services = bench.deep(pair, p);
+            let said = cell.release(c, &nets.all).await;
+            return (!matches!(said, Verdict::Released(_)))
+                .then(|| format!("the child: not released: {said:?}"));
+        }
         if left && child.is_some_and(asked_out) {
             // Its own competitor was never found, and is asked for until the
             // asking is over: the operator's.
@@ -346,6 +377,12 @@ pub(super) async fn walk(bench: &Bench, pair: Pair, by: By, nets: &Nets) -> Opti
             return Some(format!("the child's hold is left open: {now:?}"));
         }
         let gone = now.child.as_deref().is_none_or(|word| word == "failed");
+        if gone && now.parents_hold_open && parent.place == Place::Purged {
+            // Held for what it kept, which is over: the operator's.
+            let said = cell.release(p, &nets.all).await;
+            return (!matches!(said, Verdict::Released(_)))
+                .then(|| format!("not released: {said:?}"));
+        }
         return (!gone || !cell.over(true).await).then(|| format!("not ended: {now:?}"));
     }
     // The close step opens again the hold of one that is live, or was taken, after

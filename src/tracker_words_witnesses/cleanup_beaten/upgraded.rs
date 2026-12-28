@@ -129,6 +129,24 @@ impl Year {
         year
     }
 
+    /// The same after the hourly purge of `daemon`'s, which deletes the request of
+    /// each payment that failed a month ago; `serve` alone never runs it.
+    async fn full_and_purged() -> Self {
+        let year = Self::full().await;
+        year.purge().await;
+        year
+    }
+
+    async fn purge(&self) {
+        let old = bsv_wallet_toolbox::storage::PurgeParams {
+            max_age_days: 30,
+            purge_completed: false,
+            purge_failed: true,
+        };
+        let purged = bsv_wallet_toolbox::MonitorStorage::purge_data(&self.storage, old);
+        assert!(purged.await.unwrap().count > 0);
+    }
+
     async fn coin(&mut self) -> (String, i64) {
         self.seed += 1;
         mined_coin(
@@ -420,13 +438,16 @@ impl Year {
 #[tokio::test]
 async fn an_upgrade_opens_no_hold_and_withholds_no_coin() {
     for coins in [RefusedPaymentCoins::Hold, RefusedPaymentCoins::Release] {
-        for daemon in [false, true] {
-            let year = Year::full().await;
+        for (daemon, purged) in [(false, false), (true, false), (false, true), (true, true)] {
+            let year = match purged {
+                true => Year::full_and_purged().await,
+                false => Year::full().await,
+            };
             let (balance, offered) = (year.balance().await, year.on_offer().await);
             assert!(offered.len() > KINDS.len(), "{offered:?}");
             let (markers, _guard) = Markers::capture();
             year.first_passes(coins, daemon).await;
-            let at = format!("{coins:?}, daemon {daemon}");
+            let at = format!("{coins:?}, daemon {daemon}, purged {purged}");
             assert_eq!(year.holds().await, [], "{at}: held");
             assert_eq!(year.on_offer().await, offered, "{at}: withheld");
             assert_eq!(year.balance().await, balance, "{at}");
@@ -451,6 +472,40 @@ async fn a_dead_payments_locked_coin_comes_back_after_an_upgrade() {
         assert!(offered.iter().all(|id| now.contains(id)), "{coins:?}");
         let locked = [Old::BelowAFailedParentLocked, Old::SpentAgainLocked];
         assert_eq!(now.len(), offered.len() + locked.len() * EACH, "{coins:?}");
+    }
+}
+
+/// The same where the purge deleted what each was answered: one that shares its
+/// other coin with a mined payment gives its locked one back. One built on a payment
+/// that nobody can say was refused is held for its own locked coin, and that coin
+/// alone: nothing that was on offer is withheld, and `release-held` ends it.
+#[tokio::test]
+async fn a_forgotten_payments_locked_coin_is_held_and_released() {
+    for coins in [RefusedPaymentCoins::Hold, RefusedPaymentCoins::Release] {
+        let year = Year::full_and_purged().await;
+        let (balance, offered) = (year.balance().await, year.on_offer().await);
+        let answers = MockWalletServices::new();
+        year.passes(&answers, coins, true).await;
+        let holds = year.holds().await;
+        assert_eq!(holds.len(), EACH, "{coins:?}: {holds:?}");
+        let now = year.on_offer().await;
+        assert!(offered.iter().all(|id| now.contains(id)), "{coins:?}");
+        assert_eq!(now.len(), offered.len() + EACH, "{coins:?}");
+        assert!(year.balance().await >= balance, "{coins:?}");
+        for (txid, _) in holds {
+            let said = crate::tracker_words_witnesses::release_held::release(&year.storage, &txid);
+            let said = said.await;
+            let released = matches!(said, crate::refusal_hold::release::Verdict::Released(_));
+            assert!(released, "{coins:?}: {said:?}");
+        }
+        year.due_again().await;
+        year.passes(&answers, coins, true).await;
+        assert_eq!(year.holds().await, [], "{coins:?}: held again");
+        assert_eq!(
+            year.on_offer().await.len(),
+            offered.len() + 2 * EACH,
+            "{coins:?}"
+        );
     }
 }
 

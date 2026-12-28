@@ -67,6 +67,15 @@ async fn lock_by_a_dead_action(f: &Fixture) {
     .fetch_one(&mut *write)
     .await
     .unwrap();
+    // Its request stands: one with none, a month old, may still be mined.
+    sqlx::query(
+        "INSERT INTO proven_tx_reqs (txid, status, attempts, history, notify, raw_tx, created_at, updated_at) \
+         VALUES (?, 'invalid', 0, '{}', '{}', x'00', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+    )
+    .bind("dd".repeat(32))
+    .execute(&mut *write)
+    .await
+    .unwrap();
     write.commit().await.unwrap();
     sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
         .bind(dead)
