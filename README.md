@@ -1344,7 +1344,8 @@ cargo fmt --all -- --check
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs exactly the
 required set on every pull request and every push to main or beta (the owner's
 word of 2026-10-27): workspace tests (the vectors and the wire fixtures among
-them), the `lint` job (formatting, `locks`, `deny`, clippy and the changelog
+them), `rule-table` (every state of a payment over every road that can end it,
+#746), the `lint` job (formatting, `locks`, `deny`, clippy and the changelog
 line, each its own named step), the Linux release build and the hermetic
 suite. The measurements are started by hand:
 [bench.yml](.github/workflows/bench.yml), [differential.yml](.github/workflows/differential.yml)

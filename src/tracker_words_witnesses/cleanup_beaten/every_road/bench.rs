@@ -423,8 +423,15 @@ impl Bench {
         let ended = match state.hold {
             Hold::EndedOperator => Some(EndedBy::Operator),
             Hold::EndedProof => Some(EndedBy::Proof),
+            // With the payment it is built on (`end_under_root`).
+            Hold::EndedCompetitor if state.rival == Rival::None => Some(EndedBy::Competitor),
             _ => None,
         };
+        if (state.hold, state.rival) == (Hold::EndedProof, Rival::Replaced) {
+            // Beside a competitor's proof the tracker's checked word alone ends it.
+            let sql = "UPDATE tracker_states SET word = 'mined' WHERE txid = ?";
+            write(s, sql, txid).await;
+        }
         if let Some(by) = ended {
             assert!(crate::refusal_hold::end_hold(s, txid, by, now)
                 .await
@@ -435,14 +442,6 @@ impl Bench {
         }
         if state.hold == Hold::Retired {
             marked_retired(s, txid).await;
-        }
-        if (state.word, state.place) == (Word::Took, Place::Request) && words.is_none() {
-            write(
-                s,
-                "UPDATE proven_tx_reqs SET status = 'unmined' WHERE txid = ?",
-                txid,
-            )
-            .await;
         }
         if state.unopened() {
             self.recorded_beaten(txid).await;
@@ -462,8 +461,11 @@ impl Bench {
             )
             .await;
         }
-        if let Some(words) = words.filter(|_| last) {
+        if let Some(words) = words {
             set(words).await;
+        } else if (state.word, state.place) == (Word::Took, Place::Request) {
+            let sql = "UPDATE proven_tx_reqs SET status = 'unmined' WHERE txid = ?";
+            write(s, sql, txid).await;
         }
         self.as_planned(txid, row, state).await;
     }
@@ -505,6 +507,11 @@ impl Bench {
                 tracked(s, txid, word, at).await;
                 // Beside a post that nobody answered.
                 unanswered_on_record(s, txid).await;
+            }
+            (Word::Took, Place::TrackerBehind) => {
+                let at = chrono::Utc::now().timestamp() - 7_200;
+                tracked(s, txid, "conflicted", at).await;
+                refused(s, txid).await;
             }
             (Word::Took, Place::Seen | Place::SeenRefused) => {
                 let took = s.record_broadcast_status(txid, "arcade", "accepted");

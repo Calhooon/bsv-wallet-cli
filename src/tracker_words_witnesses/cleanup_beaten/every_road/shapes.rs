@@ -928,3 +928,73 @@ async fn a_proof_after_the_operators_release_keeps_the_payment() {
         assert_eq!(kept, Some(MayBeMined::Taken), "{place:?}");
     }
 }
+
+/// What ended with the beaten payment it is built on is as dead as that one: a
+/// payment built on both, which a broadcaster took, goes by the pass, and neither
+/// it nor its parent keeps anything.
+#[tokio::test]
+async fn what_ended_with_its_parent_keeps_nobody_and_takes_what_is_on_it() {
+    let beaten = State {
+        rival: Rival::Deep,
+        ..State::of(Status::Failed, Hold::EndedCompetitor, Word::Refused)
+    };
+    for word in [Word::Refused, Word::Took] {
+        let mut bench = Bench::new().await;
+        let pair = (
+            beaten,
+            Some(State::of(Status::Failed, Hold::EndedCompetitor, word)),
+        );
+        bench.plant(pair).await;
+        let c = bench.b.child.clone();
+        let (g, _) = bench.built_on(&[(&c, bench.output_of(&c).await)]).await;
+        let s = &bench.b.storage;
+        answered_on_record(s, &g, ARCADE, "success", false).await;
+        for one in [&c, &g] {
+            let kept = crate::retire_guard::by_its_words(s, one).await.unwrap();
+            assert_eq!(kept, None, "{word:?}");
+        }
+        let cell = Cell::of(&bench, pair).await;
+        cell.drive(Way::Sweep, &Net::new(None).await).await;
+        assert_eq!(bench.status(&g).await, "failed", "{word:?}");
+    }
+}
+
+/// A NAME ON A REQUEST THAT READS NO `doubleSpend` IS THE SAME AS NONE: taken
+/// again since a competitor was named, a payment is judged on every road as one
+/// that nobody named a competitor of, with nothing and with a live payment on it.
+#[tokio::test]
+async fn a_competitor_named_before_a_later_take_changes_no_road() {
+    let taken = |status, hold| State {
+        place: Place::Request,
+        ..State::of(status, hold, Word::Took)
+    };
+    let mut bench = Bench::new().await;
+    for state in [
+        taken(Status::Failed, Hold::None),
+        taken(Status::Failed, Hold::EndedOperator),
+        taken(Status::Unproven, Hold::None),
+        taken(Status::Completed, Hold::None),
+    ] {
+        for child in [None, Some(LIVE)] {
+            let pair = (state, child);
+            let mut done = Vec::new();
+            for named in [false, true] {
+                bench.plant(pair).await;
+                if named {
+                    sqlx::query(
+                        "UPDATE proven_tx_reqs SET history = \
+                           json_set(history, '$.competitorsQueued', json(?)) WHERE txid = ?",
+                    )
+                    .bind(serde_json::json!([bench.b.competitor]).to_string())
+                    .bind(&bench.b.parent)
+                    .write_on(&bench.b.storage)
+                    .await
+                    .unwrap();
+                    bench.keep(Snapshot::Pair).await;
+                }
+                done.push(driven(&mut bench, pair).await);
+            }
+            assert_eq!(done[0], done[1], "{pair:?}");
+        }
+    }
+}

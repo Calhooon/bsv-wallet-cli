@@ -3,7 +3,8 @@ name: CI
 # The machine gate: what every change passes. Required on beta: `Build
 # (ubuntu-latest)`, `Test`, `e2e-hermetic` and `lint` here, `main-in-beta` in
 # lines.yml. `Test` runs every test of the workspace, the wire fixtures and the
-# vectors among them (#751). `lint` is Rustfmt, the locks, cargo-deny, Clippy
+# vectors among them (#751), but the rule's table, which is `rule-table`'s
+# (#746, not required yet). `lint` is Rustfmt, the locks, cargo-deny, Clippy
 # and the changelog line, each a named step. A pull request, a merge-queue
 # group (#451), a push to beta or main and a tag (release.yml) run the same
 # jobs. Renaming a job removes its context and blocks every pull request until
@@ -429,7 +430,52 @@ jobs:
           HTTPS_PROXY: http://127.0.0.1:9
           HTTP_PROXY: http://127.0.0.1:9
           NO_PROXY: 127.0.0.1,localhost
-        run: cargo nextest run --workspace --locked --no-fail-fast --run-ignored all
+        # The rule's table is `rule-table`'s, below.
+        run: cargo nextest run --workspace --locked --no-fail-fast --run-ignored all -E 'not test(the_table_part)'
+
+  # The table of what ends a payment (#746,
+  # src/tracker_words_witnesses/cleanup_beaten/every_road.rs): every road that
+  # can end one or free its coin, over every state a payment can be in, alone and
+  # with another built on it. Beside `Test`, which it would double. The whole
+  # table is a release's step (RELEASING.md).
+  rule-table:
+    name: rule-table
+    needs: changes
+    # Never skipped: see lint's. Each step skips on a docs-only change (#476).
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: docs-only PR
+        if: ${{ needs.changes.outputs.docs_only == 'true' }}
+        run: 'echo "docs-only PR: rule-table skipped by #476"'
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        with:
+          toolchain: stable
+
+      # `Test`'s cache, read and never written here.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        with:
+          shared-key: test
+          save-if: false
+
+      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        with:
+          tool: cargo-nextest@0.9.150
+
+      - name: Drive every state of a payment over every road
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        env:
+          HTTPS_PROXY: http://127.0.0.1:9
+          HTTP_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: cargo nextest run --bin bsv-wallet --locked --no-fail-fast the_table_part
 
   # The hermetic e2e suite (#74, docs/E2E-HERMETIC.md): the scenarios of
   # tests/e2e against a local stub of the header service, the three explorers

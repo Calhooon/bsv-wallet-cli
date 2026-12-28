@@ -16,17 +16,20 @@
 //! way a road reaches the question. What more than two payments add is a shape
 //! ([`shapes`]).
 //!
-//! THE WHOLE TABLE IS LONG: a quarter of an hour of a Mac with 18 cores, more
-//! than the required check can wait. `cargo test` drives each kind over each kind
-//! ([`NAMED`]), and every [`DRAWN`]th of the other pairs. The whole of it, before
-//! a change of `retire_guard.rs`, of a hold or of a road lands:
+//! THE WHOLE TABLE IS LONG: two hours of four threads. The check of its own
+//! (`rule-table` in `.github/workflows/ci.yml`) drives EVERY state three times:
+//! alone, and built on a failed payment and on a live one that keep it from
+//! nothing, so that no state is left out or seen only under a payment that hides
+//! it; and each kind over each kind ([`NAMED`]). The whole of it runs before a
+//! change of `retire_guard.rs`, of a hold or of a road lands, and on a release's
+//! commit:
 //!
 //! ```bash
 //! EVERY_ROAD=0/1 cargo nextest run --bin bsv-wallet the_table_part
 //! ```
 //!
 //! (`EVERY_ROAD=0/3`, `1/3` and `2/3` are its thirds; `EVERY_ROAD_ONLY=Hint` drives
-//! the pairs that name that fact.)
+//! the pairs that name that fact, or one of several with a comma between.)
 //!
 //! Not built here: the library's own passes under its monitor (its review pass
 //! and the re-check its un-fail pass ends with), which are not this wallet's
@@ -257,12 +260,12 @@ impl Way {
         let climbs = child.is_some_and(|child| {
             child.live()
                 && child.status != Status::Unsigned
-                && (matches!(child.rival, Rival::Deep | Rival::Replaced)
-                    || child.hold != Hold::Open && child.waits_for().is_none())
+                && (child.dead() || child.hold != Hold::Open && child.waits_for().is_none())
         });
         match self {
             ReleaseHeld if !held => None,
             ReleaseHeld if parent.rival == Rival::Short => Some(Err(Exit::Network)),
+            ReleaseHeld if parent.taken_over_its_name() => Some(Err(Exit::Network)),
             ReleaseHeld if parent.status == Status::Failed => match (parent.word, parent.rival) {
                 (Word::InFlight, _) => Some(Err(Exit::Refusal)),
                 (Word::Took, Rival::None) => Some(Err(Exit::Network)),
@@ -296,7 +299,11 @@ impl Way {
             FollowUpHold if posted => match parent.word {
                 // Right after a post, no word of it is not a refusal: held, and held
                 // again where the proof that ended its hold is gone.
-                Word::None if matches!(parent.hold, Hold::None | Hold::EndedProof) => None,
+                Word::None
+                    if matches!(parent.hold, Hold::None | Hold::Retired | Hold::EndedProof) =>
+                {
+                    None
+                }
                 _ => unless_mined(Evidence::Refused),
             },
             FollowUpRelease if posted => match parent.word {
@@ -385,12 +392,18 @@ fn rule(road: Way, parent: State, child: Option<State>) -> Answer {
     let opens = parent.rival == Rival::Named
         && !matches!(parent.hold, Hold::Open | Hold::EndedUnproven)
         && road == Way::ReleaseHeld;
-    if matches!(parent.rival, Rival::Deep | Rival::Replaced) || opens {
+    // It looks first, too, at an open hold whose competitor's block is replaced.
+    let looks =
+        parent.rival == Rival::Replaced && parent.hold == Hold::Open && road == Way::ReleaseHeld;
+    if parent.dead() || opens || looks {
         return Answer::Either;
     }
     if parent.status == Status::Completed {
         let closes = matches!(road, Way::ReleaseHeld | Way::CloseHold | Way::CloseRelease);
         // Its row keeps a competitor's proof: which one stands is asked first.
+        if closes && parent.rival == Rival::Replaced {
+            return Answer::Either;
+        }
         let open = parent.hold == Hold::Open && parent.rival != Rival::Short;
         return match open && closes {
             true => Answer::Ended(Evidence::Proof),
@@ -411,9 +424,9 @@ fn rule(road: Way, parent: State, child: Option<State>) -> Answer {
         Some(Err(exit)) => return Answer::Kept(Waits::Itself(exit)),
         Some(Ok(evidence)) => evidence,
     };
-    match child.map(|child| (child.keeps(), child.rival)) {
+    match child.map(|child| (child.keeps(), child.dead())) {
         Some((Some(exit), _)) => Answer::Kept(Waits::Above(exit)),
-        Some((None, Rival::Deep | Rival::Replaced)) => Answer::Either,
+        Some((None, true)) => Answer::Either,
         _ => Answer::Ended(evidence),
     }
 }
@@ -429,7 +442,7 @@ fn child_may_end(road: Way, parent: State, child: State) -> bool {
         && child.hold == Hold::Open
         && matches!(child.word, Word::None | Word::Refused | Word::Unanswered);
     under
-        || matches!(parent.rival, Rival::Deep | Rival::Replaced)
+        || parent.dead()
         || child.keeps().is_none()
         || closes && matches!(road.ends(child, None), Some(Ok(_)))
 }
@@ -444,9 +457,7 @@ fn child_has_to_end(road: Way, parent: State, child: State) -> bool {
     );
     // One beaten at the depth goes by the pass that finds it beaten; nothing
     // is judged while a post of the root is in flight.
-    let later = matches!(child.rival, Rival::Deep | Rival::Replaced)
-        || parent.rival == Rival::Replaced
-        || parent.word == Word::InFlight;
+    let later = child.dead() || parent.rival == Rival::Replaced || parent.word == Word::InFlight;
     if !swept || later || parent.status != Status::Failed {
         return false;
     }
@@ -933,7 +944,7 @@ fn driven_on(road: Way, (parent, child): Pair) -> bool {
 fn pairs() -> Vec<Pair> {
     let states = state::every();
     let mut pairs = Vec::new();
-    for parent in &states {
+    for parent in states.iter().filter(|one| !one.ended_with_its_parent()) {
         for child in CHILD_KINDS {
             // Nothing is built on what has no txid yet.
             if parent.status != Status::Unsigned || child.is_none() {
@@ -943,7 +954,10 @@ fn pairs() -> Vec<Pair> {
     }
     for parent in PARENT_KINDS {
         for child in &states {
-            if !CHILD_KINDS.contains(&Some(*child)) {
+            // One ended with the payment it is built on stands on a beaten one:
+            // what is built on both is a shape.
+            let on_it = !child.ended_with_its_parent() || parent == DEEP;
+            if on_it && !CHILD_KINDS.contains(&Some(*child)) {
                 pairs.push((parent, Some(*child)));
             }
         }
@@ -951,11 +965,8 @@ fn pairs() -> Vec<Pair> {
     pairs
 }
 
-/// One of how many pairs is driven by default, beside the kinds over the kinds.
-const DRAWN: usize = 29;
-
 /// The pairs this run drives: every pair whose place is `at` of each `of`,
-/// where `EVERY_ROAD` says `at/of`.
+/// where `EVERY_ROAD` says `at/of`; else those of the check ([`checked`]).
 fn asked_for() -> Vec<Pair> {
     let every = pairs().into_iter().enumerate();
     let whole = std::env::var("EVERY_ROAD").ok().map(|asked| {
@@ -964,20 +975,48 @@ fn asked_for() -> Vec<Pair> {
     });
     // The pairs that name a fact, whatever is drawn: `EVERY_ROAD_ONLY=Hint`.
     if let Ok(only) = std::env::var("EVERY_ROAD_ONLY") {
-        let names = |(_, pair): &(usize, Pair)| format!("{pair:?}").contains(&only);
+        let names = |(_, pair): &(usize, Pair)| {
+            let pair = format!("{pair:?}");
+            only.split(',').any(|fact| pair.contains(fact))
+        };
         let named = every
             .filter(names)
             .filter(|(i, _)| whole.is_none_or(|(at, of)| i % of == at));
         return named.map(|(_, pair)| pair).collect();
     }
-    let kinds = |(parent, child): Pair| {
-        CHILD_KINDS.contains(&child) && (PARENT_KINDS.contains(&parent) || NAMED.contains(&parent))
-    };
     let mine = every.filter(|(i, pair)| match whole {
         Some((at, of)) => i % of == at,
-        None => i % DRAWN == 0 || kinds(*pair),
+        None => checked(*pair),
     });
     mine.map(|(_, pair)| pair).collect()
+}
+
+/// Whether the check drives `pair`: every state alone, on a failed payment and on
+/// a live one, and the kinds over the kinds.
+fn checked((parent, child): Pair) -> bool {
+    let bare = [FAILED, LIVE].contains(&parent) || child.is_some_and(State::ended_with_its_parent);
+    let kinds = PARENT_KINDS.contains(&parent) || NAMED.contains(&parent);
+    child.is_none() || bare || kinds && CHILD_KINDS.contains(&child)
+}
+
+/// NO STATE IS LEFT OUT OF THE CHECK: each is driven alone and on both payments
+/// that hide nothing of it, one that has no such place on the one it can stand on.
+#[test]
+fn the_check_drives_every_state_alone_and_on_both() {
+    let pairs: std::collections::HashSet<Pair> =
+        pairs().into_iter().filter(|p| checked(*p)).collect();
+    for state in state::every() {
+        let over = |parent| pairs.contains(&(parent, Some(state)));
+        if state.ended_with_its_parent() {
+            assert!(over(DEEP), "{state:?}");
+            continue;
+        }
+        assert!(pairs.contains(&(state, None)), "{state:?} alone");
+        assert!(
+            over(FAILED) && over(LIVE),
+            "{state:?} as what is built on another"
+        );
+    }
 }
 
 /// The stores each part drives beside each other: most of a cell that climbs
@@ -1057,7 +1096,7 @@ fn the_axes_are_the_product_of_the_facts() {
         .into_iter()
         .map(|pair| ROADS.iter().filter(|road| driven_on(**road, pair)).count())
         .sum();
-    assert_eq!((states, out.len(), cells), (1_878, 18, 619_963), "{out:#?}");
+    assert_eq!((states, out.len(), cells), (2_115, 18, 687_053), "{out:#?}");
     let named = PARENT_KINDS.iter().chain(&NAMED);
     for kind in named.chain(CHILD_KINDS.iter().flatten()) {
         assert!(state::every().contains(kind), "{kind:?}");

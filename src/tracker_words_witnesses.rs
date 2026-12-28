@@ -682,7 +682,7 @@ async fn plant_agreement_word(storage: &StorageSqlx, txid: &str, word: &str) {
     } else if let Some(status) = word.strip_prefix("request ") {
         insert_req(storage, txid, status, "{}").await;
     } else if let Some(status) = word.strip_prefix("tracker ") {
-        sqlx::query("CREATE TABLE IF NOT EXISTS tracker_states (txid TEXT PRIMARY KEY, word TEXT)")
+        sqlx::query("CREATE TABLE IF NOT EXISTS tracker_states (txid TEXT PRIMARY KEY, word TEXT, hints TEXT DEFAULT '[]')")
             .write_on(storage)
             .await
             .unwrap();

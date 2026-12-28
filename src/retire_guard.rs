@@ -96,7 +96,9 @@ async fn proof_present_with_request(
 /// proof request past the post (`unfail` included), acceptance in its post
 /// history, or a proof link, a
 /// `proven_txs` row, a completed transaction, a broadcast-memory row with an
-/// accepting word, or the tracker's stored word past `built`. A missing
+/// accepting word, or the tracker's stored word past `built` or a take among the
+/// hints of its row, which an older release's `conflicted` or `rejected`, written
+/// with no proof, can stand before. A missing
 /// request row or optional proof, memory or tracker table says nothing.
 ///
 /// The memory alone is not enough: its ladder overwrites a provider's
@@ -137,12 +139,15 @@ pub async fn broadcaster_took(pool: &SqlitePool, txid: &str) -> Result<bool> {
         }
     }
     if table_exists(pool, "tracker_states").await? {
-        let word: Option<String> =
-            sqlx::query_scalar("SELECT word FROM tracker_states WHERE txid = ?")
+        let row: Option<(String, String)> =
+            sqlx::query_as("SELECT word, hints FROM tracker_states WHERE txid = ?")
                 .bind(txid)
                 .fetch_optional(pool)
                 .await?;
-        if word.is_some_and(|w| TAKEN_TRACKER_WORDS.contains(&w.as_str())) {
+        if row.is_some_and(|(word, hints)| {
+            TAKEN_TRACKER_WORDS.contains(&word.as_str())
+                || crate::tracker_host::last_take(&hints).is_some()
+        }) {
             return Ok(true);
         }
     }
@@ -1207,11 +1212,11 @@ mod tests {
             "an accepting row"
         );
 
-        sqlx::query("CREATE TABLE tracker_states (txid TEXT, word TEXT)")
+        sqlx::query("CREATE TABLE tracker_states (txid TEXT, word TEXT, hints TEXT)")
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO tracker_states VALUES (?, 'announced')")
+        sqlx::query("INSERT INTO tracker_states VALUES (?, 'announced', '[]')")
             .bind(&d)
             .execute(&pool)
             .await

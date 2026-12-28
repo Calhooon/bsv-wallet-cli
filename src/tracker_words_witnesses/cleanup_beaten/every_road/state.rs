@@ -76,6 +76,9 @@ pub(super) enum Place {
     Request,
     /// This wallet's tracker.
     Tracker,
+    /// A hint on the tracker's row, behind a present word `conflicted` that an
+    /// older release wrote with no proof.
+    TrackerBehind,
     /// `broadcast_seen`, beside a post nobody answered.
     Seen,
     /// `broadcast_seen`, beside a refusal.
@@ -106,8 +109,8 @@ pub(super) enum Rival {
     LetGo,
     /// The same, the payment held as refused before a competitor was recorded.
     LetGoHeldBefore,
-    /// The block of the proof that ended the hold is replaced, and nobody has
-    /// looked since.
+    /// The block of the proof on its row, which ended the hold or keeps it open
+    /// short of the depth, is replaced, and nobody has looked since.
     Replaced,
 }
 
@@ -140,7 +143,7 @@ const WORDS: [Word; 7] = [
     Word::Refused,
     Word::Orphan,
 ];
-const PLACES: [Place; 13] = [
+const PLACES: [Place; 14] = [
     Place::Record,
     Place::BesideRefusal,
     Place::BesideSilence,
@@ -149,6 +152,7 @@ const PLACES: [Place; 13] = [
     Place::Hint,
     Place::Request,
     Place::Tracker,
+    Place::TrackerBehind,
     Place::Seen,
     Place::SeenRefused,
     Place::SinceRecord,
@@ -261,6 +265,18 @@ impl State {
         !matches!(self.status, Status::Failed | Status::Completed)
     }
 
+    /// Whether it can never be mined, whatever a broadcaster says of it: another
+    /// transaction beat it at the depth, or beat the payment it is built on, whose
+    /// end ended its hold.
+    pub(super) fn dead(self) -> bool {
+        self.rival == Rival::Deep || self.hold == Hold::EndedCompetitor
+    }
+
+    /// Whether its hold ended with that of the payment it is built on.
+    pub(super) fn ended_with_its_parent(self) -> bool {
+        self.hold == Hold::EndedCompetitor && self.rival == Rival::None
+    }
+
     /// Whether it was never handed over by itself: a broadcaster has it, if one
     /// does, from inside the post of another.
     pub(super) fn unsent(self) -> bool {
@@ -295,6 +311,13 @@ impl State {
                 self.rival,
                 Rival::Asked | Rival::LetGo | Rival::LetGoHeldBefore
             )
+    }
+
+    /// Whether its competitor, recorded before its hold of another road was opened,
+    /// is its request's word no more: a broadcaster's take is, and that hold waits
+    /// for the network as any other of a taken payment.
+    pub(super) fn taken_over_its_name(self) -> bool {
+        (self.rival, self.place) == (Rival::LetGoHeldBefore, Place::Request)
     }
 
     /// Whether a broadcaster took it after it was released.
@@ -348,18 +371,23 @@ impl State {
             if rival != R::None {
                 return Some("no road looks for a competitor of one that was not handed over");
             }
+            // The library's delayed send posts one before it writes the word, and
+            // an older version noted each payment that a post carried.
+            let noted = status == S::Unprocessed
+                && matches!(place, P::Record | P::BesideRefusal | P::BesideSilence)
+                || status == S::NoSend && place == P::Notes;
             let its_own = matches!(
                 (word, place),
                 (_, P::BesideRefusal | P::BesideSilence | P::Notes | P::Hint)
                     | (W::Refused | W::Took | W::Contends | W::Orphan, P::Record)
             );
-            if its_own {
+            if its_own && !noted {
                 return Some("a post that carries it leaves its record as one not reported on");
             }
         }
-        if status == S::Unfail && (hold, word, place) != (H::None, W::Took, P::Request)
-            || status == S::Unfail && rival != R::None
-        {
+        let looked_at_again =
+            (word, place, rival) == (W::Took, P::Request, R::None) && hold != H::EndedCompetitor;
+        if status == S::Unfail && !looked_at_again {
             return Some("`unfail` is a request looked at again, which reads as a take");
         }
         if status == S::Completed && (word, place) != (W::Took, P::Request) {
@@ -368,10 +396,18 @@ impl State {
         // How a hold ended, and what is recorded of a competitor.
         match (hold, rival) {
             (H::EndedCompetitor, R::Deep | R::Replaced) => {}
+            // Ended with the payment it is built on, which that proof beat.
+            (H::EndedCompetitor, R::None) if status == S::Failed => {}
             (H::EndedCompetitor, _) => {
                 return Some("a hold ends `competitor` on a proof at the depth alone")
             }
-            (_, R::Replaced) => return Some("only a hold that the proof ended is over it"),
+            (H::Open, R::Replaced) => {}
+            // Mined after all, by the block that replaced the competitor's; and that
+            // one replaced in its turn.
+            (H::EndedProof, R::Replaced)
+                if matches!(status, S::Completed | S::Unproven)
+                    && (word, place) == (W::Took, P::Request) => {}
+            (_, R::Replaced) => return Some("a proof is kept on the row of a payment held for it"),
             // Named on its request, or by no one.
             (H::EndedUnproven, R::None | R::Short | R::Deep | R::Named) => {}
             (H::EndedUnproven, _) => {
@@ -382,23 +418,32 @@ impl State {
             _ => return Some("the write that asks for a competitor keeps its payment's hold open"),
         }
         let recorded = self.unopened() || (hold, rival) == (H::Open, R::Named);
-        if status != S::Failed && (recorded || rival == R::LetGoHeldBefore) {
+        // Its own proof came while its hold stood, and no pass has closed that.
+        let proven_since = (status, hold) == (S::Completed, H::Open);
+        let named = recorded || rival == R::LetGoHeldBefore;
+        if status != S::Failed && named && !proven_since {
             return Some("the write that names a competitor on the request fails the payment");
         }
-        let beaten = recorded || rival == R::LetGoHeldBefore || hold == H::EndedUnproven;
-        if place == P::Request && beaten {
-            return Some("the request reads `doubleSpend`, which is no take");
+        if place == P::Request && self.unopened() {
+            return Some("a name on a request that reads no `doubleSpend` is the same as none");
         }
-        if hold == H::EndedUnproven && status != S::Failed {
-            return Some("an earlier version's beaten payment is failed");
+        let taken_again = (word, place, rival) == (W::Took, P::Request, R::None)
+            && matches!(status, S::Unproven | S::Completed | S::Unfail);
+        if hold == H::EndedUnproven && status != S::Failed && !taken_again {
+            return Some("an earlier version's beaten payment is failed until it is taken again");
         }
         if hold == H::Retired
             && !matches!(
                 (word, place),
-                (W::Refused | W::Unanswered, _)
+                (W::None | W::InFlight | W::Refused | W::Unanswered, _)
                     | (
                         W::Took,
-                        P::Request | P::Tracker | P::Seen | P::SeenRefused | P::Notes
+                        P::Request
+                            | P::Tracker
+                            | P::TrackerBehind
+                            | P::Seen
+                            | P::SeenRefused
+                            | P::Notes
                     )
             )
         {
@@ -423,8 +468,8 @@ impl State {
         }
         let failed = self.status == Status::Failed;
         let before = self.hold == Hold::EndedUnproven;
-        let asked_for =
-            self.hold == Hold::Open && matches!(self.rival, Rival::Named | Rival::Asked);
+        let asked_for = self.hold == Hold::Open
+            && matches!(self.rival, Rival::Named | Rival::Asked | Rival::Replaced);
         if !before && (self.unopened() || asked_for) {
             // Its competitor is still to be looked for.
             return Some(Exit::Network);
@@ -451,8 +496,7 @@ impl State {
     /// What it waits for where it is built on another payment, which it keeps:
     /// `None` where it keeps nobody.
     pub(super) fn keeps(self) -> Option<Exit> {
-        if matches!(self.rival, Rival::Deep | Rival::Replaced) {
-            // It can never be mined, whatever a broadcaster says of it.
+        if self.dead() {
             return None;
         }
         if self.let_go_by_a_word() && self.word != Word::InFlight {
@@ -471,7 +515,9 @@ impl State {
         }
         match (self.hold, self.waits_for()) {
             // `release-held` of it is refused until that proof is deep.
-            (Hold::Open, _) if self.rival == Rival::Short => Some(Exit::Network),
+            (Hold::Open, _) if matches!(self.rival, Rival::Short | Rival::Replaced) => {
+                Some(Exit::Network)
+            }
             (Hold::Open, Some(Exit::Network)) if self.live() => Some(Exit::Network),
             (Hold::Open, Some(Exit::Refusal)) => Some(Exit::Refusal),
             (Hold::Open, _) => Some(Exit::Release),

@@ -75,6 +75,7 @@ fn released(parent: State) -> bool {
     parent.status == Status::Failed
         && parent.hold != Hold::EndedProof
         && !parent.place.since_the_release()
+        && !parent.taken_over_its_name()
         && matches!(
             parent.rival,
             Rival::Asked | Rival::LetGo | Rival::LetGoHeldBefore
@@ -88,8 +89,13 @@ impl Cell<'_> {
     /// words.
     async fn held_by_a_road(&self, net: &Net) -> Option<String> {
         let (parent, child) = self.pair;
-        let left = |state: State| state.hold == Hold::EndedUnproven;
-        let childs = child.and_then(State::keeps) == Some(Exit::Network);
+        let left =
+            |state: State| state.status == Status::Failed && state.hold == Hold::EndedUnproven;
+        // One whose own competitor is looked for ends by that, and lets this one go.
+        let childs = child
+            .filter(|child| !looked_for(*child))
+            .and_then(State::keeps)
+            == Some(Exit::Network);
         if left(parent) && (childs || parent.waits_for() == Some(Exit::Network)) {
             self.checks_at("-1 hour").await;
             self.sweep().await;
@@ -403,8 +409,20 @@ pub(super) async fn walk(bench: &Bench, pair: Pair, by: By, nets: &Nets) -> Opti
     if !cell.seen().await.parents_coin {
         cell.drive(Way::Recheck, &nets.parent).await;
     }
-    // One that no row names the spender of.
+    // One that no row names the spender of: the first look holds a payment that was
+    // answered of since, and that hold is released.
     if !cell.seen().await.parents_coin {
+        cell.drive(Way::BackOn, &nets.parent).await;
+        if cell.held(p).await {
+            cell.release(p, &nets.parent).await;
+            cell.drive(Way::BackOn, &nets.parent).await;
+        }
+    }
+    // Or it held what is built on the payment, for that one's own coin: it ends, and
+    // the coin comes back at the next look.
+    if !cell.seen().await.parents_coin && child.is_some() && cell.held(c).await {
+        cell.release(c, &nets.all).await;
+        cell.drive(Way::Recheck, &nets.parent).await;
         cell.drive(Way::BackOn, &nets.parent).await;
     }
     let now = cell.seen().await;

@@ -1,0 +1,1 @@
+- **A take stays a take behind an older word of the tracker's.** Releases before this one wrote `conflicted` and `rejected` on the tracker's row with no proof. A take that the same row's hints carry is read now, so nothing the payment is built on is ended, and no coin of its freed, by that later word (#746).
