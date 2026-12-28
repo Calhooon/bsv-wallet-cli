@@ -694,9 +694,24 @@ fn the_json_carries_null_for_no_value_and_booleans_for_switches() {
     let rows = json_rows(&Config::default());
     assert_eq!(rows.len(), Config::default().knobs().len());
     for row in &rows {
-        let keys: Vec<_> = row.as_object().unwrap().keys().cloned().collect();
+        let mut keys: Vec<_> = row.as_object().unwrap().keys().cloned().collect();
+        // A timer's setting says what it leaves to a person, and no other row.
+        let note = crate::monitor_host::setting_note(row["name"].as_str().unwrap());
+        assert_eq!(row.get("note").and_then(|n| n.as_str()), note, "{row}");
+        keys.retain(|key| key != "note");
         assert_eq!(keys, ["name", "source", "value"], "{row}");
     }
+    let noted = rows.iter().filter(|row| row.get("note").is_some());
+    let names: Vec<_> = noted.map(|row| row["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "BROADCAST_RECONCILE",
+            "BROADCAST_ABSENCE_MINUTES",
+            "RECONCILE_ABANDONED",
+            "RECONCILE_ABANDONED_MIN_AGE_SECS",
+        ]
+    );
     for name in [
         "ROOT_KEY",
         "CHAINTRACKS_URL",
