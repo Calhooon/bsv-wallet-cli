@@ -27,29 +27,178 @@
 //! A road named beside a place reaches it, by the calls of the shipped code
 //! ([`ENTRIES`]); a reason that a place is no road names the test that holds it,
 //! and that test comes to the place by the calls of the code.
+//!
+//! WHICH CALLS THOSE ARE is read from the library's own source, at the commit that
+//! the lock names, not kept by hand (`tests/arch_support/library.rs`).
 
 mod arch_support;
 
 use arch_support::{calls, root, sources};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The wallet library's calls, at the pin, that end a payment or give a coin of
-/// one back, by name: a call of one of them stands in [`DOOR`] alone. The last
-/// seven are its own passes', which this wallet makes no call of.
-const LIBRARY: [&str; 13] = [
+/// The wallet library's functions and tasks, at the pin, that come to a write of a
+/// payment, a coin or a request and that no file but [`DOOR`] may name: the first
+/// five are the ones it calls, and nothing of this wallet calls the rest. With
+/// [`NO_ENDER`] and [`DOORS`] it is the whole list the library's own source gives
+/// ([`arch_support::library::enders`]).
+const LIBRARY: &[&str] = &[
     "abort_action",
     "retire_poisoned_chain",
     "retire_poisoned_chain_from",
     "retire_undeliverable_txid",
     "recheck_locked_inputs",
-    "retire_undeliverable_tx",
+    "CheckForProofsTask",
+    "CheckNoSendsTask",
+    "ClockTask",
+    "CompactBeefTask",
+    "FailAbandonedTask",
+    "MonitorCallHistoryTask",
+    "NewHeaderTask",
+    "PurgeTask",
+    "ReorgTask",
+    "ReviewProvenTxsTask",
+    "ReviewStatusTask",
+    "SendWaitingTask",
+    "SyncWhenIdleTask",
+    "UnfailTask",
     "abort_abandoned",
-    "mark_transaction_rejected",
+    "abort_action_internal",
+    "acquire_certificate_issuance",
+    "add_wallet_storage_provider",
+    "adopt_unproven_transactions",
+    "allocate_change_input",
+    "announce_lost_proof",
+    "apply_status_event",
+    "ask_for_proof_next",
+    "balance_and_utxos",
+    "begin_transaction",
+    "commit_transaction",
+    "count_change_inputs",
+    "create_action_at_door",
+    "create_action_at_door_internal",
+    "create_action_internal",
+    "demote_stale_proof",
+    "destroy",
+    "destroy_for",
+    "ensure_basket_access",
+    "ensure_certificate_access",
+    "ensure_protocol_permission",
+    "find_certificates",
+    "find_or_insert_sync_state",
+    "find_or_insert_user",
+    "find_output_baskets",
+    "find_outputs",
+    "find_proven_tx_reqs",
+    "find_proven_txs_by_block_hash",
+    "find_transactions",
+    "get_auth",
+    "get_known_txids",
+    "get_sync_chunk",
+    "index_inputs_again",
+    "ingest_push_proof",
+    "insert_certificate",
+    "insert_certificate_field",
+    "insert_certificate_with_fields",
+    "internalize_action_internal",
+    "list_failed_actions",
+    "list_no_send_actions",
+    "load_header_tracker_state",
     "mark_internalized_tx_failed",
-    "review_status",
+    "mark_transaction_rejected",
+    "mark_transaction_rejected_by",
+    "mark_transaction_seen_on_network",
+    "note_lost_proof_refusal",
+    "observe",
+    "process_action",
+    "process_action_internal",
+    "process_sync_chunk",
+    "process_sync_chunk_internal",
+    "process_sync_chunk_mapped",
     "purge_data",
-    "unfail",
-    "ask_queued_competitor_proofs",
+    "queue_competitor_proof_asks",
+    "reask_lost_proof",
+    "release_task_lock",
+    "reprove_block_hash",
+    "reprove_moved_anchor",
+    "reprove_moved_anchors",
+    "review_status",
+    "rollback_transaction",
+    "run_as_reader",
+    "run_as_sync",
+    "run_as_writer",
+    "run_now",
+    "save_header_tracker_state",
+    "send_waiting_transactions",
+    "set_active",
+    "set_proven_tx_block_hash_if_empty",
+    "setup",
+    "sweep_to_address",
+    "sync_from_reader",
+    "sync_to_writer",
+    "synchronize_transaction_statuses",
+    "try_acquire_task_lock",
+    "un_fail",
+    "update_backups",
+    "update_proven_tx_req_status",
+    "update_transaction_status_after_broadcast",
+    "update_transaction_status_after_broadcast_internal",
+    "update_transaction_status_after_post",
+    "with_offer_pace",
+];
+
+/// The library's others, that this wallet calls where it needs them, each with
+/// why no payment is ended and no coin of one freed by it.
+const NO_ENDER: &[(&str, &[&str])] = &[
+    (
+        "a reading: a row it notes on its way (a script, a proof's check) ends nothing",
+        &[
+            "balance",
+            "discover_by_attributes",
+            "discover_by_identity_key",
+            "find_proven_txs_in_heights",
+            "get_public_key",
+            "list_actions",
+            "list_certificates",
+            "list_outputs",
+            "max_acceptable_proof_height",
+            "post_record",
+            "review",
+            "storage",
+        ],
+    ),
+    (
+        "a certificate: no payment, no coin and no request is of it",
+        &[
+            "acquire_certificate",
+            "prove_certificate",
+            "relinquish_certificate",
+            "reverify_stored_certificates",
+        ],
+    ),
+    (
+        "the store opened: a coin on offer that a payment in it spends goes off offer",
+        &["make_available", "migrate", "with_chain", "with_options"],
+    ),
+    (
+        "a broadcaster's take: a payment goes up by it, and its coins are locked again",
+        &["mark_transaction_seen_on_network_by"],
+    ),
+    (
+        "a proof that a reorganisation moved: the payment was mined and is asked about again",
+        &["reprove_anchor", "set_max_acceptable_proof_height"],
+    ),
+    (
+        "the ancestors a stored payment carries are cut to what a broadcaster needs",
+        &["compact_input_beefs"],
+    ),
+    (
+        "the library's own passes, started: `Monitor::with_options` before it is the place",
+        &["start"],
+    ),
+    (
+        "one event read: `apply_event` is the place, and the task is never made here",
+        &["ArcadeEventsTask"],
+    ),
 ];
 
 /// The one file that calls them.
@@ -131,9 +280,9 @@ const SITES: &[(&str, &str, usize, Is)] = &[
     ("src/commands/tick.rs", "run", 2, No("the wallet library's own passes under its monitor, once: no call of this wallet's", "tick_runs_the_librarys_passes_and_a_payment_out_stands")),
     ("src/receive_door.rs", "take_in", 1, No("a payment received: its outputs come in, and no payment of ours is ended", "a_valid_beef_over_the_old_body_cap_is_internalized")),
     ("src/refusal_hold.rs", "end_hold", 1, Roads(&["CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
-    ("src/refusal_hold.rs", "end_under_root", 1, Roads(&["CleanupHold", "CleanupRelease", "CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
+    ("src/refusal_hold.rs", "end_under_root", 2, Roads(&["CleanupHold", "CleanupRelease", "CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
     ("src/refusal_hold.rs", "settle", 3, Roads(&["CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
-    ("src/refusal_hold/beaten.rs", "end_judged", 3, Roads(&["CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
+    ("src/refusal_hold/beaten.rs", "end_judged", 4, Roads(&["CloseHold", "CloseRelease", "CloseBeforeSpend", "ReleaseHeld"])),
     ("src/refusal_hold/release.rs", "claim", 1, Roads(&["ReleaseHeld"])),
     ("src/refusal_hold/release.rs", "library_retire", 1, Roads(&["ReleaseHeld"])),
     ("src/refusal_hold/release.rs", "release_open", 2, Roads(&["ReleaseHeld"])),
@@ -360,7 +509,7 @@ fn called_at(bare: &str, name: &str) -> Vec<usize> {
         let whole = !before.ends_with(word) && !after.starts_with(word);
         let made = before.trim_end().ends_with("fn");
         let bound = after.trim_start().starts_with("::<");
-        let called = after.starts_with('(') || bound;
+        let called = after.trim_start().starts_with('(') || bound;
         whole && !made && (called || before.ends_with("::") && !after.starts_with("::"))
     });
     named.map(|(at, _)| at).collect()
@@ -397,7 +546,100 @@ fn roads() -> Vec<String> {
         .collect()
 }
 
-/// No other file calls the library's ends, whatever the call is given, and in the
+/// The byte of each time that `bare` names `name`, however it does: a call, with
+/// space before its bracket or none, an import under another name, a word handed
+/// to a macro. A definition of a function of that name is this wallet's own.
+fn named_at(bare: &str, name: &str) -> Vec<usize> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let named = bare.match_indices(name).filter(|(at, _)| {
+        let (before, after) = (&bare[..*at], &bare[at + name.len()..]);
+        let whole = !before.ends_with(word) && !after.starts_with(word);
+        whole && !before.trim_end().ends_with("fn")
+    });
+    named.map(|(at, _)| at).collect()
+}
+
+/// The library's own source says what the lists must hold: a function or a task of
+/// it that comes to a write of a payment, a coin or a request is one that the door
+/// alone may name, or a counted place, or says why it ends nothing. A pin that
+/// brings another, or renames one, fails here.
+#[test]
+fn every_function_of_the_library_that_writes_a_payment_or_a_coin_is_listed() {
+    let found = arch_support::library::enders();
+    let reasoned = NO_ENDER.iter().flat_map(|(_, names)| *names);
+    let mut listed = BTreeSet::new();
+    for name in LIBRARY.iter().chain(reasoned) {
+        assert!(!DOORS.contains(name), "A12: {name} is a place too");
+        assert!(listed.insert(name.to_string()), "A12: {name} twice");
+    }
+    let new: Vec<_> = found
+        .iter()
+        .filter(|(name, _)| !listed.contains(*name) && !DOORS.contains(&name.as_str()))
+        .collect();
+    let gone: Vec<_> = listed
+        .iter()
+        .filter(|name| !found.contains_key(*name))
+        .collect();
+    assert!(
+        new.is_empty() && gone.is_empty(),
+        "A12: the library's and in no list: {new:#?}\nlisted and not the library's: {gone:#?}"
+    );
+}
+
+/// The finder's blind forms are forbidden for the names whose calls are counted:
+/// no import gives one another name, and no macro is handed one as a word.
+#[test]
+fn no_counted_name_goes_by_another() {
+    let mut hidden = Vec::new();
+    for source in sources() {
+        let (_, bare) = apart(&source);
+        for name in DOORS {
+            let calls = called_at(&bare, name);
+            for at in named_at(&bare, name) {
+                let (before, after) = (&bare[..at], bare[at + name.len()..].trim_start());
+                let from = before.rfind([';', '}']).map_or(0, |i| i + 1);
+                let import = words_of(&before[from..]).any(|word| word == "use");
+                let renamed = import && after.starts_with("as ");
+                let handed = !calls.contains(&at) && in_a_macro(before);
+                if renamed || handed {
+                    hidden.push(format!("{}: {}: {name}", source.file, function(&bare, at)));
+                }
+            }
+        }
+        let task = "ArcadeEventsTask";
+        for at in named_at(&bare, task) {
+            let after = &bare[at + task.len()..];
+            let one = after.starts_with(";") || after.starts_with("::<StorageSqlx>::apply_event");
+            assert!(one, "A12: {}: the task itself", source.file);
+        }
+        for pasted in ["paste!", "concat_idents!"] {
+            assert_eq!(bare.matches(pasted).count(), 0, "A12: {}", source.file);
+        }
+    }
+    assert!(hidden.is_empty(), "A12: named and not seen: {hidden:#?}");
+}
+
+/// The words of code.
+fn words_of(bare: &str) -> impl Iterator<Item = &str> {
+    bare.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+}
+
+/// Whether the end of `before` stands in the brackets of a macro's call.
+fn in_a_macro(before: &str) -> bool {
+    let mut depth = 0;
+    for (at, c) in before.char_indices().rev() {
+        match c {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' if depth > 0 => depth -= 1,
+            '(' | '[' | '{' if before[..at].ends_with('!') => return true,
+            '{' => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// No other file names the library's ends, whatever the call is given, and in the
 /// door's own file each stands behind [`through`]'s question or is a dry run.
 #[test]
 fn the_librarys_ends_are_called_through_the_one_door() {
@@ -405,8 +647,8 @@ fn the_librarys_ends_are_called_through_the_one_door() {
     let mut door = BTreeMap::new();
     for source in sources() {
         let (_, bare) = apart(&source);
-        for name in LIBRARY {
-            for at in called_at(&bare, name) {
+        for name in LIBRARY.iter().copied() {
+            for at in named_at(&bare, name) {
                 let place = function(&bare, at);
                 // The router names this wallet's own handler of that name.
                 let route = bare[..at].ends_with("handlers::");

@@ -24,6 +24,8 @@
 
 #![allow(dead_code)]
 
+pub mod library;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
