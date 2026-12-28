@@ -69,10 +69,12 @@ fn asked_out(state: State) -> bool {
 
 /// A failed one whose competitor was not found again: the operator may release
 /// it whatever a broadcaster said of it. One whose hold its own proof ended has
-/// none to release, and a proof of it comes again.
+/// none to release, and a proof of it comes again; one taken after its release
+/// waits for the network as any other failed payment that a broadcaster took.
 fn released(parent: State) -> bool {
     parent.status == Status::Failed
         && parent.hold != Hold::EndedProof
+        && !parent.place.since_the_release()
         && matches!(
             parent.rival,
             Rival::Asked | Rival::LetGo | Rival::LetGoHeldBefore

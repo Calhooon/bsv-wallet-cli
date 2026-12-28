@@ -551,6 +551,29 @@ struct StoredHint {
     observed: Timestamp,
 }
 
+/// When the last hint of `hints`, a row's stored ones, was observed that says a
+/// broadcaster or a node has the transaction, whatever a later one says; `None`
+/// where none does. Hints that do not read say it of now: a reader errs to keeping.
+#[must_use]
+pub fn last_take(hints: &str) -> Option<i64> {
+    let Ok(hints) = serde_json::from_str::<Vec<StoredHint>>(hints) else {
+        return Some(i64::MAX);
+    };
+    let has = |status: &HintStatus| {
+        !matches!(
+            status,
+            HintStatus::Rejected { .. }
+                | HintStatus::DoubleSpend { .. }
+                | HintStatus::OrphanMempool
+                | HintStatus::Unknown
+        )
+    };
+    let takes = hints.iter().filter(|one| has(&one.status));
+    takes
+        .map(|one| i64::try_from(one.observed).unwrap_or(i64::MAX))
+        .max()
+}
+
 impl StoredHint {
     fn of(hint: &Hint) -> Self {
         Self {

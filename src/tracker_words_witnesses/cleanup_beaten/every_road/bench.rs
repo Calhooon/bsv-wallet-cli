@@ -144,6 +144,21 @@ async fn noted(storage: &StorageSqlx, txid: &str, word: Word) {
     only_note(storage, txid, &note).await;
 }
 
+/// The tracker's row of `txid`: `word`, and the take it was told of at `at`.
+async fn tracked(storage: &StorageSqlx, txid: &str, word: &str, at: i64) {
+    let hint = serde_json::json!([{"source": "arcade", "status": "accepted", "observed": at}]);
+    sqlx::query(
+        "INSERT INTO tracker_states (txid, word, hints) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(txid) DO UPDATE SET word = excluded.word, hints = excluded.hints",
+    )
+    .bind(txid)
+    .bind(word)
+    .bind(hint.to_string())
+    .write_on(storage)
+    .await
+    .unwrap();
+}
+
 fn two_hours_ago() -> String {
     (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339()
 }
@@ -415,6 +430,9 @@ impl Bench {
                 .await
                 .unwrap());
         }
+        if state.place.since_the_release() {
+            self.taken_after(txid, state.place, now).await;
+        }
         if state.hold == Hold::Retired {
             marked_retired(s, txid).await;
         }
@@ -455,6 +473,10 @@ impl Bench {
         let s = &self.b.storage;
         match (state.word, state.place) {
             (Word::None, _) => {}
+            // What was said before the release: the take comes after it.
+            (_, Place::SinceRecord | Place::SinceSeen | Place::SinceTracker) => {
+                refused(s, txid).await;
+            }
             (Word::Took, Place::Request) => unanswered_on_record(s, txid).await,
             (word, Place::Notes) => noted(s, txid, word).await,
             (word, Place::Hint) => hinted(s, txid, word).await,
@@ -479,24 +501,21 @@ impl Bench {
                     _ => "announced",
                 };
                 // The word is replayed from the hints at each pass.
-                let hint = serde_json::json!([{"source": "arcade", "status": "accepted",
-                    "observed": chrono::Utc::now().timestamp() - 7_200}]);
-                sqlx::query(
-                    "INSERT INTO tracker_states (txid, word, hints) VALUES (?1, ?2, ?3) \
-                     ON CONFLICT(txid) DO UPDATE SET word = excluded.word, hints = excluded.hints",
-                )
-                .bind(txid)
-                .bind(word)
-                .bind(hint.to_string())
-                .write_on(s)
-                .await
-                .unwrap();
+                let at = chrono::Utc::now().timestamp() - 7_200;
+                tracked(s, txid, word, at).await;
                 // Beside a post that nobody answered.
                 unanswered_on_record(s, txid).await;
             }
             (Word::Took, Place::Seen | Place::SeenRefused) => {
                 let took = s.record_broadcast_status(txid, "arcade", "accepted");
                 took.await.unwrap();
+                write(
+                    s,
+                    "UPDATE broadcast_seen SET seen_at = datetime('now', '-2 hours') \
+                     WHERE txid = ?",
+                    txid,
+                )
+                .await;
                 match state.place {
                     Place::Seen => unanswered_on_record(s, txid).await,
                     _ => refused(s, txid).await,
@@ -510,6 +529,19 @@ impl Bench {
             (Word::Orphan, _) => masked(s, txid, "orphanMempool").await,
             (Word::InFlight | Word::Unanswered, _) => unanswered_on_record(s, txid).await,
             (Word::Refused, _) => refused(s, txid).await,
+        }
+    }
+
+    /// A broadcaster's take of `txid` said at `at`, its hold let go before it.
+    async fn taken_after(&self, txid: &str, place: Place, at: i64) {
+        let s = &self.b.storage;
+        match place {
+            Place::SinceSeen => {
+                let took = s.record_broadcast_status(txid, "arcade", "accepted");
+                took.await.unwrap();
+            }
+            Place::SinceTracker => tracked(s, txid, "announced", at).await,
+            _ => masked(s, txid, "success").await,
         }
     }
 

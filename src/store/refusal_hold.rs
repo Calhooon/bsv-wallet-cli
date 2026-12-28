@@ -506,10 +506,45 @@ async fn end_hold_in(
     .bind(now)
     .bind(ended_by)
     .bind(txid)
-    .execute(conn)
+    .execute(&mut *conn)
     .await?
     .rows_affected();
+    if ended > 0 && ended_by == "operator" {
+        mark_released(conn, txid, now).await?;
+    }
     Ok(ended > 0)
+}
+
+/// Write beside the request's history of `txid`, let go at `now`, that it was, and
+/// the same on the wallet library's post record, whose words carry no time: the
+/// library writes that record anew at each post and each report of one, so a word
+/// that comes after the release stands on a record without the mark
+/// ([`told_since_its_release`]).
+async fn mark_released(conn: &mut SqliteConnection, txid: &str, now: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE proven_tx_reqs SET history = json_set(CASE json_type(history, '$.posts') \
+             WHEN 'object' THEN json_set(history, '$.posts.released', json('true')) \
+             ELSE history END, '$.released', ?) \
+         WHERE txid = ? AND CASE WHEN json_valid(history) \
+           THEN json_type(history) = 'object' ELSE 0 END",
+    )
+    .bind(now)
+    .bind(txid)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Whether the wallet library wrote its post record in `history`, a request's,
+/// after the payment's hold was let go ([`mark_released`]). A release by a version
+/// that marked none says nothing.
+#[must_use]
+pub fn told_since_its_release(history: &str) -> bool {
+    let Ok(history) = serde_json::from_str::<serde_json::Value>(history) else {
+        return false;
+    };
+    let posts = &history["posts"];
+    history["released"].is_number() && posts.is_object() && posts["released"] != true
 }
 
 /// End `txid`'s open hold `competitor`, on what the row of the beaten payment
@@ -799,6 +834,8 @@ pub struct End {
     pub road: String,
     /// The words the row keeps.
     pub reason: String,
+    /// When it ended (unix seconds).
+    pub at: i64,
 }
 
 impl End {
@@ -820,7 +857,7 @@ pub async fn end_of(reader: &SqlitePool, txid: &str) -> Result<Option<End>> {
         return Ok(None);
     }
     Ok(sqlx::query_as(
-        "SELECT ended_by AS by, road, reason FROM refusal_holds WHERE txid = ? AND ended_at IS NOT NULL",
+        "SELECT ended_by AS by, road, reason, ended_at AS at FROM refusal_holds WHERE txid = ? AND ended_at IS NOT NULL",
     )
     .bind(txid)
     .fetch_optional(reader)
@@ -998,16 +1035,7 @@ pub async fn end_by_operator(
 ) -> Result<bool> {
     ensure_schema(storage).await?;
     let mut tx = storage.write_tx().await?;
-    let ended = sqlx::query(
-        "UPDATE refusal_holds SET ended_at = ?, ended_by = 'operator' \
-         WHERE txid = ? AND ended_at IS NULL",
-    )
-    .bind(now)
-    .bind(txid)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if ended == 0 {
+    if !end_hold_in(&mut tx, txid, "operator", now).await? {
         return Ok(false);
     }
     let history: Option<String> =

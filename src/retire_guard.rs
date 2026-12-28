@@ -338,9 +338,8 @@ pub async fn who_has_it(pool: &SqlitePool, txid: &str) -> Result<Option<String>>
 /// Whether a broadcaster took `txid` ([`broadcaster_took`]) and nobody let it go
 /// since: one that another transaction beat is released by the operator, or by
 /// the setting, whatever a broadcaster said of it, and that word holds on every
-/// road, for its coins and for what it is built on. A release leaves no take on
-/// the request, so one that reads there came after it, and is no part of what was
-/// let go.
+/// road, for its coins and for what it is built on. A take that came after the
+/// release is no part of what was let go ([`taken_since`]).
 async fn still_taken(storage: &StorageSqlx, txid: &str) -> Result<bool> {
     use crate::store::refusal_hold::{beaten, end_of, tx_status};
     let pool = storage.pool();
@@ -355,13 +354,65 @@ async fn still_taken(storage: &StorageSqlx, txid: &str) -> Result<bool> {
         return Ok(true);
     }
     let released = end_of(pool, txid).await?.filter(|end| end.by == "operator");
-    Ok(match released {
-        None => true,
-        Some(end) if end.road == beaten::BEATEN => false,
-        // Held as refused before its competitor was recorded, that hold stayed
-        // on its own road.
-        Some(_) => !beaten::written_down_before(pool, txid).await?,
-    })
+    let Some(end) = released else {
+        return Ok(true);
+    };
+    // Held as refused before its competitor was recorded, that hold stayed on its
+    // own road.
+    let beaten = end.road == beaten::BEATEN || beaten::written_down_before(pool, txid).await?;
+    Ok(!beaten || taken_since(pool, txid, end.at).await?)
+}
+
+/// Whether a record says that `txid` was taken at `at` or later: a proof of it,
+/// whenever it came; the post record's word, written after the release; a post's
+/// note; the broadcast memory's row; or a hint on the tracker's row. In the same
+/// second it is taken for later. (A release leaves no take on the request, so one
+/// that reads there is later too: [`still_taken`] asks that first.)
+async fn taken_since(pool: &SqlitePool, txid: &str, at: i64) -> Result<bool> {
+    use crate::server::post_word::answers::{posts, Answer};
+    if proof_present(pool, txid).await? {
+        return Ok(true);
+    }
+    if let Some(history) = crate::store::history_of(pool, txid).await? {
+        let told = crate::store::refusal_hold::told_since_its_release(&history);
+        let words = serde_json::from_str(&history);
+        if told && words.is_ok_and(|words| a_post_took(&words)) {
+            return Ok(true);
+        }
+        let took = |(_, answer): &(String, Answer)| *answer == Answer::Took;
+        if posts(&history, txid)
+            .iter()
+            .any(|post| post.at.is_some_and(|then| then >= at) && post.answers.iter().any(took))
+        {
+            return Ok(true);
+        }
+    }
+    if table_exists(pool, "broadcast_seen").await? {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT status FROM broadcast_seen WHERE txid = ? AND unixepoch(seen_at) >= ?",
+        )
+        .bind(txid)
+        .bind(at)
+        .fetch_all(pool)
+        .await?;
+        let took = |word: &String| TAKEN_MEMORY_STATUSES.contains(&word.as_str());
+        if rows.iter().any(took) {
+            return Ok(true);
+        }
+    }
+    if !table_exists(pool, "tracker_states").await? {
+        return Ok(false);
+    }
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT word, hints FROM tracker_states WHERE txid = ?")
+            .bind(txid)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.is_some_and(|(word, hints)| {
+        // A block that was checked, whether or not it stands.
+        matches!(word.as_str(), "mined" | "stale")
+            || crate::tracker_host::last_take(&hints).is_some_and(|then| then >= at)
+    }))
 }
 
 /// Whether the last words of `txid`, a `failed` payment, were judged when it was
@@ -384,7 +435,12 @@ pub async fn judged(storage: &StorageSqlx, txid: &str) -> Result<bool> {
         return Ok(false);
     }
     match crate::store::refusal_hold::end_of(pool, txid).await? {
-        Some(end) if end.by == "operator" => return Ok(true),
+        // A word that came after it was judged by nobody.
+        Some(end) if end.by == "operator" => {
+            let history = crate::store::history_of(pool, txid).await?;
+            let told = crate::store::refusal_hold::told_since_its_release;
+            return Ok(!history.is_some_and(|one| told(&one)));
+        }
         // One beaten before its hold was kept is left as it was, but where a
         // broadcaster keeps it beside the other: notes alone do not tell that
         // word from an orphan's.

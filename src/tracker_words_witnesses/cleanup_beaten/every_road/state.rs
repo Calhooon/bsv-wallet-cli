@@ -80,6 +80,13 @@ pub(super) enum Place {
     Seen,
     /// `broadcast_seen`, beside a refusal.
     SeenRefused,
+    /// Said after the operator's release, beside a refusal from before it, on the
+    /// post record: a newer payment's post carried it.
+    SinceRecord,
+    /// The same, in `broadcast_seen`.
+    SinceSeen,
+    /// The same, by this wallet's tracker.
+    SinceTracker,
 }
 
 /// The transaction that beat it. Beside a hold that is not open (but one ended
@@ -133,7 +140,7 @@ const WORDS: [Word; 7] = [
     Word::Refused,
     Word::Orphan,
 ];
-const PLACES: [Place; 10] = [
+const PLACES: [Place; 13] = [
     Place::Record,
     Place::BesideRefusal,
     Place::BesideSilence,
@@ -144,6 +151,9 @@ const PLACES: [Place; 10] = [
     Place::Tracker,
     Place::Seen,
     Place::SeenRefused,
+    Place::SinceRecord,
+    Place::SinceSeen,
+    Place::SinceTracker,
 ];
 const RIVALS: [Rival; 8] = [
     Rival::None,
@@ -226,6 +236,16 @@ pub(super) enum Exit {
     Release,
 }
 
+impl Place {
+    /// Whether the word came after the operator's release, and not on the request.
+    pub(super) const fn since_the_release(self) -> bool {
+        matches!(
+            self,
+            Self::SinceRecord | Self::SinceSeen | Self::SinceTracker
+        )
+    }
+}
+
 impl State {
     pub(super) const fn of(status: Status, hold: Hold, word: Word) -> Self {
         Self {
@@ -279,7 +299,10 @@ impl State {
 
     /// Whether a broadcaster took it after it was released.
     pub(super) fn taken_since(self) -> bool {
-        self.hold == Hold::EndedOperator && (self.word, self.place) == (Word::Took, Place::Request)
+        let on_the_request = self.place == Place::Request;
+        self.hold == Hold::EndedOperator
+            && self.word == Word::Took
+            && (on_the_request || self.place.since_the_release())
     }
 
     /// Why no payment is in this state, or why another state is the same one.
@@ -307,6 +330,13 @@ impl State {
                 return Some("its posts' records alone keep a contention or an orphan's word")
             }
             _ => return Some("a silence, a refusal or a post in flight is the same one there"),
+        }
+        let asked_for = matches!(rival, R::Asked | R::LetGo | R::LetGoHeldBefore);
+        let let_go = (status, hold) == (S::Failed, H::EndedOperator) && asked_for;
+        if place.since_the_release() && !let_go {
+            return Some(
+                "only the release of a beaten payment lets a take go: else its time is nothing",
+            );
         }
         if status == S::Unsigned && (hold, word, rival) != (H::None, W::None, R::None) {
             return Some("not signed: it has no bytes and no txid, so nobody has a word of it");

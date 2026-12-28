@@ -899,3 +899,32 @@ async fn a_payment_beaten_before_under_a_failed_taken_child_is_held() {
         }
     }
 }
+
+/// A proof is a take whenever it came: a beaten payment that the operator let go
+/// stays let go for what a broadcaster said before the release, and a proof of it
+/// stored since, which no request of a failed payment says, keeps it.
+#[tokio::test]
+async fn a_proof_after_the_operators_release_keeps_the_payment() {
+    let mut bench = Bench::new().await;
+    for place in [Place::Record, Place::Seen, Place::Tracker] {
+        let let_go = State {
+            place,
+            rival: Rival::LetGo,
+            ..State::of(Status::Failed, Hold::EndedOperator, Word::Took)
+        };
+        bench.plant((let_go, None)).await;
+        let (s, p) = (&bench.b.storage, bench.b.parent.as_str());
+        let kept = crate::retire_guard::may_be_mined(s, p).await.unwrap();
+        assert_eq!(kept, None, "{place:?}");
+        write(
+            s,
+            "INSERT INTO proven_txs (txid, height, idx, block_hash, merkle_root, merkle_path, \
+               raw_tx, created_at, updated_at) VALUES (?1, 900, 0, ?1, ?1, X'00', X'00', \
+               '2020-01-01 00:00:00', '2020-01-01 00:00:00')",
+            p,
+        )
+        .await;
+        let kept = crate::retire_guard::may_be_mined(s, p).await.unwrap();
+        assert_eq!(kept, Some(MayBeMined::Taken), "{place:?}");
+    }
+}

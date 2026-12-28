@@ -344,7 +344,10 @@ impl Way {
 /// that setting ended before.
 fn met(road: Way, state: State) -> State {
     let closes = matches!(road, Way::ReleaseHeld | Way::CloseHold | Way::CloseRelease);
-    let since = state.live() && state.hold == Hold::EndedOperator || state.taken_since();
+    // A take that its request does not say opens none: it is kept as any other
+    // failed payment that a broadcaster took.
+    let on_the_request = state.taken_since() && !state.place.since_the_release();
+    let since = state.live() && state.hold == Hold::EndedOperator || on_the_request;
     match closes && since {
         true => State {
             hold: Hold::Open,
@@ -1054,7 +1057,7 @@ fn the_axes_are_the_product_of_the_facts() {
         .into_iter()
         .map(|pair| ROADS.iter().filter(|road| driven_on(**road, pair)).count())
         .sum();
-    assert_eq!((states, out.len(), cells), (1_869, 17, 617_065), "{out:#?}");
+    assert_eq!((states, out.len(), cells), (1_878, 18, 619_963), "{out:#?}");
     let named = PARENT_KINDS.iter().chain(&NAMED);
     for kind in named.chain(CHILD_KINDS.iter().flatten()) {
         assert!(state::every().contains(kind), "{kind:?}");

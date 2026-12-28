@@ -162,7 +162,7 @@ async fn each_command_tells(post: Post, says: Network, coins: RefusedPaymentCoin
     let mut wrong = Vec::new();
     for command in COMMANDS {
         let ctx = paying(post, says, coins).await;
-        let (code, said) = ended(run(&ctx, command).await);
+        let (code, said) = ended(Box::pin(run(&ctx, command)).await);
         let (txid, transaction, request) = payment(&ctx).await;
         let held = crate::refusal_hold::is_held(ctx.wallet.storage().pool(), &txid);
         let (held, offered) = (held.await.unwrap(), offered(&ctx).await);
