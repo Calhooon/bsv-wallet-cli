@@ -126,9 +126,21 @@ pub async fn beaten_ancestor(reader: &SqlitePool, txid: &str) -> Result<Option<C
 ///
 /// A failed read.
 pub async fn failed_ancestors(reader: &SqlitePool, txid: &str) -> Result<Vec<String>> {
+    let below = unmined_ancestors(reader, txid).await?;
+    let failed = below.into_iter().filter(|(_, failed)| *failed);
+    Ok(failed.map(|(txid, _)| txid).collect())
+}
+
+/// The payments of this store that `txid` is built on and that are not `completed`,
+/// as [`failed_ancestors`] reads them: each with whether it is `failed`.
+///
+/// # Errors
+///
+/// A failed read.
+pub async fn unmined_ancestors(reader: &SqlitePool, txid: &str) -> Result<Vec<(String, bool)>> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut next = VecDeque::from([txid.to_string()]);
-    let mut failed = Vec::new();
+    let mut below = Vec::new();
     while let Some(at) = next.pop_front() {
         if !seen.insert(at.clone()) {
             continue;
@@ -144,13 +156,14 @@ pub async fn failed_ancestors(reader: &SqlitePool, txid: &str) -> Result<Vec<Str
         if rows.iter().any(|(status, _)| status == "completed") {
             continue;
         }
-        if at != txid && rows.iter().any(|(status, _)| status == "failed") {
-            failed.push(at);
+        if at != txid && !rows.is_empty() {
+            let failed = rows.iter().any(|(status, _)| status == "failed");
+            below.push((at, failed));
         }
         let spent = rows.iter().find_map(|(_, raw)| inputs_of(raw.as_ref()?));
         next.extend(spent.into_iter().flatten().map(|(source, _)| source));
     }
-    Ok(failed)
+    Ok(below)
 }
 
 /// Whether a transaction of this store that is not `failed`, other than the

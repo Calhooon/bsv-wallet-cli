@@ -123,7 +123,7 @@ pub async fn list(storage: &StorageSqlx, one: &Shared) -> Result<bool> {
     Ok(open.is_some())
 }
 
-/// Lock the coin of `one`, which reads on, under its failed payment.
+/// Lock the coin of `one`, which reads on, under the payment that spends it.
 ///
 /// # Errors
 ///
@@ -132,11 +132,12 @@ pub async fn lock_under(storage: &StorageSqlx, one: &Shared) -> Result<()> {
     sqlx::query(
         "UPDATE outputs SET spendable = 0, updated_at = CURRENT_TIMESTAMP, spent_by = \
            (SELECT f.transaction_id FROM transactions f \
-             WHERE f.txid = ?1 AND f.status = 'failed' \
+             WHERE f.txid = ?1 AND f.status <> 'completed' \
              ORDER BY f.user_id = outputs.user_id DESC, f.transaction_id LIMIT 1) \
          WHERE spendable = 1 AND vout = ?3 AND transaction_id IN \
              (SELECT s.transaction_id FROM transactions s WHERE s.txid = ?2) \
-           AND EXISTS (SELECT 1 FROM transactions f WHERE f.txid = ?1 AND f.status = 'failed')",
+           AND EXISTS (SELECT 1 FROM transactions f \
+             WHERE f.txid = ?1 AND f.status <> 'completed')",
     )
     .bind(&one.failed)
     .bind(&one.source_txid)

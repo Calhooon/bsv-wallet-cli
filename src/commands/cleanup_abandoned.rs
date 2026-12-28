@@ -1006,6 +1006,7 @@ where
         }
     }
     report.reqs_retired += retire_stale_reqs(storage, &over).await?;
+    crate::retire_guard::door::on_offer::after_a_road(storage).await;
     report.applied = true;
     report.balance_after = Some(basket_beside_holds(pool).await?);
     Ok(report)

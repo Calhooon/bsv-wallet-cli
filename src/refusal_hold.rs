@@ -552,6 +552,7 @@ pub async fn end_under_root(
     let on = (root, judged);
     let ended = crate::store::refusal_hold::end_by_competitor(storage, member, on, now).await?;
     if ended {
+        crate::retire_guard::door::on_offer::after_a_road(storage).await;
         tracing::warn!(
             marker = "refusal_hold_ended",
             txid = member,
@@ -810,6 +811,7 @@ async fn settle<V: WalletServices + ?Sized>(
             }
         }
     }
+    crate::retire_guard::door::on_offer::after_a_road(storage).await;
     Ok(())
 }
 

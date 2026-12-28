@@ -8,19 +8,22 @@
 //! Each call is an argument of [`through`], and runs only where the answer is
 //! no. The judgment of the payment itself ([`super::abort_refused`],
 //! `guarded_retire`'s) comes before the question, so that no hold is opened for
-//! a payment that its own road keeps.
+//! a payment that its own road keeps. What the library did is looked at once more
+//! after it ([`on_offer`]).
 
 use std::future::Future;
 
 use anyhow::Result;
 use bsv_sdk::wallet::{AbortActionArgs, AbortActionResult, WalletInterface};
 use bsv_wallet_toolbox::{
-    AuthId, LockedInputReport, PoisonReport, RetireOutcome, StorageSqlx, Wallet, WalletServices,
-    WalletStorageWriter,
+    AuthId, LockedInputReport, PoisonOutcome, PoisonReport, RetireOutcome, StorageSqlx, Wallet,
+    WalletServices, WalletStorageWriter,
 };
 
 use super::{abort_refused, coins_kept_by, hold_the_keeper, post_record, AbortRefusal, MayBeMined};
-use crate::store::beside_failed;
+use crate::store::{beside_failed, refusal_hold};
+
+pub mod on_offer;
 
 /// The payment that keeps a coin from a road, and why: an earlier failed one
 /// that spends it too, or one built on that.
@@ -106,7 +109,7 @@ async fn kept_by(storage: &StorageSqlx, txid: &str) -> Result<Option<Beside>> {
     if let Some(kept) = Box::pin(coins_kept_by(storage, txid)).await? {
         return Ok(Some(kept));
     }
-    let held = crate::store::refusal_hold::is_held(storage.pool(), txid).await?;
+    let held = refusal_hold::is_held(storage.pool(), txid).await?;
     Ok(held.then(|| (txid.to_string(), MayBeMined::Held)))
 }
 
@@ -152,6 +155,7 @@ pub async fn abort_by_wallet<V: WalletServices + Send + Sync + 'static>(
         Err(refused) => return Ok(Err(refused)),
     };
     let done = through(storage, &ends, wallet.abort_action(args, Some(originator))).await?;
+    on_offer::after_a_road(storage).await;
     Ok(done.map_err(AbortRefusal::beside))
 }
 
@@ -170,20 +174,21 @@ pub async fn abort_on_store(
         Err(refused) => return Ok(Err(refused)),
     };
     let args = AbortActionArgs { reference };
-    Ok(
-        match through(storage, &ends, storage.abort_action(auth, args)).await? {
-            Ok(done) => {
-                done?;
-                Ok(())
-            }
-            Err(kept) => Err(AbortRefusal::beside(kept)),
-        },
-    )
+    let done = through(storage, &ends, storage.abort_action(auth, args)).await?;
+    on_offer::after_a_road(storage).await;
+    Ok(match done {
+        Ok(done) => {
+            done?;
+            Ok(())
+        }
+        Err(kept) => Err(AbortRefusal::beside(kept)),
+    })
 }
 
-/// The retire of the one payment `txid`, found absent. It releases no coin: every
-/// input, and every one of what is built on it, stays locked until its re-check,
-/// which asks the same question ([`super::locked_coins_kept_by`]).
+/// The retire of the one payment `txid`, found absent, its road's judgment written
+/// on it where that went. It releases no coin: every input, and every one of what is
+/// built on it, stays locked until its re-check, which asks the same question
+/// ([`super::locked_coins_kept_by`]).
 ///
 /// # Errors
 ///
@@ -194,10 +199,22 @@ pub async fn retire_absent(
     txid: &str,
 ) -> Result<Option<RetireOutcome>> {
     let call = storage.retire_undeliverable_txid(services, txid, "invalid");
-    match through(storage, &[], call).await? {
-        Ok(done) => Ok(done?),
-        Err(_) => Ok(None),
+    let done = match through(storage, &[], call).await? {
+        Ok(done) => done?,
+        Err(_) => None,
+    };
+    if matches!(done, Some(RetireOutcome::Retired { .. })) {
+        let word = refusal_hold::tx_status(storage.pool(), txid).await?;
+        if word.as_deref() == Some("failed") {
+            // Its silence, if any, was judged: this road runs under `release`
+            // alone, or where nobody may hold it.
+            if let Err(e) = refusal_hold::mark_judged(storage, &[txid]).await {
+                tracing::warn!(txid = %txid, error = %e, "retired, and not marked so on its post record: what it is built on is kept for it");
+            }
+        }
     }
+    on_offer::after_a_road(storage).await;
+    Ok(done)
 }
 
 /// What the retire from `origin` would take in: the climb, the root it finds and
@@ -232,7 +249,8 @@ pub async fn set_of(
 }
 
 /// The retire of `root` and of what is built on it, the request of `root` left
-/// reading `word`: the coins of the whole set are asked about first.
+/// reading `word`: the coins of the whole set are asked about first. `judged` is the
+/// payment whose silence the road judged, marked so before anything asks again.
 ///
 /// # Errors
 ///
@@ -242,15 +260,21 @@ pub async fn retire_set(
     services: &dyn WalletServices,
     root: &str,
     word: &str,
+    judged: Option<&str>,
 ) -> Result<std::result::Result<PoisonReport, Beside>> {
     let mut ends = beside_failed::rows_of(storage.pool(), root).await?;
     let above = storage.poisoned_descendants(root).await?;
     ends.extend(above.iter().map(|tx| tx.transaction_id));
     let call = storage.retire_poisoned_chain(services, root, word, true);
-    match through(storage, &ends, call).await? {
-        Ok(done) => Ok(Ok(done?)),
-        Err(kept) => Ok(Err(kept)),
+    let done = match through(storage, &ends, call).await? {
+        Ok(done) => done?,
+        Err(kept) => return Ok(Err(kept)),
+    };
+    if let Some(judged) = judged.filter(|_| done.outcome == PoisonOutcome::Retired) {
+        refusal_hold::mark_judged(storage, &[judged]).await?;
     }
+    on_offer::after_a_road(storage).await;
+    Ok(Ok(done))
 }
 
 /// The library's re-check of the coins that failed payments keep locked: the
@@ -267,8 +291,12 @@ pub async fn recheck_coins(
     execute: bool,
 ) -> Result<LockedInputReport> {
     let call = storage.recheck_locked_inputs(services, limit, execute);
-    match through(storage, &[], call).await? {
-        Ok(done) => Ok(done?),
+    let done = match through(storage, &[], call).await? {
+        Ok(done) => done?,
         Err((keeper, _)) => anyhow::bail!("{keeper} keeps a coin of a call that names none"),
+    };
+    if execute {
+        on_offer::after_a_road(storage).await;
     }
+    Ok(done)
 }

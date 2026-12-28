@@ -570,7 +570,7 @@ async fn a_failed_roots_word_is_never_away_from_its_request() {
         watch_requests(&storage).await;
         let services = status_source(vec![answers(None)]);
         let dry = storage.retire_poisoned_chain(&services, &root, "invalid", false);
-        let ran = retire_judged(&storage, &services, dry.await.unwrap());
+        let ran = retire_judged(&storage, &services, dry.await.unwrap(), None);
         assert!(ran.await.unwrap().unwrap().executed);
         let said: Vec<String> =
             sqlx::query_scalar("SELECT word FROM said WHERE txid = ? ORDER BY n")
@@ -621,7 +621,7 @@ async fn a_retire_that_stopped_half_way_is_finished_and_ends_no_member_taken_sin
         .unwrap();
         let services = status_source(vec![answers(None)]);
         let dry = storage.retire_poisoned_chain(&services, &root, "invalid", false);
-        let stopped = retire_judged(&storage, &services, dry.await.unwrap()).await;
+        let stopped = retire_judged(&storage, &services, dry.await.unwrap(), None).await;
         assert!(stopped.is_err(), "{since:?}");
         assert_eq!(tx_status(&storage, &root).await, "failed", "{since:?}");
         assert_eq!(tx_status(&storage, &member).await, "sending", "{since:?}");

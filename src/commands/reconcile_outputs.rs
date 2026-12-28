@@ -359,6 +359,9 @@ where
     let bound = max_chain_checks;
     let on = phase_c(storage, execute, bound, &linked, &input_spend, &mut report).await?;
     phase_b(storage, execute, bound, &on, &input_spend, &mut report).await?;
+    if execute {
+        crate::retire_guard::door::on_offer::after_a_road(storage).await;
+    }
     report.finished(storage.pool(), execute).await
 }
 

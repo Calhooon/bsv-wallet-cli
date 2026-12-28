@@ -351,7 +351,22 @@ impl Bench {
                 flipped(&self.b.storage, &c).await;
             }
         }
+        self.first_opened_now().await;
         self.keep(Kept::Pair).await;
+    }
+
+    /// The store as the first open of this version finds it: what is on offer now was
+    /// given back before it.
+    pub(super) async fn first_opened_now(&self) {
+        let s = &self.b.storage;
+        crate::store::refusal_hold::ensure_schema(s).await.unwrap();
+        sqlx::query(
+            "DELETE FROM refusal_hold_meta WHERE key = 'offered_from' OR key LIKE 'given_back:%'",
+        )
+        .write_on(s)
+        .await
+        .unwrap();
+        assert!(crate::store::on_offer::mark_first_open(s).await.unwrap());
     }
 
     /// `txid` in `state`, each fact by the writer that makes it.

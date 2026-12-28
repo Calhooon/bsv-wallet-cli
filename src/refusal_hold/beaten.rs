@@ -131,6 +131,7 @@ pub(super) async fn end_judged(
         }
         Stands::NeverFound(_) | Stands::Short | Stands::Unproven => return Ok(false),
     };
+    crate::retire_guard::door::on_offer::after_a_road(storage).await;
     tracing::warn!(
         marker = "refusal_hold_ended",
         txid,

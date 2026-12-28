@@ -957,7 +957,7 @@ async fn guarded_retire(
                 if !execute {
                     ended.push(door::set_of(storage, services, root).await?);
                 } else if let Ok(went) =
-                    door::retire_set(storage, services, root, "invalid").await?
+                    door::retire_set(storage, services, root, "invalid", None).await?
                 {
                     ended.push(went);
                 }
@@ -1025,7 +1025,8 @@ async fn guarded_retire(
         }
         return Ok(parted(ended, Guarded::Ran(dry)));
     }
-    let ran = match retire_judged(storage, services, dry).await? {
+    let judged = (live && under_release(act.tick)).then_some(origin);
+    let ran = match retire_judged(storage, services, dry, judged).await? {
         Ok(ran) => ran,
         // An earlier failed payment keeps a coin of the set: nothing of it ends.
         Err((taken, why)) => {
@@ -1041,9 +1042,6 @@ async fn guarded_retire(
             return Ok(parted(ended, kept));
         }
     };
-    if ran.outcome == PoisonOutcome::Retired && live && under_release(act.tick) {
-        crate::store::refusal_hold::mark_judged(storage, &[origin]).await?;
-    }
     Ok(parted(ended, Guarded::Ran(ran)))
 }
 
@@ -1057,12 +1055,13 @@ fn under_release(tick: &TickOptions) -> bool {
 /// judged in this pass, the one place it is made: only when `dry` says that
 /// the set goes (else `dry` is the answer), and from the root that was judged,
 /// with no second climb: a parent gone absent since would bring in a set
-/// nobody judged. `Err` where an earlier failed payment keeps a coin of the set
+/// nobody judged. `judged` is the one whose silence the road judged. `Err` where an earlier failed payment keeps a coin of the set
 /// ([`door::beside`]): nothing is written.
 pub(crate) async fn retire_judged(
     storage: &StorageSqlx,
     services: &dyn WalletServices,
     dry: PoisonReport,
+    judged: Option<&str>,
 ) -> Result<std::result::Result<PoisonReport, door::Beside>> {
     if dry.outcome != PoisonOutcome::Retired {
         return Ok(Ok(dry));
@@ -1076,7 +1075,7 @@ pub(crate) async fn retire_judged(
         _ => None,
     };
     let left = said.as_deref().unwrap_or("invalid");
-    let mut ran = match door::retire_set(storage, services, &dry.root, left).await? {
+    let mut ran = match door::retire_set(storage, services, &dry.root, left, judged).await? {
         Ok(ran) => ran,
         Err(kept) => return Ok(Err(kept)),
     };
@@ -1339,6 +1338,7 @@ pub async fn run_served_pass<C: bsv_tracker::Clock>(
     ))
     .await?;
     let guard = crate::spend_guard::run(storage).await?;
+    door::on_offer::after_a_road(storage).await;
     Ok(ServedPassReport {
         sse_events,
         feed,

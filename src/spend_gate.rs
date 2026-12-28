@@ -1490,19 +1490,41 @@ fn produced_held_reason(maker: &str, holder: &str) -> String {
     )
 }
 
+/// The hold of a coin that `spender`, a payment not mined, spends by its bytes.
+fn still_spent_reason(spender: &str) -> String {
+    format!(
+        "held: payment {spender} spends it and may still be mined; bsv-wallet actions --held \
+         says what ends that"
+    )
+}
+
 /// The word of a coin an open refusal hold keeps.
 const REFUSAL_HELD: &str = "held";
 
 /// The coins the open refusal holds keep back whatever their columns read
-/// ([`crate::store::refusal_hold::kept_now`]).
-struct Withheld(crate::store::refusal_hold::Kept);
+/// ([`crate::store::refusal_hold::kept_now`]), and those that were on offer while a
+/// payment that may still be mined spends them
+/// ([`crate::retire_guard::door::on_offer`]).
+struct Withheld {
+    held: crate::store::refusal_hold::Kept,
+    /// Each such coin and the payment that spends it.
+    spent: HashMap<(String, i64), String>,
+}
 
 impl Withheld {
+    /// Read AFTER the coins, under the caller's `SpendingLock`: a coin that a pass or
+    /// another process turned on until now is judged here, and one turned on later is
+    /// not among the coins read.
     async fn read(storage: &StorageSqlx) -> Result<Self> {
         let now = chrono::Utc::now().timestamp();
-        let (kept, opened) = crate::store::refusal_hold::kept_now(storage, now).await?;
+        let off = Box::pin(crate::retire_guard::door::on_offer::take_off(storage)).await?;
+        let spent = off
+            .into_iter()
+            .map(|(coin, _)| ((coin.source_txid, coin.vout), coin.failed))
+            .collect();
+        let (held, opened) = crate::store::refusal_hold::kept_now(storage, now).await?;
         crate::refusal_hold::beaten::log(&opened);
-        Ok(Self(kept))
+        Ok(Self { held, spent })
     }
 
     /// Why the coin at `txid`.`vout` is kept back, if it is.
@@ -1517,12 +1539,13 @@ impl Withheld {
     /// beaten payment's family made is kept back from every payment.
     fn reason_but_of(&self, txid: &str, vout: i64, payment: Option<&str>) -> Option<String> {
         let coin = (txid.to_ascii_lowercase(), vout);
-        let mut holds = self.0.listed.get(&coin).into_iter().flatten();
+        let mut holds = self.held.listed.get(&coin).into_iter().flatten();
         let listed = holds.find(|(holder, road)| {
             Some(holder.as_str()) != payment || *road == crate::refusal_hold::Road::Beaten.as_str()
         });
-        listed.map(refusal_held_reason).or_else(|| {
-            let holder = self.0.produced.get(&coin)?;
+        let spent = || self.spent.get(&coin).map(|by| still_spent_reason(by));
+        listed.map(refusal_held_reason).or_else(spent).or_else(|| {
+            let holder = self.held.produced.get(&coin)?;
             Some(produced_held_reason(&coin.0, holder))
         })
     }

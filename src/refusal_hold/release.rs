@@ -710,6 +710,7 @@ impl Releaser<'_> {
         if !store.await? {
             return Ok(Verdict::Refused(Refusal::NoHold));
         }
+        door::on_offer::after_a_road(self.storage).await;
         let found = if already {
             "the payment was already failed when this run found it"
         } else {
@@ -961,7 +962,7 @@ impl Releaser<'_> {
         {
             anyhow::bail!("the test's retire fault");
         }
-        retire_judged(self.storage, self.services, judged).await
+        retire_judged(self.storage, self.services, judged, None).await
     }
 }
 

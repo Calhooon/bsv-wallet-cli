@@ -98,6 +98,93 @@ async fn the_gate_never_offers_an_input_of_an_open_hold_whose_column_flipped() {
     }
 }
 
+/// THE FACT OF THE STORE at the gate (#746): a pass, or another process, which holds
+/// no `SpendingLock`, turned a coin on that a payment a broadcaster took spends. The
+/// gate reads the coin, locks it under that payment and offers it to nobody, named or
+/// not. One that was on offer when this version first opened the store is offered as
+/// it was, until the first moment that it is not. The control: every broadcaster
+/// refused the payment.
+#[tokio::test]
+async fn a_coin_turned_on_beside_the_gate_is_offered_to_nobody() {
+    use crate::test_support::posts::answered_on_record;
+    let gate = opts(1, true);
+    for (word, given_back) in [("success", false), ("success", true), ("465", false)] {
+        let at = format!("{word}, given back before {given_back}");
+        let root = PrivateKey::random();
+        let (storage, coin, payment) = a_flipped_input(&root.public_key().to_hex(), false).await;
+        let keeps_nothing = word == "465";
+        answered_on_record(&storage, &payment, "ArcadeV2", word, keeps_nothing).await;
+        sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
+            .bind(&payment)
+            .write_on(&storage)
+            .await
+            .unwrap();
+        // What its bytes spend, as the library's index says it.
+        sqlx::query(
+            "INSERT INTO tx_inputs (source_txid, source_vout, txid, vin) VALUES (?, 0, ?, 0)",
+        )
+        .bind(&coin)
+        .bind(&payment)
+        .write_on(&storage)
+        .await
+        .unwrap();
+        let column = |on: bool| {
+            let storage = storage.clone();
+            async move {
+                sqlx::query(
+                    "UPDATE outputs SET spendable = ?, spent_by = NULL WHERE satoshis = 6000",
+                )
+                .bind(on)
+                .write_on(&storage)
+                .await
+                .unwrap();
+            }
+        };
+        let row = || async {
+            sqlx::query_as::<_, (bool, Option<String>)>(
+                "SELECT o.spendable, t.txid FROM outputs o \
+                 LEFT JOIN transactions t ON t.transaction_id = o.spent_by WHERE o.satoshis = 6000",
+            )
+            .fetch_one(storage.pool())
+            .await
+            .unwrap()
+        };
+        column(given_back).await;
+        crate::store::first_open(&storage).await.unwrap();
+        let services = headers_with(&coin, MINED_AT, MINED_AT);
+        let wallet = Wallet::new(Some(root), storage.clone(), services)
+            .await
+            .unwrap();
+        let user = UserCoins::from_wallet(&wallet).await.unwrap();
+        if given_back {
+            let a = assess(user, wallet.services(), &gate, None).await.unwrap();
+            assert_eq!(a.offered_satoshis(), 6_000, "{at}: withheld by an upgrade");
+            column(false).await;
+            crate::retire_guard::door::on_offer::after_a_road(&storage).await;
+        }
+        column(true).await;
+        if word == "465" {
+            let a = assess(user, wallet.services(), &gate, None).await.unwrap();
+            assert_eq!(a.offered_satoshis(), 6_000, "{at}: nobody has the payment");
+            continue;
+        }
+        let named = [super::NamedInput::from((coin.clone(), 0))];
+        let held = super::assess_named(user, wallet.services(), &gate, &named, &[], true);
+        let held = held.await.unwrap();
+        assert_eq!(held.len(), 1, "{at}: named, and offered");
+        assert!(
+            held[0].reason.contains(&payment),
+            "{at}: {}",
+            held[0].reason
+        );
+        assert_eq!(row().await, (false, Some(payment.clone())), "{at}");
+
+        column(true).await;
+        refused_at_the_gate(&wallet, 1_000).await;
+        assert_eq!(row().await, (false, Some(payment.clone())), "{at}");
+    }
+}
+
 /// T25: the funds' refusal names the held sum only while a hold is open:
 /// with the hold, the message gains the holds' clause; with no hold on
 /// record, it is the base's.

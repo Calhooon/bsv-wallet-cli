@@ -45,6 +45,12 @@ impl Bench {
     }
 }
 
+/// THE FACT OF THE STORE, where a shape drives a road by its own name.
+async fn none_on_offer(bench: &Bench, at: &str) {
+    let wrong = wrongly_on_offer(&bench.b.storage).await;
+    assert!(wrong.is_empty(), "{at}: {wrong:?}");
+}
+
 /// Every road on the parent of the store `bench` keeps, planted from `pair`:
 /// what ended, by road.
 async fn driven(bench: &mut Bench, pair: Pair) -> Vec<(Way, bool, bool)> {
@@ -168,6 +174,7 @@ async fn a_root_that_a_road_climbs_to_is_asked_itself() {
         let cell = Cell::of(&bench, pair).await;
         let before = cell.seen().await;
         cell.retire_from(&g).await;
+        none_on_offer(&bench, "climbed").await;
         let after = cell.seen().await;
         let ended = parent_ended(root, &before, &after);
         assert_eq!(ended, goes, "{root:?} | {middle:?}: {after:?}");

@@ -27,6 +27,7 @@ pub mod chain;
 pub use chain::{require_chain, ChainMismatch};
 pub mod competitors;
 pub mod locked;
+pub mod on_offer;
 pub mod origin_grants;
 pub mod refusal_hold;
 pub mod respend;
@@ -370,6 +371,7 @@ pub async fn open_shared(
 pub async fn first_open(store: &bsv_wallet_toolbox::StorageSqlx) -> Result<()> {
     let now = chrono::Utc::now().timestamp();
     refusal_hold::beaten::mark_first_open(store, now).await?;
+    on_offer::mark_first_open(store).await?;
     Ok(())
 }
 

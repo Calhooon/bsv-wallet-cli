@@ -429,7 +429,7 @@ pub(super) async fn walk(bench: &Bench, pair: Pair, by: By, nets: &Nets) -> Opti
     for last in [false, true] {
         let mut why = cell.end(p, parent, (by, &nets.parent)).await;
         if why.is_none() && cell.seen().await.parent != "failed" {
-            cell.drive(Way::AbortServed, &nets.parent).await;
+            cell.go(Way::AbortServed, &nets.parent).await;
         }
         let ended = why.is_none() && cell.seen().await.parent == "failed";
         let Some(child) = child.filter(|_| !last && !ended) else {
@@ -444,23 +444,23 @@ pub(super) async fn walk(bench: &Bench, pair: Pair, by: By, nets: &Nets) -> Opti
     }
     // A coin the retire left to its re-check.
     if !cell.seen().await.parents_coin {
-        cell.drive(Way::Recheck, &nets.parent).await;
+        cell.go(Way::Recheck, &nets.parent).await;
     }
     // One that no row names the spender of: the first look holds a payment that was
     // answered of since, and that hold is released.
     if !cell.seen().await.parents_coin {
-        cell.drive(Way::BackOn, &nets.parent).await;
+        cell.go(Way::BackOn, &nets.parent).await;
         if cell.held(p).await {
             cell.release(p, &nets.parent).await;
-            cell.drive(Way::BackOn, &nets.parent).await;
+            cell.go(Way::BackOn, &nets.parent).await;
         }
     }
     // Or it held what is built on the payment, for that one's own coin: it ends, and
     // the coin comes back at the next look.
     if !cell.seen().await.parents_coin && child.is_some() && cell.held(c).await {
         cell.release(c, &nets.all).await;
-        cell.drive(Way::Recheck, &nets.parent).await;
-        cell.drive(Way::BackOn, &nets.parent).await;
+        cell.go(Way::Recheck, &nets.parent).await;
+        cell.go(Way::BackOn, &nets.parent).await;
     }
     let now = cell.seen().await;
     (!cell.over(false).await).then(|| format!("not ended: {now:?}"))

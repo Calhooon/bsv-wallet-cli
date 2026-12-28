@@ -886,15 +886,15 @@ pub async fn by_a_word(storage: &StorageSqlx, txid: &str) -> Result<Option<MayBe
 }
 
 /// Whether `txid` can never be mined, whatever a broadcaster says of it: its
-/// hold, or that of a failed payment it is built on, ended on a competitor's
-/// checked proof at the depth; or it is `failed` and it, or a failed payment it
+/// hold, or that of a payment it is built on, ended on a competitor's checked
+/// proof at the depth, whether or not a pass has failed that one yet; or it is `failed` and it, or a failed payment it
 /// is built on, spends a coin that a mined payment of ours spent, or it is
 /// [built on a dead one](dead_line).
 async fn never_mined(storage: &StorageSqlx, txid: &str) -> Result<bool> {
     let pool = storage.pool();
-    let below = crate::store::competitors::failed_ancestors(pool, txid).await?;
-    let asked = || std::iter::once(txid).chain(below.iter().map(String::as_str));
-    for one in asked() {
+    let below = crate::store::competitors::unmined_ancestors(pool, txid).await?;
+    let all = below.iter().map(|(one, _)| one.as_str());
+    for one in std::iter::once(txid).chain(all) {
         let end = crate::store::refusal_hold::end_of(pool, one).await?;
         if end.is_some_and(|end| end.proven()) {
             return Ok(true);
@@ -904,7 +904,11 @@ async fn never_mined(storage: &StorageSqlx, txid: &str) -> Result<bool> {
     if word.as_deref() != Some("failed") {
         return Ok(false);
     }
-    for one in asked() {
+    let below: Vec<&str> = below
+        .iter()
+        .filter_map(|(one, failed)| failed.then_some(one.as_str()))
+        .collect();
+    for one in std::iter::once(txid).chain(below.iter().copied()) {
         if crate::store::locked::beaten_by_a_mined_one(pool, one).await? {
             return Ok(true);
         }

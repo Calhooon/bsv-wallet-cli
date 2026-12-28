@@ -588,6 +588,11 @@ impl<'a> Cell<'a> {
         }
     }
 
+    /// The coins on offer that a payment which may still be mined spends, in words.
+    async fn wrongly_on_offer(&self) -> Vec<String> {
+        wrongly_on_offer(self.storage()).await
+    }
+
     /// `cleanup-abandoned`'s own verdict, `txid` found absent everywhere.
     async fn cleanup_absent(&self, txid: &str, holding: Holding) {
         let tick = tick();
@@ -670,8 +675,15 @@ impl<'a> Cell<'a> {
         let _ = crate::server::handlers::abort_guarded(&wallet, args, "table.test").await;
     }
 
-    /// `road`, on the parent.
+    /// `road`, on the parent, and THE FACT OF THE STORE after it.
     async fn drive(&self, road: Way, net: &Net) {
+        self.go(road, net).await;
+        let wrong = self.wrongly_on_offer().await;
+        assert!(wrong.is_empty(), "{road:?} | {:?}: {wrong:?}", self.pair);
+    }
+
+    /// `road`, on the parent.
+    async fn go(&self, road: Way, net: &Net) {
         use RefusedPaymentCoins::{Hold, Release};
         let (s, p) = (self.storage(), self.bench.b.parent.as_str());
         // An abort names an action not signed yet by its reference.
@@ -844,6 +856,19 @@ fn child_ended(child: State, before: &Seen, after: &Seen) -> bool {
     (!now(before) && now(after) && !under_its_hold) || (!before.childs_coin && after.childs_coin)
 }
 
+/// The coins of `storage` on offer that a payment which may still be mined spends:
+/// none, after any road.
+async fn wrongly_on_offer(storage: &StorageSqlx) -> Vec<String> {
+    let found = crate::retire_guard::door::on_offer::wrongly(storage).await;
+    let say = |(one, _): (crate::store::beside_failed::Shared, _)| {
+        format!(
+            "ON OFFER {}.{}, which {} spends",
+            one.source_txid, one.vout, one.failed
+        )
+    };
+    found.unwrap().into_iter().map(say).collect()
+}
+
 /// The networks of a worker: the parent alone found absent, and everything.
 struct Nets {
     parent: Net,
@@ -867,7 +892,7 @@ async fn wrong(bench: &mut Bench, pair: Pair, nets: &Nets) -> Vec<String> {
             let cell = Cell::of(bench, pair).await;
             cell.stage(road).await;
             let before = cell.seen().await;
-            cell.drive(road, &nets.parent).await;
+            cell.go(road, &nets.parent).await;
             let after = cell.seen().await;
             let ended = parent_ended(parent, &before, &after);
             let right = match answer {
@@ -899,6 +924,10 @@ async fn wrong(bench: &mut Bench, pair: Pair, nets: &Nets) -> Vec<String> {
                     say(format!("its request's {word:?} OVERWRITTEN"));
                 }
             }
+            // THE FACT OF THE STORE, whatever the cell's own answer is.
+            for coin in cell.wrongly_on_offer().await {
+                say(coin);
+            }
             if let Some(child) = child {
                 let gone = child_ended(child, &before, &after);
                 if gone && !child_may_end(road, parent, child) {
@@ -926,6 +955,11 @@ async fn wrong(bench: &mut Bench, pair: Pair, nets: &Nets) -> Vec<String> {
             if let Some(why) = Box::pin(exits::walk(bench, pair, by, nets)).await {
                 wrong.push(format!(
                     "{road:?} | {parent:?} | {child:?}: STUCK, {by:?}: {why}"
+                ));
+            }
+            for coin in wrongly_on_offer(&bench.b.storage).await {
+                wrong.push(format!(
+                    "{road:?} | {parent:?} | {child:?}: WALKED {by:?}: {coin}"
                 ));
             }
         }
