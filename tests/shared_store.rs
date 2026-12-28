@@ -43,9 +43,14 @@ fn on_the_file(dir: &TempDir, sql: Option<&str>) -> i64 {
         })
 }
 
-/// A wallet folder made by `init` whose file then holds one user for each
+/// A row that makes the newest user a wallet: a user that holds nothing is
+/// none to the library (its #1016).
+const HOLDS: &str = "INSERT INTO sync_states (user_id, storage_name, ref_num, sync_map) \
+     SELECT MAX(user_id), 'held', 'held-' || MAX(user_id), '{}' FROM users";
+
+/// A wallet folder made by `init` whose file then holds one wallet for each
 /// of `bytes`, written by SQL: the identity `02` and the byte thirty-two
-/// times.
+/// times, and [`HOLDS`].
 fn a_store_of(bytes: &[&str]) -> TempDir {
     let dir = TempDir::new().expect("temp dir");
     init(&dir);
@@ -55,6 +60,7 @@ fn a_store_of(bytes: &[&str]) -> TempDir {
             byte.repeat(32)
         );
         assert_eq!(on_the_file(&dir, Some(&user)), held as i64 + 1);
+        on_the_file(&dir, Some(HOLDS));
     }
     dir
 }

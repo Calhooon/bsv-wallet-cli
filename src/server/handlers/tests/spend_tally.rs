@@ -94,13 +94,13 @@ async fn tally(w: &World) -> i64 {
 }
 
 /// #692 item 1: a spend whose broadcast is refused and whose inline probe
-/// cannot look keeps its row (the handler retires nothing); a later road
-/// retires it (here the served follow-up's retire, the toolbox's release
-/// path that `release-held` and the follow-up both take, every status source
-/// answering, the toolbox's mock): the month no
-/// longer counts it. Its own proof brings it back, and it counts again.
+/// cannot look keeps its row (the handler retires nothing), and the served
+/// follow-up's retire leaves it too: the library ends no payment a
+/// broadcaster may hold (#944), so it counts on. Once it is ended (by SQL, as
+/// a rival's checked proof ends it) the month no longer counts it. Its own
+/// proof brings it back, and it counts again.
 #[tokio::test]
-async fn a_payment_retired_by_a_later_road_leaves_the_month_and_its_proof_brings_it_back() {
+async fn an_ended_payment_leaves_the_month_and_its_proof_brings_it_back() {
     let (w, txid) = kept(Presence::Unknown).await;
     assert_eq!(tally(&w).await, 3000, "kept by the handler, counted");
 
@@ -114,10 +114,17 @@ async fn a_payment_retired_by_a_later_road_leaves_the_month_and_its_proof_brings
         crate::server::broadcast_follow_up::tx_status(w.wallet.storage(), &txid)
             .await
             .as_deref(),
-        Some("failed"),
-        "the later road retired the payment"
+        Some("sending"),
+        "a broadcaster may hold it: not retired"
     );
-    assert_eq!(tally(&w).await, 0, "a retired payment is not a spend");
+    assert_eq!(tally(&w).await, 3000, "a payment that stands is a spend");
+
+    sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
+        .bind(&txid)
+        .write_on(w.wallet.storage())
+        .await
+        .unwrap();
+    assert_eq!(tally(&w).await, 0, "an ended payment is not a spend");
 
     sqlx::query("UPDATE transactions SET status = 'completed' WHERE txid = ?")
         .bind(&txid)

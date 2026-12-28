@@ -20,7 +20,7 @@ use bsv_sdk::primitives::PrivateKey;
 use bsv_tracker::HostAction;
 use bsv_wallet_toolbox::services::cadence::OfferPace;
 use bsv_wallet_toolbox::services::mock::{
-    error_post_beef_result, success_post_beef_result, MockResponse, MockWalletServices,
+    success_post_beef_result, MockResponse, MockWalletServices,
 };
 use bsv_wallet_toolbox::services::{GetStatusForTxidsResult, TxStatusDetail};
 use bsv_wallet_toolbox::{MonitorStorage, StorageSqlx, Wallet, WalletStorageProvider};
@@ -29,6 +29,7 @@ use super::received_rule::{no_word, paid_to_us, received_payment, word, TIP};
 use super::{assess, header_with_hash, GateOptions, UserCoins};
 use crate::receive_door::{standing, take_in, Standing, TakenIn};
 use crate::store::refusal_hold::basket_beside_holds;
+use crate::test_support::posts::Said;
 use crate::test_support::{Remembering, TestChainTracker};
 use crate::tracker_host::take_door_tests::Live;
 
@@ -42,7 +43,7 @@ fn broadcaster(txid: &str, takes: bool) -> Arc<Remembering> {
     let answer = if takes {
         success_post_beef_result("arc", &[txid])
     } else {
-        error_post_beef_result("arc", "the transaction was refused")
+        crate::test_support::posts::result("arc", txid, Said::Refused)
     };
     let absent = GetStatusForTxidsResult {
         name: "mock".to_string(),
@@ -179,7 +180,7 @@ async fn an_ended_payment_a_broadcaster_then_takes_is_offered_as_a_received_coin
     send_pass(storage).await;
     assert_eq!(taking.call_count("post_beef"), 1);
     assert!(live.hear(storage, None).await, "the take");
-    assert_eq!(live.word(storage).await, "announced");
+    assert_eq!(live.word(storage).await, "seen");
     assert!(live.state.retaken());
     let held = vec![HELD_WITHOUT_THE_WORD.to_string()];
     assert_eq!(gate(&wallet, &no_word()).await, (Vec::new(), held));

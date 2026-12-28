@@ -157,7 +157,7 @@ async fn receive_by_hand_before_the_pass_still_works_and_the_pass_then_changes_n
     assert_eq!(receive_by_hand(&ctx, &gift, Some(1)).await, (1, true));
     assert_eq!(
         held(&ctx, &claim_txid).await,
-        "row: Some(\"word=announced record=held beef=none\"); transactions: 1; outputs: 2; spendable: 5844",
+        "row: Some(\"word=seen record=held beef=none\"); transactions: 1; outputs: 2; spendable: 5844",
         "both outputs by hand"
     );
     assert_the_pass_makes_the_record(&ctx, &gift).await;

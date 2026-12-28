@@ -111,11 +111,23 @@ async fn two_users() -> TwoUsers {
     another_program_writes(one_wallet().await).await
 }
 
+/// A row that makes `user` a wallet and is neither a transaction nor a coin:
+/// a user that holds nothing is no wallet to the library (its #1016).
+async fn holds_a_wallet(storage: &StorageSqlx, user: i64) {
+    let held = sqlx::query(
+        "INSERT INTO sync_states (user_id, storage_name, ref_num, sync_map) \
+         VALUES (?, 'gate', 'held', '{}')",
+    )
+    .bind(user);
+    storage.write(held).await;
+}
+
 async fn one_wallet() -> Alone {
     let root = PrivateKey::random();
     let dir = tempfile::tempdir().unwrap();
     let (storage, me, basket) =
         storage_at(&dir.path().join(FILE), &root.public_key().to_hex()).await;
+    holds_a_wallet(&storage, me).await;
     // This wallet's own tables, as a store it has served on holds them: a
     // read that finds one missing makes it, and that is a write.
     crate::tracker_host::ensure_tables(&storage).await.unwrap();

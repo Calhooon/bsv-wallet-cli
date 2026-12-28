@@ -207,7 +207,7 @@ pub(crate) async fn record_door_word(r: &mut Recorder) {
             super::recorder::get(&format!("/tx/{named}")),
         )
         .await;
-    assert_eq!(word.value("/word"), json!("announced"));
+    assert_eq!(word.value("/word"), json!("seen"));
 }
 
 pub(crate) fn notes() -> Vec<(String, String)> {
@@ -224,7 +224,7 @@ pub(crate) fn notes() -> Vec<(String, String)> {
         ("281-listActions.receivedRule.labelled.json", "#627: the actions labelled underReceivedRule, with includeLabels: 278 and 280, each with the caller's label, the gate's spend-gate:received-pending and the toolbox's label as the store keeps it (underreceivedrule), underRule received-pending. #147: 278's scoped word leaves one label more, spend-gate:received:<txid>.<vout> of the coin it named, so that a later sendWith of the payment admits no other received coin."),
         ("282-createAction.receivedRule.stripAtCreate.json", "#627: the strip at createAction where it can be seen: in the internalize world, an exact spend with no word over its 40,000-sat coin, whose transaction is completed (offered with no word), its labels carrying the caller's own beside underReceivedRule in two spellings the toolbox reads as the rule (as 272 at internalizeAction), 200, signed and posted."),
         ("283-listActions.receivedRule.stripAtCreate.json", "#627: 282's action by the caller's label, with includeLabels: the caller's own label alone, no underreceivedrule, no underRule: its copies of underReceivedRule were stripped at createAction."),
-        ("294-tx.receivedRule.doorWord.json", "#645 (P1, the door's word and the take): GET /tx/{txid} for 272's payment, a received body with no proof whose post the world's broadcaster took: 200, the word announced (built at the door by the tracker's reducer, then the take fed as a broadcaster's acceptance). Before, 404: the host wrote no row at the door. With it the held coins of 275, 276 and 277 carry the word announced where they carried unknown; no offer moves. New; recorded last, so no file before it moves."),
+        ("294-tx.receivedRule.doorWord.json", "#645 (P1, the door's word and the take): GET /tx/{txid} for 272's payment, a received body with no proof whose post the world's broadcaster took: 200, the word seen, the take being a node's (built at the door by the tracker's reducer, then the take fed as a broadcaster's acceptance). Before, 404: the host wrote no row at the door. With it the held coins of 275, 276 and 277 carry the word seen where they carried unknown; no offer moves. New; recorded last, so no file before it moves."),
     ]
     .into_iter()
     .map(|(f, n)| (f.to_string(), n.to_string()))

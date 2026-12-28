@@ -1,7 +1,8 @@
 //! The toolbox's `MockWalletServices` with the broadcast memory the
 //! concrete `Services` keeps: every answer and every call count is the
 //! mock's, and a `post_beef` that a broadcaster accepts records that
-//! broadcaster's acceptance (`provider`, `accepted`) for the posted txids in
+//! broadcaster's acceptance (`provider`, and whose word it is: `accepted`,
+//! `seen` or `mined`) for the posted txids in
 //! the memory the storage attached (`StorageSqlx::set_services` attaches
 //! its own), as `Services::post_beef` records it after each accepting
 //! answer (bsv-wallet-toolbox-rs 0.14.0-beta.10, `services/services.rs`,
@@ -14,7 +15,7 @@
 use std::sync::{Arc, RwLock};
 
 use bsv_sdk::transaction::ChainTracker;
-use bsv_wallet_toolbox::services::broadcast_memory::{BroadcastMemory, BROADCAST_STATUS_ACCEPTED};
+use bsv_wallet_toolbox::services::broadcast_memory::BroadcastMemory;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::services::PostBeefResult;
 use bsv_wallet_toolbox::Result;
@@ -45,11 +46,20 @@ forward_to_the_mock!(Remembering, {
     async fn post_beef(&self, beef: &[u8], txids: &[String]) -> Result<Vec<PostBeefResult>> {
         let results = self.0.post_beef(beef, txids).await?;
         if let Some(memory) = self.broadcast_memory() {
-            for result in results.iter().filter(|r| r.is_success()) {
-                memory
-                    .record_broadcast_seen_many(&result.name, BROADCAST_STATUS_ACCEPTED, txids)
-                    .await
-                    .expect("the acceptance recorded");
+            for result in &results {
+                for txid in txids {
+                    let Some(by) = result.taken_by(txid) else {
+                        continue;
+                    };
+                    memory
+                        .record_broadcast_seen_many(
+                            &result.name,
+                            by.memory_word(),
+                            std::slice::from_ref(txid),
+                        )
+                        .await
+                        .expect("the acceptance recorded");
+                }
             }
         }
         Ok(results)

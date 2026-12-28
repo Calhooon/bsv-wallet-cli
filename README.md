@@ -11,7 +11,7 @@ is the newest `vX.Y.Z` tag on `main`, and crates.io carries the same version;
 its `Cargo.toml` pins **bsv-wallet-toolbox-rs**, **bsv-rs** and **bsv-tracker**
 by exact version, and the repository's Releases page holds a Release per
 tag. **0.18.1 was never published**. This beta branch takes
-**bsv-rs** from the registry (required as `0.11.2`, locked at 0.11.3) and **bsv-wallet-toolbox-rs** and
+**bsv-rs** from the registry (required as `0.12.0`, locked at 0.12.0; Rust 1.89 or later) and **bsv-wallet-toolbox-rs** and
 **bsv-tracker** from their `beta` branches;
 [Cargo.lock](Cargo.lock) and [fuzz/Cargo.lock](fuzz/Cargo.lock) carry the exact
 commits. No release is cut while a lock names a git source.
@@ -454,7 +454,7 @@ headers. A reorg names the transactions mined at or above its fork height, and
 the tracker rechecks each by its stored proof's root against the active header
 at its height (bsv-tracker 0.7.0, the stack's ruling (5) of 2026-10-20): the
 same root, the word stands and nothing is fetched; a root that is gone, the
-word is `stale` with the re-ask `reorg@<forkHeight>`, the only word the pass
+word is `stale` with the re-ask `reorg@<height>` (its own block's height), the only word the pass
 asks a proof for; a height where the header service still answers a header
 the reorg deactivated has no answer, so the word stands suspect with the
 re-ask `recheck` until the next tip. A fork or a split marks them suspect and

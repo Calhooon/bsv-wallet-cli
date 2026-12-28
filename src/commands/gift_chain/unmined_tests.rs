@@ -408,7 +408,7 @@ async fn a_recorded_claim_carries_no_hint_and_a_held_one_says_when_it_is_recorde
     );
     assert_eq!(
         held(&ctx, &claim).await,
-        "row: Some(\"word=announced record=none beef=none\"); transactions: 1; outputs: 2; spendable: 5844",
+        "row: Some(\"word=seen record=none beef=none\"); transactions: 1; outputs: 2; spendable: 5844",
         "a claim recorded at once leaves no pending record"
     );
 

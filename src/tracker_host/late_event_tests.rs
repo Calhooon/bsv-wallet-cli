@@ -190,7 +190,8 @@ async fn an_event_does_not_check_a_marked_row_of_the_new_branch_against_the_old_
     assert_eq!((word.as_str(), height), ("mined", Some(104)));
 }
 
-/// The control: a row on the branch the event names leaves `mined` by it.
+/// The control: a row on the branch the event names leaves `mined` by it, its
+/// re-ask naming the word's own height (bsv-tracker #111), not the fork's.
 #[tokio::test]
 async fn an_event_moves_the_row_on_the_branch_it_replaces() {
     let (storage, user) = wallet_storage().await;
@@ -198,6 +199,6 @@ async fn an_event_moves_the_row_on_the_branch_it_replaces() {
     pass(&storage, &old()).await;
     let moved = deliver(&storage, &branch(106, Some(104), 1)).await;
     assert_eq!(moved.len(), 1);
-    let stale = ("stale".into(), None, Some(format!("reorg@{FORK}")));
+    let stale = ("stale".into(), None, Some(format!("reorg@{FIRST}")));
     assert_eq!(word(&storage).await, stale);
 }

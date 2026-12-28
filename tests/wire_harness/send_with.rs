@@ -192,7 +192,7 @@ fn the_payers_two_calls_send_exactly_the_payment() {
         assert_eq!(status_of(&after, &txid).as_deref(), Some("unproven"));
         assert_eq!(
             word(&world, &txid).await,
-            "announced",
+            "seen",
             "the take is heard at the door"
         );
 
@@ -229,7 +229,7 @@ fn an_aborted_or_unknown_payment_is_not_sent() {
         abort_frees(&world, &txid, &reserved[0]).await;
         for named in [txid.as_str(), super::worlds::UNKNOWN] {
             sends_exactly(&world, submit(named), named, "failed").await;
-            assert_ne!(word(&world, named).await, "announced");
+            assert_ne!(word(&world, named).await, "seen");
         }
         assert_eq!(posts(&world).len(), 1, "the ordinary payment's alone");
     });
@@ -487,7 +487,7 @@ fn a_sign_action_naming_a_prepared_payment() {
         assert_eq!(named, want);
         for txid in [&signed, &prepared_txid] {
             assert_eq!(status_of(&after, txid).as_deref(), Some("unproven"));
-            assert_eq!(word(&world, txid).await, "announced");
+            assert_eq!(word(&world, txid).await, "seen");
         }
     });
 }

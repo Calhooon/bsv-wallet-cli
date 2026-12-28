@@ -170,7 +170,8 @@ async fn a_subject_proof_above_the_tip() {
 
 /// A confirmed subject proof above the toolbox's proof gate: the body is
 /// stored `unproven` with its request created `unmined`, and the door's
-/// post is not made. No broadcaster took the bytes: the word is `built`.
+/// post is not made. No broadcaster was asked: the word is `seen`, the
+/// library's record of a proof it checked and does not store yet.
 #[tokio::test]
 async fn a_subject_proof_the_proof_gate_defers() {
     let read = proven_subject(
@@ -183,7 +184,7 @@ async fn a_subject_proof_the_proof_gate_defers() {
     assert_eq!(read.door, (200, json!({ "accepted": true })), "{read:?}");
     assert_eq!(read.posts, 0, "nothing posted: {read:?}");
     assert_eq!(read.request.as_deref(), Some("unmined"), "{read:?}");
-    assert_eq!(read.served, (200, "built".to_string()), "{read:?}");
+    assert_eq!(read.served, (200, "seen".to_string()), "{read:?}");
 }
 
 // ---------------------------------------------------------------------------

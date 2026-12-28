@@ -7,7 +7,7 @@
 //! The stack's wallet model writes `built` when the wallet signs an action
 //! of its own (bsv-stack-lean `lean/Wallet/Default.lean`, `onCreateD`: a
 //! signed action takes the tracker's host act `build`), and a
-//! broadcaster's take of the bytes moves it to `announced`, as at the
+//! broadcaster's take of the bytes moves it to `seen` (the mock's take is a node's word), as at the
 //! internalize door (#645). The keeper's answer K3: a signed action of ours
 //! whose creator reads `unknown` is a host that did not record its own act.
 //! The roads here: the served `createAction` signed and posted, signed
@@ -288,15 +288,12 @@ async fn through_the_gate(wallet: &Remembered) -> (String, String) {
 }
 
 /// Signed and posted, the broadcaster takes it: `built` at signing, then
-/// the take heard, `announced`.
+/// the take heard, `seen`.
 #[tokio::test]
-async fn an_action_a_broadcaster_took_reads_announced() {
+async fn an_action_a_broadcaster_took_reads_seen() {
     let wallet = remembered(taking()).await;
-    let announced = "announced".to_string();
-    assert_eq!(
-        through_the_gate(&wallet).await,
-        (announced.clone(), announced)
-    );
+    let seen = "seen".to_string();
+    assert_eq!(through_the_gate(&wallet).await, (seen.clone(), seen));
 }
 
 /// Signed and posted, every broadcaster refuses it: `built`, a refusal is
