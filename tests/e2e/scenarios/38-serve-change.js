@@ -8,9 +8,10 @@
  * once it holds the received coin's proof, which it stores up to the height
  * its proof gate stands at: a height two looks at the tip agreed on, a minute
  * apart whatever the pass's interval.
- *   1. the coin is spent plain once C's tracker reads it mined;
- *   2. its change is asked for plain until it is spent: every answer before
- *      is the 402, and it comes inside three minutes of the block;
+ *   1. C's tracker reads the coin mined, and it is asked for plain until it is
+ *      spent: every answer before is the 402, and it comes inside three
+ *      minutes of the block;
+ *   2. its change is then spent plain;
  *   3. the library then holds the coin's payment `completed`, with its proof,
  *      under a gate no higher than the stub's tip.
  * Hermetic alone (the stub mines on demand). Not run in a recording, whose
@@ -80,23 +81,23 @@ module.exports = {
       const word = () => sql(walletC, `SELECT word FROM tracker_states WHERE txid = '${got.txid}'`);
       while (word() !== 'mined' && since() < 60) await sleep(1);
       assert(word() === 'mined', `C's tracker reads the coin mined within a minute: ${word()}`);
-      const first = await pay();
-      assert(first.txid, `the received coin is spent plain: ${JSON.stringify(first)}`);
+      let first = await pay();
+      let refused = 0;
+      while (!first.txid && since() < WITHIN_SECS) {
+        assert(first.status === 402 && first.code === 'INSUFFICIENT_FUNDS', `refused only for want of coins: ${JSON.stringify(first)}`);
+        refused += 1;
+        await sleep(2);
+        first = await pay();
+      }
+      const waited = since();
+      assert(first.txid, `the received coin is spent plain within ${WITHIN_SECS} s of the block: ${JSON.stringify(first)}`);
+      console.log(`       the coin was spent plain ${waited} s after the block, ${refused} refusal(s) before`);
       const coins = sql(walletC, 'SELECT count(*) FROM outputs WHERE spendable = 1 AND basket_id IS NOT NULL');
       assert(coins === '1', `C holds its change and nothing else: ${coins} coins`);
 
       // 2. Its change, plain.
-      let answer = await pay();
-      let refused = 0;
-      while (!answer.txid && since() < WITHIN_SECS) {
-        assert(answer.status === 402 && answer.code === 'INSUFFICIENT_FUNDS', `refused only for want of coins: ${JSON.stringify(answer)}`);
-        refused += 1;
-        await sleep(2);
-        answer = await pay();
-      }
-      const waited = since();
-      assert(answer.txid, `the change is spent plain within ${WITHIN_SECS} s of the block: ${JSON.stringify(answer)}`);
-      console.log(`       the change was spent plain ${waited} s after the block, ${refused} refusal(s) before`);
+      const answer = await pay();
+      assert(answer.txid, `the change is spent plain: ${JSON.stringify(answer)}`);
 
       // 3. What the library holds.
       const held = sql(walletC, `SELECT status, proven_tx_id IS NOT NULL FROM transactions WHERE txid = '${got.txid}'`);
