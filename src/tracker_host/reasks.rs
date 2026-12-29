@@ -415,8 +415,8 @@ impl<'a, V: WalletServices + ?Sized> Acting<'a, V> {
         // The pace is stored before the bytes leave: whatever stops this pass
         // after the post, the next one does not post again.
         let view = (self.params, &*snapshot);
-        writers::store_and_take(self.storage, row, state, self.now, view).await?;
-        if has_an_age(state) && row.bump.is_none() {
+        let readable = writers::store_and_take(self.storage, row, state, self.now, view).await?;
+        if readable && has_an_age(state) && row.bump.is_none() {
             self.post(row, state, snapshot, report).await?;
         }
         Ok(())
