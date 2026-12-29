@@ -155,8 +155,11 @@ fn join(base: &TrackedRow, mine: &TrackedRow, theirs: TrackedRow, state: &State)
         Word::Mined(mined) => Some(mined.checked().header().hash.clone()),
         _ => None,
     };
-    let their_path = mine.bump == base.bump && theirs.bump != base.bump;
-    let (bump, header_hash) = if mine.bump == base.bump {
+    // One this task dropped, or kept though its root check failed, gives way
+    // to the one the other task stored meanwhile.
+    let gives_way = mine.bump == base.bump || (checked.is_none() && theirs.bump.is_some());
+    let their_path = gives_way && theirs.bump != base.bump;
+    let (bump, header_hash) = if mine.bump == base.bump || their_path {
         (theirs.bump, theirs.header_hash)
     } else {
         (mine.bump.clone(), checked)
@@ -175,10 +178,13 @@ fn join(base: &TrackedRow, mine: &TrackedRow, theirs: TrackedRow, state: &State)
         chain.extend(beyond(theirs.chain, &base.chain));
         chain
     };
-    // A re-ask made due at once meanwhile stays due.
+    // A path's pace goes with it, and a re-ask made due at once meanwhile
+    // stays due.
     let pace = |row: &TrackedRow| (row.asks, row.next_ask_at);
     let theirs_pace = (theirs.asks, theirs.next_ask_at);
-    let (asks, next_ask_at) = if theirs_pace == (0, None) && theirs_pace != pace(base) {
+    let proved = their_path && bump.is_some();
+    let due_again = theirs_pace == (0, None) && theirs_pace != pace(base);
+    let (asks, next_ask_at) = if proved || due_again {
         theirs_pace
     } else {
         pick(&pace(base), &pace(mine), theirs_pace)
