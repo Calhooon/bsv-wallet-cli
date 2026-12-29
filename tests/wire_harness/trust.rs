@@ -9,22 +9,22 @@ use bsv_wallet_toolbox::{Services, StorageSqlx, Wallet};
 
 /// The world's wallet, its options as the CLI's typed configuration builds
 /// them: `trusted` and `stranger` read `TRUST_SETTINGS` (#331, toolbox
-/// #388), every other world none (the chain's default certifiers).
+/// #388), `received-rule` `RECEIVED_TAKE=nodeCounted` (#746), every other
+/// world none (the chain's default certifiers, the default take).
 pub(crate) async fn wallet(
     name: &str,
     key: PrivateKey,
     storage: StorageSqlx,
     services: Services,
 ) -> Wallet<StorageSqlx, Services> {
-    let options = match name {
-        "trusted" | "stranger" => {
-            bsv_wallet_cli::config::Config::from_pairs(&[("TRUST_SETTINGS", &settings(name))])
-                .unwrap()
-                .wallet
-                .options()
-        }
-        _ => bsv_wallet_toolbox::WalletOptions::default(),
+    let set = match name {
+        "trusted" | "stranger" => vec![("TRUST_SETTINGS", settings(name))],
+        "received-rule" => vec![("RECEIVED_TAKE", "nodeCounted".to_string())],
+        _ => vec![],
     };
+    let set: Vec<(&str, &str)> = set.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let config = bsv_wallet_cli::config::Config::from_pairs(&set).unwrap();
+    let options = config.wallet.options();
     Wallet::with_options(Some(key), storage, services, options)
         .await
         .unwrap()

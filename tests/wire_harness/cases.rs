@@ -57,7 +57,8 @@ pub(crate) async fn record_all(r: &mut Recorder) {
 /// doors beside an open hold of a refused payment's coins, the
 /// certificate calls' privileged ask (#194), a received payment no
 /// broadcaster took (held), a prepared payment sent (#147), and the named
-/// inputs the wallet library refuses (#746).
+/// inputs the wallet library refuses, and a received coin spent at the default
+/// (#746).
 async fn record_after_the_scripts(r: &mut Recorder) {
     super::cases_not_spendable::record(r).await;
     super::cases_send_with::record(r).await;
@@ -69,6 +70,7 @@ async fn record_after_the_scripts(r: &mut Recorder) {
     super::cases_send_with::record_prepared(r).await;
     super::cases_received_held::record_named(r).await;
     super::cases_named_refusals::record(r).await;
+    super::cases_received_rule::record_default(r).await;
 }
 
 /// The browser gate's rows, in their recorded order: the gate, the owner's

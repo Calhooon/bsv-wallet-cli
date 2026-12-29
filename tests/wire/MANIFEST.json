@@ -322,7 +322,10 @@
     "320-createAction.receivedHeldNamed.json",
     "321-createAction.receivedHeldNamedNoWord.json",
     "322-createAction.failedCreatorNamed.json",
-    "323-createAction.notHeldNamed.json"
+    "323-createAction.notHeldNamed.json",
+    "324-internalizeAction.receivedDefault.json",
+    "325-createAction.receivedDefault.noWord.json",
+    "326-listActions.receivedDefault.labelled.json"
   ],
   "notes": {
     "001-isAuthenticated.get.json": "#411 (the browser gate, step (b)): every served door but /arc-callback requires an Origin ALLOWED_ORIGINS names, as the MetaNet Client asks one of every path (bsv-desktop bcb6003 src/onWalletReady.ts:80-88). The recorder's GET now carries the harness's Origin, http://wire.test, which the worlds list; the answer is the one before with the CORS layer's echo of the listed origin (access-control-allow-origin), the body and status unmoved.",
@@ -475,8 +478,8 @@
     "272-internalizeAction.receivedRule.callersLabel.json": "#627 (the stable line's 0.18.8): a received payment taken in through the toolbox's own internalizeAction (purpose receive, unproven), its labels carrying the caller's own underReceivedRule in two spellings the toolbox reads as it beside a label of its own, 200. New; recorded last, so no file before it moves.",
     "273-internalizeAction.receivedRule.second.json": "#627: a second received payment, 200: two received unproven coins for the scoped word.",
     "274-listActions.receivedRule.received.json": "#627: the two payments, unproven; 272's labels are the caller's own alone: its copies of underReceivedRule were stripped at the door.",
-    "275-createAction.receivedRule.noWord.json": "#627: with no allowPending the gate holds both received coins (received, no proof; offered under allowPending: received), 402 INSUFFICIENT_FUNDS with the coins under held, nothing offered.",
-    "276-createAction.receivedRule.callersLabel.json": "#627: a caller's own underReceivedRule with no word does not lift the gate's hold: 275's answer, byte for byte. It pins the hold, not the strip.",
+    "275-createAction.receivedRule.noWord.json": "#627, #746: at RECEIVED_TAKE=nodeCounted a spend with no allowPending waits for the proof of both received coins (received, no proof; offered under allowPending: received), 402 INSUFFICIENT_FUNDS with the coins under held, nothing offered. At the default the same call is 200 (325).",
+    "276-createAction.receivedRule.callersLabel.json": "#627: a caller's own underReceivedRule with no word is stripped and spends nothing at nodeCounted, where the label is what would: 275's answer, byte for byte.",
     "277-createAction.receivedRule.scopedPast.json": "#627: the scoped word naming 272's coin, for more than it holds: 9000 offered, the other coin held not named under allowPending: received, 402 INSUFFICIENT_FUNDS.",
     "278-createAction.receivedRule.scoped.json": "#627: the scoped word within the named coin: the toolbox selects it (the gate passes underReceivedRule beside its own label) and the spend signs and posts, 200; an exact spend, no change.",
     "279-listOutputs.receivedRule.afterScoped.json": "#627: after 278 the default basket holds 273's coin alone, unspent.",
@@ -517,6 +520,9 @@
     "320-createAction.receivedHeldNamed.json": "#746: a held payment's coin named in `inputs` under `allowPending: received`: the wallet library refuses it (its `PaymentHeld`), 409 CONFLICT, the message naming the payment, the word it stands on and what it waits for. The gate decides nothing about it. New; recorded last, so no file before it moves.",
     "321-createAction.receivedHeldNamedNoWord.json": "#746: the same with no `allowPending`: the same answer, where the gate's own hold answered 403 INPUT_NOT_OFFERED before. New.",
     "322-createAction.failedCreatorNamed.json": "#746: a basket coin named in `inputs` whose own creating transaction the store reads `failed`: the wallet library refuses it, 409 CONFLICT, the message naming that transaction. New; recorded last, so no file before it moves.",
-    "323-createAction.notHeldNamed.json": "#746: an outpoint this wallet does not hold, named in `inputs` with no `inputBEEF`: the wallet library's 400 VALIDATION_ERROR, naming the input and the outpoint. New."
+    "323-createAction.notHeldNamed.json": "#746: an outpoint this wallet does not hold, named in `inputs` with no `inputBEEF`: the wallet library's 400 VALIDATION_ERROR, naming the input and the outpoint. New.",
+    "324-internalizeAction.receivedDefault.json": "#746: 272's payment in a wallet whose RECEIVED_TAKE is unset: a node holds it, no block does, 200. New; recorded last, so no file before it moves.",
+    "325-createAction.receivedDefault.noWord.json": "#746: at the default a plain spend, no allowPending and nothing named, takes the received coin 275 waits for: signed and posted, 200; an exact spend, no change.",
+    "326-listActions.receivedDefault.labelled.json": "#746: the two actions of that wallet: the wallet library wrote its own label (underreceivedrule) on the spend it gave a received coin, and there is no underRule, since the caller gave no word."
   }
 }

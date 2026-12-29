@@ -1,18 +1,19 @@
 //! The toolbox's received-coin rule at the served doors (the port of the
 //! stable line's 0.18.8, #627), read through `POST /internalizeAction`,
 //! `POST /createAction` and `POST /listActions` in the `received-rule`
-//! world: two received payments taken in by the toolbox's own
+//! world, whose wallet reads `RECEIVED_TAKE=nodeCounted`: two received payments taken in by the toolbox's own
 //! `internalizeAction` (purpose `receive`, unproven), a caller's own
 //! `underReceivedRule` stripped at `internalizeAction`, a caller's own
-//! label at `createAction` that does not lift the gate's hold with no
-//! word (275's answer), the gate's hold with no word, the scoped word
+//! label at `createAction` that does not spend the coin with no word
+//! (275's answer), the library's wait with no word, the scoped word
 //! over the two (the named coin spent, the other unspent), the plain word,
 //! and the listing of the labels with `underRule`; then the strip at
 //! `createAction` where it can be seen, in the `internalize` world: a
 //! spend with no word over a coin whose transaction is completed (offered
 //! with no word), its labels carrying a label of the caller's own beside
 //! two spellings of the rule, and its listing (the caller's label alone).
-//! Recorded last, so no file before them moves. The answers that need the tracker's own pass (a
+//! Then the same coin at the default, in the `received-default` world: spent
+//! with no word. Recorded last, so no file before them moves. The answers that need the tracker's own pass (a
 //! received coin the gate reads as mined at its depth while the toolbox has
 //! not completed its transaction, and the same once it has) are reached by
 //! no served request, so they are tests of `src/spend_gate/tests/
@@ -25,6 +26,8 @@ use super::recorder::{post, Recorded, Recorder};
 use super::worlds::Payment;
 
 const WORLD: &str = "received-rule";
+/// The same rows, the setting unset.
+const DEFAULT: &str = "received-default";
 /// A payment to a key of neither party.
 const LOCK: &str = "76a914dbc0a7c84983c5bf199b7b2d41b3acf0408ee5aa88ac";
 /// A received coin's 9,000 less the fee of one input and one output: an
@@ -210,13 +213,43 @@ pub(crate) async fn record_door_word(r: &mut Recorder) {
     assert_eq!(word.value("/word"), json!("seen"));
 }
 
+/// At the default (#746): a received payment no block holds is spent with no
+/// word, and the library's own label is on the action, `underRule` absent.
+pub(crate) async fn record_default(r: &mut Recorder) {
+    let taken = json!({"tx": beef(Payment::Wallet).await, "outputs": [payment()],
+        "description": "wire received default"});
+    let plain = json!({"description": "wire received default",
+        "outputs": [{"lockingScript": LOCK, "outputDescription": "an output", "satoshis": EXACT}],
+        "options": {"randomizeOutputs": false}});
+    let every = json!({"labels": [], "includeLabels": true});
+    for (name, path, body) in [
+        (
+            "internalizeAction.receivedDefault",
+            "/internalizeAction",
+            taken,
+        ),
+        (
+            "createAction.receivedDefault.noWord",
+            "/createAction",
+            plain,
+        ),
+        (
+            "listActions.receivedDefault.labelled",
+            "/listActions",
+            every,
+        ),
+    ] {
+        r.case(name, DEFAULT, post(path, body)).await;
+    }
+}
+
 pub(crate) fn notes() -> Vec<(String, String)> {
     [
         ("272-internalizeAction.receivedRule.callersLabel.json", "#627 (the stable line's 0.18.8): a received payment taken in through the toolbox's own internalizeAction (purpose receive, unproven), its labels carrying the caller's own underReceivedRule in two spellings the toolbox reads as it beside a label of its own, 200. New; recorded last, so no file before it moves."),
         ("273-internalizeAction.receivedRule.second.json", "#627: a second received payment, 200: two received unproven coins for the scoped word."),
         ("274-listActions.receivedRule.received.json", "#627: the two payments, unproven; 272's labels are the caller's own alone: its copies of underReceivedRule were stripped at the door."),
-        ("275-createAction.receivedRule.noWord.json", "#627: with no allowPending the gate holds both received coins (received, no proof; offered under allowPending: received), 402 INSUFFICIENT_FUNDS with the coins under held, nothing offered."),
-        ("276-createAction.receivedRule.callersLabel.json", "#627: a caller's own underReceivedRule with no word does not lift the gate's hold: 275's answer, byte for byte. It pins the hold, not the strip."),
+        ("275-createAction.receivedRule.noWord.json", "#627, #746: at RECEIVED_TAKE=nodeCounted a spend with no allowPending waits for the proof of both received coins (received, no proof; offered under allowPending: received), 402 INSUFFICIENT_FUNDS with the coins under held, nothing offered. At the default the same call is 200 (325)."),
+        ("276-createAction.receivedRule.callersLabel.json", "#627: a caller's own underReceivedRule with no word is stripped and spends nothing at nodeCounted, where the label is what would: 275's answer, byte for byte."),
         ("277-createAction.receivedRule.scopedPast.json", "#627: the scoped word naming 272's coin, for more than it holds: 9000 offered, the other coin held not named under allowPending: received, 402 INSUFFICIENT_FUNDS."),
         ("278-createAction.receivedRule.scoped.json", "#627: the scoped word within the named coin: the toolbox selects it (the gate passes underReceivedRule beside its own label) and the spend signs and posts, 200; an exact spend, no change."),
         ("279-listOutputs.receivedRule.afterScoped.json", "#627: after 278 the default basket holds 273's coin alone, unspent."),
@@ -224,6 +257,9 @@ pub(crate) fn notes() -> Vec<(String, String)> {
         ("281-listActions.receivedRule.labelled.json", "#627: the actions labelled underReceivedRule, with includeLabels: 278 and 280, each with the caller's label, the gate's spend-gate:received-pending and the toolbox's label as the store keeps it (underreceivedrule), underRule received-pending. #147: 278's scoped word leaves one label more, spend-gate:received:<txid>.<vout> of the coin it named, so that a later sendWith of the payment admits no other received coin."),
         ("282-createAction.receivedRule.stripAtCreate.json", "#627: the strip at createAction where it can be seen: in the internalize world, an exact spend with no word over its 40,000-sat coin, whose transaction is completed (offered with no word), its labels carrying the caller's own beside underReceivedRule in two spellings the toolbox reads as the rule (as 272 at internalizeAction), 200, signed and posted."),
         ("283-listActions.receivedRule.stripAtCreate.json", "#627: 282's action by the caller's label, with includeLabels: the caller's own label alone, no underreceivedrule, no underRule: its copies of underReceivedRule were stripped at createAction."),
+        ("324-internalizeAction.receivedDefault.json", "#746: 272's payment in a wallet whose RECEIVED_TAKE is unset: a node holds it, no block does, 200. New; recorded last, so no file before it moves."),
+        ("325-createAction.receivedDefault.noWord.json", "#746: at the default a plain spend, no allowPending and nothing named, takes the received coin 275 waits for: signed and posted, 200; an exact spend, no change."),
+        ("326-listActions.receivedDefault.labelled.json", "#746: the two actions of that wallet: the wallet library wrote its own label (underreceivedrule) on the spend it gave a received coin, and there is no underRule, since the caller gave no word."),
         ("294-tx.receivedRule.doorWord.json", "#645 (P1, the door's word and the take): GET /tx/{txid} for 272's payment, a received body with no proof whose post the world's broadcaster took: 200, the word seen, the take being a node's (built at the door by the tracker's reducer, then the take fed as a broadcaster's acceptance). Before, 404: the host wrote no row at the door. With it the held coins of 275, 276 and 277 carry the word seen where they carried unknown; no offer moves. New; recorded last, so no file before it moves."),
     ]
     .into_iter()
