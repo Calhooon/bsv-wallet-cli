@@ -1,17 +1,18 @@
-//! The three passes a coin could come back by, as this host's monitor runs
-//! them (#746): `unfail`, `review_status` and `purge`, each alone on a real
-//! store. Nothing reaches the network. Where the library's whole pass would
-//! give a coin back, the scene ends by running it: the coin was there to give.
+//! This host's monitor on a real store (#746): `unfail` and `review_status`,
+//! each alone, and the purge, which it does not run. Nothing reaches the
+//! network. Each scene ends by running the library's whole pass: the coin was
+//! there to give, the record there to take.
 
 use super::monitor;
 use crate::test_support::coins::{coin, storage_for};
 use crate::test_support::{fixture_txid, p2pkh, raw_tx, txid_of, TestChainTracker};
 use async_trait::async_trait;
 use bsv_sdk::transaction::{ChainTracker, ChainTrackerError};
-use bsv_wallet_toolbox::monitor::tasks::PurgeConfig;
+use bsv_wallet_toolbox::monitor::tasks::{PurgeConfig, TaskType};
 use bsv_wallet_toolbox::monitor::TaskConfig;
 use bsv_wallet_toolbox::services::mock::{MockErrorKind, MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::services::{GetStatusForTxidsResult, TxStatusDetail};
+use bsv_wallet_toolbox::storage::PurgeParams;
 use bsv_wallet_toolbox::WalletStorageProvider;
 use bsv_wallet_toolbox::{MonitorOptions, MonitorStorage, StorageSqlx, WriteOne};
 use chrono::{DateTime, Duration, Utc};
@@ -360,70 +361,50 @@ async fn the_review_ends_a_received_payment_on_a_checked_root_and_frees_no_coin(
     }
 }
 
-/// A day past its age the purge deletes an ended payment's request and a
-/// mined one's, and clears the mined one's bytes from its row; a day short of
-/// it nothing. A payment that stands keeps its request and bytes however old,
-/// and what it spends keeps its proof and a copy of its bytes. No coin moves.
+/// A mined payment and an ended one, both finished 400 days ago, keep their
+/// requests and bytes after one run of the monitor as `tick` starts it.
 #[tokio::test]
-async fn the_purge_takes_nothing_young_and_nothing_a_live_payment_needs() {
-    let age = i64::from(PurgeConfig::default().max_age_days);
+async fn the_monitor_does_not_run_the_purge_and_every_old_record_stays() {
     let scene = Scene::new().await;
-    let ours = (true, false);
-    let mut kept = Vec::new();
-    let mut gone = Vec::new();
-    for (n, days, list) in [(1, age - 1, &mut kept), (3, age + 1, &mut gone)] {
-        let mined = scene.coin(n).await;
-        let source = scene.coin(n + 1).await;
-        let sats = 4_000 + u64::from(n);
-        let failed = scene
-            .pays(&[&source.txid], sats, ours, ("failed", "invalid"))
-            .await;
-        scene.spent(&source, &failed).await;
-        for paid in [mined, failed] {
-            scene
-                .written_at(&paid.txid, Utc::now() - Duration::days(days))
-                .await;
-            list.push(paid);
-        }
-    }
+    let (mined, source) = (scene.coin(1).await, scene.coin(2).await);
+    let ended = ("failed", "invalid");
+    let failed = scene
+        .pays(&[&source.txid], 4_000, (true, false), ended)
+        .await;
+    scene.spent(&source, &failed).await;
+    let old = [&mined, &source, &failed];
     let long_ago = Utc::now() - Duration::days(400);
-    let mut live = Vec::new();
-    for (n, request) in [(5, "unmined"), (6, "invalid")] {
-        let parent = scene.coin(n).await;
-        let words = ("unproven", request);
-        let paid = scene
-            .pays(&[&parent.txid], 4_000 + u64::from(n), ours, words)
-            .await;
-        scene.spent(&parent, &paid).await;
-        for txid in [&parent.txid, &paid.txid] {
-            scene.written_at(txid, long_ago).await;
-        }
-        live.push((parent, paid, request));
+    for paid in old {
+        scene.written_at(&paid.txid, long_ago).await;
     }
-    let before = scene.coins_but(&[]).await;
+    scene.storage.index_inputs_again().await.unwrap();
 
-    scene.run(&services(None), |o| &mut o.tasks.purge).await;
+    let storage = Arc::new(scene.storage.clone());
+    let host = monitor(storage, services(None), MonitorOptions::default()).unwrap();
+    let ran = host.run_once().await.unwrap();
 
-    for paid in &kept {
+    assert!(ran.contains_key(&TaskType::UnFail));
+    assert!(ran.contains_key(&TaskType::ReviewStatus));
+    assert!(!ran.contains_key(&TaskType::Purge));
+    for paid in old {
         assert!(scene.request(paid).await.is_some());
         assert_eq!(scene.bytes(paid).await.as_ref(), Some(&paid.raw));
     }
-    for paid in &gone {
-        assert_eq!(scene.request(paid).await, None);
+
+    // The run asked about the ended one, which wrote its request again.
+    for paid in old {
+        scene.written_at(&paid.txid, long_ago).await;
     }
-    assert_eq!(scene.bytes(&gone[0]).await, None, "the mined one's row");
-    for (parent, paid, request) in &live {
-        assert_eq!(scene.request(paid).await.as_deref(), Some(*request));
-        assert_eq!(scene.bytes(paid).await.as_ref(), Some(&paid.raw));
-        let held: Vec<(Vec<u8>, Vec<u8>)> =
-            sqlx::query_as("SELECT raw_tx, merkle_path FROM proven_txs WHERE txid = ?")
-                .bind(&parent.txid)
-                .fetch_all(scene.storage.pool())
-                .await
-                .unwrap();
-        assert_eq!(held.len(), 1, "its parent's proof");
-        assert_eq!(held[0].0, parent.raw);
-        assert!(!held[0].1.is_empty());
+    let library = PurgeConfig::default();
+    let params = PurgeParams {
+        max_age_days: library.max_age_days,
+        purge_completed: library.purge_completed_data,
+        purge_failed: library.purge_failed,
+    };
+    MonitorStorage::purge_data(&scene.storage, params)
+        .await
+        .unwrap();
+    for paid in old {
+        assert_eq!(scene.request(paid).await, None, "the library's takes it");
     }
-    assert_eq!(scene.coins_but(&[]).await, before);
 }
