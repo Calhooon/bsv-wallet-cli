@@ -39,7 +39,9 @@ A hold's reason maps to the Lean's clause: `frozen` to frozen; `spent by`, `lost
 
 The columns the gate gives no value for are named by the test's `COLUMNS_NOT_ANSWERED` and printed on every run: `rule_for`, `received_pending`, `door_word`, `coin_word` (the gate computes none of them apart from its hold), and `host_answer` (a row names its door but carries none of its arguments, so the host's answer at that door cannot be replayed from the row).
 
-The columns the replay does not read are named by `COLUMNS_NOT_READ`, printed on every run too, and a column in no list fails `every_column_is_accounted_for`. This pin brought twelve new columns. Two are read: `creator_no_send` (the creator's status) and `creator_held_door` (a class below). Ten are not: `machine`; the later machines' answers `offerable_hold`, `offerable_hold_clause`, `offerable_cut`, `offerable_cut_clause`, `offerable_cut_named`, `offerable_machine` and `offerable_one`; and the marks `creator_over_unproven` (6 rows) and `coin_contested` (4 rows). `offerable` reads neither mark, so those ten rows agree on `offerable` alone: a contested coin is `offerable` true and `offerable_one` false, and the stack says `offerable_one` supersedes `offerable_cut` and `offerable_machine`.
+The columns the replay does not read are named by `COLUMNS_NOT_READ`, printed on every run too, and a column in no list fails `every_column_is_accounted_for`. This pin brought twelve new columns. Two are read: `creator_no_send` (the creator's status) and `creator_held_door` (a class below). Ten are not: `machine`; the later machines' answers `offerable_hold`, `offerable_hold_clause`, `offerable_cut`, `offerable_cut_clause`, `offerable_cut_named`, `offerable_machine` and `offerable_one`; and the marks `creator_over_unproven` (6 rows) and `coin_contested` (4 rows). `offerable` reads neither mark, so nine of those ten rows agree on `offerable` alone (the tenth is among the 25 that differ).
+
+**What "agrees" does and does not say.** The replay compares `offerable`: the model's answer under the row's own settings (its word, its host rules). The model's one rule in force is the column `offerable_one`, asked with no word and nothing named, and this replay does NOT compare it. The two columns differ on 158 rows of this pin: on 153 the rule in force offers what the row's settings hold, and on 5 it holds what they offer (the four contested coins, and `cutOverUnproven` step 2 `B.0` with the word). Of those 158, 146 are replayed here, and on every one the gate's answer is `offerable`'s and not `offerable_one`'s; the other 12 are `handed` rows. So "1,259 agree" means agreement with the row's own settings, not with the rule in force. The stack leaves one column in force in a later file (its issue 320); the pin moves then, and this wallet's own gate is being handed to the wallet library's guard arm by arm (#746), which is what that column will be compared with.
 
 The vectors do not simulate a header-service outage. When that service
 cannot answer, the gate still holds the coin on `headers unavailable: ...`
@@ -65,7 +67,7 @@ Every row is in one class, and the test fails unless the four sum to the rows. I
 
 | class | rows | what it is |
 |---|---|---|
-| agrees | 1,259 | every column compared is the gate's answer |
+| agrees | 1,259 | every column compared is the gate's answer; `offerable_one`, the rule in force, is not compared (above) |
 | differs | 31 | a finding, in the divergences list (below) |
 | cannot be held | 38 | `CANNOT_BE_HELD`: a state no store of this wallet holds |
 | not run | 2 | `NOT_RUN`: why, and what ends it |
