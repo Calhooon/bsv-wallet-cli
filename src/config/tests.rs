@@ -440,6 +440,7 @@ const VARIABLES: &[&str] = &[
     "E2E_RNG_SEED",
     "RUST_LOG",
     "TRUST_SETTINGS",
+    "RECEIVED_TAKE",
     "CHAINTRACKS_URL",
     "BREAK_GLASS_EXPLORER_HEADERS",
     "ARC_URL",

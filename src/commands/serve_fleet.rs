@@ -136,6 +136,7 @@ pub const SHARED_ENV_KEYS: &[&str] = &[
     "AUTH_TOKEN",
     "BIND_ADDR",
     "RELAY_URL",
+    crate::config::received_take::VARIABLE,
 ];
 
 /// A seat's `.env`, read once WITHOUT touching process env, so that what is
