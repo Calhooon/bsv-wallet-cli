@@ -263,10 +263,14 @@ gate's door after the toolbox's call, `built` and its take heard, #659);
 every `unproven` or `sending` transaction of the wallet with no row is
 adopted at `built`
 (`src/tracker_host.rs:1317-1325`), the broadcasters' words in the broadcast
-memory are fed as hints (`MemoryHints`, `src/tracker_host.rs:259`), the
-clock ticks, and for each re-ask that is due one proof is asked of the
-toolbox's couriers (`Courier`, `src/tracker_host.rs:321`) and checked by
-the tracker against the snapshot. A row two tasks write at once is joined
+memory are fed as hints (`MemoryHints`, `src/tracker_host.rs:259`), and the
+clock ticks. A re-ask that is pending and due is carried out before the next
+hint and before the tick, so no step writes over one that nobody ran (#847):
+`src/tracker_host/reasks.rs` lists the act for each kind. Each asks one proof
+of the toolbox's couriers (`Courier`, `src/tracker_host.rs:321`), checked by
+the tracker against the snapshot; a hint that names competitors reads their
+proofs too, and an age posts the payment once to each broadcaster through the
+library's `host_post`. A row two tasks write at once is joined
 (`src/tracker_host/writers.rs`). A proof also arrives pushed: Arcade's
 webhook (`arc_callback`, `src/server/mod.rs:328`; `ingest_arc_payload`,
 `src/arc_ingest.rs:61`, the toolbox's one judgment for the SSE frame and the

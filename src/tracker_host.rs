@@ -33,10 +33,14 @@
 //! # What a pass asks, and what it never asks
 //!
 //! A pass ([`tick`]) names transactions; it never walks the chain and
-//! never asks a chain index. It loads the rows that are not yet mined, feeds
-//! the new hints, ticks the clock, and runs the re-asks that are due: one
-//! proof request for one transaction, with a doubling pause between two
-//! requests for the same transaction. A word whose root moved
+//! never asks a chain index. It loads the rows that are not yet mined and
+//! carries out each re-ask that is pending and due before it feeds the next
+//! hint and before it ticks the clock, since the tracker keeps one slot for
+//! the next re-ask and any step may write over it (#847). The act for each
+//! kind, and its pace, is in [`reasks`]: one proof request for one
+//! transaction, the proof of a competitor a broadcaster named, and once a
+//! payment is past the age threshold with no proof, one post of it to each
+//! broadcaster. A word whose root moved
 //! (`Reask::Reorg`) is asked ahead of the rest, at most [`REORG_ASKS_PER_PASS`] a pass.
 //! A mined row is read again when a chain event of the header service's feed
 //! names it, when a spend names it ([`spend_guard`]), or when a pass finds its
@@ -506,12 +510,11 @@ impl Courier {
 impl ProofFetcher for Courier {
     type Error = String;
 
-    /// The re-ask is not read: every due re-ask of every kind, a kind a
-    /// later tracker minor adds among them, is the one request this host
-    /// makes, `get_merkle_path` for the txid, read before the step and
-    /// checked by the tracker. That is the generic path, a read and never
-    /// a word: what the new kind asks beyond a proof, this host does not
-    /// do until it names it, and the kind is surfaced meanwhile by its word
+    /// The re-ask is not read: our own proof is asked for by every kind, a
+    /// kind a later tracker minor adds among them, with `get_merkle_path`
+    /// for the txid, read before the step and checked by the tracker. What a
+    /// kind asks beyond it is in [`reasks`]; of a new kind this host does no
+    /// more until it names it, and the kind is surfaced meanwhile by its word
     /// in the row's `reask` column and on `/tx/:txid` ([`reask_label`];
     /// bsv-tracker 0.9.0-beta.9, `### Hosts`; #612).
     fn fetch(
@@ -596,6 +599,8 @@ struct TrackedRow {
     /// once it was handed to them, `monitor` when the toolbox's monitor
     /// holds it. Cleared when the word leaves `stale`.
     follow_up: Option<String>,
+    /// What is kept of this host's acts on the tracker's re-asks.
+    acts: reasks::Acts,
     /// The subject's bytes as the store holds them, judged
     /// ([`proof_length::read_subject`]) before the stored path is bound
     /// ([`proof_length::bind`]); `None` until read, which binds nothing.
@@ -674,6 +679,7 @@ impl TrackedRow {
             chain: vec![],
             verdict: None,
             follow_up: None,
+            acts: reasks::Acts::default(),
             subject: None,
             loaded: writers::Loaded::default(),
         }
@@ -826,8 +832,29 @@ impl TrackedRow {
 
     /// Keep `hint` on the row and feed it to the row's replayed `state`.
     fn hear<H: Headers>(&mut self, state: &mut State, params: &Params, headers: &H, hint: Hint) {
+        let was = word_label(state.word());
         self.hints.push(StoredHint::of(&hint));
         let _ = state.step(params, headers, Input::Hint(hint));
+        if word_label(state.word()) != was {
+            self.acts.moved();
+        }
+    }
+
+    /// [`Self::hear`] in a pass. A word that disagrees is asked about now,
+    /// not after the pause an earlier re-ask earned. A re-ask kind this host
+    /// does not name (a later tracker minor's) keeps the pause it has (#612).
+    fn hear_now<H: Headers>(
+        &mut self,
+        state: &mut State,
+        params: &Params,
+        headers: &H,
+        hint: Hint,
+    ) {
+        self.hear(state, params, headers, hint);
+        if matches!(state.reask(), Some(Reask::Hint(_))) {
+            self.asks = 0;
+            self.next_ask_at = None;
+        }
     }
 
     /// One more ask that brought nothing: the next one waits a pause that
@@ -950,6 +977,7 @@ pub(crate) async fn ensure_tables(storage: &StorageSqlx) -> Result<()> {
     let reader = storage.pool();
     if crate::store::has_column(reader, "tracker_states", "follow_up").await?
         && crate::store::has_column(reader, "tracker_states", "verdict").await?
+        && crate::store::has_column(reader, "tracker_states", "acts").await?
         && crate::store::has_column(reader, "tracker_states", "chain").await?
         && crate::store::has_column(reader, "tracker_meta", "value").await?
         && crate::store::has_column(reader, "tracker_adopt_checks", "reported").await?
@@ -1016,12 +1044,13 @@ pub(crate) async fn ensure_tables(storage: &StorageSqlx) -> Result<()> {
             sqlx::query(sql).execute(&mut *writer).await?;
         }
     }
+    reasks::ensure_column(&mut writer).await?;
     writer.commit().await?;
     Ok(())
 }
 
 const ROW_COLUMNS: &str = "txid, built, word, hints, bump, header_hash, asks, next_ask_at, \
-     reannounce_beef, reannounce_at, on_accept, chain, verdict, follow_up";
+     reannounce_beef, reannounce_at, on_accept, chain, verdict, follow_up, acts";
 
 /// What a pass, a load and a delivery say of a row they hold: its stored
 /// hints do not read, so it is not replayed and not written.
@@ -1110,6 +1139,10 @@ fn row_of(row: &sqlx::sqlite::SqliteRow) -> std::result::Result<TrackedRow, Held
             .get::<Option<String>, _>("verdict")
             .and_then(|v| serde_json::from_str(&v).ok()),
         follow_up: row.get("follow_up"),
+        acts: row
+            .get::<Option<String>, _>("acts")
+            .and_then(|acts| serde_json::from_str(&acts).ok())
+            .unwrap_or_default(),
         subject: None,
         loaded: writers::Loaded::default(),
     };
@@ -1301,8 +1334,9 @@ async fn store_verdict_in(
     sqlx::query(
         "INSERT INTO tracker_states \
             (txid, built, hints, bump, word, height, header_hash, reask, asks, next_ask_at, \
-             reannounce_beef, reannounce_at, on_accept, chain, verdict, follow_up, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             reannounce_beef, reannounce_at, on_accept, chain, verdict, follow_up, acts, \
+             updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(txid) DO UPDATE SET built = excluded.built, hints = excluded.hints, \
             bump = excluded.bump, \
             word = excluded.word, \
@@ -1313,6 +1347,7 @@ async fn store_verdict_in(
             chain = excluded.chain, \
             verdict = excluded.verdict, \
             follow_up = excluded.follow_up, \
+            acts = excluded.acts, \
             updated_at = excluded.updated_at",
     )
     .bind(&row.txid)
@@ -1336,6 +1371,7 @@ async fn store_verdict_in(
             .as_deref()
             .filter(|_| matches!(state.word(), Word::Stale)),
     )
+    .bind(row.acts.stored()?)
     .bind(now as i64)
     .execute(&mut *conn)
     .await?;
@@ -1526,6 +1562,9 @@ pub async fn heard<C: Clock>(
     }
     row.asks = 0;
     row.next_ask_at = not_before;
+    if let Some(at) = not_before {
+        row.acts.hold_until(at, opts.age_threshold);
+    }
     (row.reannounce_beef, row.reannounce_at, row.on_accept) = match keep {
         Keep::Reannounce(again) => (
             Some(again.beef),
@@ -1830,6 +1869,11 @@ pub struct TickReport {
     pub mined: Vec<String>,
     /// Re-asks that brought no proof; each is asked again after its pause.
     pub no_proof: Vec<String>,
+    /// Payments whose named competitors were asked for, and an answer came.
+    pub competitors_read: Vec<String>,
+    /// Payments past the age threshold with no proof, posted again: once to
+    /// each broadcaster.
+    pub posted: Vec<String>,
     /// Mined rows whose stored path no longer meets the active header.
     pub moved: Vec<String>,
     /// The lowest height this pass cannot vouch for, when a block a past
@@ -1885,6 +1929,8 @@ impl TickReport {
             && self.adopted_proof_failed.is_empty()
             && self.hints == 0
             && self.asked == 0
+            && self.competitors_read.is_empty()
+            && self.posted.is_empty()
             && self.reannounced.is_empty()
             && self.not_final.is_empty()
             && self.moved.is_empty()
@@ -1898,7 +1944,7 @@ impl TickReport {
     /// One line.
     pub fn summary(&self) -> String {
         format!(
-            "tracker tick: {} tracked ({} new), {} proven creator(s) adopted ({} mined, {} proof failed), {} hint(s), {} announced again ({} still not final), {} re-ask(s): {} mined, {} without a proof, {} moved, {} stale followed up ({} known, {} announced, {} refused (a hint), {} the monitor's), {} fault(s)",
+            "tracker tick: {} tracked ({} new), {} proven creator(s) adopted ({} mined, {} proof failed), {} hint(s), {} announced again ({} still not final), {} re-ask(s): {} mined, {} without a proof, {} competitor read(s), {} posted again by age, {} moved, {} stale followed up ({} known, {} announced, {} refused (a hint), {} the monitor's), {} fault(s)",
             self.tracked,
             self.adopted,
             self.adopted_mined.len() + self.adopted_proof_failed.len(),
@@ -1910,6 +1956,8 @@ impl TickReport {
             self.asked,
             self.mined.len(),
             self.no_proof.len(),
+            self.competitors_read.len(),
+            self.posted.len(),
             self.moved.len(),
             self.stale_known.len()
                 + self.stale_announced.len()
@@ -2192,6 +2240,21 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
         }
         states.insert(row.txid.clone(), state);
     }
+    // What is pending is carried out before anything more is fed: the next
+    // step may write over it (#847). A word whose root moved goes ahead.
+    let mut acting = reasks::Acting::begin(storage, services, opts, &params, now);
+    for reorgs in [true, false] {
+        for row in rows.iter_mut() {
+            let Some(state) = states.get_mut(&row.txid) else {
+                continue;
+            };
+            if matches!(state.reask(), Some(Reask::Reorg { .. })) == reorgs {
+                acting
+                    .pending(row, state, &mut snapshot, &mut report)
+                    .await?;
+            }
+        }
+    }
     while let Ok(Some((txid, hint))) = hints.next_hint() {
         let (Some(state), Some(row)) = (
             states.get_mut(&txid),
@@ -2199,16 +2262,16 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
         ) else {
             continue;
         };
-        row.hear(state, &params, &snapshot, hint);
-        report.hints += 1;
-        // A word that disagrees is asked about now, not after the pause
-        // an earlier re-ask earned. A re-ask kind this host does not name
-        // (a later tracker minor's) keeps the pause it has and is asked on
-        // the generic path below, shown by its word (#612).
-        if matches!(state.reask(), Some(Reask::Hint(_))) {
-            row.asks = 0;
-            row.next_ask_at = None;
+        // Proven in this pass: the broadcast memory keeps the word, to be
+        // heard should the block go.
+        if matches!(state.word(), Word::Mined(_)) {
+            continue;
         }
+        row.hear_now(state, &params, &snapshot, hint);
+        report.hints += 1;
+        acting
+            .pending(row, state, &mut snapshot, &mut report)
+            .await?;
     }
     // Announce again what a broadcaster called not final, at its time.
     // The lock time passing on our clock is not the node's rule passing
@@ -2251,7 +2314,9 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
                 continue;
             }
         }
-        let pause = Some(now.saturating_add(opts.age_threshold));
+        let again = now.saturating_add(opts.age_threshold);
+        row.acts.hold_until(again, opts.age_threshold);
+        let pause = Some(again);
         let answer = services
             .post_beef(&beef, std::slice::from_ref(&row.txid))
             .await
@@ -2317,84 +2382,16 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
         &mut report,
     )
     .await;
-    for state in states.values_mut() {
-        let _ = state.step(&params, &snapshot, Input::Host(HostAction::Tick(now)));
-    }
-
-    // Read again: a proof for each re-ask that is due, and its header. A
-    // word whose root moved (`Reask::Reorg`) goes ahead, a few a pass;
-    // every other re-ask fills the pass after them.
-    let is_due = |row: &&TrackedRow| {
-        states[&row.txid].reask().is_some()
-            && row.asks < MAX_ASKS_PER_TX
-            && row.next_ask_at.is_none_or(|at| at <= now)
-    };
-    // Only `reorg` goes ahead; every other kind, one this host does not
-    // name among them, fills the pass after it as a proof request (#612).
-    let root_moved =
-        |row: &&TrackedRow| matches!(states[&row.txid].reask(), Some(Reask::Reorg { .. }));
-    let due: Vec<TxId> = rows
-        .iter()
-        .filter(is_due)
-        .filter(root_moved)
-        .take(REORG_ASKS_PER_PASS.min(opts.max_asks))
-        .chain(rows.iter().filter(is_due).filter(|row| !root_moved(row)))
-        .take(opts.max_asks)
-        .map(|row| row.txid.clone())
-        .collect();
-    let mut courier = Courier::carry(storage, services, &due).await?;
-    snapshot.extend(services, courier.heights()).await;
-
-    // Step again: each proof through the tracker's check.
-    for txid in &due {
-        let (Some(state), Some(row)) = (
-            states.get_mut(txid),
-            rows.iter_mut().find(|r| &r.txid == txid),
-        ) else {
+    // What the two steps above heard, then the clock, then the age act.
+    for row in rows.iter_mut() {
+        let Some(state) = states.get_mut(&row.txid) else {
             continue;
         };
-        report.asked += 1;
-        let reask = state.reask().cloned().unwrap_or(Reask::Age);
-        if let Some(fault) = courier.refusal(txid) {
-            // A path carried for a subject bound to no path: no proof.
-            report.faults.push(format!("{txid}: {fault}"));
-            row.pause(opts.age_threshold, now);
-            continue;
-        }
-        let fetched = courier.fetch(txid, &reask);
-        let proven = match fetched {
-            Ok(Some(proof)) => {
-                let hex = proof.path().to_hex()?;
-                match state.step(&params, &snapshot, Input::Evidence(Evidence::Proof(proof))) {
-                    Ok(()) => {
-                        row.bump = Some(hex);
-                        row.chain.clear();
-                        true
-                    }
-                    Err(fault) => {
-                        report.faults.push(format!("{txid}: {fault}"));
-                        false
-                    }
-                }
-            }
-            Ok(None) => {
-                report.no_proof.push(txid.clone());
-                false
-            }
-            Err(fault) => {
-                report
-                    .faults
-                    .push(format!("{txid}: could not ask for a proof: {fault}"));
-                false
-            }
-        };
-        if proven {
-            row.asks = 0;
-            row.next_ask_at = None;
-            report.mined.push(txid.clone());
-        } else {
-            row.pause(opts.age_threshold, now);
-        }
+        acting
+            .pending(row, state, &mut snapshot, &mut report)
+            .await?;
+        row.tick(state, &params, &snapshot, now);
+        acting.age(row, state, &mut snapshot, &mut report).await?;
     }
 
     // Keep the state, and hand each checked proof to the wallet's own
@@ -2551,8 +2548,7 @@ async fn follow_up_stale<V: WalletServices + ?Sized, H: Headers>(
             let source = format!("{provider}|{label}");
             if !row.hints.iter().any(|h| h.source == source) {
                 let hint = Hint::new(source, status, observed);
-                row.hints.push(StoredHint::of(&hint));
-                let _ = state.step(params, headers, Input::Hint(hint));
+                row.hear_now(state, params, headers, hint);
             }
             report.stale_refused.push(format!("{}: {label}", row.txid));
             continue;
@@ -3322,7 +3318,12 @@ pub(crate) async fn held_raws(storage: &StorageSqlx, txid: &str) -> Result<Vec<V
 /// snapshot, would read that deactivated header, find the root, and clear
 /// a mark the reorg's own recheck had just held.
 ///
-/// A word not suspect runs the crate's guard as before: `SpendAttempt`,
+/// A word that is not `mined` is refused with nothing fed: `SpendAttempt`
+/// would write `Reask::Spend` over the re-ask that is pending, and the pass
+/// would never see it (#847). A `mined` one with a re-ask pending is
+/// rechecked first.
+///
+/// A `mined` word not suspect runs the crate's guard: `SpendAttempt`,
 /// then the scheduled `Recheck` (the stack's `Tracker.spend_guard`), and an
 /// unavailable header is an error that prevents the spend. Its proof was
 /// checked against the same headers in the replay, so the recheck moves no
@@ -3335,6 +3336,12 @@ fn guard_state<H: Headers>(
 ) -> std::result::Result<bool, CheckError> {
     if state.suspect() {
         return Ok(false);
+    }
+    if !matches!(state.word(), Word::Mined(_)) {
+        return Ok(false);
+    }
+    if state.reask().is_some() {
+        state.step(params, headers, Input::Evidence(Evidence::Recheck))?;
     }
     state.step(params, headers, Input::Host(HostAction::SpendAttempt))?;
     state.step(params, headers, Input::Evidence(Evidence::Recheck))?;
@@ -4217,6 +4224,7 @@ pub async fn deliver_chain_event<V: WalletServices + ?Sized, C: Clock>(
 
 pub(crate) mod beaten;
 mod header_memory;
+mod reasks;
 mod reread;
 mod writers;
 pub use header_memory::HeaderMemory;

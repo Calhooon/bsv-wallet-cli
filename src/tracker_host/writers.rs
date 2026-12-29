@@ -6,11 +6,11 @@
 //! joined row, so neither loses the other's.
 
 use anyhow::Result;
-use bsv_tracker::{CheckError, Headers, Params, State, Word};
+use bsv_tracker::{CheckError, Headers, Params, State, Timestamp, Word};
 use bsv_wallet_toolbox::StorageSqlx;
 use sqlx::SqliteConnection;
 
-use super::{row_of, TrackedRow, ROW_COLUMNS};
+use super::{load_row, row_of, store_row, TrackedRow, ROW_COLUMNS};
 
 /// The row a [`TrackedRow`] was loaded as; none on a new one. Two rows are
 /// equal by what they hold, whatever they were loaded as.
@@ -132,6 +132,31 @@ pub(super) async fn store_heard(conn: &mut SqliteConnection, row: &TrackedRow) -
     Ok(())
 }
 
+/// Store `row` in the middle of a task's work and take what the store holds
+/// after it: `row` and `state` are the joined ones where another task wrote.
+///
+/// # Errors
+///
+/// A failed read or write of the store.
+pub(super) async fn store_and_take<H: Headers>(
+    storage: &StorageSqlx,
+    row: &mut TrackedRow,
+    state: &mut State,
+    now: Timestamp,
+    (params, headers): (&Params, &H),
+) -> Result<()> {
+    store_row(storage, row, state, now, (params, headers)).await?;
+    if let Some(kept) = load_row(storage, &row.txid).await? {
+        if same_inputs(&kept, row) {
+            row.loaded = kept.loaded;
+        } else {
+            *state = kept.replay(params, headers).0;
+            *row = kept;
+        }
+    }
+    Ok(())
+}
+
 /// `mine` where this task changed it since `base`, else `theirs`.
 fn pick<T: PartialEq + Clone>(base: &T, mine: &T, theirs: T) -> T {
     if mine == base {
@@ -222,6 +247,13 @@ fn join(
         chain,
         verdict: pick(&base.verdict, &mine.verdict, theirs.verdict),
         follow_up: pick(&base.follow_up, &mine.follow_up, theirs.follow_up),
+        // A return from a conflict written meanwhile is not lost to a pass
+        // that had not seen it.
+        acts: if theirs.acts.came_back_since(&base.acts) {
+            theirs.acts
+        } else {
+            pick(&base.acts, &mine.acts, theirs.acts)
+        },
         subject: None,
         loaded: Loaded::default(),
     };

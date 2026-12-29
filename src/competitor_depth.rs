@@ -132,6 +132,16 @@ enum Look {
     Replaced,
 }
 
+/// What reading the competitors a broadcaster named brought.
+pub(crate) enum Named {
+    /// A checked proof of one, kept on the payment's row.
+    Kept(Beaten),
+    /// Every one was answered, and none with a proof that stands.
+    Nothing,
+    /// A source could not look, or this pass may ask no more.
+    CouldNotLook,
+}
+
 /// What asking for a competitor brought.
 enum Asked {
     Found(CompetitorProof),
@@ -233,6 +243,60 @@ impl<'a, V: WalletServices + ?Sized> Judge<'a, V> {
         }
         row.proof = Some(proof);
         Ok(taker(row))
+    }
+
+    /// Read the competitors `names`, which a broadcaster gave for `payment`,
+    /// and with `on_record` those its request and its row name too. A proof
+    /// that checks is kept on the row; nothing else is written, so the pace
+    /// and the count of the close step's own asks stay as they are.
+    ///
+    /// # Errors
+    ///
+    /// A failed read or write.
+    pub(crate) async fn read_named(
+        &mut self,
+        payment: &str,
+        names: &[String],
+        on_record: bool,
+    ) -> Result<Named> {
+        let was = kept::read(self.storage, payment).await?;
+        if was.proof.is_some() {
+            return Ok(Named::Kept(was));
+        }
+        let (inputs, mut all) = self.asked_for(payment, &was).await?;
+        if !on_record {
+            all.clear();
+        }
+        all.extend(names.iter().cloned());
+        all.sort();
+        all.dedup();
+        if all.is_empty() {
+            return Ok(Named::Nothing);
+        }
+        let proof = match self.in_the_store(&all, &inputs).await? {
+            Some(proof) => proof,
+            None if self.asks_left == 0 || self.services.get_chain_tracker().await.is_err() => {
+                return Ok(Named::CouldNotLook);
+            }
+            None => {
+                self.asks_left -= 1;
+                match self.ask(&all, &inputs).await {
+                    Asked::Found(proof) => proof,
+                    Asked::Nothing => return Ok(Named::Nothing),
+                    Asked::Fault => return Ok(Named::CouldNotLook),
+                }
+            }
+        };
+        let mut row = was.clone();
+        add_names(&mut row, std::slice::from_ref(&proof.txid));
+        // `tracker-tick` may be the first to need the holds' tables.
+        crate::store::refusal_hold::ensure_schema(self.storage).await?;
+        self.record(payment, &mut row, Asked::Found(proof)).await?;
+        if !self.keep(payment, (&was, &row)).await? {
+            // Another writer was here since the read: read again.
+            return Ok(Named::CouldNotLook);
+        }
+        Ok(Named::Kept(row))
     }
 
     /// Keep `names`, which a chain index gave as mined spends of the inputs

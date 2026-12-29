@@ -76,6 +76,23 @@ pub async fn held_unproven(reader: &SqlitePool, txid: &str) -> Result<bool> {
     Ok(held.is_some())
 }
 
+/// Is `txid` a payment its user told this wallet to send, still unproven
+/// (`unproven`, `sending`)? A `noSend` action and one signed and not handed
+/// over are not (#847).
+///
+/// # Errors
+///
+/// Propagates a failed read.
+pub async fn told_to_send(reader: &SqlitePool, txid: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM transactions \
+         WHERE txid = ? AND status IN ('unproven', 'sending'))",
+    )
+    .bind(txid)
+    .fetch_one(reader)
+    .await?)
+}
+
 /// A received payment's two words, `(transaction, request)`, `None` when no
 /// received row holds `txid`.
 ///

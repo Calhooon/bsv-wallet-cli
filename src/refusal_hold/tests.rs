@@ -554,7 +554,7 @@ async fn a_quiet_served_pass_line_is_unchanged() {
 }
 
 /// The quiet served pass's line as the base writes it.
-const QUIET_LINE: &str = "served pass: 0 sse event(s); tracker tick: 0 tracked (0 new), 0 proven creator(s) adopted (0 mined, 0 proof failed), 0 hint(s), 0 announced again (0 still not final), 0 re-ask(s): 0 mined, 0 without a proof, 0 moved, 0 stale followed up (0 known, 0 announced, 0 refused (a hint), 0 the monitor's), 0 fault(s); spend guard: 0 held";
+const QUIET_LINE: &str = "served pass: 0 sse event(s); tracker tick: 0 tracked (0 new), 0 proven creator(s) adopted (0 mined, 0 proof failed), 0 hint(s), 0 announced again (0 still not final), 0 re-ask(s): 0 mined, 0 without a proof, 0 competitor read(s), 0 posted again by age, 0 moved, 0 stale followed up (0 known, 0 announced, 0 refused (a hint), 0 the monitor's), 0 fault(s); spend guard: 0 held";
 
 /// A payment of ours, `sending` with its request `unsent`, that holds no
 /// input of ours.

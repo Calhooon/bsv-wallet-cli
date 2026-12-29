@@ -551,8 +551,17 @@ recheck of a mined word is the tracker's own step on each chain event. Under
 rows at or above a header that moved. Beyond that it asks only when a row is
 due: a merkle path for a re-ask that is due (at most `TRACKER_MAX_ASKS`,
 default 20, per pass, the words whose root moved ahead of the rest and at most
-four of them, through the toolbox's couriers, below), a re-announce to the
+four of them, through the toolbox's couriers, below), the merkle path and the
+bytes of a competitor a broadcaster named, a re-announce to the
 broadcasters at a lock time, and the follow-up of a `stale` word (below).
+
+A payment still `announced` or `seen` with no proof `TRACKER_AGE_SECS`
+(default 600) after its last news is asked for again, and where no path that
+checks comes it is posted once to each broadcaster. The next time is one
+threshold later, then twice as long each time, up to 64 times it. An action
+its user did not tell the wallet to send (`noSend`, or signed and not handed
+over) is asked for and never posted. The post is on the wallet library's
+record like its own, and an answer to it is a hint: it ends no payment.
 
 A reorg is absorbed below the user (the stack's ruling 7 of 2026-10-20,
 `docs/DECISIONS-2026-10-19.md` section 8c). Once per `stale` episode one
