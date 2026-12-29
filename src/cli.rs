@@ -102,7 +102,7 @@ pub enum Commands {
         coins: Vec<String>,
         /// Spend this managed coin (repeatable). --coin only scopes the
         /// received rule; --from selects the coins to spend. An unmined
-        /// receipt still needs --allow-pending received
+        /// receipt is spent as RECEIVED_TAKE says
         #[arg(long, value_name = "TXID:VOUT")]
         from: Vec<String>,
     },
@@ -367,7 +367,7 @@ pub enum Commands {
         coins: Vec<String>,
         /// Split these managed coins (repeatable). --coin only scopes the
         /// received rule; --from selects the coins to spend. An unmined
-        /// receipt still needs --allow-pending received
+        /// receipt is spent as RECEIVED_TAKE says
         #[arg(long, value_name = "TXID:VOUT")]
         from: Vec<String>,
     },

@@ -107,6 +107,12 @@ where it answered a BEEF read fault. 409 is this host's class for a
 well-formed request the wallet's own state refuses (`src/server/error.rs`,
 `UnspendableCoin`). Their requests and the other consumer fixtures are
 byte-identical.
+The received payment's default (#746): a plain `createAction` spends a payment
+taken in by `internalizeAction` once a node holds it, 200 where it answered 402
+with the coin under `held`; a host that wants the old answer sets
+`RECEIVED_TAKE=nodeCounted`. No consumer fixture moves: their world's coins are
+planted as a sync brings them (purpose `change`), and this wallet's guard still
+holds such a coin from an action with no `allowPending`.
 External consumers stay on their recorded
 versions until their captains move them.
 

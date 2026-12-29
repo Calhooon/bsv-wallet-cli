@@ -43,9 +43,9 @@ The scenarios are the head's, so a base cut from an older line is asked for comm
 When either is found, both binaries are recorded without those scenarios (`DIFF_LEAVE_OUT`, refused outside a recording), so the pair holds the same calls over the same coins; each recording names what it was made without, and `--compare` reads it. The report opens with three parts, always printed, in this order:
 
 ```text
-NEW at the head, not compared: N of 38 scenarios      each with the base's answer; never red
-FAILED under the base, not compared: N of 38 scenarios    each with its failure; exit 2, red
-COMPARED: N of 38 scenarios                           the differences below; exit 1 on any, 0 on none
+NEW at the head, not compared: N of 39 scenarios      each with the base's answer; never red
+FAILED under the base, not compared: N of 39 scenarios    each with its failure; exit 2, red
+COMPARED: N of 39 scenarios                           the differences below; exit 1 on any, 0 on none
 ```
 
 A green with a NEW part is a verdict on the compared scenarios alone. The new ones are not run on the head by this pair: the floor (`--same`), which the workflow runs first, runs the head's whole suite twice.
