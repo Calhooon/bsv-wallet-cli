@@ -5,7 +5,8 @@
 
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::wallet::{
-    CreateActionInput, CreateActionOptions, CreateActionResult, SendWithResultStatus,
+    BasketInsertion, CreateActionInput, CreateActionOptions, CreateActionResult,
+    InternalizeActionArgs, SendWithResultStatus,
 };
 use bsv_sdk::WalletRefusalClass;
 use bsv_wallet_toolbox::services::mock::{
@@ -42,6 +43,14 @@ pub(super) enum Heard {
 /// the broadcaster's answer being `heard`; the payment's txid. Its creator
 /// reads the word `heard` names.
 pub(super) async fn received(heard: Heard) -> (Mocked, String) {
+    taken_in(heard, paid_to_us).await
+}
+
+/// The same payment taken in as `args` asks for it.
+async fn taken_in(
+    heard: Heard,
+    args: fn(Vec<u8>, String) -> InternalizeActionArgs,
+) -> (Mocked, String) {
     let root = PrivateKey::random();
     let (storage, _, _) =
         crate::test_support::coins::storage_for(&root.public_key().to_hex()).await;
@@ -62,7 +71,7 @@ pub(super) async fn received(heard: Heard) -> (Mocked, String) {
         .build();
     services.set_tip_header(header_with_hash(TIP, &"0e".repeat(32), 0));
     let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
-    let args = paid_to_us(beef, sender);
+    let args = args(beef, sender);
     let taken = take_in(&wallet, wallet.storage(), args, "gate.local").await;
     assert_eq!(
         matches!(taken.unwrap(), TakenIn::Accepted),
@@ -209,29 +218,117 @@ async fn a_plain_spend_with_no_word_is_never_given_an_unproven_received_coin() {
     }
 }
 
-/// The same coin as a basket insertion records it: no change of the wallet's.
-async fn made_an_insertion(wallet: &Mocked, txid: &str) {
-    sqlx::query(
-        "UPDATE outputs SET type = 'custom', change = 0, derivation_prefix = NULL, \
-         derivation_suffix = NULL WHERE txid = ?",
-    )
-    .bind(txid)
-    .write_on(wallet.storage())
-    .await
-    .unwrap();
+/// The payment kept in a basket of the caller's (a basket insertion): a
+/// received coin that is no change of the wallet's.
+fn into_a_basket(beef: Vec<u8>, sender: String) -> InternalizeActionArgs {
+    let mut args = paid_to_us(beef, sender);
+    let output = &mut args.outputs[0];
+    output.protocol = "basket insertion".to_string();
+    output.payment_remittance = None;
+    output.insertion_remittance = Some(BasketInsertion {
+        basket: "tokens".to_string(),
+        custom_instructions: None,
+        tags: None,
+    });
+    args
 }
 
-/// A received output that is no change of the wallet's, named in `inputs`:
-/// refused below a node's word whatever the caller said, and from that word
-/// on spent, with the caller's word or without it.
+/// The coin `txid`.0 named in `inputs` at the door, under `word`.
+async fn at_the_door(
+    wallet: &Mocked,
+    txid: &str,
+    word: &AllowPending,
+) -> Result<CreateActionResult, GateError> {
+    let gate = super::opts(1, true).with_allow_pending(word.clone());
+    let mut args = super::pay(1_000);
+    args.inputs = Some(vec![input(txid)]);
+    super::create_action(wallet, args, "gate.local", &gate).await
+}
+
+/// AT THE DOOR: a received coin in a named basket whose creator reads `word`,
+/// named in `inputs`. Without the caller's word it is 403 with `reason` and
+/// nothing is written; with the word the library's answer is carried, and the
+/// coin is spent.
+async fn the_door_holds_an_insertion_without_the_callers_word(word: &str, reason: &str) {
+    let (wallet, txid) = taken_in(Heard::Node, into_a_basket).await;
+    if word == "stale" {
+        sqlx::query("DELETE FROM tracker_states WHERE txid = ?")
+            .bind(&txid)
+            .write_on(wallet.storage())
+            .await
+            .unwrap();
+        crate::tracker_host::tests::stale_state(wallet.storage(), &txid, 900).await;
+        let other = super::header(900, &"0c".repeat(32), 0);
+        wallet.services().set_header_for_height(other);
+    }
+    assert_eq!(creator_word(&wallet, &txid).await, word);
+    let kept: (i64, String, String) = sqlx::query_as(
+        "SELECT o.change, o.purpose, b.name FROM outputs o \
+         JOIN output_baskets b ON b.basket_id = o.basket_id WHERE o.txid = ?",
+    )
+    .bind(&txid)
+    .fetch_one(wallet.storage().pool())
+    .await
+    .unwrap();
+    assert_eq!(kept, (0, "receive".to_string(), "tokens".to_string()));
+
+    let refused = at_the_door(&wallet, &txid, &AllowPending::Off).await;
+    assert_eq!(spender_of(&wallet, &txid).await, None, "{word}: spent");
+    let (status, body) = super::served_gate_error(refused.unwrap_err()).await;
+    assert_eq!((status, &body["code"]), (403, &"INPUT_NOT_OFFERED".into()));
+    assert_eq!(body["held"].as_array().map(Vec::len), Some(1), "{body}");
+    let held = &body["held"][0];
+    assert_eq!(held["outpoint"], format!("{txid}.0"));
+    assert_eq!(
+        (&held["word"], &held["reason"]),
+        (&word.into(), &reason.into())
+    );
+
+    let made = at_the_door(&wallet, &txid, &AllowPending::Received).await;
+    assert!(made
+        .expect("the library's answer")
+        .signable_transaction
+        .is_some());
+    assert!(spender_of(&wallet, &txid).await.is_some());
+}
+
+/// A node holds the payment.
 #[tokio::test]
-async fn a_named_basket_insertion_waits_for_a_nodes_word_and_for_no_other() {
+async fn the_door_holds_a_named_seen_basket_insertion_without_the_callers_word() {
+    the_door_holds_an_insertion_without_the_callers_word(
+        "seen",
+        "depth 1: 0 blocks; received, no proof; offered under allowPending: received",
+    )
+    .await;
+}
+
+/// The payment's block left the chain.
+#[tokio::test]
+async fn the_door_holds_a_named_stale_basket_insertion_without_the_callers_word() {
+    the_door_holds_an_insertion_without_the_callers_word(
+        "stale",
+        "stale: its block left the chain; received, confirming again; \
+         offered under allowPending: received",
+    )
+    .await;
+}
+
+/// WHERE THE LIBRARY DOES NOT REFUSE: that coin named in `inputs` with no
+/// word of the caller. Below a node's word the library refuses it whatever
+/// the caller said; from that word on it spends it, the word not asked for,
+/// so the gate still holds it.
+#[tokio::test]
+async fn the_library_spends_a_named_basket_insertion_without_the_callers_word() {
     for word in [AllowPending::Off, AllowPending::Received] {
-        let (wallet, txid) = received(Heard::Broadcaster).await;
-        made_an_insertion(&wallet, &txid).await;
+        let (wallet, txid) = taken_in(Heard::Broadcaster, into_a_basket).await;
         let err = as_input(&wallet, &txid, &word).await.unwrap_err();
         assert_payment_held(&err, &txid, ReceivedWord::Broadcaster);
         node_holds(wallet.storage(), &txid).await;
+        if !word.is_on() {
+            let refused = at_the_door(&wallet, &txid, &word).await;
+            assert!(matches!(refused, Err(GateError::Refused(_))), "{refused:?}");
+            assert_eq!(spender_of(&wallet, &txid).await, None);
+        }
         let made = as_input(&wallet, &txid, &word).await.expect("a template");
         assert!(made.signable_transaction.is_some());
         assert!(spender_of(&wallet, &txid).await.is_some());
@@ -240,7 +337,8 @@ async fn a_named_basket_insertion_waits_for_a_nodes_word_and_for_no_other() {
 
 /// WHERE THE LIBRARY DOES NOT REFUSE: a `sendWith` of a prepared payment over
 /// a received coin whose payment is held again. The library judges no coin
-/// there and sends it, so the gate still judges a prepared payment's coins.
+/// there and sends it; the gate holds such a coin only where the payment's own
+/// word and the send's do not both reach it, so under both nothing holds it.
 #[tokio::test]
 async fn the_library_sends_a_prepared_payment_over_a_held_receipt() {
     let (wallet, txid) = received(Heard::Node).await;

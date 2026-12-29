@@ -716,7 +716,8 @@ hold refuses the action, `403 INPUT_NOT_OFFERED` with the same `held` list.
 A named coin of a received payment not proven yet is the wallet library's to
 judge: while no node holds the payment the answer is `409 CONFLICT`, `Payment
 held: <txid> is valid and held: ...`, whatever the action's word; ask again
-once a node holds it, and ask the payer for nothing.
+once a node holds it, and ask the payer for nothing. One kept in a named basket
+is held by the guard until the action says `allowPending: received`.
 Every named input is the caller's to sign; an outpoint the wallet does not
 hold reaches the toolbox's BEEF verification only when `inputBEEF` carries
 its whole transaction and it names a nonempty `unlockingScript` or a positive

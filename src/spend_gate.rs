@@ -96,7 +96,8 @@
 //! The gate itself still holds a received coin not proven yet, without the
 //! word, in the places the library does not judge it ([`beyond_the_word`]):
 //! outside a scoped word, in a payment already made that a `sendWith` sends,
-//! and where the library's record reads proven while our headers do not.
+//! where the library's record reads proven while our headers do not, and a
+//! coin named in `inputs` that is no change of ours (a basket insertion).
 //!
 //! Coins a caller names (`createAction`'s `inputs`) pass the same per-coin judgment ([`assess_named`]); a named coin
 //! the gate would hold refuses the action with the same `held[]` listing
@@ -1309,10 +1310,12 @@ fn unproven_word(reading: &CreatorReading, opts: &GateOptions) -> String {
 
 /// What a caller is told of a received coin not proven yet that the action's
 /// word does not reach. Whether it may be spent is the wallet library's
-/// answer, and this is no hold, but in the three places the library does not
+/// answer, and this is no hold, but in the four places the library does not
 /// judge it: under a scoped word, whose scope it is not told; for a payment
-/// already made, whose coins it does not read again (`sendWith`); and where
-/// its own record holds the payment as proven while our headers do not.
+/// already made, whose coins it does not read again (`sendWith`); where its
+/// own record holds the payment as proven while our headers do not; and for a
+/// coin named in `inputs` that is no change of ours, whose word it does not
+/// ask for there.
 fn beyond_the_word(
     reading: &CreatorReading,
     origin: Origin,
@@ -1968,9 +1971,14 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
                     let judged = coin_hold(reading, &dead, origin, &txid, opts);
                     // The library judges a received coin it does not hold as
                     // proven, but it is not told a word's scope, and it
-                    // judges no coin of a payment already made.
+                    // judges no coin of a payment already made. Nor does it ask
+                    // for the word of a coin that is no change of ours: its
+                    // `inputs` path reads the node's word alone (toolbox
+                    // `create_action/inputs.rs:60-73`; `must_spend.rs:157`
+                    // asks). This line goes the day that path asks too.
                     let ours = by.is_some()
                         || opts.allow_pending.is_on()
+                        || r.get::<i64, _>("change") == 0
                         || r.get::<i64, _>("librarys") == 0;
                     let beyond = || beyond_the_word(reading, origin, (&txid, vout), opts);
                     let reason = match judged {
