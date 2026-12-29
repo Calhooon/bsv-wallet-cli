@@ -119,7 +119,7 @@ async fn listed(
 }
 
 /// The coin `txid`.0 as `createAction`'s `inputs` name it.
-fn input(txid: &str) -> CreateActionInput {
+pub(super) fn input(txid: &str) -> CreateActionInput {
     CreateActionInput {
         outpoint: bsv_sdk::wallet::Outpoint::new(txid.parse().unwrap(), 0),
         input_description: "a received coin".to_string(),
