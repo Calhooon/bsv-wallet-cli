@@ -616,13 +616,16 @@ impl OpenRow {
 /// Every open hold with the coins it lists, the oldest first, one that lists
 /// none among them: the one reading of what is open, for the gate
 /// ([`kept_now`]) and for every sum ([`beside::Beside`]), so the two never
-/// part on which payments are held.
-async fn open_now(conn: &mut SqliteConnection) -> Result<Vec<OpenRow>> {
+/// part on which payments are held. With them the holds of `beside`, which a
+/// reader found alive again and no writer has opened yet.
+async fn open_now(conn: &mut SqliteConnection, beside: &[String]) -> Result<Vec<OpenRow>> {
     Ok(sqlx::query_as(
         "SELECT h.txid AS payment, h.road, i.source_txid AS source, i.vout, i.satoshis \
          FROM refusal_holds h LEFT JOIN refusal_hold_inputs i ON i.txid = h.txid \
-         WHERE h.ended_at IS NULL ORDER BY h.opened_at, h.txid",
+         WHERE h.ended_at IS NULL OR h.txid IN (SELECT value FROM json_each(?)) \
+         ORDER BY h.opened_at, h.txid",
     )
+    .bind(serde_json::to_string(beside)?)
     .fetch_all(conn)
     .await?)
 }
@@ -672,7 +675,7 @@ pub async fn kept_now(storage: &StorageSqlx, now: i64) -> Result<(Kept, Found)> 
         alive: released::reopen_needed(storage, now).await?,
     };
     let conn = &mut *reader.acquire().await?;
-    let open = open_now(conn).await?;
+    let open = open_now(conn, &[]).await?;
     let roots = beaten_of(&open);
     for row in open {
         if let Some((coin, _)) = row.coin() {

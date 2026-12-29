@@ -4,10 +4,11 @@
 //! repair passes print and the error line at the share. A coin a hold keeps is
 //! in none of them, whatever its `spendable` column reads.
 //!
-//! It is the open holds, and beside them the beaten payments whose hold no
-//! writer has opened yet, by the select the open uses
-//! ([`super::beaten`]): a wallet run by commands alone may be read before the
-//! next writer comes. A read alone: it creates no table and writes no row.
+//! It is the open holds, and beside them those no writer has opened yet, by
+//! the select each open uses: the beaten payments' ([`super::beaten`]) and the
+//! released payments' found alive again ([`super::reopen_alive`]). A wallet
+//! run by commands alone may be read before the next writer comes. A read
+//! alone: it creates no table and writes no row.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -15,7 +16,7 @@ use anyhow::Result;
 use sqlx::SqlitePool;
 
 use super::beaten::{self, Sums, BEATEN, BEATEN_REASON};
-use super::{beaten_of, open_holds, open_now, readable, OpenHold};
+use super::{beaten_of, open_holds, open_now, readable, released, OpenHold};
 
 /// The condition that the output `o` of the transaction `t` is kept by no
 /// hold, `?1` bound to [`Beside::outpoints`].
@@ -33,7 +34,9 @@ pub struct Beside {
     /// What the beaten payments' families made ([`beaten::Produced`]) that a
     /// sum would count: each coin, and its satoshis in the default basket.
     change: HashMap<(String, i64), i64>,
-    /// The holds no writer has opened yet: `(payment, coins, satoshis)`.
+    /// The holds the operator ended that no writer has opened again yet.
+    alive: Vec<OpenHold>,
+    /// The beaten holds no writer has opened yet: `(payment, coins, satoshis)`.
     due: Vec<(String, i64, i64)>,
 }
 
@@ -48,8 +51,11 @@ impl Beside {
         if !readable(reader).await? {
             return Ok(kept);
         }
+        let alive = released::alive_again(reader).await?;
+        kept.alive = alive.into_iter().map(|(hold, _)| hold).collect();
+        let alive: Vec<String> = kept.alive.iter().map(|h| h.txid.clone()).collect();
         let conn = &mut *reader.acquire().await?;
-        let open = open_now(conn).await?;
+        let open = open_now(conn, &alive).await?;
         let mut roots = beaten_of(&open);
         for row in open {
             if let Some((coin, satoshis)) = row.coin() {
@@ -169,7 +175,15 @@ impl Beside {
 /// A failed read.
 pub async fn listed_holds(reader: &SqlitePool, now: i64) -> Result<Vec<OpenHold>> {
     let mut holds = open_holds(reader).await?;
-    for (txid, held_inputs, held_satoshis) in Beside::read(reader).await?.due {
+    let kept = Beside::read(reader).await?;
+    for hold in kept.alive {
+        // One a writer opened between the two reads is listed already.
+        if holds.iter().all(|h| h.txid != hold.txid) {
+            let opened_at = now;
+            holds.push(OpenHold { opened_at, ..hold });
+        }
+    }
+    for (txid, held_inputs, held_satoshis) in kept.due {
         // A refused payment's hold that the road is about to take over.
         holds.retain(|h| h.txid != txid);
         holds.push(OpenHold {
