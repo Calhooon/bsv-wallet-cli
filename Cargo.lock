@@ -444,7 +444,7 @@ dependencies = [
 [[package]]
 name = "bsv-wallet-toolbox-rs"
 version = "0.14.0-beta.10"
-source = "git+https://github.com/Calhooon/bsv-wallet-toolbox-rs?branch=beta#6d85c146017f47e1f0c057ab10191555680140be"
+source = "git+https://github.com/Calhooon/bsv-wallet-toolbox-rs?branch=beta#d0cee9c8698a0c3b9820ec01e25affb7eded67e7"
 dependencies = [
  "argon2",
  "async-trait",
