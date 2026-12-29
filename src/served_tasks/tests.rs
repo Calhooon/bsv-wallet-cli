@@ -95,11 +95,14 @@ async fn a_look_waits_a_full_pace_from_the_end_of_the_last() {
     let gate = || async { storage.max_acceptable_proof_height().await.unwrap() };
     let tip = Some((900, "aa"));
 
-    let due = Instant::now().checked_sub(pace * 3 / 2).unwrap();
-    tasks.run(tip, due, Instant::now).await;
-    tasks.run(tip, due + pace, Instant::now).await;
+    // The clock reads `ended` when the long pass is over.
+    let due = Instant::now();
+    let ended = due + pace * 3 / 2;
+    tasks.run(tip, due, || ended).await;
+    tasks.run(tip, due + pace, || ended).await;
     assert_eq!(gate().await, 0, "two looks at once open nothing");
 
-    tasks.run(tip, Instant::now() + pace, Instant::now).await;
+    let later = ended + pace;
+    tasks.run(tip, later, || later).await;
     assert_eq!(gate().await, 900, "a full pace later the tip still stood");
 }
