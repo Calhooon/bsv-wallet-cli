@@ -1,8 +1,9 @@
 //! `tracker-tick`: one pass of the transaction tracker (see `tracker_host`).
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::context::WalletContext;
+use crate::served_tasks;
 use crate::services_env;
 use crate::tracker_host::{self, SystemClock, TickOptions};
 
@@ -13,6 +14,13 @@ pub async fn run(ctx: &WalletContext) -> Result<()> {
         "tracker-tick",
         ctx.wallet.services().chaintracks.is_some(),
     )?;
+    // Not beside the library's tasks, a running `serve`'s or a `tick`'s: this
+    // turn is skipped.
+    let turn = served_tasks::take_turn(&ctx.db_path);
+    let Some(_turn) = turn.context("the tasks' lock file")? else {
+        served_tasks::say_turn_taken(ctx.json_output);
+        return Ok(());
+    };
     let opts = TickOptions::from_config(&ctx.config);
     let (storage, services) = (ctx.wallet.storage(), ctx.wallet.services());
     let mut report = tracker_host::tick(storage, services, &SystemClock, &opts).await?;

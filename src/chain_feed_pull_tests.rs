@@ -352,7 +352,7 @@ async fn under_serve_no_page_is_read() {
     let from = source.find("pub fn spawn_serve_loop").unwrap();
     let body = &source[from..from + source[from..].find("\n}\n").unwrap()];
     assert!(
-        body.contains("spawn_served_loop(wallet, config, sse, None, Beside::default())"),
+        body.contains("let feed = None;") && body.contains("PassParts { sse, feed, tasks }"),
         "serve's loop holds no puller: {body}"
     );
     let (storage, services, _) = mined_at_900().await;

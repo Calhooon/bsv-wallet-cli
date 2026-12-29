@@ -18,6 +18,7 @@ pub mod receive_door;
 pub mod refusal_hold;
 pub mod relay;
 pub mod retire_guard;
+pub mod served_tasks;
 pub mod server;
 mod serving;
 // The ONE env→broadcaster resolver. `broadcast_verify` reads the broadcast
