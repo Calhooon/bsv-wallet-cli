@@ -87,6 +87,7 @@ pub struct ServedTasks<V: WalletServices + 'static> {
     /// The library's own pace for a look at the tip, and for a review.
     look_every: Duration,
     review_every: Duration,
+    /// When the last of each ended.
     looked: Option<Instant>,
     reviewed: Option<Instant>,
 }
@@ -120,8 +121,11 @@ impl<V: WalletServices + 'static> ServedTasks<V> {
     /// The tasks' turn in the pass that began `at` and read `tip` (its height
     /// and its hash in display order), `None` when it read none: then nothing
     /// is reviewed or looked at, and the next pass does. A fault is logged and
-    /// is that task's alone.
-    pub async fn run(&mut self, tip: Option<(u32, &str)>, at: Instant) {
+    /// is that task's alone. `now` reads the clock `at` is of: `Instant::now`.
+    ///
+    /// Each pace runs from the end of the last look or review to `at`, which
+    /// is before the tip was read: a pass that ran long shortens neither.
+    pub async fn run(&mut self, tip: Option<(u32, &str)>, at: Instant, now: impl Fn() -> Instant) {
         let _turn = match take_turn(&self.db) {
             Ok(Some(turn)) => turn,
             Ok(None) => {
@@ -135,13 +139,13 @@ impl<V: WalletServices + 'static> ServedTasks<V> {
         };
         if let Some((height, hash)) = tip {
             if due(self.reviewed, self.review_every, at) {
-                self.reviewed = Some(at);
                 ran("review_proven_txs", self.review_all()).await;
+                self.reviewed = Some(now());
             }
             if due(self.looked, self.look_every, at) {
-                self.looked = Some(at);
                 let look = async { Ok(self.header.observe(height, hash).await) };
                 ran("new_header", look).await;
+                self.looked = Some(now());
                 ran("reorg", self.reorg.run_now()).await;
             }
         }
@@ -169,9 +173,9 @@ impl<V: WalletServices + 'static> ServedTasks<V> {
     }
 }
 
-/// Whether what was last done at `last` is due again `at`.
-fn due(last: Option<Instant>, every: Duration, at: Instant) -> bool {
-    last.is_none_or(|last| at.duration_since(last) >= every)
+/// Whether what last ended at `ended` is due again in the pass that began `at`.
+fn due(ended: Option<Instant>, every: Duration, at: Instant) -> bool {
+    ended.is_none_or(|ended| at >= ended + every)
 }
 
 /// Run one of the tasks to its end and log what it could not do, in one line.

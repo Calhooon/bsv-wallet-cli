@@ -44,13 +44,13 @@ async fn a_pass_whose_turn_is_taken_runs_no_task() {
 
     let turn = take_turn(db).unwrap().expect("free");
     let at = Instant::now();
-    tasks.run(Some((900, "aa")), at).await;
+    tasks.run(Some((900, "aa")), at, Instant::now).await;
     assert_eq!(services.total_calls(), 0);
     assert!(seen().await.is_none(), "nothing was looked at");
     assert_eq!(markers.named("served_tasks_turn_taken").len(), 1);
 
     drop(turn);
-    tasks.run(Some((900, "aa")), at).await;
+    tasks.run(Some((900, "aa")), at, Instant::now).await;
     assert_eq!(seen().await.unwrap().last, Some((900, "aa".to_string())));
 }
 
@@ -96,10 +96,10 @@ async fn a_look_waits_a_full_pace_from_the_end_of_the_last() {
     let tip = Some((900, "aa"));
 
     let due = Instant::now().checked_sub(pace * 3 / 2).unwrap();
-    tasks.run(tip, due).await;
-    tasks.run(tip, due + pace).await;
+    tasks.run(tip, due, Instant::now).await;
+    tasks.run(tip, due + pace, Instant::now).await;
     assert_eq!(gate().await, 0, "two looks at once open nothing");
 
-    tasks.run(tip, Instant::now() + pace).await;
+    tasks.run(tip, Instant::now() + pace, Instant::now).await;
     assert_eq!(gate().await, 900, "a full pace later the tip still stood");
 }

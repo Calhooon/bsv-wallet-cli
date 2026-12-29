@@ -982,7 +982,10 @@ async fn pass_loop(
                 if let Some(tasks) = &mut tasks {
                     let tip = report.tracker.tip.as_ref();
                     let tip = tip.map(|(height, hash)| (*height, hash.as_str()));
-                    tasks.run(tip, at).await;
+                    tasks.run(tip, at, std::time::Instant::now).await;
+                    // At the default interval the next pass is then a full
+                    // pace after this one's look, and makes its own.
+                    ticks.restart();
                 }
             }
             Err(e) => tracing::warn!(error = %e, "served pass failed"),
@@ -1032,10 +1035,15 @@ impl LoopTicks {
         Self { interval, seen }
     }
 
-    /// Wait for the next interval: the moment it was due, so that two of
-    /// them are never less than an interval apart.
+    /// Wait for the next interval: the moment it was due, which is never
+    /// later than now, and earlier when the step before ran past it.
     async fn next(&mut self) -> std::time::Instant {
         self.interval.tick().await.into_std()
+    }
+
+    /// The next interval is due one from now, however long the step ran.
+    fn restart(&mut self) {
+        self.interval.reset();
     }
 
     /// The holds `holds` read open that the previous step did not, and
@@ -1434,6 +1442,22 @@ mod tests {
             status: status.to_string(),
             seen_at: Utc::now() - chrono::Duration::seconds(age_secs),
         }
+    }
+
+    /// A step that ran past its interval: the next is a full interval after
+    /// its end, so at the default interval each pass's look at the tip is due.
+    #[tokio::test]
+    async fn restarted_the_next_pass_is_a_full_interval_away() {
+        let storage = StorageSqlx::in_memory().await.unwrap();
+        let mut ticks = LoopTicks::new(&storage, 1).await;
+        let began = ticks.next().await;
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        let ended = std::time::Instant::now();
+        assert!(ended > began + Duration::from_secs(1), "it ran past");
+        ticks.restart();
+        let next = ticks.next().await;
+        assert!(next >= ended + Duration::from_secs(1));
+        assert!(std::time::Instant::now() >= next, "never ahead of its time");
     }
 
     #[test]
