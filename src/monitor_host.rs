@@ -34,7 +34,9 @@
 //!   Back with bsv-wallet-toolbox-rs #989.
 //! - The library's `retire_poisoned_chain_from`: the same command, and
 //!   `cleanup-abandoned --execute`. Back with the library's change after #989.
-//! - The end of an older version's unsent `respend`: `abort-action`.
+//! - The end of an older version's unsent `respend`: the library's
+//!   `fail_abandoned`, five minutes old; its coins stay with the payment it
+//!   replaces.
 //! - The spend guard's release: the next spend (`spend_guard::run`).
 //! - The end of a hold on a competitor's proof: `tracker-tick`, a spending
 //!   command or `release-held`.

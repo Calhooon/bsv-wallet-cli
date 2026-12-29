@@ -10,8 +10,9 @@
 //! [`crate::store::respend`]). One that was posted stays as it was: its
 //! payment's inputs stay with that payment ([`reserve_inputs`]) until a
 //! checked proof decides, and the replacement's own proof moves them to it
-//! ([`settle_proven`]). One that was signed and never handed over stands
-//! until a person ends it (`abort-action`). A row that cannot be read or settled is
+//! ([`settle_proven`]). One that was signed and never handed over is ended by
+//! the library's `fail_abandoned` once five minutes old, and its coins stay
+//! with the payment it replaces. A row that cannot be read or settled is
 //! logged and left; it never ends the pass.
 
 // A sum, a height or an output number that does not fit is refused or read as nothing, never
