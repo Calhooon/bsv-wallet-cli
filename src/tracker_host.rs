@@ -5936,8 +5936,11 @@ pub(crate) mod tests {
     async fn twin_mined_rows_at_900(
         txid: &str,
     ) -> [(StorageSqlx, MockWalletServices, FixedClock); 2] {
-        let (storage, services, clock, row) = mined_row_at_900(txid).await;
-        let (twin, twin_services, _, _) = mined_row_at_900(txid).await;
+        let (storage, services, clock, mut row) = mined_row_at_900(txid).await;
+        let (twin, twin_services, _, twin_row) = mined_row_at_900(txid).await;
+        // Stored as a change of the twin's own row: its hint, stamped by a
+        // later clock read, is replaced and not joined.
+        row.loaded = twin_row.loaded;
         let snapshot = HeaderSnapshot::take(&services, [900]).await;
         let (state, fault) = row.replay(&opts().params(), &snapshot);
         assert_eq!(fault, None);
