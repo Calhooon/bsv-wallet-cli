@@ -66,6 +66,7 @@ async fn record_after_the_scripts(r: &mut Recorder) {
     super::cases_certificate_privileged::record(r).await;
     super::cases_received_held::record(r).await;
     super::cases_send_with::record_prepared(r).await;
+    super::cases_received_held::record_named(r).await;
 }
 
 /// The browser gate's rows, in their recorded order: the gate, the owner's

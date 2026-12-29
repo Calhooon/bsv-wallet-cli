@@ -1,0 +1,34 @@
+{
+  "world": "internalize-untaken",
+  "request": {
+    "method": "POST",
+    "path": "/createAction",
+    "headers": {
+      "origin": "http://wire.test"
+    },
+    "json": {
+      "description": "wire received held",
+      "inputs": [
+        {
+          "inputDescription": "a held payment",
+          "outpoint": "25172f89b86cf830b3b77933b4684b9adce548ec319a8c6d20a403f5c3285db6.0",
+          "unlockingScriptLength": 107
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-origin": "http://wire.test",
+      "access-control-expose-headers": "retry-after",
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers"
+    },
+    "json": {
+      "code": "CONFLICT",
+      "message": "Payment held: 25172f89b86cf830b3b77933b4684b9adce548ec319a8c6d20a403f5c3285db6 is valid and held: no broadcaster has answered for it yet. Its coin can be spent once a node holds it"
+    }
+  }
+}

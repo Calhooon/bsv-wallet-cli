@@ -713,6 +713,10 @@ written in the delivery's transaction; the scenario
 consumed is spent: an input of that action, never a hold that clears. Coins a caller names (`createAction`'s `inputs`)
 pass the same judgment; a named coin the guard would
 hold refuses the action, `403 INPUT_NOT_OFFERED` with the same `held` list.
+A named coin of a received payment not proven yet is the wallet library's to
+judge: while no node holds the payment the answer is `409 CONFLICT`, `Payment
+held: <txid> is valid and held: ...`, whatever the action's word; ask again
+once a node holds it, and ask the payer for nothing.
 Every named input is the caller's to sign; an outpoint the wallet does not
 hold reaches the toolbox's BEEF verification only when `inputBEEF` carries
 its whole transaction and it names a nonempty `unlockingScript` or a positive
@@ -733,7 +737,7 @@ whatever its transaction's status: `lost` on `completed` or `unproven`, with
 with `its transaction is failed: never offered`; otherwise the status,
 with `its transaction is <status>: not spendable until it is sent`.
 A failed or nosend coin is held even with flag 1. A live coin with flag 1 reads its
-creator under the existing own-change and received rules.
+creator under the own-change rule; a received one goes to the library.
 Toolbox 0.14.0-beta.1 leaves noSend output flags spendable. The gate holds
 those coins by `nosend` status until the action is sent: a `createAction`
 naming its txid in `sendWith` sends it (#147). The spending permission is asked

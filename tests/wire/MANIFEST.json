@@ -318,7 +318,9 @@
     "316-internalizeAction.receivedHeldAgain.json",
     "317-createAction.sendWithPrepared.json",
     "318-createAction.sendWithTakenAlready.json",
-    "319-createAction.sendWithMalformed.json"
+    "319-createAction.sendWithMalformed.json",
+    "320-createAction.receivedHeldNamed.json",
+    "321-createAction.receivedHeldNamedNoWord.json"
   ],
   "notes": {
     "001-isAuthenticated.get.json": "#411 (the browser gate, step (b)): every served door but /arc-callback requires an Origin ALLOWED_ORIGINS names, as the MetaNet Client asks one of every path (bsv-desktop bcb6003 src/onWalletReady.ts:80-88). The recorder's GET now carries the harness's Origin, http://wire.test, which the worlds list; the answer is the one before with the CORS layer's echo of the listed origin (access-control-allow-origin), the body and status unmoved.",
@@ -509,6 +511,8 @@
     "316-internalizeAction.receivedHeldAgain.json": "The held payment presented again while it is held: the same review-actions error as before (the wallet library merges it into its row and says accepted; no broadcaster has taken it, so a payer's retry does not read as paid). New.",
     "317-createAction.sendWithPrepared.json": "#147: the prepared payment of 093 sent by a call that carries only sendWith: sendWithResults alone, one entry, `unproven` (the broadcaster took it). New; recorded last, so no file before it moves.",
     "318-createAction.sendWithTakenAlready.json": "#147: the same call again: the payment is already taken, so it answers the same and posts nothing. New.",
-    "319-createAction.sendWithMalformed.json": "#147: a sendWith entry that is no txid is the caller's 400 VALIDATION_ERROR, before anything is read. New."
+    "319-createAction.sendWithMalformed.json": "#147: a sendWith entry that is no txid is the caller's 400 VALIDATION_ERROR, before anything is read. New.",
+    "320-createAction.receivedHeldNamed.json": "#746: a held payment's coin named in `inputs` under `allowPending: received`: the wallet library refuses it (its `PaymentHeld`), 409 CONFLICT, the message naming the payment, the word it stands on and what it waits for. The gate decides nothing about it. New; recorded last, so no file before it moves.",
+    "321-createAction.receivedHeldNamedNoWord.json": "#746: the same with no `allowPending`: the same answer, where the gate's own hold answered 403 INPUT_NOT_OFFERED before. New."
   }
 }
