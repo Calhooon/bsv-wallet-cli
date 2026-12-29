@@ -106,7 +106,7 @@
 //! The action's status is the toolbox's.
 //!
 //! One rule, not two: where the toolbox's monitor runs its reorg and review
-//! tasks (the daemon, [`TickOptions::monitor_runs`]), the follow-up of the
+//! tasks (the daemon, [`TickOptions::beside`]), the follow-up of the
 //! episode is the toolbox's (bsv-wallet-toolbox-rs 0.10.0
 //! `reask_lost_proof`, run once right after the demotion that starts the
 //! episode), and this pass marks the row `monitor` and reads no status and
@@ -162,6 +162,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::task::Poll;
 
+use crate::monitor_host::Beside;
 use crate::proof_length::{self, SubjectRefusal};
 use crate::receive_door::{take_in, TakenIn, HELD};
 use crate::store::refusal_hold::{
@@ -1786,13 +1787,11 @@ pub struct TickOptions {
     /// reads as 1. Read by [`spend_guard`], where the host decides whether
     /// a coin may be spent.
     pub spend_depth: Height,
-    /// The toolbox's monitor runs its reorg or review task in this process
-    /// (the daemon): a `stale` episode's status read and its one announce
-    /// are the toolbox's (`reask_lost_proof`, after its demotion), and the
-    /// pass makes neither, and the age act posts nothing
-    /// ([`Self::posts_by_age`]). `false` under `serve` and `tracker-tick`,
-    /// which run no monitor: the pass's own follow-up runs.
-    pub monitor_runs: bool,
+    /// What the toolbox's monitor does in this process (the daemon). Where it
+    /// follows a `stale` episode up, the status read and the one announce are
+    /// its own (`reask_lost_proof`, after its demotion) and the pass makes
+    /// neither; where it posts, the age act does not ([`Self::posts_by_age`]).
+    pub beside: Beside,
     /// `REFUSED_PAYMENT_COINS`: whether the hold of a beaten payment whose
     /// competitor was never found waits for a person (`hold`) or ends by
     /// itself (`release`) once the asking is over
@@ -1812,7 +1811,7 @@ impl Default for TickOptions {
             age_threshold: DEFAULT_AGE_SECS,
             max_asks: DEFAULT_MAX_ASKS,
             spend_depth: DEFAULT_SPEND_DEPTH,
-            monitor_runs: false,
+            beside: Beside::default(),
             refused_coins: crate::config::RefusedPaymentCoins::Hold,
             headers: HeaderMemory::default(),
         }
@@ -1844,11 +1843,10 @@ impl TickOptions {
     }
 
     /// Whether the age act posts, the one place that decides it: where the
-    /// wallet library's monitor runs, its own passes (`send_waiting`,
-    /// `check_for_proofs`) post a waiting payment again at their pace, so
-    /// there this host only asks for the proof (#847).
+    /// wallet library's monitor posts a waiting payment again at its own
+    /// pace, this host only asks for the proof (#847).
     fn posts_by_age(&self) -> bool {
-        !self.monitor_runs
+        !self.beside.posts
     }
 
     fn params(&self) -> Params {
@@ -1909,7 +1907,7 @@ pub struct TickReport {
     /// `stale` words no broadcaster knew, announced once and taken.
     pub stale_announced: Vec<String>,
     /// `stale` words whose follow-up is the toolbox's monitor's
-    /// ([`TickOptions::monitor_runs`]): no status read, no announce here.
+    /// ([`TickOptions::beside`]): no status read, no announce here.
     pub stale_to_monitor: Vec<String>,
     /// `stale` words whose one announce a broadcaster refused, the refusal
     /// kept on the row as a hint: `txid: rejected` or `txid: double_spend`.
@@ -2326,11 +2324,14 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
         let again = now.saturating_add(opts.age_threshold);
         row.acts.hold_until(again, opts.age_threshold);
         let pause = Some(again);
-        let answer = services
-            .post_beef(&beef, std::slice::from_ref(&row.txid))
-            .await
-            .map(|results| read_post(&results));
-        match answer {
+        let answer = crate::host_post::post(storage, services, &beef, &row.txid).await;
+        if let Ok(Some(e)) = answer.as_ref().map(|posted| &posted.unrecorded) {
+            report.faults.push(format!(
+                "{}: announced again, and its answer was not recorded: {e}",
+                row.txid
+            ));
+        }
+        match answer.map(|posted| read_post(&posted.words)) {
             Ok(PostAnswer::Accepted { provider }) => {
                 let hint = Hint::new(format!("{provider}|accepted"), HintStatus::Accepted, now);
                 row.hear(state, &params, &snapshot, hint);
@@ -2369,7 +2370,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
                 ));
             }
             Err(e) => {
-                // Could not look: the same time again, one pause on.
+                // Not sent, or no answer: the same again, one pause on.
                 row.reannounce_at = pause;
                 report
                     .faults
@@ -2384,7 +2385,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     follow_up_stale(
         storage,
         services,
-        opts.monitor_runs,
+        opts.beside.follows_stale,
         (&params, &snapshot, now),
         &mut rows,
         &mut states,
@@ -2454,14 +2455,14 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
 /// at most [`REORG_ASKS_PER_PASS`] words a pass; bounded by our own
 /// transactions, never a sweep.
 ///
-/// With `monitor_runs` the episode's follow-up is the toolbox's
+/// With `monitor_follows` the episode's follow-up is the toolbox's
 /// (`reask_lost_proof` after its demotion): the row is marked `monitor`,
 /// once, and nothing is read or announced here, so the daemon makes one
 /// status read and at most one announce per episode, not two.
 async fn follow_up_stale<V: WalletServices + ?Sized, H: Headers>(
     storage: &StorageSqlx,
     services: &V,
-    monitor_runs: bool,
+    monitor_follows: bool,
     (params, headers, observed): (&Params, &H, Timestamp),
     rows: &mut [TrackedRow],
     states: &mut HashMap<TxId, State>,
@@ -2478,7 +2479,7 @@ async fn follow_up_stale<V: WalletServices + ?Sized, H: Headers>(
         if !matches!(state.word(), Word::Stale) || row.follow_up.is_some() {
             continue;
         }
-        if monitor_runs {
+        if monitor_follows {
             row.follow_up = Some("monitor".to_string());
             report.stale_to_monitor.push(row.txid.clone());
             continue;
@@ -2540,11 +2541,8 @@ async fn follow_up_stale<V: WalletServices + ?Sized, H: Headers>(
                 continue;
             }
         };
-        let results = match services
-            .post_beef(&beef, std::slice::from_ref(&row.txid))
-            .await
-        {
-            Ok(results) => results,
+        let posted = match crate::host_post::post(storage, services, &beef, &row.txid).await {
+            Ok(posted) => posted,
             Err(e) => {
                 report
                     .faults
@@ -2552,6 +2550,13 @@ async fn follow_up_stale<V: WalletServices + ?Sized, H: Headers>(
                 continue;
             }
         };
+        if let Some(e) = &posted.unrecorded {
+            report.faults.push(format!(
+                "{}: announced, and its answer was not recorded: {e}",
+                row.txid
+            ));
+        }
+        let results = posted.words;
         if let Some((provider, status)) = refusal_hint(&results, &row.txid) {
             let label = status.label();
             let source = format!("{provider}|{label}");
@@ -4633,8 +4638,12 @@ pub(crate) mod tests {
             },
             lock - 3600,
         );
+        let mut beef = Beef::new();
+        let raw = crate::test_support::fixture_raw(txid);
+        beef.merge_raw_tx(raw, None).unwrap();
+        let beef = beef.to_binary().unwrap();
         let again = Reannounce {
-            beef: vec![1, 2, 3],
+            beef,
             at: lock,
             on_accept: None,
         };

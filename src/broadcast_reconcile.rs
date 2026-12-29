@@ -98,6 +98,7 @@ use crate::broadcast_verify::{
     BroadcastVerification, BroadcastVerifier, ChainIndexAnswer, NetworkEvidence, PresenceReport,
 };
 use crate::config::RefusedPaymentCoins;
+use crate::monitor_host::Beside;
 use crate::tracker_host::{SystemClock, TickOptions, TickReport};
 
 /// Default minutes an unproven transaction must be old before a chain-index
@@ -861,16 +862,15 @@ pub fn spawn_serve_loop(
     db_path: &str,
 ) -> tokio::task::JoinHandle<()> {
     let sse = arcade_sse_for(&config.services, config.chain(), db_path);
-    spawn_served_loop(wallet, config, sse, None, false)
+    spawn_served_loop(wallet, config, sse, None, Beside::default())
 }
 
 /// The served loop with the SSE stream named by the caller: `daemon` passes
 /// none, its monitor holds Arcade's stream. `feed`: the caller reads the
 /// header service's chain-event feed, and each pass pulls it before its
 /// tick ([`run_served_pass`]). With the pass off the caller pulls the
-/// feed at use instead ([`crate::chain_feed::FeedAtUse`]). `monitor_runs`: the caller runs the
-/// toolbox's monitor, whose reorg and review tasks follow a `stale` episode
-/// up at the broadcasters, so the pass does not ([`TickOptions::monitor_runs`]).
+/// feed at use instead ([`crate::chain_feed::FeedAtUse`]). `beside`: what the
+/// monitor the caller runs does, and the pass then does not.
 /// With the pass off (`BROADCAST_RECONCILE=0`) the same task runs the
 /// refusal holds' close step alone at the same interval
 /// ([`close_step_alone`]), so a hold whose payment is posted after the
@@ -880,10 +880,10 @@ pub fn spawn_served_loop(
     config: &crate::config::Config,
     sse: Option<ArcadeSse>,
     feed: Option<crate::chain_feed::FeedPuller>,
-    monitor_runs: bool,
+    beside: Beside,
 ) -> tokio::task::JoinHandle<()> {
     let tracker = TickOptions {
-        monitor_runs,
+        beside,
         ..TickOptions::from_config(config)
     };
     let interval_secs = config.reconcile.interval_secs;
@@ -894,7 +894,7 @@ pub fn spawn_served_loop(
             tracker_max_asks = tracker.max_asks,
             sse = sse.is_some(),
             feed_pulled = feed.is_some(),
-            monitor_runs,
+            ?beside,
             "broadcast reconcile loop started"
         );
         LoopMode::Pass(Box::new(PassParts { sse, feed }))

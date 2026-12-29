@@ -11,6 +11,7 @@ use anyhow::{anyhow, Result};
 use bsv_sdk::transaction::{Beef, MerklePath, Transaction};
 use bsv_sdk::wallet::{InternalizeActionArgs, InternalizeOutput, WalletPayment};
 use bsv_tracker::{Clock, Hint, HintStatus};
+use bsv_wallet_cli::host_post;
 use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 
 use crate::atomic_beef;
@@ -53,9 +54,8 @@ pub(crate) struct ClaimPost {
     pub answer: PostAnswer,
 }
 
-/// Post the claim through the wallet's broadcasters (`post_beef`: the
-/// ladder the wallet's own sends use, with its broadcast memory), never a
-/// post of our own to an explorer. An error is "could not post"; a refusal
+/// Post the claim through the wallet's broadcasters (the ladder the wallet's
+/// own sends use, with its broadcast memory), never a post to an explorer. An error is "could not post"; a refusal
 /// is an answer.
 ///
 /// The BEEF is the deposit and the claim. The deposit carries its merkle
@@ -67,7 +67,12 @@ pub(crate) struct ClaimPost {
 /// that records the claim (#634, [`claim_not_recordable`]): a BEEF it
 /// would refuse as not judged is refused here by name, nothing posted.
 /// `None` asks nothing (a store word the door's policy does not read).
+///
+/// The post is on the wallet library's record ([`host_post`]): one that
+/// carries a payment of the wallet's that has ended is refused, nothing
+/// posted.
 pub(crate) async fn broadcast_claim<V: WalletServices>(
+    storage: &StorageSqlx,
     services: &V,
     genesis: Option<u32>,
     deposit_raw: &[u8],
@@ -107,14 +112,13 @@ pub(crate) async fn broadcast_claim<V: WalletServices>(
         return Err(anyhow!(refusal));
     }
 
-    let results = services
-        .post_beef(&beef, std::slice::from_ref(&claim_txid))
+    let posted = host_post::post(storage, services, &beef, &claim_txid)
         .await
         .map_err(|e| anyhow!("broadcast failed: {e}"))?;
     Ok(ClaimPost {
         claim_txid,
         beef,
-        answer: tracker_host::read_post(&results),
+        answer: tracker_host::read_post(&posted.words),
     })
 }
 
@@ -228,7 +232,7 @@ pub(crate) async fn announce_claim<V: WalletServices, C: Clock>(
 ) -> Result<ClaimOutcome> {
     // The door that records the claim judges by its store's own chain.
     let genesis = bsv_wallet_cli::genesis::door_genesis_height(storage);
-    let post = broadcast_claim(services, genesis, deposit_raw, claim_raw).await?;
+    let post = broadcast_claim(storage, services, genesis, deposit_raw, claim_raw).await?;
     let record = claim_record(&post.beef, claim_raw, pay_script)?;
     let now = clock.now();
     let early = now < lock_until;
@@ -304,6 +308,9 @@ mod genesis_tests;
 
 #[cfg(test)]
 mod unmined_tests;
+
+#[cfg(test)]
+mod record_tests;
 
 #[cfg(test)]
 mod tests {
@@ -384,7 +391,7 @@ mod tests {
             }))
             .build();
 
-        let post = broadcast_claim(&services, Some(620_538), &deposit, &claim)
+        let post = broadcast_claim(&storage().await, &services, Some(620_538), &deposit, &claim)
             .await
             .unwrap();
         assert_eq!(
@@ -420,7 +427,7 @@ mod tests {
                 notes: vec![],
             }))
             .build();
-        let post = broadcast_claim(&services, Some(620_538), &deposit, &claim)
+        let post = broadcast_claim(&storage().await, &services, Some(620_538), &deposit, &claim)
             .await
             .unwrap();
         assert!(matches!(post.answer, PostAnswer::Accepted { .. }));

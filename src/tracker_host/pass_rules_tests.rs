@@ -112,9 +112,9 @@ fn the_pass_takes_its_age_its_asks_and_its_spend_depth_from_the_configuration() 
             options.age_threshold,
             options.max_asks,
             options.spend_depth,
-            options.monitor_runs,
+            options.beside,
         ),
-        (1234, 7, 3, false)
+        (1234, 7, 3, crate::monitor_host::Beside::default())
     );
 
     config.host.spend_depth = 0;

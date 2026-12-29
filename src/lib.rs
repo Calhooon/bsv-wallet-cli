@@ -8,6 +8,9 @@ pub mod config;
 pub mod explorers;
 pub mod genesis;
 pub mod gift;
+pub mod host_post;
+#[cfg(test)]
+mod host_post_tests;
 pub mod log_once;
 pub mod monitor_host;
 pub mod proof_length;

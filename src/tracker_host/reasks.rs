@@ -30,7 +30,7 @@ use bsv_tracker::{
     Evidence, Headers, HintStatus, HostAction, Input, Params, ProofFetcher, Reask, State,
     Timestamp, TxId, Word,
 };
-use bsv_wallet_toolbox::{Error, StorageSqlx, WalletServices, WalletStorageProvider};
+use bsv_wallet_toolbox::{StorageSqlx, WalletServices};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
@@ -40,6 +40,7 @@ use super::{
     MAX_ASKS_PER_TX, MAX_BACKOFF_DOUBLINGS, REORG_ASKS_PER_PASS,
 };
 use crate::competitor_depth::{Judge, Named};
+use crate::host_post;
 
 /// Where the age of an `announced` or `seen` word is counted from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -447,30 +448,19 @@ impl<'a, V: WalletServices + ?Sized> Acting<'a, V> {
                 return Ok(());
             }
         };
-        let txids = std::slice::from_ref(&txid);
-        let post = match self.storage.host_post(&beef, txids).await {
-            Ok(post) => post,
-            Err(Error::FailedAncestor { txid: ended }) => {
-                fault(format!("not posted again: {ended} has ended"));
-                return Ok(());
-            }
+        let posted = match host_post::post(self.storage, self.services, &beef, &txid).await {
+            Ok(posted) => posted,
             Err(e) => {
-                fault(format!("not posted again: its start was not written: {e}"));
+                fault(format!("not posted again: {e}"));
                 return Ok(());
             }
         };
-        let words = match self.services.post_beef(&beef, txids).await {
-            Ok(words) => words,
-            Err(e) => {
-                fault(format!("could not post again: {e}"));
-                return Ok(());
-            }
-        };
-        if let Err(e) = post.report(&words).await {
+        if let Some(e) = posted.unrecorded {
             fault(format!(
                 "posted again, and its answer was not recorded: {e}"
             ));
         }
+        let words = posted.words;
         let said = match (refusal_hint(&words, &txid), read_post(&words)) {
             (Some(refused), _) => Some(refused),
             (None, PostAnswer::Accepted { provider }) => Some((provider, HintStatus::Accepted)),
