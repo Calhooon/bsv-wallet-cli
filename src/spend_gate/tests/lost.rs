@@ -4,7 +4,10 @@
 
 use super::failed_creator::{by_hand, flag, library, refusal, send_of, UNMANAGED};
 use super::must_spend::{all_of, world, World};
-use super::{in_other_basket, named_input, pay, CreateActionArgs, WalletInterface, WriteOne};
+use super::{
+    create_action, create_action_from, in_other_basket, named_input, opts, pay, served_gate_error,
+    CreateActionArgs, WalletInterface, WriteOne,
+};
 use bsv_sdk::wallet::{Outpoint, RelinquishOutputArgs, SendWithResultStatus};
 use bsv_sdk::WalletRefusalClass::{InsufficientFunds, InvalidParameter};
 
@@ -325,4 +328,74 @@ async fn a_relinquished_coin_is_not_marked() {
     let done = world.wallet.relinquish_output(args, Some("gate.local"));
     assert!(done.await.unwrap().relinquished);
     assert_eq!(row(&world, id).await, (1, None));
+}
+
+/// THE DOOR'S ANSWER for a coin marked not spendable, by the pick, named in
+/// `inputs` and by `--from`: the library's, whoever marked it, with nothing
+/// written. The spend guard's coin named in `inputs` is played without a
+/// stored parent, so the library asks for that first.
+#[tokio::test]
+async fn the_door_answers_for_a_coin_marked_not_spendable() {
+    for way in WAYS {
+        for basket_coin in [true, false] {
+            let case = format!("{way:?}, basket coin {basket_coin}");
+            let world = lost(way, basket_coin).await;
+            // Its own per store: the options keep the headers read.
+            let gate = opts(1, true);
+            let (txid, id) = world.named.clone();
+            // The other coin is taken: nothing else could pay.
+            flag(&world, world.other, false).await;
+            let before = all_of(&world).await;
+
+            let answer = create_action(&world.wallet, pay(1_000), "gate.local", &gate).await;
+            let (status, body) = served_gate_error(answer.unwrap_err()).await;
+            println!("the pick, {case}: {status} {body}");
+            assert_eq!((status, &body["code"]), (402, &"INSUFFICIENT_FUNDS".into()));
+            assert_eq!(body["held"], serde_json::json!([]), "{case}");
+            assert_eq!(body["offeredSatoshis"], 0, "{case}");
+
+            let mut args = pay(1_000);
+            args.inputs = Some(vec![named_input(&txid)]);
+            let answer = create_action(&world.wallet, args, "gate.local", &gate).await;
+            let inputs = served_gate_error(answer.unwrap_err()).await;
+            let from = [(txid.clone(), 0)];
+            let answer =
+                create_action_from(&world.wallet, pay(1_000), "gate.local", &gate, &from).await;
+            let from = served_gate_error(answer.unwrap_err()).await;
+            let in_inputs = match (basket_coin, way) {
+                (true, Way::Guard) => "ancestor(s) not stored".to_string(),
+                (true, _) => marked(&txid),
+                (false, _) => UNMANAGED.to_string(),
+            };
+            let by_from = if basket_coin {
+                "is not wallet-managed change"
+            } else {
+                "is spent or reserved"
+            };
+            for ((status, body), said) in [(inputs, in_inputs.as_str()), (from, by_from)] {
+                println!("named, {case}: {status} {body}");
+                assert_eq!((status, &body["code"]), (400, &"VALIDATION_ERROR".into()));
+                assert!(body["message"].as_str().unwrap().contains(said), "{case}");
+            }
+            assert_eq!(all_of(&world).await, before, "{case}: nothing written");
+            assert_eq!(row(&world, id).await, (0, None), "{case}");
+        }
+    }
+}
+
+/// THE DOOR'S ANSWER for a `sendWith` over such a coin: the gate's own hold,
+/// at once or later, alone or beside a new action. Nothing is written.
+#[tokio::test]
+async fn the_door_holds_a_send_with_over_a_coin_marked_not_spendable() {
+    for (beside, delayed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (world, txid) = prepared_over_a_marked_coin().await;
+        let before = all_of(&world).await;
+        let args = send_of(txid, beside, delayed);
+        let answer = create_action(&world.wallet, args, "gate.local", &opts(1, true)).await;
+        let (status, body) = served_gate_error(answer.unwrap_err()).await;
+        assert_eq!((status, &body["code"]), (403, &"INPUT_NOT_OFFERED".into()));
+        assert_eq!(body["held"][0]["word"], "lost");
+        assert_eq!(body["held"][0]["reason"], super::LOST);
+        assert_eq!(all_of(&world).await, before, "nothing written");
+    }
 }

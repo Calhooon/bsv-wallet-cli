@@ -93,7 +93,7 @@ pub async fn pre_genesis_coins(coins: UserCoins<'_>, genesis: u32) -> Result<Vec
 /// ([`crate::genesis::unproven_spend_of_pre_genesis_coin`]), or an input of
 /// it, or of an unproven ancestor of ours, whose source's record proves it
 /// below the height (at most [`PRE_GENESIS_WALK`] transactions). A coin its
-/// own record holds (frozen, lost) is the gate's already. Reads only.
+/// own record holds (frozen) is the gate's already. Reads only.
 ///
 /// # Errors
 ///
