@@ -143,7 +143,6 @@ async fn an_unrelated_proven_candidate_does_not_pause_the_named_door() {
             &services,
             &served_pause(1, true),
             &[(live.clone(), 0).into()],
-            &[],
             true,
         )
         .await
@@ -203,7 +202,6 @@ async fn a_proven_ancestor_still_retries_on_both_doors() {
         &services,
         &opts(1, true),
         &[(d, 0).into()],
-        &[],
         true,
     )
     .await
@@ -294,7 +292,6 @@ async fn a_wallet_without_dead_candidates_keeps_its_call_history() {
                 &services,
                 &opts(1, true),
                 &[(m.clone(), 0), (d.clone(), 0), (p.clone(), 0)].map(Into::into),
-                &[],
                 retry,
             )
             .await
@@ -351,7 +348,7 @@ async fn later_heir_doors(
     let coins = UserCoins::new(&store.0, store.1 .0);
     let gate = opts(1, true);
     let named: Vec<NamedInput> = named.iter().cloned().map(Into::into).collect();
-    let door = assess_named(coins, &services, &gate, &named, &[], true);
+    let door = assess_named(coins, &services, &gate, &named, true);
     let (held, ()) = tokio::join!(door, tip_after(&services, recover));
     let tips = services.call_count("get_chain_tip_header");
     (a, held.unwrap(), tips)

@@ -157,7 +157,7 @@ async fn the_change_built_on_a_named_payment_is_held_and_every_sum_says_so() {
 
     let coins = UserCoins::new(&family.storage, family.user);
     let named = [(family.child.clone(), 0).into()];
-    let named = assess_named(coins, &short, &opts(2, true), &named, &[], false).await;
+    let named = assess_named(coins, &short, &opts(2, true), &named, false).await;
     let named: Result<Vec<HeldCoin>, GateError> = named;
     assert_eq!(named.unwrap()[0].reason, coin.reason);
 

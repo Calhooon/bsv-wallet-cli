@@ -57,7 +57,7 @@ impl Family {
         let plain = self.offered_at(&short, 2).await.contains(&change);
         let coins = UserCoins::new(&self.storage, self.user);
         let named = [(self.parent.clone(), 0).into()];
-        let held = assess_named(coins, &short, &opts(2, true), &named, &[], false).await;
+        let held = assess_named(coins, &short, &opts(2, true), &named, false).await;
         let held: Vec<HeldCoin> = held.unwrap();
         let why = held.into_iter().next().map(|coin| {
             let known = [PRODUCED, LOST]

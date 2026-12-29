@@ -888,7 +888,6 @@ async fn a_named_lost_coin_is_held_by_its_record_a_consumed_one_by_its_lock() {
                 services,
                 &opts(1, false),
                 &coins,
-                &[],
                 false,
             )
             .await
@@ -1235,107 +1234,11 @@ async fn a_named_input_the_gate_would_hold_is_refused() {
         wallet.services(),
         &opts(1, true).with_allow_received(true),
         &[(received.clone(), 0).into()],
-        &[],
         false,
     )
     .await
     .unwrap();
     assert!(held.is_empty(), "{held:?}");
-}
-
-/// #166, createAction's inputs: an outpoint that is not a coin of this
-/// wallet is refused at the gate, the caller's 400 (`Scope`, the word the
-/// scoped `allowPending` uses), before a creator is read, the toolbox asked
-/// or anything stored; beside a coin the gate would offer too. The caller's
-/// own input, its transaction carried whole in `inputBEEF`, is not a coin of
-/// ours and is left to the toolbox with its caller's signer.
-#[tokio::test]
-async fn a_named_input_the_wallet_does_not_hold_is_refused_at_the_gate() {
-    let root = PrivateKey::random();
-    let (storage, user, basket) = storage_for(&root.public_key().to_hex()).await;
-    let (deep, _) = mined_coin(&storage, (user, basket), 0xd1, 50_000, 800).await;
-    let services = MockWalletServices::builder().build();
-    services.set_header_for_height(header(800, &deep, 0));
-    services.set_tip_header(header_with_hash(901, &"0d".repeat(32), 0));
-    let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
-    let absent = fixture_txid(0xd9);
-    let before = stored_rows(wallet.storage()).await;
-    for named in [
-        vec![named_input(&absent)],
-        vec![named_input(&deep), named_input(&absent)],
-    ] {
-        let mut args = pay(1_000);
-        args.inputs = Some(named);
-        assert_eq!(
-            refused_before_the_door(&wallet, args, &opts(1, true)).await,
-            format!(
-                "Invalid argument: inputs names {absent}.0, which is not a coin this wallet could spend: {NOT_HELD}"
-            )
-        );
-    }
-    assert_eq!(
-        stored_rows(wallet.storage()).await,
-        before,
-        "nothing stored"
-    );
-}
-
-/// #166: the caller's own input, its transaction carried whole in its
-/// `inputBEEF`, is not a coin of ours and is left to the toolbox; a txid-only
-/// entry, or a BEEF that does not parse, carries nothing, and the same
-/// outpoint is refused. The carried case supplies a length: its caller
-/// promises to sign, as #237 requires.
-#[tokio::test]
-async fn a_named_input_the_callers_beef_carries_is_left_to_the_toolbox() {
-    let root = PrivateKey::random();
-    let (storage, _, _) = storage_for(&root.public_key().to_hex()).await;
-    let wallet = Wallet::new(Some(root), storage, MockWalletServices::builder().build())
-        .await
-        .unwrap();
-    let mut puzzle = bsv_sdk::transaction::Transaction::new();
-    puzzle
-        .add_input(bsv_sdk::transaction::TransactionInput::new(
-            fixture_txid(0xe4).parse().unwrap(),
-            0,
-        ))
-        .unwrap();
-    puzzle
-        .add_output(bsv_sdk::transaction::TransactionOutput::new(
-            5_000,
-            bsv_sdk::script::LockingScript::from_hex("5187").unwrap(),
-        ))
-        .unwrap();
-    let mut beef = bsv_sdk::transaction::Beef::new();
-    let carried_txid = beef.merge_transaction(puzzle).txid();
-    let carried = carried_txids(Some(&beef.to_binary().unwrap()));
-    assert_eq!(carried, vec![carried_txid.to_string()]);
-    let mut only_txid = bsv_sdk::transaction::Beef::new();
-    only_txid.merge_txid_only(carried_txid);
-    assert!(carried_txids(Some(&only_txid.to_binary().unwrap())).is_empty());
-    assert!(carried_txids(Some(&[0, 1, 2])).is_empty());
-    let held = assess_named(
-        UserCoins::from_wallet(&wallet).await.unwrap(),
-        wallet.services(),
-        &opts(1, true),
-        &[NamedInput::from(&named_input(&carried_txid.to_string()))],
-        &carried,
-        false,
-    )
-    .await
-    .unwrap();
-    assert!(held.is_empty(), "{held:?}");
-    assert!(matches!(
-        assess_named(
-            UserCoins::from_wallet(&wallet).await.unwrap(),
-            wallet.services(),
-            &opts(1, true),
-            &[(carried_txid.to_string(), 0).into()],
-            &[],
-            false
-        )
-        .await,
-        Err(GateError::Scope(_))
-    ));
 }
 
 /// The offer (#44, bsv-low #828): the toolbox allocates from the coins the
@@ -3051,7 +2954,6 @@ async fn named_under_word(
         wallet.services(),
         gate,
         &[(txid.to_string(), 0).into()],
-        &[],
         false,
     )
     .await

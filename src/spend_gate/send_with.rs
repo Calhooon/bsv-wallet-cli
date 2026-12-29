@@ -240,7 +240,7 @@ async fn judge<V: WalletServices + ?Sized>(
     let mut held = Vec::new();
     for (word, inputs) in under {
         let opts = opts.clone().with_allow_pending(word);
-        held.extend(assess_named(coins, services, &opts, &inputs, &[], true).await?);
+        held.extend(assess_named(coins, services, &opts, &inputs, true).await?);
     }
     reject_held(held)
 }
