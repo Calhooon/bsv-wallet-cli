@@ -220,6 +220,8 @@ class Stub {
         : done(404, { status: 'error', value: null, error: 'header range unavailable' });
     }
     if (route === '/getPresentHeight') return done(200, frame(this.chain.height()));
+    // The chain-event feed a daemon's pass pulls: caught up, nothing journaled.
+    if (route === '/events') return done(200, { events: [], hasMore: false });
     if (route === '/findChainTipHeaderHex') return done(200, frame(header(this.chain.tip())));
     if (route === '/findHeaderHexForHeight') {
       const height = Number(url.searchParams.get('height'));
