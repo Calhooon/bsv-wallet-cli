@@ -1,9 +1,9 @@
-//! Two writers of one row. The pass, the spend guard and the doors each load
-//! a row, ask services, step its state and store it, from different tasks. A
-//! row therefore keeps what it was loaded as, and the one writer of a row
-//! reads it again inside its own write: where another task wrote since, both
-//! writes are joined and the state is the replay of the joined row, so
-//! neither loses the other's.
+//! Two writers of one row. The feed's delivery, the tick, the door, `heard`
+//! and `beaten::keep` each load a row, step its state and store it, from
+//! different tasks. A row therefore keeps what it was loaded as, and the one
+//! writer of a row reads it again inside its own write: where another task
+//! wrote since, both writes are joined and the state is the replay of the
+//! joined row, so neither loses the other's.
 
 use anyhow::Result;
 use bsv_tracker::{CheckError, Headers, Params, State, Word};
@@ -57,8 +57,10 @@ pub(super) struct Joined {
     pub(super) state: State,
     /// The word the other task stored.
     pub(super) word: Option<String>,
-    /// The headers this task read do not reach the path the other one stored:
-    /// that task's word stands, and only what this one heard is written.
+    /// The path the other task stored was not checked by the headers this one
+    /// read: they do not reach it, or hold another block at its height. That
+    /// task's word, height and header stand, and only what this one heard is
+    /// written.
     pub(super) unread: bool,
 }
 
@@ -83,13 +85,15 @@ pub(super) async fn joined<H: Headers>(
         return Ok(None);
     }
     let word = theirs.stored_word.clone();
-    let mut row = join(base, row, theirs, state);
+    let (mut row, their_path) = join(base, row, theirs, state);
     row.read_subject(storage).await?;
     let (state, fault) = row.replay(params, headers);
-    let unread = matches!(
-        fault,
-        Some(CheckError::Headers(_) | CheckError::Unavailable(_))
-    );
+    let unread = match fault {
+        Some(CheckError::Headers(_) | CheckError::Unavailable(_)) => true,
+        // The task that stored the path checked it, on headers of its own.
+        Some(_) => their_path,
+        None => false,
+    };
     Ok(Some(Joined {
         row,
         state,
@@ -142,7 +146,13 @@ fn beyond<T: PartialEq>(all: Vec<T>, known: &[T]) -> impl Iterator<Item = T> + u
     all.into_iter().filter(|one| !known.contains(one))
 }
 
-fn join(base: &TrackedRow, mine: &TrackedRow, theirs: TrackedRow, state: &State) -> TrackedRow {
+/// The joined row, and whether its path is one the other task stored since.
+fn join(
+    base: &TrackedRow,
+    mine: &TrackedRow,
+    theirs: TrackedRow,
+    state: &State,
+) -> (TrackedRow, bool) {
     // The hints of both, theirs first: they were stored first.
     let mut hints = theirs.hints;
     for hint in &mine.hints {
@@ -195,7 +205,7 @@ fn join(base: &TrackedRow, mine: &TrackedRow, theirs: TrackedRow, state: &State)
         &again(mine),
         (theirs.reannounce_beef, theirs.reannounce_at),
     );
-    TrackedRow {
+    let row = TrackedRow {
         txid: mine.txid.clone(),
         built: pick(&base.built, &mine.built, theirs.built),
         stored_word: mine.stored_word.clone(),
@@ -212,5 +222,6 @@ fn join(base: &TrackedRow, mine: &TrackedRow, theirs: TrackedRow, state: &State)
         follow_up: pick(&base.follow_up, &mine.follow_up, theirs.follow_up),
         subject: None,
         loaded: Loaded::default(),
-    }
+    };
+    (row, their_path)
 }
