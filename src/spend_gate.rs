@@ -102,7 +102,9 @@
 //! Coins a caller names (`createAction`'s `inputs`) pass the same per-coin judgment ([`assess_named`]); a named coin
 //! the gate would hold refuses the action with the same `held[]` listing
 //! (the charter's `onCreate`: every input offerable). Its record is read
-//! before its creator (#197, #219): frozen, spent by, then the unspendable
+//! before its creator (#197, #219): frozen, spent by a payment prepared with
+//! `noSend` (any other coin an action of ours spends or has reserved is the
+//! library's to refuse, #746), then the unspendable
 //! record (`spendable = 0`, no spender). That record is held whatever its
 //! transaction's status: `lost` with `lost: the store marks it not spendable`
 //! on `completed` or `unproven`; `failed` with `its transaction is failed:
@@ -935,7 +937,8 @@ impl Refusal {
 
 /// A command's gated `createAction`: under `--json` a refusal is printed as
 /// [`Refusal::to_json`] on stdout and the process exits 1, as the text
-/// refusal does, and so is the store busy, as [`busy_json`] (#44);
+/// refusal does, and so is the store busy, as [`busy_json`] (#44), and the
+/// caller's own error, this wallet's or the library's, as `{code, message}`;
 /// anything else is returned as it was.
 pub fn refused_as_json<T>(
     result: std::result::Result<T, GateError>,
@@ -951,10 +954,16 @@ pub fn refused_as_json<T>(
             println!("{}", busy_json(&e.to_string()));
             std::process::exit(1);
         }
-        Err(GateError::Scope(message)) if json => {
+        Err(
+            e @ (GateError::Scope(_)
+            | GateError::Wallet(bsv_sdk::Error::WalletRefusal {
+                class: WalletRefusalClass::InvalidParameter,
+                ..
+            })),
+        ) if json => {
             println!(
                 "{}",
-                serde_json::json!({"code": Kind::Validation.code(), "message": message})
+                serde_json::json!({"code": Kind::Validation.code(), "message": e.to_string()})
             );
             std::process::exit(1);
         }
@@ -1846,8 +1855,9 @@ impl From<&bsv_sdk::wallet::CreateActionInput> for NamedInput {
 }
 
 /// The coins a caller named (`createAction`'s `inputs`), judged coin by
-/// coin in record order: frozen, locked (`spent_by`), then an
-/// unspendable record with no spender. Its transaction's status names that
+/// coin in record order: frozen, locked (`spent_by`, where
+/// [`named_record_hold`] still reads it; elsewhere the library refuses such a
+/// coin, #746), then an unspendable record with no spender. Its transaction's status names that
 /// hold: lost on `completed` or `unproven`, failed on `failed`, otherwise
 /// not spendable until sent. A failed transaction holds even with flag 1;
 /// a live coin with flag 1 reads its creator. Returns every named coin it
@@ -2002,7 +2012,8 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
     Ok(held)
 }
 
-/// A named coin's record before its creator: frozen, spent by, then `spendable = 0` with no spender.
+/// A named coin's record before its creator: frozen, spent by (below), then
+/// `spendable = 0` with no spender.
 /// That record always holds: lost on `completed` or `unproven`, failed on
 /// `failed`, otherwise its status with `not spendable until it is sent`.
 /// A failed coin is held whatever its flag; only a live coin with flag 1
@@ -2010,7 +2021,12 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
 /// `spent by <holder>`, while this door adds `(unproven)` or `(failed)`.
 /// Its broader status refusal belongs to the scoped domain (#63, #197).
 /// `payment` is the action the coin is judged for when it already spends it
-/// ([`send_with`]): its own lock is not a hold.
+/// ([`send_with`]): its own lock is not a hold, another action's is.
+///
+/// With no `payment`, a coin another action spends or has reserved is the
+/// library's to refuse (#746), but for one a `noSend` payment spends: such
+/// a payment is its preparer's alone until it is sent ([`send_with`]), so its
+/// coin keeps this wallet's own answer.
 fn named_record_hold(
     row: &SqliteRow,
     frozen: bool,
@@ -2020,13 +2036,14 @@ fn named_record_hold(
         return Some(("frozen".to_string(), FROZEN.to_string()));
     }
     let spent_by: Option<i64> = row.get("spent_by");
-    let own = spent_by.is_some() && spent_by == payment;
-    if spent_by.is_some() && !own {
+    let spender_status: Option<String> = row.get("spender_status");
+    let ours = payment.is_some() || spender_status.as_deref() == Some("nosend");
+    if ours && spent_by.is_some() && spent_by != payment {
         return Some((
             "locked".to_string(),
             spent_by_reason(
                 &row.get::<Option<String>, _>("holder").unwrap_or_default(),
-                row.get::<Option<String>, _>("spender_status").as_deref(),
+                spender_status.as_deref(),
             ),
         ));
     }
