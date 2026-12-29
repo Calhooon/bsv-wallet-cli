@@ -176,6 +176,8 @@ fn the_pass_line_names_every_count() {
         asked: 4,
         mined: n(1),
         no_proof: n(2),
+        competitors_read: n(1),
+        posted: n(2),
         moved: n(3),
         reannounced: n(1),
         not_final: n(1),
@@ -190,7 +192,7 @@ fn the_pass_line_names_every_count() {
         report.summary(),
         "tracker tick: 5 tracked (1 new), 3 proven creator(s) adopted (1 mined, 2 proof failed), \
          2 hint(s), 1 announced again (1 still not final), 4 re-ask(s): 1 mined, 2 without a \
-         proof, 3 moved, 5 stale followed up (1 known, 2 announced, 1 refused (a hint), 1 \
+         proof, 1 competitor read(s), 2 posted again by age, 3 moved, 5 stale followed up (1 known, 2 announced, 1 refused (a hint), 1 \
          the monitor's), 2 fault(s)"
     );
 }

@@ -146,7 +146,9 @@ pub(crate) async fn read_on(conn: &mut SqliteConnection, txid: &str) -> Result<B
 /// The one place a competitor's proof leaves a row. A write without the proof
 /// `was` had opens again, itself, the holds that proof ended, so no order of
 /// two writers leaves one ended on a proof that is gone; and the re-ask for
-/// the payment's own proof starts over.
+/// the payment's own proof starts over. With no other proof in its place the
+/// word comes back from the conflict, which the row keeps
+/// ([`super::reasks::Acts`]).
 ///
 /// # Errors
 ///
@@ -172,6 +174,9 @@ pub async fn keep<V: WalletServices + ?Sized>(
     if dropped {
         row.asks = 0;
         row.next_ask_at = None;
+        if kept.proof.is_none() {
+            row.acts.came_back();
+        }
     }
     headers.extend(services, row.heights()).await;
     let (state, _) = row.replay(&opts.params(), headers);

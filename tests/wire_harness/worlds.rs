@@ -689,7 +689,7 @@ impl World {
                 for sql in [
                     "INSERT INTO tracker_meta (key, value) VALUES ('feed_status', 'not json')",
                     "DROP TABLE tracker_states",
-                    "CREATE TABLE tracker_states (txid TEXT PRIMARY KEY, chain TEXT NOT NULL DEFAULT '[]', verdict TEXT, follow_up TEXT)",
+                    "CREATE TABLE tracker_states (txid TEXT PRIMARY KEY, chain TEXT NOT NULL DEFAULT '[]', verdict TEXT, follow_up TEXT, acts TEXT)",
                 ] {
                     sqlx::query(sql).write_on(storage).await.unwrap();
                 }
