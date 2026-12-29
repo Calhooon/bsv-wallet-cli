@@ -70,7 +70,7 @@ async fn main() -> Result<()> {
         // refused rows marked and exits 1, `init` asks no setting and runs
         // without them, and every other command refuses naming them all.
         Err(refused) => match &cli.command {
-            Commands::Config => return commands::config::run(&refused.config, cli.json),
+            Commands::Config => return commands::config::run(&refused.config, cli.json).await,
             Commands::Init { .. }
                 if !refused
                     .errors
@@ -276,7 +276,7 @@ async fn main() -> Result<()> {
             commands::services::run(&config, cli.json).await?;
         }
         Commands::Config => {
-            commands::config::run(&config, cli.json)?;
+            commands::config::run(&config, cli.json).await?;
         }
         Commands::Ui { ui_port } => {
             let allowed =
