@@ -231,13 +231,16 @@ pub async fn keep_place(storage: &StorageSqlx, phase: Phase, row: i64) -> Result
 /// open hold, or a beaten payment's that no writer has opened yet.
 pub const HELD: &str = "an open hold of a refused or beaten payment keeps it";
 
+/// The sentence for a coin the spend guard marked ([`crate::spend_guard`]).
+pub const GUARDED: &str = "the spend guard holds it: no status source holds its transaction yet";
+
 /// Each record that keeps a coin off on purpose: its table, the sentence
 /// the report names it by, and the condition that it holds the coin (`?1`
 /// the output's row, `?2` its transaction lowercased, `?3` its vout).
 const RECORDS: [(&str, &str, &str); 7] = [
     (
         "spend_guard_holds",
-        "the spend guard holds it: no status source holds its transaction yet",
+        GUARDED,
         "SELECT 1 FROM spend_guard_holds WHERE output_id = ?1",
     ),
     (

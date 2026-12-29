@@ -367,13 +367,15 @@ async fn short(world: &World) -> serde_json::Value {
 }
 
 /// A spend the wallet can pay beside a marked coin is made, whoever marked it,
-/// and the marked coin is as it was: the listing is a refusal's alone.
+/// the marked coin is as it was, and the marked coins are not read for a
+/// listing: that read is a refusal's alone.
 #[tokio::test]
 async fn a_spend_beside_a_marked_coin_is_made() {
     for way in WAYS {
         let world = lost(way, false).await;
         let made = create_action(&world.wallet, pay(1_000), "gate.local", &opts(1, true)).await;
         assert!(made.unwrap().txid.is_some(), "{way:?}");
+        assert_eq!(super::super::marked_reads::taken(), 0, "{way:?}");
         assert_eq!(row(&world, world.named.1).await, (0, None), "{way:?}");
         assert!(row(&world, world.other).await.1.is_some(), "{way:?}");
     }
@@ -401,6 +403,11 @@ async fn a_marked_coin_held_twice_is_listed_once() {
     }
     let said = |word: &str, why: &str| vec![(word.to_string(), why.to_string())];
     let body = short(&world).await;
+    assert_eq!(
+        super::super::marked_reads::taken(),
+        1,
+        "one refusal, one read"
+    );
     assert_eq!(entries(&body, &txid), said("lost", super::LOST));
     super::freeze(storage, &txid, 7).await;
     let body = short(&world).await;
@@ -410,8 +417,9 @@ async fn a_marked_coin_held_twice_is_listed_once() {
 /// THE DOOR'S ANSWER for a coin marked not spendable, by the pick, named in
 /// `inputs` and by `--from`: the library's, whoever marked it, with nothing
 /// written. Short of funds, the person is told of the marked change that could
-/// have paid and of who marked it. The spend guard's coin named in `inputs` is played without a
-/// stored parent, so the library asks for that first.
+/// have paid, and of the spend guard where it made the mark. The guard's coin
+/// named in `inputs` is played without a stored parent, so the library asks for
+/// that first.
 #[tokio::test]
 async fn the_door_answers_for_a_coin_marked_not_spendable() {
     for way in WAYS {
