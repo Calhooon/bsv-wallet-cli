@@ -78,3 +78,28 @@ async fn a_task_that_fails_or_panics_is_logged() {
     assert_eq!(told[1].0, "fails");
     assert_eq!(told[2], ("panics", "it panicked"));
 }
+
+/// A pass that ran longer than the pace, and the next at its heels, as the
+/// loop makes them: the moment each was due is a pace after the other's, the
+/// looks are not. The gate waits for a look a full pace after the last ended.
+#[tokio::test]
+async fn a_look_waits_a_full_pace_from_the_end_of_the_last() {
+    let (storage, _, _) = crate::test_support::coins::storage_for(&"02".repeat(33)).await;
+    let storage = Arc::new(storage);
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("wallet.db");
+    std::fs::write(&db, "").unwrap();
+    let services = Arc::new(MockWalletServices::new());
+    let mut tasks = ServedTasks::new(db.to_str().unwrap(), storage.clone(), services);
+    let pace = tasks.look_every;
+    let gate = || async { storage.max_acceptable_proof_height().await.unwrap() };
+    let tip = Some((900, "aa"));
+
+    let due = Instant::now().checked_sub(pace * 3 / 2).unwrap();
+    tasks.run(tip, due).await;
+    tasks.run(tip, due + pace).await;
+    assert_eq!(gate().await, 0, "two looks at once open nothing");
+
+    tasks.run(tip, Instant::now() + pace).await;
+    assert_eq!(gate().await, 900, "a full pace later the tip still stood");
+}
