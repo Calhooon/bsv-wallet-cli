@@ -935,7 +935,8 @@ impl Refusal {
 
 /// A command's gated `createAction`: under `--json` a refusal is printed as
 /// [`Refusal::to_json`] on stdout and the process exits 1, as the text
-/// refusal does, and so is the store busy, as [`busy_json`] (#44);
+/// refusal does, and so is the store busy, as [`busy_json`] (#44), and the
+/// caller's own error, this wallet's or the library's, as `{code, message}`;
 /// anything else is returned as it was.
 pub fn refused_as_json<T>(
     result: std::result::Result<T, GateError>,
@@ -951,10 +952,16 @@ pub fn refused_as_json<T>(
             println!("{}", busy_json(&e.to_string()));
             std::process::exit(1);
         }
-        Err(GateError::Scope(message)) if json => {
+        Err(
+            e @ (GateError::Scope(_)
+            | GateError::Wallet(bsv_sdk::Error::WalletRefusal {
+                class: WalletRefusalClass::InvalidParameter,
+                ..
+            })),
+        ) if json => {
             println!(
                 "{}",
-                serde_json::json!({"code": Kind::Validation.code(), "message": message})
+                serde_json::json!({"code": Kind::Validation.code(), "message": e.to_string()})
             );
             std::process::exit(1);
         }

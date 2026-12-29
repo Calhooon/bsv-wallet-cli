@@ -455,5 +455,9 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "split/from_tests.rs"]
+mod from_tests;
+
+#[cfg(test)]
 #[path = "split/genesis_tests.rs"]
 pub(crate) mod genesis_tests;
