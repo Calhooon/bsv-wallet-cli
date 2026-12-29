@@ -766,7 +766,6 @@ struct LostCoins {
     storage: StorageSqlx,
     user: i64,
     services: MockWalletServices,
-    spender: String,
     /// (txid, output id) of the lost, the consumed and the spendable coin.
     lost: (String, i64),
     consumed: (String, i64),
@@ -822,7 +821,6 @@ async fn lost_coins() -> LostCoins {
         storage,
         user,
         services,
-        spender,
         lost: (lost, lost_id),
         consumed: (consumed, consumed_id),
         spendable: (spendable, spendable_id),
@@ -872,10 +870,10 @@ async fn the_offer_holds_a_lost_coin_by_its_record() {
     );
 }
 
-/// #165, a named input: the lost coin is held `lost`, the consumed coin
-/// `spent by` its spender, the spendable coin passes.
+/// #165, a named input: the lost coin is held `lost`, the spendable coin
+/// passes, and a consumed coin is the library's to refuse (#746, [`taken`]).
 #[tokio::test]
-async fn a_named_lost_coin_is_held_by_its_record_a_consumed_one_by_its_lock() {
+async fn a_named_lost_coin_is_held_by_its_record_a_consumed_one_is_the_librarys() {
     let w = lost_coins().await;
     let named = |coin: &(String, i64)| {
         let coins = [(coin.0.clone(), 0u32).into()];
@@ -903,13 +901,7 @@ async fn a_named_lost_coin_is_held_by_its_record_a_consumed_one_by_its_lock() {
             "lost: the store marks it not spendable".to_string()
         )]
     );
-    assert_eq!(
-        named(&w.consumed).await,
-        vec![(
-            "locked".to_string(),
-            format!("spent by {} (unproven)", w.spender)
-        )]
-    );
+    assert!(named(&w.consumed).await.is_empty(), "the library's");
     assert!(named(&w.spendable).await.is_empty());
 }
 
@@ -2892,12 +2884,14 @@ type ScopeReading = (
 
 /// The Lean's segment: received, frozen, spent by, lost on completed or
 /// unproven, failed, failed and frozen, and spent of failed. Both doors hold
-/// the same coins, with the scoped word's own refusal text.
+/// the same coins, with the scoped word's own refusal text, but for a spent
+/// one: the named door leaves it to the library (#746) unless its creator or
+/// its transaction's status holds it.
 /// Swapping spent-by/lost or lost/failed cannot fail these disjoint
 /// predicates; removing lost's status qualifier fails both table tests.
 const LEAN_SEGMENT_READINGS: [ScopeReading; 10] = [
     (0, None, None),
-    (2, Some("spent by "), Some(("locked", "spent by "))),
+    (2, Some("spent by "), None),
     (4, Some(LOST), Some(("lost", LOST))),
     (5, Some(FROZEN), Some(("frozen", FROZEN))),
     (
@@ -2907,8 +2901,16 @@ const LEAN_SEGMENT_READINGS: [ScopeReading; 10] = [
     ),
     (7, Some(LOST), Some(("lost", LOST))),
     (8, Some(FROZEN), Some(("frozen", FROZEN))),
-    (9, Some("spent by "), Some(("locked", "spent by "))),
-    (12, Some("spent by "), Some(("locked", "spent by "))),
+    (
+        9,
+        Some("spent by "),
+        Some(("failed", "its transaction is failed: never offered")),
+    ),
+    (
+        12,
+        Some("spent by "),
+        Some(("unknown", "the store holds no bytes")),
+    ),
     (13, Some(FROZEN), Some(("frozen", FROZEN))),
 ];
 
@@ -3002,7 +3004,8 @@ async fn a_named_coin_that_is_not_a_received_spendable_coin_is_refused_before_th
     assert_eq!(spent_count, 4, "nothing allocated");
 }
 
-/// The two doors agree on the Lean's segment, in `coinWord` order.
+/// The two doors agree on the Lean's segment, in `coinWord` order, but for a
+/// spent coin.
 #[tokio::test]
 async fn the_scoped_and_named_doors_agree_on_the_lean_segment() {
     assert_door_table(&LEAN_SEGMENT_READINGS).await;

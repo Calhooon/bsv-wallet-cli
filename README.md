@@ -773,6 +773,11 @@ judge: while no node holds the payment the answer is `409 CONFLICT`, `Payment
 held: <txid> is valid and held: ...`, whatever the action's word; ask again
 once a node holds it, and ask the payer for nothing. One kept in a named basket
 is held by the guard until the action says `allowPending: received`.
+A named coin another action of this wallet spends or has reserved is the
+library's to refuse too: `400` with `code` 5 and the other transaction under
+`competingTxs`, or `400 VALIDATION_ERROR` where that action is not signed yet.
+Only a coin a payment prepared with `noSend` spends is held by the guard
+(`spent by <txid> (unproven)`), until it is sent.
 Every named input is the caller's to sign; an outpoint the wallet does not
 hold reaches the toolbox's BEEF verification only when `inputBEEF` carries
 its whole transaction; otherwise the gate answers `400 VALIDATION_ERROR`,
@@ -782,7 +787,7 @@ or txid-only BEEF carries none). Such an input names a nonempty
 to sign later through `signAction`): neither field, an empty script, a zero
 length, or a script/length mismatch is the toolbox's `400 VALIDATION_ERROR`,
 with nothing written ([the gate vectors](docs/GATE-VECTORS.md#the-divergences)).
-The named coin is read frozen, spent by, then its unspendable record
+The named coin is read frozen, spent by an unsent `noSend` payment, then its unspendable record
 (`spendable = 0` with no spender), before its creator. That record is held
 whatever its transaction's status: `lost` on `completed` or `unproven`, with
 `lost: the store marks it not spendable`; `failed` on a failed transaction,
@@ -849,7 +854,8 @@ retried.
 `send` and `split` accept repeatable `--from txid:vout` to require those
 managed coins as inputs. `--coin` only scopes `--allow-pending received`;
 `--from` selects what is spent. An unmined receipt still needs the received
-rule, and a foreign, spent or unmanaged coin is refused by name. The toolbox
+rule, and a foreign, spent or unmanaged coin is refused by name, a spent or
+unmanaged one in the wallet library's words. The toolbox
 allocates and signs the named coins as managed change, then funds any remainder
 and fee from the rest of the offer. `split --from` sizes its outputs from the
 named coins' total. The served createAction and MCP arguments are unchanged.

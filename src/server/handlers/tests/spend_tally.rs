@@ -57,15 +57,12 @@ async fn a_broadcast_refused_and_retired_leaves_no_row_and_the_next_spend_is_adm
         "the retired spend kept its row"
     );
     // The same spend again: had the row stayed, it would be past the ceiling
-    // and held. Admitted, it reaches the spend gate, which holds the coin
-    // its failed spender names.
+    // and held. Admitted, it reaches the wallet library, whose review names
+    // the coin's failed spender (#746).
     let again = spend(&w).await;
-    assert_eq!(
-        (again.0, again.1.as_deref()),
-        (StatusCode::FORBIDDEN, Some("INPUT_NOT_OFFERED")),
-        "{}",
-        again.2
-    );
+    assert_eq!(again.0, StatusCode::BAD_REQUEST, "{}", again.2);
+    assert_eq!(again.2["code"], 5);
+    assert_eq!(again.2["reviewActionResults"][0]["status"], "doubleSpend");
     assert!(spends(&w).await.is_empty());
 }
 

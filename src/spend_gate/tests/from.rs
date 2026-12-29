@@ -135,29 +135,41 @@ async fn named_receipt_requires_the_rule_then_is_signed_with_proven_coin_untouch
     let repeated = create_action_from(&wallet, args, "from.test", &opts(1, true), &from)
         .await
         .unwrap_err();
-    assert!(matches!(repeated, GateError::Scope(_)));
-    assert!(repeated.to_string().contains("spent or reserved"));
+    // Its first spender is not sent: named so, before the library is asked.
+    let GateError::Refused(repeated) = repeated else {
+        panic!("{repeated:?}");
+    };
+    assert_eq!(
+        repeated.held[0].reason,
+        format!("spent by {txid} (unproven)")
+    );
 }
 
 #[tokio::test]
 async fn named_coins_refuse_foreign_duplicate_and_unmanaged_without_writes() {
     let (wallet, receipt, _) = funded_receipt().await;
     let before = stored_rows(wallet.storage()).await;
-    for from in [
-        vec![(crate::test_support::fixture_txid(0xaa), 0)],
-        vec![(receipt.clone(), 0), (receipt.clone(), 0)],
-    ] {
-        let error = create_action_from(&wallet, pay(1_000), "from.test", &opts(1, true), &from)
-            .await
-            .unwrap_err();
-        assert!(matches!(error, GateError::Scope(_)));
-        assert_eq!(stored_rows(wallet.storage()).await, before);
-    }
+    let gate = opts(1, true).with_allow_received(true);
+    let act = |from: Vec<(String, u32)>| {
+        let (wallet, gate) = (&wallet, &gate);
+        async move {
+            let made = create_action_from(wallet, pay(1_000), "from.test", gate, &from);
+            made.await.unwrap_err()
+        }
+    };
+    let foreign = act(vec![(crate::test_support::fixture_txid(0xaa), 0)]).await;
+    assert!(matches!(foreign, GateError::Scope(_)), "{foreign:?}");
+    let twice = act(vec![(receipt.clone(), 0), (receipt.clone(), 0)]).await;
+    assert!(matches!(twice, GateError::Wallet(_)), "{twice:?}");
+    assert!(twice.to_string().ends_with("is named twice"), "{twice}");
     sqlx::query("UPDATE outputs SET change = 0 WHERE txid = ? AND vout = 0")
         .bind(&receipt)
         .write_on(wallet.storage())
         .await
         .unwrap();
-    let error = from_satoshis(&wallet, &[(receipt, 0)]).await.unwrap_err();
-    assert!(matches!(error, GateError::Scope(_)));
+    let unmanaged = act(vec![(receipt, 0)]).await;
+    assert!(matches!(unmanaged, GateError::Wallet(_)), "{unmanaged:?}");
+    let why = "is not wallet-managed change";
+    assert!(unmanaged.to_string().ends_with(why), "{unmanaged}");
+    assert_eq!(stored_rows(wallet.storage()).await, before);
 }

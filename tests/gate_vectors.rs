@@ -28,8 +28,8 @@
 //! - `hold_reason` on that reading: the creator's door (`door_spendable`;
 //!   `guard_depth` where the reason names the depth).
 //! - the wallet library's own create step ([`librarys`]), where the gate
-//!   leaves a received coin not proven yet to it (#746): its refusal is the
-//!   door's answer.
+//!   leaves a received coin not proven yet, or a named coin another action
+//!   took, to it (#746): its refusal is the door's answer.
 //! - `assess_named` (a named input) and `assess` (the allocation's offer):
 //!   `offerable`, and `offerable_clause` from the hold's reason. A row with
 //!   `allow_received` true is asked under the plain word and under the
@@ -393,6 +393,9 @@ async fn librarys(built: &Built, id: i64, opts: &GateOptions, named: bool) -> Op
         Err(Error::ValidationError(why)) if why.ends_with("does not name underReceivedRule") => {
             Some(NO_RULE)
         }
+        Err(Error::ValidationError(why)) if why.ends_with("is spent or reserved") => {
+            Some("held by a lock")
+        }
         Err(Error::InsufficientFunds { .. }) if !named => Some(NO_RULE),
         other => panic!("{}: the library answered {other:?}", built.txid),
     }
@@ -476,8 +479,10 @@ async fn coin_checks(checks: &mut Checks<'_>, built: &Built) {
         };
         let door = format!("assess_named{tag}");
         let left = left_to_the_library(checks.row);
+        // A coin another action took is the library's to refuse too.
+        let taken = matches!(s(checks.row, "coin_lock"), Some("locked" | "spent"));
         let refused = match (built.output_id, held.as_deref()) {
-            (Some(id), Some([])) if left => librarys(built, id, opts, true).await,
+            (Some(id), Some([])) if left || taken => librarys(built, id, opts, true).await,
             _ => None,
         };
         checks.field(

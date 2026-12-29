@@ -2,8 +2,9 @@
 //! `inputs` or by `--from`, and `--from`'s other named coins (#746).
 
 use super::{
-    fail, in_other_basket, mined_coin_with_lock, named_input, pay, storage_for, store_state,
-    CreateActionArgs, StorageSqlx, Wallet,
+    create_action, create_action_from, fail, in_other_basket, mined_coin_with_lock, named_input,
+    opts, pay, served_gate_error, storage_for, store_state, CreateActionArgs, GateError,
+    StorageSqlx, Wallet,
 };
 use crate::tracker_host::tests::{header, header_with_hash};
 use bsv_sdk::primitives::PrivateKey;
@@ -233,5 +234,83 @@ async fn the_library_refuses_a_must_spend_coin_it_cannot_spend() {
             .await
             .unwrap();
         refused(w, vec![coin], why).await;
+    }
+}
+
+/// THE DOOR'S ANSWER for a taken coin named in `inputs`: the library's review
+/// of a sent spender, its refusal of a reservation, and this wallet's own
+/// hold where the spender is a payment prepared with `noSend`.
+#[tokio::test]
+async fn the_door_serves_the_librarys_refusal_of_a_taken_input() {
+    for how in [First::Sent, First::Prepared, First::Unsigned] {
+        let world = world().await;
+        let spender = first_spend(&world, how).await;
+        let before = all_rows(&world).await;
+        let args = paying(Some(vec![puzzle_input(&world)]));
+        let answer = create_action(&world.wallet, args, "gate.local", &opts(1, true)).await;
+        let (status, mut body) = served_gate_error(answer.unwrap_err()).await;
+        assert_eq!(all_rows(&world).await, before, "{how:?}: nothing written");
+        let txid = spender.unwrap_or_default();
+        match how {
+            First::Sent => {
+                assert_eq!((status, body["code"].as_i64()), (400, Some(5)));
+                let result = body["reviewActionResults"][0].as_object_mut().unwrap();
+                assert!(result.remove("competingBeef").unwrap().is_object());
+                assert_eq!(result["status"], "doubleSpend");
+                assert_eq!(result["competingTxs"], serde_json::json!([txid]));
+            }
+            First::Prepared => {
+                assert_eq!((status, &body["code"]), (403, &"INPUT_NOT_OFFERED".into()));
+                let why = format!("spent by {txid} (unproven)");
+                assert_eq!(body["held"][0]["reason"], why);
+                assert!(body.get("reviewActionResults").is_none());
+            }
+            First::Unsigned => {
+                assert_eq!((status, &body["code"]), (400, &"VALIDATION_ERROR".into()));
+                let message = body["message"].as_str().unwrap();
+                assert!(message.ends_with("(spendable=false)."), "{message}");
+            }
+        }
+        println!("the door, first spender {how:?}: HTTP {status} {body}");
+    }
+}
+
+/// THE DOOR'S ANSWER for `--from`: the library's own for each coin it cannot
+/// spend, but where another hold of this wallet's gate speaks first (a coin a
+/// `noSend` payment spends, a coin of a failed transaction).
+#[tokio::test]
+async fn the_from_door_carries_the_librarys_refusal() {
+    #[derive(Debug, Clone, Copy)]
+    enum Named {
+        Twice,
+        Unmanaged,
+        Taken(First),
+        Failed,
+    }
+    for (named, by_library, why) in [
+        (Named::Twice, true, "is named twice"),
+        (Named::Unmanaged, true, "is not wallet-managed change"),
+        (Named::Taken(First::Sent), true, "is spent or reserved"),
+        (Named::Taken(First::Unsigned), true, "is spent or reserved"),
+        (Named::Taken(First::Prepared), false, "spent by "),
+        (Named::Failed, false, "its transaction is failed"),
+    ] {
+        let world = world().await;
+        let mut from = vec![(world.change[0].0.clone(), 0)];
+        match named {
+            Named::Twice => from.push(from[0].clone()),
+            Named::Unmanaged => from = vec![(world.puzzle.0.clone(), 0)],
+            Named::Taken(how) => drop(first_spend(&world, how).await),
+            Named::Failed => fail(world.wallet.storage(), &from[0].0).await,
+        }
+        let before = all_rows(&world).await;
+        let gate = opts(1, true);
+        let answer =
+            create_action_from(&world.wallet, paying(None), "gate.local", &gate, &from).await;
+        let error = answer.unwrap_err();
+        println!("--from, {named:?}: {error}");
+        assert_eq!(matches!(error, GateError::Wallet(_)), by_library);
+        assert!(error.to_string().contains(why), "{error}");
+        assert_eq!(all_rows(&world).await, before, "{named:?}: nothing written");
     }
 }
