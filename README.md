@@ -577,11 +577,11 @@ a broadcaster's refusal of that announce is a hint on the row
 names), never a node's verdict, and the word stays `stale` with its re-ask; no
 answer at all announces nothing. Load: one
 status read and at most one announce per `stale` word, at most four words a
-pass. Under `daemon` the follow-up is the toolbox's monitor's (its reorg and
+pass. Under `daemon` and `serve` the follow-up is the toolbox's (its reorg and
 review tasks demote the proof and re-ask the courier once, toolbox 0.10.0
 `reask_lost_proof`) and the pass marks the episode `monitor` and makes no read
-of its own; under `serve` and `tracker-tick`, which run no monitor, it is the
-pass's. A coin whose creator is `stale`, and the status of the action that
+of its own; under `tracker-tick`, and under `serve` with
+`CHAINTRACKS_URL=off`, which run neither task, it is the pass's. A coin whose creator is `stale`, and the status of the action that
 spent into it, are the toolbox's door: at toolbox 0.10.0 a proof whose root
 moved is demoted, the action is `unproven` again and `actions` prints it as
 "confirming", its inputs stay allocated to it, its change stays spendable as an
@@ -610,6 +610,61 @@ the dead row untouched and names it in the report. An unanswered header
 leaves it untouched for the next pass without a fault. Adoption and revival
 share the 100-creator limit. So
 `GET /tx/{txid}` answers for every coin the wallet holds.
+
+### The wallet library's tasks under `serve`
+
+The wallet library (`bsv-wallet-toolbox-rs`) stores a merkle proof up to the
+height its proof gate stands at, and only its own header task raises the gate.
+`serve` runs no library monitor, so its served pass starts four of the library's
+tasks itself, one after the other
+([src/served_tasks.rs](src/served_tasks.rs)); each tenant of `serve-fleet`
+without `--daemon` does the same. A received coin's payment then reads
+`completed` as under `daemon`, and its change is spent with no
+`allowPending`: 66 s after the block in the hermetic run, of which 60 s are the
+two looks at the tip the gate asks for.
+
+- `serve` still does not start the library's send pass (the tracker's age act
+  posts a waiting payment there), `fail_abandoned` (an action never signed or
+  sent keeps its coins until `bsv-wallet tick` or a `daemon` ends it) and
+  `unfail`, which is off under `daemon` too.
+- `daemon` and `serve-fleet --daemon` start none of this: their monitor runs
+  the same four. `tracker-tick` starts none either; `tick` is one run of the
+  monitor.
+- With `BROADCAST_RECONCILE=0` no pass runs, so neither do the tasks: no proof
+  is stored and the change waits. With `CHAINTRACKS_URL=off` no proof can be
+  checked, and none is started.
+- One caller at a time: the pass, `tick` and `tracker-tick` take an advisory
+  lock on `<wallet>.db.tasks.lock` while they run. A second one skips its turn
+  and says so (`served_tasks_turn_taken` in the log, `skipped: ...` from a
+  command, exit 0); it never waits, and a spend never asks for the lock.
+  `daemon` does not take it.
+
+What the tasks ask beside the pass, which hands them the tip it has just read:
+
+| Task, and how often | The tip stood | The tip moved | A header left | What bounds it |
+|---|---|---|---|---|
+| Review of the stored proofs: at start, then every ten minutes | one header for each height that holds a stored proof, of the last twelve | the same: it does not look at the tip | the same, and for each proof whose block left one merkle path, one status read at the broadcasters and at most one post | twelve headers a review; four proofs mended a call, called again until none is left |
+| Header task: each pass, at least a minute after its last look | nothing | one header | one header for each remembered tip, back to the last that still stands | the twelve tips it remembers |
+| Reorg task: after each look | nothing | nothing | one header for each height that left, and for each proof on it what the review asks | four proofs a look, three tries a header |
+| Proof pass: each pass | nothing, until a payment is due to be asked for again or two hours went by | one status ask for the unproven payments together, one merkle path for each that is mined | as when it moved | the store's unproven payments; two paths a second |
+
+The headers come from the header service (`CHAINTRACKS_URL`); a status and a
+merkle path from the broadcaster and the chain indexes behind it, through the
+library. The review is a standing poll of the header service: up to twelve
+header reads about every ten minutes for each running wallet, whether or not
+the tip moved, as under `daemon`. It ends when the wallet library hosts the
+tracker: a block that left is then an event of the chain feed, and only the
+review at start remains. An unproven payment has two askers under `serve`, as
+under `daemon`: this wallet's tracker pass (at most `TRACKER_MAX_ASKS` a pass,
+each at its age) and the library's proof pass, each over the unproven payments
+of that one store.
+
+Measured on the hermetic stub with three received payments in one block and a
+pass every five seconds: over a minute in which the tip stood, no request
+beyond the pass's own; for one new block, one header; at a restart, one
+header. The three proofs took nine headers by height and six by hash, nine
+reads of a transaction and six merkle paths at a chain index: each payment's
+path once for the library, and once for the tracker on the hint that followed.
 
 ## The spend guard on coin selection
 

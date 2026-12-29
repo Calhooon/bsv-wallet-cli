@@ -45,7 +45,7 @@ bsv-wallet-cli is one Rust binary that is both a command-line BSV wallet and an 
 cargo build --release              # target/release/bsv-wallet
 bsv-wallet daemon                  # the wallet and its server, port 3322
 cargo test --workspace --locked    # every test
-E2E_HERMETIC=1 NODE_USE_ENV_PROXY=1 node tests/e2e/run.js   # 37 scenarios on a local stub
+E2E_HERMETIC=1 NODE_USE_ENV_PROXY=1 node tests/e2e/run.js   # 38 scenarios on a local stub
 ```
 ## Where the rest is
 - `src/`: `commands/` (one file a command), `server/` (the 28 endpoints), `spend_gate.rs` (what may be spent), `tracker_host.rs` (each transaction's state), `config.rs` (every setting).
