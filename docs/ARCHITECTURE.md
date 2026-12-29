@@ -901,7 +901,7 @@ not a variable.
 
 `daemon` is the toolbox's monitor (its background sync tasks) plus the HTTP
 server and the served pass: use it for production. `serve` is the HTTP
-server and the served pass (every 60 s: the broadcasters' events, the
+server and the served pass (60 s after the last ended: the broadcasters' events, the
 tracker's pass, the holds' close step), with no monitor and no coin-count warning: use
 it for development. Its pass starts four of the monitor's tasks itself (the
 review of the stored proofs, the header task, the reorg task, the proof pass:

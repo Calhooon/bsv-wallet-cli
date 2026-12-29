@@ -385,7 +385,7 @@ pub async fn run(specs: &[String], daemon: bool, config: &std::sync::Arc<Config>
         let state = server::make_wallet_state(ctx.wallet);
         // Bare serve has no monitor: each tenant gets its own served loop
         // (the SSE drain, the tracker's pass, the holds, the library's four
-        // tasks; every 60 s).
+        // tasks; 60 s after the last pass ended).
         let reconcile =
             crate::broadcast_reconcile::spawn_serve_loop(state.clone(), config, &db_path)?;
         let tx = tx.clone();

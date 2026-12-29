@@ -187,10 +187,10 @@ fn send_of(txid: Txid, beside: bool, delayed: bool) -> CreateActionArgs {
 }
 
 /// THE OPENING RUN, a `sendWith` that names a payment built on a failed one.
-/// Posted at once the library refuses it and writes nothing. Posted later,
-/// which is `createAction`'s default, it reads no ancestor: the payment is
-/// queued as `sending`, and a new action beside it is signed. So this road
-/// keeps the gate's own hold until the library refuses here too.
+/// Posted at once, this door's default, the library refuses it and writes
+/// nothing. Posted later (`acceptDelayedBroadcast: true`) it reads no ancestor:
+/// the payment is queued as `sending`, and a new action beside it is signed. So
+/// this road keeps the gate's own hold until the library refuses here too.
 #[tokio::test]
 async fn the_library_queues_a_send_with_over_a_failed_creator() {
     for up in [true, false] {

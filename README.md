@@ -785,8 +785,9 @@ is held by the guard until the action says `allowPending: received`.
 Every named input is the caller's to sign; an outpoint the wallet does not
 hold reaches the toolbox's BEEF verification only when `inputBEEF` carries
 its whole transaction; otherwise the toolbox answers `400 VALIDATION_ERROR`,
-`output <txid>:<vout> not found in storage`, with nothing written, in the same
-words for any coin that is not this wallet's. Such an input names a nonempty
+nothing written, alike for any coin not this wallet's: with no bundle
+`output <txid>:<vout> not found in storage`, and other words for an entry by
+txid alone or a bundle that does not parse. Such an input names a nonempty
 `unlockingScript` or a positive `unlockingScriptLength` (a length alone promises
 to sign later through `signAction`): neither field, an empty script, a zero
 length, or a script/length mismatch is the toolbox's `400 VALIDATION_ERROR`,
@@ -800,9 +801,10 @@ A nosend coin is held even with flag 1. A live coin with flag 1 reads its
 creator under the own-change rule; a received one goes to the library.
 A coin of a failed transaction is the library's to refuse, whatever its flag:
 named in `inputs`, `409 CONFLICT`, `Failed ancestor: <txid> is failed in this
-wallet; ...`. If that transaction is a received payment with no proof, a call
-without `allowPending: received` reads the guard's hold of a received coin
-first (`403 INPUT_NOT_OFFERED`, `received, no proof; ...`). A payment a
+wallet; ...`. Any other hold of the guard's on that coin answers first, `403
+INPUT_NOT_OFFERED` with its reason: frozen, spent by another action, a creator
+the tracker reads `rejected` or `conflicted`, a received payment with no proof
+in a call without `allowPending: received`, and the rest. A payment a
 `sendWith` names whose coin is of a failed transaction is held by the guard,
 `its transaction is failed: never offered`.
 Toolbox 0.14.0-beta.1 leaves noSend output flags spendable. The gate holds
