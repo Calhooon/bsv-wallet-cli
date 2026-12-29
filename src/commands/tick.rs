@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bsv_sdk::primitives::PrivateKey;
 use bsv_wallet_cli::monitor_host;
 use bsv_wallet_toolbox::{
@@ -7,6 +7,7 @@ use bsv_wallet_toolbox::{
 use std::sync::Arc;
 
 use crate::config::Config;
+use crate::served_tasks;
 use crate::services_env;
 use crate::store::shared::{not_opened, require_wallet_of};
 
@@ -37,6 +38,12 @@ pub async fn run(config: &Config, json: bool) -> Result<()> {
     if let Some(ref ct) = services.chaintracks {
         storage.set_chain_tracker(ct.clone()).await;
     }
+
+    // Not beside a running `serve`'s own tasks: this turn is skipped.
+    let Some(_turn) = served_tasks::take_turn(db).context("the tasks' lock file")? else {
+        served_tasks::say_turn_taken(json);
+        return Ok(());
+    };
 
     let storage_arc = Arc::new(storage);
     let services_arc = Arc::new(services);

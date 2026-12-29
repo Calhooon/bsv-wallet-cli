@@ -29,6 +29,8 @@ use bsv_wallet_cli::chain_feed;
 use bsv_wallet_cli::tracker_host;
 // What the library's monitor does beside the served pass.
 use bsv_wallet_cli::monitor_host;
+// The library's own tasks, started by the served pass where no monitor runs.
+use bsv_wallet_cli::served_tasks;
 // The retire guard is the library's too: every retire path asks it.
 use bsv_wallet_cli::retire_guard;
 // The replacement act uses the same host implementation as its harness.

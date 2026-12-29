@@ -81,7 +81,8 @@ pub fn setting_note(name: &str) -> Option<&'static str> {
 }
 
 /// What the library's monitor does in this process that this wallet's own pass
-/// then leaves to it. Nothing under `serve` and `tracker-tick`, which run none.
+/// then leaves to it. Nothing under `tracker-tick`, which runs none; under
+/// `serve` what the tasks the pass starts itself do ([`Beside::served`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Beside {
     /// It follows a `stale` word up at the broadcasters: its reorg and review
@@ -102,6 +103,18 @@ impl Beside {
             follows_stale: tasks.reorg.enabled || tasks.review_proven_txs.enabled,
             posts: tasks.send_waiting.enabled && tasks.check_for_proofs.enabled,
         }
+    }
+
+    /// What the library's tasks the served pass starts do
+    /// ([`crate::served_tasks`]): its header, reorg, review and proof tasks,
+    /// and not its send pass. A waiting payment is then this wallet's to post
+    /// by its age, and the proof pass offers again one that was taken and is
+    /// forgotten: an aged payment always has one that posts it.
+    #[must_use]
+    pub fn served() -> Self {
+        let mut options = MonitorOptions::default();
+        options.tasks.send_waiting = TaskConfig::disabled();
+        Self::of(&options)
     }
 }
 

@@ -1857,6 +1857,10 @@ impl TickOptions {
 /// What one pass did.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct TickReport {
+    /// The tip this pass read, its height and its hash as displayed; `None`
+    /// when the header service gave none.
+    #[serde(skip)]
+    pub tip: Option<(Height, String)>,
     /// Rows read this pass (never the mined ones, unless a header moved).
     pub tracked: usize,
     /// The wallet's own unproven transactions tracked for the first time.
@@ -2180,6 +2184,7 @@ pub async fn tick<V: WalletServices + ?Sized, C: Clock>(
     // were delivered before this, where one is read: what they moved is not
     // found again here.
     let mut snapshot = HeaderSnapshot::take(services, []).await;
+    report.tip = snapshot.tip().map(|(h, hash)| (h, hash.to_string()));
     let look = reread::look(storage, services, &mut snapshot).await?;
     report.moved_from = look.from;
     report.faults.extend(look.faults.iter().cloned());

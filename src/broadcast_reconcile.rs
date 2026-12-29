@@ -99,6 +99,7 @@ use crate::broadcast_verify::{
 };
 use crate::config::RefusedPaymentCoins;
 use crate::monitor_host::Beside;
+use crate::served_tasks::ServedTasks;
 use crate::tracker_host::{SystemClock, TickOptions, TickReport};
 
 /// Default minutes an unproven transaction must be old before a chain-index
@@ -855,14 +856,35 @@ async fn close_holds<C: bsv_tracker::Clock>(
 /// (default 60), one summary line per pass; with `BROADCAST_RECONCILE=0`
 /// the refusal holds' close step alone at that interval
 /// ([`close_step_alone`]). Under `serve` the pass drains the wallet's
-/// Arcade SSE stream when it has one.
+/// Arcade SSE stream when it has one, and starts the wallet library's own
+/// tasks after its tick ([`crate::served_tasks`]), since no monitor runs;
+/// with no header service (`CHAINTRACKS_URL=off`) it starts none: no tip is
+/// read and no proof can be checked.
+///
+/// # Errors
+///
+/// The tasks' services could not be built from the configuration.
 pub fn spawn_serve_loop(
     wallet: std::sync::Arc<ServedWallet>,
     config: &crate::config::Config,
     db_path: &str,
-) -> tokio::task::JoinHandle<()> {
-    let sse = arcade_sse_for(&config.services, config.chain(), db_path);
-    spawn_served_loop(wallet, config, sse, None, Beside::default())
+) -> Result<tokio::task::JoinHandle<()>> {
+    let chain = config.chain();
+    let sse = arcade_sse_for(&config.services, chain, db_path);
+    // The tasks take their services shared, and the wallet holds its own: a
+    // second set, as the daemon's monitor has.
+    let options = crate::services_env::services_options(&config.services, chain, db_path)?;
+    let services = Services::with_options(chain, options)?;
+    let tasks = services.chaintracks.is_some().then(|| {
+        let storage = std::sync::Arc::new(wallet.storage().clone());
+        ServedTasks::new(db_path, storage, std::sync::Arc::new(services))
+    });
+    let beside = tasks
+        .as_ref()
+        .map_or_else(Beside::default, |_| Beside::served());
+    let feed = None;
+    let parts = PassParts { sse, feed, tasks };
+    Ok(spawn_loop(wallet, config, parts, beside))
 }
 
 /// The served loop with the SSE stream named by the caller: `daemon` passes
@@ -882,6 +904,17 @@ pub fn spawn_served_loop(
     feed: Option<crate::chain_feed::FeedPuller>,
     beside: Beside,
 ) -> tokio::task::JoinHandle<()> {
+    let tasks = None;
+    spawn_loop(wallet, config, PassParts { sse, feed, tasks }, beside)
+}
+
+/// The served loop over `parts`.
+fn spawn_loop(
+    wallet: std::sync::Arc<ServedWallet>,
+    config: &crate::config::Config,
+    parts: PassParts,
+    beside: Beside,
+) -> tokio::task::JoinHandle<()> {
     let tracker = TickOptions {
         beside,
         ..TickOptions::from_config(config)
@@ -892,12 +925,13 @@ pub fn spawn_served_loop(
             interval_secs,
             tracker_age_secs = tracker.age_threshold,
             tracker_max_asks = tracker.max_asks,
-            sse = sse.is_some(),
-            feed_pulled = feed.is_some(),
+            sse = parts.sse.is_some(),
+            feed_pulled = parts.feed.is_some(),
+            library_tasks = parts.tasks.is_some(),
             ?beside,
             "broadcast reconcile loop started"
         );
-        LoopMode::Pass(Box::new(PassParts { sse, feed }))
+        LoopMode::Pass(Box::new(parts))
     } else {
         tracing::info!("broadcast reconcile loop disabled (BROADCAST_RECONCILE=0)");
         LoopMode::HoldsAlone
@@ -923,9 +957,13 @@ async fn pass_loop(
     ticks: &mut LoopTicks,
 ) {
     let (storage, services) = (wallet.storage(), wallet.services());
-    let PassParts { sse, mut feed } = parts;
+    let PassParts {
+        sse,
+        mut feed,
+        mut tasks,
+    } = parts;
     loop {
-        ticks.next().await;
+        let at = ticks.next().await;
         let pass = run_served_pass(
             storage,
             services,
@@ -939,6 +977,11 @@ async fn pass_loop(
                 report.holds_opened = ticks.opened(&report.holds);
                 crate::tracker_host::record_accepted(storage, wallet, &mut report.tracker).await;
                 log_pass(&report);
+                if let Some(tasks) = &mut tasks {
+                    let tip = report.tracker.tip.as_ref();
+                    let tip = tip.map(|(height, hash)| (*height, hash.as_str()));
+                    tasks.run(tip, at).await;
+                }
             }
             Err(e) => tracing::warn!(error = %e, "served pass failed"),
         }
@@ -962,6 +1005,8 @@ struct PassParts {
     sse: Option<ArcadeSse>,
     /// The chain-event feed the pass pulls before its tick.
     feed: Option<crate::chain_feed::FeedPuller>,
+    /// The wallet library's tasks the pass starts, where no monitor runs.
+    tasks: Option<ServedTasks<Services>>,
 }
 
 /// The served loop's interval and the holds the previous step read open.
@@ -985,9 +1030,10 @@ impl LoopTicks {
         Self { interval, seen }
     }
 
-    /// Wait for the next interval.
-    async fn next(&mut self) {
-        self.interval.tick().await;
+    /// Wait for the next interval: the moment it was due, so that two of
+    /// them are never less than an interval apart.
+    async fn next(&mut self) -> std::time::Instant {
+        self.interval.tick().await.into_std()
     }
 
     /// The holds `holds` read open that the previous step did not, and
