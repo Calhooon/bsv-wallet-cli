@@ -90,7 +90,8 @@
 //! with no action of ours spending it (`spendable = 0`, `spent_by` empty:
 //! the relinquished record `reconcile-outputs` writes, the charter's
 //! `lost(c)`) is the library's to pass over or refuse (#746), but in a payment
-//! already made that a `sendWith` names: there it is held `lost`.
+//! already made that a `sendWith` names: there it is held `lost`. A refusal for
+//! funds still lists it ([`marked`]), once the library has answered.
 //!
 //! The gate itself still holds a received coin not proven yet, without the
 //! word, in the places the library does not judge it ([`beyond_the_word`]):
@@ -701,7 +702,8 @@ pub struct HeldCoin {
     /// confirming again; offered under allowPending: received` (or
     /// `not named under allowPending: received` under a scope),
     /// `spent by <txid> (unproven)`, `frozen: never offered`,
-    /// `lost: the store marks it not spendable`, `its transaction
+    /// `lost: the store marks it not spendable` (and `; the spend guard holds
+    /// it: ...` where the guard made the mark), `its transaction
     /// is failed: never offered`, or `its transaction is <status>: not
     /// spendable until it is sent` for another unspendable named record.
     /// `spent by` is never a hold: the coin is an input an action of ours
@@ -1420,8 +1422,8 @@ async fn read_batch<V: WalletServices + ?Sized>(
 /// status and spendable indexes out of the plan; the first would visit every
 /// completed transaction the wallet ever made to find the few with a coin left
 /// (#757). A coin marked not spendable with no spender is in no offer of the
-/// library's, so it is read by none of the gate's and listed in no refusal
-/// (#746).
+/// library's, so it is none of these (#746); a refusal for funds still lists it
+/// ([`marked`]).
 async fn candidates(coins: UserCoins<'_>) -> Result<Vec<Candidate>> {
     let storage = coins.storage;
     let frozen = crate::tracker_host::frozen_outpoints(storage, coins.user_id).await?;
@@ -1477,7 +1479,8 @@ const FROZEN: &str = "frozen: never offered";
 /// (`spendable = 0`) and no action of ours spends it (`spent_by` empty), as
 /// `reconcile-outputs` and a relinquish write it (#165; the charter's
 /// `lost(c)`, `Wallet.coinWord`), on a `completed` or `unproven` transaction.
-/// Read for a payment a `sendWith` names and for a scoped word alone (#746).
+/// Read for a payment a `sendWith` names and for a scoped word, and told in a
+/// refusal for funds ([`marked`], #746).
 const LOST: &str = "lost: the store marks it not spendable";
 
 /// The hold of an input of an open refusal hold (place 4,
@@ -1584,25 +1587,95 @@ async fn locked(coins: UserCoins<'_>) -> Result<Vec<HeldCoin>> {
         .await?;
     Ok(rows
         .iter()
-        .map(|r| HeldCoin {
-            outpoint: format!("{}.{}", r.get::<String, _>("txid"), r.get::<i64, _>("vout")),
-            satoshis: u64::try_from(r.get::<i64, _>("satoshis")).unwrap_or(0),
-            word: "locked".to_string(),
-            origin: if r.get::<i64, _>("is_outgoing") != 0 {
-                Origin::Made
-            } else {
-                Origin::Received
-            },
-            age_minutes: r.get::<Option<i64>, _>("age").unwrap_or(0).max(0),
-            reason: spent_by_reason(
-                &r.get::<Option<String>, _>("holder").unwrap_or_default(),
-                None,
-            ),
-            headers_fault: None,
-            before_genesis: None,
-            output_id: r.get("output_id"),
+        .map(|r| {
+            let holder = r.get::<Option<String>, _>("holder").unwrap_or_default();
+            told("locked", spent_by_reason(&holder, None), r)
         })
         .collect())
+}
+
+/// The coins the store marks not spendable with no spender (#746): change of
+/// the default basket, as the offer's candidates are but for the mark, the
+/// larger first. Read for the text of a refusal the library has already made,
+/// so no offer, pick or refusal is decided by it. A frozen one is listed by
+/// that word; one the spend guard marked names the guard.
+async fn marked(coins: UserCoins<'_>) -> Result<Vec<HeldCoin>> {
+    #[cfg(test)]
+    marked_reads::count();
+    let reader = coins.storage.pool();
+    let frozen = crate::tracker_host::frozen_outpoints(coins.storage, coins.user_id).await?;
+    // The guard makes its table at its first run.
+    let guarded: HashSet<i64> =
+        if crate::store::has_column(reader, "spend_guard_holds", "output_id").await? {
+            let ids = sqlx::query_scalar("SELECT output_id FROM spend_guard_holds");
+            ids.fetch_all(reader).await?.into_iter().collect()
+        } else {
+            HashSet::new()
+        };
+    let rows = coins
+        .query()
+        .push(
+            " AND b.name = 'default' AND o.change = 1 AND +o.spendable = 0 \
+              AND o.spent_by IS NULL AND t.txid IS NOT NULL \
+              AND +t.status IN ('completed', 'unproven') ORDER BY o.satoshis DESC",
+        )
+        .build()
+        .fetch_all(reader)
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let txid = r.get::<String, _>("txid").to_ascii_lowercase();
+            if frozen.contains(&(txid, r.get("vout"))) {
+                told("frozen", FROZEN.to_string(), r)
+            } else if guarded.contains(&r.get("output_id")) {
+                let guard = crate::store::back_on::GUARDED;
+                told("lost", format!("{LOST}; {guard}"), r)
+            } else {
+                told("lost", LOST.to_string(), r)
+            }
+        })
+        .collect())
+}
+
+/// How many times [`marked`] read on this thread, a test's own.
+#[cfg(test)]
+mod marked_reads {
+    use std::cell::Cell;
+
+    thread_local!(static READS: Cell<usize> = const { Cell::new(0) });
+
+    pub(super) fn count() {
+        READS.with(|n| n.set(n.get() + 1));
+    }
+
+    /// The count since the last call, which starts it again.
+    pub(super) fn taken() -> usize {
+        READS.with(|n| n.replace(0))
+    }
+}
+
+/// A refusal's entry for the coin of `row`, held by its own record.
+fn told(word: &str, reason: String, row: &SqliteRow) -> HeldCoin {
+    HeldCoin {
+        outpoint: format!(
+            "{}.{}",
+            row.get::<String, _>("txid"),
+            row.get::<i64, _>("vout")
+        ),
+        satoshis: u64::try_from(row.get::<i64, _>("satoshis")).unwrap_or(0),
+        word: word.to_string(),
+        origin: if row.get::<i64, _>("is_outgoing") != 0 {
+            Origin::Made
+        } else {
+            Origin::Received
+        },
+        age_minutes: row.get::<Option<i64>, _>("age").unwrap_or(0).max(0),
+        reason,
+        headers_fault: None,
+        before_genesis: None,
+        output_id: row.get("output_id"),
+    }
 }
 
 /// Read the coins and judge each. With `need`, stop reading once the coins
@@ -2476,6 +2549,18 @@ async fn refusal(
         } else {
             None
         };
+    // For the text alone, after everything the refusal decides: a failed read
+    // is logged and leaves these coins out. One marked since the gate read it
+    // is listed already.
+    match marked(coins).await {
+        Ok(mut coins) => {
+            coins.retain(|c| held.iter().all(|h| h.output_id != c.output_id));
+            held.append(&mut coins);
+        }
+        Err(fault) => {
+            tracing::warn!(error = %fault, "the coins marked not spendable were not read; the 402 names none");
+        }
+    }
     // The toolbox's own line: a typed refusal's message without bsv-rs's
     // `wallet error: ` Display, any other error as it displays.
     let toolbox = match e {
