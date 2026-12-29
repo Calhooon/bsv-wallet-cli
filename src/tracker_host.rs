@@ -1235,9 +1235,14 @@ async fn store_word_in<H: Headers>(
             writers::store_heard(conn, &both.row).await?;
             return Ok(None);
         }
-        // A dead word that was to stand is the one stored by now.
+        // A dead word that was to stand is the one stored by now. A `mined`
+        // one stands with its height and block, or not at all.
         Some(both) => {
             let word = kept_word.and(both.word.as_deref());
+            if word == Some("mined") && !matches!(both.state.word(), Word::Mined(_)) {
+                writers::store_heard(conn, &both.row).await?;
+                return Ok(None);
+            }
             (&both.row, &both.state, word, None)
         }
         None => (row, state, kept_word, settled_hash),
