@@ -1,8 +1,8 @@
 //! A coin the store marks not spendable with no spender, at the served
 //! `POST /createAction` under `options.acceptDelayedBroadcast: true`
 //! (#646, the hold of #165), in the `not-spendable` world: 402
-//! `INSUFFICIENT_FUNDS`, nothing offered, the coin in `held[]` with the
-//! word `lost`. The stable line's 0.18.9, which has no hold, answers this
+//! `INSUFFICIENT_FUNDS`, nothing offered and `held[]` empty: the wallet
+//! library passes the coin over (#746). The stable line's 0.18.9, which has no hold, answers this
 //! request with a signed spend of the coin stored `sending` (#646's
 //! table). The world has no broadcaster (a closed port) and the action is
 //! signed, so an answer other than the refusal would be that spend, kept
@@ -82,9 +82,5 @@ pub(crate) async fn record(r: &mut Recorder) {
         .await;
     assert_eq!(refused.value("/code"), "INSUFFICIENT_FUNDS");
     assert_eq!(refused.value("/offeredSatoshis"), 0);
-    assert_eq!(refused.value("/held/0/word"), "lost");
-    assert_eq!(
-        refused.value("/held/0/reason"),
-        "lost: the store marks it not spendable"
-    );
+    assert_eq!(refused.value("/held"), json!([]));
 }
