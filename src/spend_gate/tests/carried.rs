@@ -1,4 +1,5 @@
-//! #237 through the served handler: the caller's signer is read at the gate.
+//! A carried input's signer fields through the served handler (#237): the
+//! toolbox's to refuse (#746), a script that is no hex the handler's.
 
 use super::{at_the_door, mined_coin, served_response, storage_for, store_state, stored_rows};
 use crate::test_support::{mock_services, serve_router};
@@ -177,18 +178,20 @@ async fn the_library_refuses_a_carried_input_with_a_bad_signer() {
     }
 }
 
-/// Also put an owned named coin before the bad carried input: no creator read.
+/// Refused by the toolbox, whose words the door carries (`inputs[N]` in `why`
+/// is the bad input's place); nothing is written.
 async fn refused(fields: Value, why: &str) {
     refused_at_door(fields, why, true).await;
 }
 
-async fn refused_at_door(fields: Value, why: &str, at_gate: bool) {
+/// The bad carried input alone, then after an owned named coin. The handler's
+/// own refusal comes before any creator is read.
+async fn refused_at_door(fields: Value, why: &str, by_toolbox: bool) {
     let w = world().await;
     let before = store_state(w.wallet.storage()).await;
     let rows = stored_rows(w.wallet.storage()).await;
     for own_before in [false, true] {
         let mut body = request(&w, &fields);
-        let outpoint = body["inputs"][0]["outpoint"].as_str().unwrap().to_string();
         if own_before {
             body["inputs"].as_array_mut().unwrap().insert(
                 0,
@@ -199,8 +202,9 @@ async fn refused_at_door(fields: Value, why: &str, at_gate: bool) {
         let (status, answer, asked) = serve(&w, body).await;
         println!("carried refusal: HTTP {status} {answer}; toolbox called: {asked}");
         assert_eq!(status, 400);
-        let message = if at_gate {
-            format!("Invalid argument: inputs names {outpoint}, which is not a valid caller input: {why}")
+        let message = if by_toolbox {
+            let place = format!("inputs[{}]", usize::from(own_before));
+            format!("Validation error: {}", why.replace("inputs[N]", &place))
         } else {
             why.to_string()
         };
@@ -208,8 +212,10 @@ async fn refused_at_door(fields: Value, why: &str, at_gate: bool) {
             answer,
             json!({"code": "VALIDATION_ERROR", "message": message})
         );
-        assert!(!asked, "the toolbox was called");
-        assert!(w.calls.lock().unwrap().is_empty(), "a creator was read");
+        assert_eq!(asked, by_toolbox, "the toolbox called");
+        if !by_toolbox {
+            assert!(w.calls.lock().unwrap().is_empty(), "a creator was read");
+        }
         assert_eq!(
             stored_rows(w.wallet.storage()).await,
             rows,
@@ -224,15 +230,19 @@ async fn refused_at_door(fields: Value, why: &str, at_gate: bool) {
 }
 
 #[tokio::test]
-async fn a_carried_input_with_no_signer_is_refused_by_the_served_gate() {
-    refused(json!({}), "names no signer: The unlockingScript, unlockingScriptLength parameter must be at least one valid value.").await;
+async fn a_carried_input_with_no_signer_is_refused_by_the_served_toolbox() {
+    refused(
+        json!({}),
+        "inputs[N]: unlockingScript or unlockingScriptLength required",
+    )
+    .await;
 }
 
 #[tokio::test]
-async fn a_carried_input_with_a_mismatched_length_is_refused_by_the_served_gate() {
+async fn a_carried_input_with_a_mismatched_length_is_refused_by_the_served_toolbox() {
     refused(
         json!({"unlockingScript": "51", "unlockingScriptLength": 2}),
-        "The unlockingScriptLength parameter must be length unlockingScript if both valid.",
+        "inputs[N]: unlocking script length mismatch: actual 1 vs specified 2",
     )
     .await;
 }
@@ -261,7 +271,7 @@ async fn a_carried_input_with_a_script_reaches_the_served_toolbox() {
 }
 
 #[tokio::test]
-async fn a_carried_input_with_an_empty_script_is_refused_by_the_served_gate() {
+async fn a_carried_input_with_an_empty_script_is_refused_by_the_served_toolbox() {
     refused(
         json!({"unlockingScript": ""}),
         "The unlockingScript parameter must be hexadecimal string.",
@@ -270,7 +280,7 @@ async fn a_carried_input_with_an_empty_script_is_refused_by_the_served_gate() {
 }
 
 #[tokio::test]
-async fn a_carried_input_with_an_empty_script_and_a_length_is_refused_by_the_served_gate() {
+async fn a_carried_input_with_an_empty_script_and_a_length_is_refused_by_the_served_toolbox() {
     for length in [0, 1] {
         refused(
             json!({"unlockingScript": "", "unlockingScriptLength": length}),
@@ -281,7 +291,7 @@ async fn a_carried_input_with_an_empty_script_and_a_length_is_refused_by_the_ser
 }
 
 #[tokio::test]
-async fn a_carried_input_with_zero_length_and_no_script_is_refused_by_the_served_gate() {
+async fn a_carried_input_with_zero_length_and_no_script_is_refused_by_the_served_toolbox() {
     for fields in [
         json!({"unlockingScriptLength": 0}),
         json!({"unlockingScript": null, "unlockingScriptLength": 0}),
@@ -296,8 +306,11 @@ async fn a_carried_input_with_zero_length_and_no_script_is_refused_by_the_served
 
 #[tokio::test]
 async fn a_carried_input_treats_null_signer_fields_as_absent() {
-    refused(json!({"unlockingScript": null, "unlockingScriptLength": null}),
-        "names no signer: The unlockingScript, unlockingScriptLength parameter must be at least one valid value.").await;
+    refused(
+        json!({"unlockingScript": null, "unlockingScriptLength": null}),
+        "inputs[N]: unlockingScript or unlockingScriptLength required",
+    )
+    .await;
     reaches_toolbox(json!({"unlockingScript": null, "unlockingScriptLength": 1})).await;
     reaches_toolbox(json!({"unlockingScript": "51", "unlockingScriptLength": null})).await;
 }
@@ -358,7 +371,7 @@ async fn a_carried_input_with_a_padded_script_reaches_the_served_toolbox() {
 }
 
 #[tokio::test]
-async fn a_carried_input_with_a_whitespace_script_is_refused_by_the_served_gate() {
+async fn a_carried_input_with_a_whitespace_script_is_refused_by_the_served_toolbox() {
     refused(
         json!({"unlockingScript": "  "}),
         "The unlockingScript parameter must be hexadecimal string.",
