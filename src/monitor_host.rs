@@ -72,6 +72,31 @@ pub fn setting_note(name: &str) -> Option<&'static str> {
     })
 }
 
+/// What the library's monitor does in this process that this wallet's own pass
+/// then leaves to it. Nothing under `serve` and `tracker-tick`, which run none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Beside {
+    /// It follows a `stale` word up at the broadcasters: its reorg and review
+    /// tasks each do, right after they demote a proof.
+    pub follows_stale: bool,
+    /// It posts a waiting payment again: `send_waiting` one no broadcaster has
+    /// taken, `check_for_proofs` one that was taken and is forgotten. Neither
+    /// does the other's, so it takes both.
+    pub posts: bool,
+}
+
+impl Beside {
+    /// What a monitor started with `options` does.
+    #[must_use]
+    pub fn of(options: &MonitorOptions) -> Self {
+        let tasks = &options.tasks;
+        Self {
+            follows_stale: tasks.reorg.enabled || tasks.review_proven_txs.enabled,
+            posts: tasks.send_waiting.enabled && tasks.check_for_proofs.enabled,
+        }
+    }
+}
+
 /// The library's default waits, and a count of offers never reached.
 fn offer_pace() -> OfferPace {
     OfferPace {
@@ -124,6 +149,31 @@ mod tests {
         back.fail_abandoned = library.fail_abandoned.clone();
         assert_eq!(format!("{back:?}"), format!("{library:?}"));
         assert!(back.send_waiting.enabled);
+    }
+
+    /// Each fact is read from the tasks that make it so, and from no other.
+    #[test]
+    fn what_the_monitor_does_is_read_from_the_tasks_that_do_it() {
+        let of = |turn_off: fn(&mut MonitorOptions)| {
+            let mut options = MonitorOptions::default();
+            turn_off(&mut options);
+            let beside = Beside::of(&options);
+            (beside.follows_stale, beside.posts)
+        };
+        assert_eq!(of(|_| ()), (true, true));
+        assert_eq!(of(|o| o.tasks.send_waiting.enabled = false), (true, false));
+        let no_proofs = of(|o| o.tasks.check_for_proofs.enabled = false);
+        assert_eq!(no_proofs, (true, false));
+        assert_eq!(of(|o| o.tasks.reorg.enabled = false), (true, true));
+        let no_demotion = of(|o| {
+            o.tasks.reorg.enabled = false;
+            o.tasks.review_proven_txs.enabled = false;
+        });
+        assert_eq!(no_demotion, (false, true));
+        assert_eq!((false, false), {
+            let none = Beside::default();
+            (none.follows_stale, none.posts)
+        });
     }
 
     #[test]

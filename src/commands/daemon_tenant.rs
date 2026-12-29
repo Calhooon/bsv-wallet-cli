@@ -104,12 +104,8 @@ pub async fn start(
         monitor_opts.tasks.check_for_proofs.interval = std::time::Duration::from_secs(secs);
         monitor_opts.tasks.check_for_proofs.start_immediately = true;
     }
-    // The monitor's reorg and review tasks demote a proof whose root moved
-    // and re-ask its courier once (toolbox 0.10.0 `reask_lost_proof`): with
-    // either running, a `stale` episode's follow-up is theirs, never the
-    // served pass's too (`TickOptions::monitor_runs`).
-    let monitor_runs =
-        monitor_opts.tasks.reorg.enabled || monitor_opts.tasks.review_proven_txs.enabled;
+    // What the monitor does is not the served pass's too.
+    let beside = monitor_host::Beside::of(&monitor_opts);
     let monitor = monitor_host::monitor(storage_arc.clone(), services_arc.clone(), monitor_opts)?;
     monitor
         .start()
@@ -194,13 +190,13 @@ pub async fn start(
     // tick, so a reorg reaches the mined words through its event and the
     // crate's own recheck; one whose event has not come is found by the pass's
     // ring of tips (#809). A `stale` word's follow-up at the broadcasters is
-    // the monitor's (`monitor_runs`). The task lives as long as the process.
+    // the monitor's (`beside`). The task lives as long as the process.
     let _served = crate::broadcast_reconcile::spawn_served_loop(
         wallet_state.clone(),
         config,
         None,
         feed,
-        monitor_runs,
+        beside,
     );
 
     // Periodic UTXO count check, per tenant. The abandoned-transaction

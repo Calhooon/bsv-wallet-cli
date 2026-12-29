@@ -807,7 +807,10 @@ async fn in_the_daemon_a_stale_episode_is_followed_up_once_by_the_monitor_not_tw
 
     // The served pass, as the daemon runs it: the episode is the monitor's.
     let daemon = TickOptions {
-        monitor_runs: true,
+        beside: crate::monitor_host::Beside {
+            follows_stale: true,
+            posts: true,
+        },
         ..opts()
     };
     let report = tick(&storage, &services, &clock(), &daemon).await.unwrap();
@@ -854,6 +857,7 @@ async fn stale_announced_once(
 ) {
     let (storage, txid) = stale_at_900().await;
     with_whole_bytes(&storage, &txid).await;
+    crate::test_support::posts::waits_with_a_coin(&storage, &txid).await;
     let services = MockWalletServices::builder()
         .get_merkle_path_response(proof_answer(None))
         .broadcaster_statuses(vec![(
@@ -870,6 +874,19 @@ async fn stale_announced_once(
     println!("{}", report.summary());
     assert_eq!(services.call_count("post_beef"), 1);
     (storage, txid, services, report)
+}
+
+/// The one announce of a `stale` word is on the wallet library's record: the
+/// start and the answer are there, and age does not end the payment.
+#[tokio::test]
+async fn the_announce_of_a_stale_transaction_is_on_the_librarys_record() {
+    let (storage, txid, _, report) = stale_announced_once(|txid| {
+        let taken = bsv_wallet_toolbox::services::mock::success_post_beef_result("Arcade", &[txid]);
+        vec![taken]
+    })
+    .await;
+    assert_eq!(report.stale_announced, vec![txid.clone()]);
+    crate::test_support::posts::stands_on_record(&storage, &txid, "Arcade").await;
 }
 
 /// The next load of `txid`, much later: its word then, announced no more.

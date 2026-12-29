@@ -146,3 +146,100 @@ fn when(at: i64) -> String {
         .unwrap()
         .to_rfc3339()
 }
+
+/// `txid`, an action of ours the store holds, waits a day old with a request
+/// and one coin of 1,000 satoshis reserved: what `fail_abandoned` ages out
+/// where no post of it is on record.
+pub(crate) async fn waits_with_a_coin(storage: &StorageSqlx, txid: &str) {
+    let (id, user): (i64, i64) =
+        sqlx::query_as("SELECT transaction_id, user_id FROM transactions WHERE txid = ?")
+            .bind(txid)
+            .fetch_one(storage.pool())
+            .await
+            .unwrap();
+    let basket = storage.find_or_create_default_basket(user).await.unwrap();
+    let of = (user, basket.basket_id);
+    let funding = crate::test_support::fixture_txid(0x7c);
+    let coin = super::coins::coin(storage, of, &funding, false, None, 1_000, 60).await;
+    sqlx::query("UPDATE outputs SET spendable = 0, spent_by = ? WHERE output_id = ?")
+        .bind(id)
+        .bind(coin)
+        .write_on(storage)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO proven_tx_reqs (txid, status, attempts, history, notified, notify, raw_tx, \
+            created_at, updated_at) \
+         SELECT txid, 'unprocessed', 0, '{}', 0, '{}', raw_tx, created_at, updated_at \
+         FROM transactions WHERE transaction_id = ?",
+    )
+    .bind(id)
+    .write_on(storage)
+    .await
+    .unwrap();
+}
+
+/// A pass of the library's `fail_abandoned` at each age, over `txid` set back
+/// to what the pass looks for (`unprocessed`, a day old), its request too
+/// (the pass leaves one that waits to be sent), whatever a post moved them to:
+/// what is on record of its posts alone can hold it. Its status after, and whether
+/// its coin is still reserved for it.
+pub(crate) async fn after_fail_abandoned(storage: &StorageSqlx, txid: &str) -> (String, bool) {
+    use bsv_wallet_toolbox::MonitorStorage;
+    let old = chrono::Utc::now() - chrono::Duration::days(1);
+    sqlx::query("UPDATE transactions SET status = 'unprocessed', created_at = ? WHERE txid = ?")
+        .bind(old)
+        .bind(txid)
+        .write_on(storage)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE proven_tx_reqs SET status = 'unprocessed' WHERE txid = ?")
+        .bind(txid)
+        .write_on(storage)
+        .await
+        .unwrap();
+    for minutes in [60, 5, 0] {
+        let age = std::time::Duration::from_secs(minutes * 60);
+        storage.abort_abandoned(age).await.unwrap();
+    }
+    sqlx::query_as(
+        "SELECT t.status, EXISTS (SELECT 1 FROM outputs o \
+            WHERE o.spent_by = t.transaction_id AND o.spendable = 0) \
+         FROM transactions t WHERE t.txid = ?",
+    )
+    .bind(txid)
+    .fetch_one(storage.pool())
+    .await
+    .unwrap()
+}
+
+/// What the library's record holds of `txid`.
+pub(crate) async fn record(
+    storage: &StorageSqlx,
+    txid: &str,
+) -> bsv_wallet_toolbox::storage::PostRecord {
+    use bsv_wallet_toolbox::{AuthId, WalletStorageReader};
+    let (user, identity): (i64, String) = sqlx::query_as(
+        "SELECT user_id, identity_key FROM users WHERE user_id = \
+            (SELECT user_id FROM transactions WHERE txid = ?)",
+    )
+    .bind(txid)
+    .fetch_one(storage.pool())
+    .await
+    .unwrap();
+    let auth = AuthId::with_user_id(identity, user);
+    storage.post_record(&auth, txid).await.unwrap()
+}
+
+/// The record of `txid` holds a post's start and `broadcaster`'s answer to
+/// it, and `fail_abandoned` leaves the payment and its coin as they are.
+pub(crate) async fn stands_on_record(storage: &StorageSqlx, txid: &str, broadcaster: &str) {
+    let record = record(storage, txid).await;
+    assert!(record.written_as_leaving, "the start: {record:?}");
+    assert!(record.last_started_at.is_some(), "the start: {record:?}");
+    assert!(!record.unreported, "the report: {record:?}");
+    let answered = record.answers.iter().map(|a| a.broadcaster.as_str());
+    assert_eq!(answered.collect::<Vec<_>>(), [broadcaster], "{record:?}");
+    let after = after_fail_abandoned(storage, txid).await;
+    assert_eq!(after, ("unprocessed".to_string(), true), "{record:?}");
+}

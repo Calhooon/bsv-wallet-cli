@@ -39,6 +39,14 @@ struct Scene {
 /// under it (`daemon`, `serve-fleet --daemon`); with the age act's posts.
 const SIDES: [(bool, usize); 2] = [(false, 1), (true, 0)];
 
+/// What the library's monitor does beside the pass, where it runs.
+fn beside(monitor_runs: bool) -> crate::monitor_host::Beside {
+    crate::monitor_host::Beside {
+        follows_stale: monitor_runs,
+        posts: monitor_runs,
+    }
+}
+
 impl Scene {
     fn beside(self, monitor_runs: bool) -> Self {
         Self {
@@ -142,7 +150,7 @@ impl Scene {
     async fn pass(&self, at: Timestamp) -> TickReport {
         self.services.reset_history();
         let opts = TickOptions {
-            monitor_runs: self.monitor_runs,
+            beside: beside(self.monitor_runs),
             ..opts()
         };
         tick(&self.storage, &self.services, &FixedClock(at), &opts)
@@ -369,7 +377,7 @@ async fn an_age_act_is_kept_beside_a_path_this_pass_cannot_read() {
         let (now, opts) = (
             T0 + AGE + 1,
             TickOptions {
-                monitor_runs,
+                beside: beside(monitor_runs),
                 ..opts()
             },
         );
@@ -408,32 +416,18 @@ async fn under_the_librarys_monitor_the_age_act_asks_and_posts_nothing() {
 }
 
 /// With no monitor of the library's the age act posts once, on the library's
-/// record (`host_post`): the start and the answer are in the request's history.
+/// record: the start and the answer are there, and age does not end it.
 #[tokio::test]
 async fn with_no_monitor_the_age_act_posts_once_on_the_librarys_record() {
     let scene = Scene::new("unproven").await;
+    crate::test_support::posts::waits_with_a_coin(&scene.storage, &scene.payment).await;
     scene.announced().await;
-    sqlx::query(
-        "INSERT INTO proven_tx_reqs (txid, status, attempts, history, notified, notify, raw_tx, \
-            created_at, updated_at) \
-         SELECT txid, 'unmined', 0, '{}', 0, '{}', raw_tx, created_at, updated_at \
-         FROM transactions WHERE txid = ?",
-    )
-    .bind(&scene.payment)
-    .write_on(&scene.storage)
-    .await
-    .unwrap();
     let report = scene.pass(T0 + AGE).await;
     assert_eq!(scene.acts(), (1, 0, 1), "ours, the competitor's, the posts");
     assert_eq!(report.posted, std::slice::from_ref(&scene.payment));
     assert!(report.faults.is_empty(), "{:?}", report.faults);
-    let history: String = sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")
-        .bind(&scene.payment)
-        .fetch_one(scene.storage.pool())
-        .await
-        .unwrap();
-    assert!(history.contains("submissionStarted"), "{history}");
-    assert!(history.contains("arcade"), "the answer: {history}");
+    let storage = &scene.storage;
+    crate::test_support::posts::stands_on_record(storage, &scene.payment, "arcade").await;
 }
 
 fn taken() -> PostBeefResult {
@@ -530,7 +524,10 @@ async fn the_age_post_is_the_librarys_record_and_its_refusal_sends_nothing() {
         assert_eq!(scene.posts(), posts, "{status}");
     }
     assert_eq!(report.posted, vec![scene.payment.clone()]);
-    let said = format!("{0}: not posted again: {0} has ended", scene.payment);
+    let said = format!(
+        "{0}: not posted again: nothing posted: {0} has ended",
+        scene.payment
+    );
     assert_eq!(report.faults, vec![said]);
 }
 

@@ -27,6 +27,8 @@ use bsv_wallet_cli::chain_feed;
 // The tracker host is the library's, one copy: its spend guard and its
 // reads are public API the binary does not call itself.
 use bsv_wallet_cli::tracker_host;
+// What the library's monitor does beside the served pass.
+use bsv_wallet_cli::monitor_host;
 // The retire guard is the library's too: every retire path asks it.
 use bsv_wallet_cli::retire_guard;
 // The replacement act uses the same host implementation as its harness.
