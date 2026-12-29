@@ -350,7 +350,7 @@ async fn later_heir_doors(
     let services = silent_tip();
     let coins = UserCoins::new(&store.0, store.1 .0);
     let gate = opts(1, true);
-    let named: Vec<NamedInput<'_>> = named.iter().cloned().map(Into::into).collect();
+    let named: Vec<NamedInput> = named.iter().cloned().map(Into::into).collect();
     let door = assess_named(coins, &services, &gate, &named, &[], true);
     let (held, ()) = tokio::join!(door, tip_after(&services, recover));
     let tips = services.call_count("get_chain_tip_header");

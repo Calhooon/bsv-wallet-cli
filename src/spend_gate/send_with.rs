@@ -203,7 +203,7 @@ async fn judge<V: WalletServices + ?Sized>(
     named: &HashSet<String>,
 ) -> Result<(), GateError> {
     // The coins, by the word they are judged under.
-    let mut under: Vec<(AllowPending, Vec<NamedInput<'_>>)> = Vec::new();
+    let mut under: Vec<(AllowPending, Vec<NamedInput>)> = Vec::new();
     let named: Vec<String> = named.iter().cloned().collect();
     let payments = unsent(coins.storage.pool(), coins.user_id, &named)
         .await

@@ -123,11 +123,8 @@
 //! the door decides before the store is asked). The one outpoint left to
 //! the toolbox is the caller's own input whose transaction its `inputBEEF`
 //! carries whole (a covenant, a puzzle): not a coin of ours, and the
-//! toolbox checks the BEEF. The gate requires its caller's signer: a
-//! nonempty `unlockingScript` or positive `unlockingScriptLength` (a promise
-//! to sign through `signAction`); neither, an empty script, a zero length
-//! without a script, or both with conflicting lengths, is the caller's 400
-//! before any creator is read or the toolbox asked (#237, #265).
+//! toolbox checks the BEEF and the caller's signer fields, whose refusal the
+//! door carries (#746).
 //!
 //! # The shape: the offer
 //!
@@ -1814,16 +1811,14 @@ fn cap_offer(out: &mut Assessment, cap: usize) {
     out.capped = Some(capped);
 }
 
-/// A named outpoint and the caller's signer fields; for an input of a payment
-/// a `sendWith` names, the payment that already spends it.
-pub struct NamedInput<'a> {
+/// A named outpoint; for an input of a payment a `sendWith` names, the
+/// payment that already spends it.
+pub struct NamedInput {
     outpoint: (String, u32),
-    unlocking_script: Option<&'a [u8]>,
-    unlocking_script_length: Option<u32>,
     payment: Option<send_with::Spender>,
 }
 
-impl NamedInput<'_> {
+impl NamedInput {
     fn of_payment(outpoint: (String, u32), payment: send_with::Spender) -> Self {
         Self {
             payment: Some(payment),
@@ -1832,23 +1827,19 @@ impl NamedInput<'_> {
     }
 }
 
-impl From<(String, u32)> for NamedInput<'_> {
+impl From<(String, u32)> for NamedInput {
     fn from(outpoint: (String, u32)) -> Self {
         Self {
             outpoint,
-            unlocking_script: None,
-            unlocking_script_length: None,
             payment: None,
         }
     }
 }
 
-impl<'a> From<&'a bsv_sdk::wallet::CreateActionInput> for NamedInput<'a> {
-    fn from(input: &'a bsv_sdk::wallet::CreateActionInput) -> Self {
+impl From<&bsv_sdk::wallet::CreateActionInput> for NamedInput {
+    fn from(input: &bsv_sdk::wallet::CreateActionInput) -> Self {
         Self {
             outpoint: (input.outpoint.txid.to_string(), input.outpoint.vout),
-            unlocking_script: input.unlocking_script.as_deref(),
-            unlocking_script_length: input.unlocking_script_length,
             payment: None,
         }
     }
@@ -1865,11 +1856,8 @@ impl<'a> From<&'a bsv_sdk::wallet::CreateActionInput> for NamedInput<'a> {
 /// error ([`GateError::Scope`], [`NOT_HELD`]), before a creator is read
 /// (#166), unless `carried` (the transactions the caller's `inputBEEF`
 /// carries whole, [`carried_txids`]) holds its transaction: the caller's own
-/// input (a covenant, a puzzle), left to the toolbox if it has a
-/// nonempty `unlockingScript` or positive `unlockingScriptLength`. Neither
-/// field, an empty script, a zero length without a script, or both with
-/// conflicting lengths, is the same caller's 400 before any creator is
-/// read or the toolbox asked (#237, #265). When `retry` (the
+/// input (a covenant, a puzzle), left to the toolbox, its signer fields too
+/// (#746). When `retry` (the
 /// named door's read) and the header service did not answer for a reading
 /// of the call (a creator's or a lineage candidate's), those readings are
 /// read once more after [`HEADER_RETRY_PAUSE`] (#59), through
@@ -1884,7 +1872,7 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
     coins: UserCoins<'_>,
     services: &V,
     opts: &GateOptions,
-    named: &[NamedInput<'_>],
+    named: &[NamedInput],
     carried: &[String],
     retry: bool,
 ) -> std::result::Result<Vec<HeldCoin>, GateError> {
@@ -1904,7 +1892,7 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
         match row {
             Some(r) => named_coins.push((txid, *vout, r, input.payment.as_ref())),
             None if input.payment.is_some() => {}
-            None if carried.contains(&txid) => check_carried_signer(input)?,
+            None if carried.contains(&txid) => {}
             None => {
                 return Err(GateError::Scope(named_refusal(
                     "inputs",
@@ -2243,7 +2231,7 @@ async fn build<V: WalletServices + Send + Sync + 'static>(
     originator: &str,
     opts: &GateOptions,
 ) -> std::result::Result<CreateActionResult, GateError> {
-    let named: Vec<NamedInput<'_>> = args.inputs.iter().flatten().map(NamedInput::from).collect();
+    let named: Vec<NamedInput> = args.inputs.iter().flatten().map(NamedInput::from).collect();
     if !named.is_empty() {
         let carried = carried_txids(args.input_beef.as_deref());
         // A reading the header service did not answer for, a named coin's
@@ -2364,34 +2352,6 @@ fn headers_error(reading: &CreatorReading) -> Option<String> {
 /// the one word for "not held", the scoped word's ([`check_scope`]) and a
 /// named input's ([`assess_named`]) alike (#166).
 pub const NOT_HELD: &str = "not a coin of this wallet";
-
-/// Read only the carried input's signer, before the creator or toolbox.
-/// `[SRC]` ts-stack `edf6e03`, `packages/sdk/src/wallet/validationHelpers.ts:587-603`
-/// (`validateCreateActionInput`): `WERR_INVALID_PARAMETER` requires at least
-/// one signer field, and matching lengths when both are given (#237).
-/// The same file at `:500-528` refuses an empty hex string (#265).
-/// The reference's validator accepts 0 at `validationHelpers.ts:598`, but
-/// BRC-100's positive-integer type (`wallet/0100.md:649` at `5119a9b`) and
-/// toolbox #212's words decide here under the keeper's #265 ruling (`[SRC]`
-/// bsv-wallet-toolbox-rs `1a0f3f1`, `src/wallet/validation.rs:14-18`).
-fn check_carried_signer(input: &NamedInput<'_>) -> std::result::Result<(), GateError> {
-    let why = match (input.unlocking_script, input.unlocking_script_length) {
-        (Some([]), _) => "The unlockingScript parameter must be hexadecimal string.",
-        (None, Some(0)) => "The unlockingScriptLength parameter must be a positive integer.",
-        (None, None) => "names no signer: The unlockingScript, unlockingScriptLength parameter must be at least one valid value.",
-        (Some(script), Some(length)) if script.len() != length as usize => {
-            "The unlockingScriptLength parameter must be length unlockingScript if both valid."
-        }
-        _ => return Ok(()),
-    };
-    let (txid, vout) = &input.outpoint;
-    Err(GateError::Scope(named_refusal(
-        "inputs",
-        &format!("{txid}.{vout}"),
-        "a valid caller input",
-        why,
-    )))
-}
 
 /// The caller's error for a coin it names (the 400 of [`GateError::Scope`]):
 /// `word` names `outpoint`, which is not `what`, because `why`.
