@@ -858,7 +858,8 @@ retried.
 `send` and `split` accept repeatable `--from txid:vout` to require those
 managed coins as inputs. `--coin` only scopes `--allow-pending received`;
 `--from` selects what is spent. An unmined receipt still needs the received
-rule, and a foreign, spent or unmanaged coin is refused by name. The toolbox
+rule, and a foreign, spent or unmanaged coin is refused by name, an unmanaged
+one or one named twice in the wallet library's words. The toolbox
 allocates and signs the named coins as managed change, then funds any remainder
 and fee from the rest of the offer. `split --from` sizes its outputs from the
 named coins' total. The served createAction and MCP arguments are unchanged.
