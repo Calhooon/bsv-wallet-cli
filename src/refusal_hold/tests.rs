@@ -190,6 +190,9 @@ async fn a_later_hold_of_an_outpoint_an_ended_hold_listed_is_recorded() {
         held_outpoints(storage.pool()).await.unwrap(),
         [(source.clone(), 0)]
     );
+    // As a release leaves it: retired, then its hold ended.
+    set_tx(&storage, &first, "failed").await;
+    set_req(&storage, &first, "invalid").await;
     assert!(end(&storage, &first, EndedBy::Operator, NOW + 2)
         .await
         .unwrap());
