@@ -22,6 +22,7 @@ const STORED_RECEIVED_LABEL: &str = "underreceivedrule";
 mod beaten_family;
 mod carried;
 mod from;
+mod library_received;
 mod lineage;
 mod not_spendable;
 mod received_rule;
