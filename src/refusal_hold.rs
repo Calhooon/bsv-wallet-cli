@@ -530,22 +530,23 @@ fn breach_words(hold: &OpenHold, taken: bool) -> &'static str {
     }
 }
 
-/// Open again every hold of `released` (ended `operator`, with the time of
-/// that end, its payment alive again as
-/// [`crate::store::refusal_hold::holds_to_close`] reads it): a post that went
-/// out after its release. The same row, the inputs it listed, `opened_at`
-/// now; one line at error each.
-/// Answers the holds opened again, as open holds.
-async fn reopen_posted_after_release(
-    storage: &StorageSqlx,
-    released: Vec<(OpenHold, i64)>,
-    now: i64,
-) -> Result<Vec<OpenHold>> {
-    let mut reopened = Vec::new();
-    for (hold, earlier_end) in released {
-        if !crate::store::refusal_hold::reopen_released(storage, &hold.txid, now).await? {
-            continue;
-        }
+/// Open again every hold the operator ended whose payment is alive again
+/// ([`crate::store::refusal_hold::reopen_alive`]): a post that went out, or
+/// was heard of, after its release. The same row, the inputs it listed; one
+/// line at error each.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn reopen_alive(storage: &StorageSqlx, now: i64) -> Result<()> {
+    log_reopened(&crate::store::refusal_hold::reopen_alive(storage, now).await?);
+    Ok(())
+}
+
+/// One line at error for each hold just opened again, with the time of its
+/// earlier end.
+pub fn log_reopened(reopened: &[(OpenHold, i64)]) {
+    for (hold, earlier_end) in reopened {
         with_breaches(|logged| logged.forget(&hold.txid));
         tracing::error!(
             marker = "refusal_hold_reopened_after_release",
@@ -557,12 +558,7 @@ async fn reopen_posted_after_release(
             "refused payment held again: it was posted after the operator released it; its \
              inputs stay locked until its proof, a competitor's checked proof or the operator"
         );
-        reopened.push(OpenHold {
-            opened_at: now,
-            ..hold
-        });
     }
-    Ok(reopened)
 }
 
 /// Who runs the close step, and so what it may end a hold on.
@@ -581,11 +577,10 @@ pub enum RunBy {
 type Round<'a> = (&'a TickOptions, i64, RunBy);
 
 /// The close step a person's command runs: read every open hold and end it on evidence alone
-/// (the module's list). The same read names every hold the operator ended,
-/// whenever it ended (the hold's whole life): one whose payment is alive again
-/// is opened again ahead of them ([`reopen_posted_after_release`]), and a
-/// payment found beaten since is held first ([`beaten::open`]). Ahead of
-/// both, a hold that ended on a competitor's block now gone is opened again
+/// (the module's list). A hold the operator ended, whenever it ended (the
+/// hold's whole life), whose payment is alive again is opened again ahead of
+/// that read ([`reopen_alive`]), and a payment found beaten since is held
+/// first ([`beaten::open`]). Ahead of both, a hold that ended on a competitor's block now gone is opened again
 /// ([`crate::competitor_depth::watch`]). A
 /// store without the record's tables answers an empty report and creates
 /// none; a store with no live hold asks the tracker nothing.
@@ -620,9 +615,8 @@ pub async fn close_into<V: WalletServices + ?Sized>(
     let (opts, now, _) = round;
     crate::competitor_depth::watch(storage, services, opts, now).await?;
     beaten::open(storage, now).await?;
-    let read = crate::store::refusal_hold::holds_to_close(storage.pool());
-    let (mut holds, released) = read.await?;
-    holds.extend(reopen_posted_after_release(storage, released, now).await?);
+    reopen_alive(storage, now).await?;
+    let holds = open_holds(storage.pool()).await?;
     report.start(&holds, open_satoshis(storage).await?);
     settle(storage, services, round, holds, report).await?;
     if report.open > 0 || !report.ended.is_empty() {

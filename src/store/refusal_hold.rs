@@ -27,7 +27,7 @@ mod released;
 mod upgrade;
 #[cfg(test)]
 pub use released::seam;
-pub use released::{holds_to_close, payment_words, reopen_released};
+pub use released::{payment_words, reopen_alive};
 pub use upgrade::{
     hold_upgraded, retired_awaiting_recheck, upgrade_marked, would_hold_upgraded, Retired,
 };
@@ -152,7 +152,7 @@ pub async fn is_held(reader: &SqlitePool, txid: &str) -> Result<bool> {
     Ok(found.is_some())
 }
 
-/// A hold's row as [`open_holds`] and [`holds_to_close`] read it: the
+/// A hold's row as [`open_holds`] and [`released::alive_again`] read it: the
 /// hold, its payment's two words, and its end's time (`None` while open).
 type HoldRow = (
     String,
@@ -640,23 +640,37 @@ fn beaten_of(open: &[OpenRow]) -> Vec<String> {
     roots
 }
 
+/// The holds a read of the gate opened, for its caller to log.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// The payments found beaten.
+    pub beaten: Vec<beaten::Beaten>,
+    /// The released payments found alive again, each with its earlier end.
+    pub alive: Vec<(OpenHold, i64)>,
+}
+
 /// Every coin an open hold keeps (the gate's place 4), after the hold of each
-/// payment found beaten is opened ([`beaten`]): so there is no moment between
-/// the wallet library's word that a payment is beaten and its coins being
-/// withheld. Four reads, however many payments are beaten, and one more while
-/// a hold of road `beaten` is open; a write only when a hold is opened. A
-/// store without the tables answers none.
+/// payment found beaten is opened ([`beaten`]) and that of each released
+/// payment found alive is opened again ([`reopen_alive`]): so there is no
+/// moment between the wallet library's word that a payment is beaten, or a
+/// broadcaster's that it took one, and its coins being withheld. Five reads,
+/// however many payments are held, one more while a hold of road `beaten` is
+/// open and two while one the operator ended is on record; a write only when
+/// a hold is opened. A store without the tables answers none.
 ///
 /// # Errors
 ///
 /// A failed read or write.
-pub async fn kept_now(storage: &StorageSqlx, now: i64) -> Result<(Kept, Vec<beaten::Beaten>)> {
+pub async fn kept_now(storage: &StorageSqlx, now: i64) -> Result<(Kept, Found)> {
     let reader = storage.pool();
     let mut kept = Kept::default();
     if !readable(reader).await? {
-        return Ok((kept, Vec::new()));
+        return Ok((kept, Found::default()));
     }
-    let opened = beaten::open_needed(storage, now).await?;
+    let found = Found {
+        beaten: beaten::open_needed(storage, now).await?,
+        alive: released::reopen_needed(storage, now).await?,
+    };
     let conn = &mut *reader.acquire().await?;
     let open = open_now(conn).await?;
     let roots = beaten_of(&open);
@@ -670,7 +684,7 @@ pub async fn kept_now(storage: &StorageSqlx, now: i64) -> Result<(Kept, Vec<beat
         let output = (made.txid, made.vout);
         kept.produced.entry(output).or_insert(made.root);
     }
-    Ok((kept, opened))
+    Ok((kept, found))
 }
 
 /// The open holds: how many, and the satoshis they hold, a coin two holds

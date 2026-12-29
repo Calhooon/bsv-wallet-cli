@@ -1533,8 +1533,9 @@ struct Withheld(crate::store::refusal_hold::Kept);
 impl Withheld {
     async fn read(storage: &StorageSqlx) -> Result<Self> {
         let now = chrono::Utc::now().timestamp();
-        let (kept, opened) = crate::store::refusal_hold::kept_now(storage, now).await?;
-        crate::refusal_hold::beaten::log(&opened);
+        let (kept, found) = crate::store::refusal_hold::kept_now(storage, now).await?;
+        crate::refusal_hold::beaten::log(&found.beaten);
+        crate::refusal_hold::log_reopened(&found.alive);
         Ok(Self(kept))
     }
 
