@@ -9,11 +9,16 @@ use super::{
 use bsv_sdk::wallet::{CreateActionOptions, CreateActionResult, SendWithResultStatus};
 use bsv_sdk::{Txid, WalletRefusalClass};
 
-type Answer = bsv_sdk::Result<CreateActionResult>;
+pub(super) type Answer = bsv_sdk::Result<CreateActionResult>;
 
 /// The library alone, handed an offer and the coins to be spent. The gate is
 /// not asked.
-async fn library(world: &World, args: CreateActionArgs, offer: &[i64], must: &[i64]) -> Answer {
+pub(super) async fn library(
+    world: &World,
+    args: CreateActionArgs,
+    offer: &[i64],
+    must: &[i64],
+) -> Answer {
     let made = world
         .wallet
         .create_action_offering(args, Some("gate.local"), offer, must);
@@ -21,13 +26,13 @@ async fn library(world: &World, args: CreateActionArgs, offer: &[i64], must: &[i
 }
 
 /// Run one statement on the store by hand.
-async fn by_hand(world: &World, sql: &'static str, id: i64) {
+pub(super) async fn by_hand(world: &World, sql: &'static str, id: i64) {
     let write = sqlx::query(sql).bind(id);
     write.write_on(world.wallet.storage()).await.unwrap();
 }
 
 /// The coin's `spendable` flag.
-async fn flag(world: &World, id: i64, up: bool) {
+pub(super) async fn flag(world: &World, id: i64, up: bool) {
     let sql = if up {
         "UPDATE outputs SET spendable = 1 WHERE output_id = ?"
     } else {
@@ -74,7 +79,7 @@ async fn failed(kept: Kept, up: bool, proven: bool) -> World {
 }
 
 /// The refusal's two fields: a [`bsv_sdk::Error::WalletRefusal`] has no other.
-fn refusal(answer: Answer) -> (WalletRefusalClass, String) {
+pub(super) fn refusal(answer: Answer) -> (WalletRefusalClass, String) {
     match answer {
         Err(bsv_sdk::Error::WalletRefusal { class, message }) => (class, message),
         other => panic!("not a refusal of words alone: {other:?}"),
@@ -90,7 +95,8 @@ fn failed_ancestor(txid: &str) -> String {
 }
 
 /// The library's words for change named in `inputs`, whatever its creator.
-const UNMANAGED: &str = "Validation error: The inputs[0] parameter must be an unmanaged input. \
+pub(super) const UNMANAGED: &str =
+    "Validation error: The inputs[0] parameter must be an unmanaged input. \
                          Change outputs are managed by your wallet.";
 
 /// Why the library will not spend the coin when it is named to be spent.
@@ -173,7 +179,7 @@ async fn prepared_on_a_failed(up: bool) -> (World, Txid) {
 }
 
 /// The call that sends `txid`, beside a new action or alone.
-fn send_of(txid: Txid, beside: bool, delayed: bool) -> CreateActionArgs {
+pub(super) fn send_of(txid: Txid, beside: bool, delayed: bool) -> CreateActionArgs {
     let mut args = pay(1_000);
     if !beside {
         args.outputs = None;
