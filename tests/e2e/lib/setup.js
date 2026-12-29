@@ -37,9 +37,11 @@ const WALLET_TMP = process.env.E2E_WALLET_TMP || '/tmp';
  * wallet's directory before it serves (the browser gate's wallet D grants
  * the harness's originator the identity key's power, which the start's
  * identity check asks).
+ * `mode` is the command it runs: `serve`, or `daemon` (scenarios 38 and 39,
+ * which play both).
  * Returns { dir, proc, client, identityKey, address }.
  */
-async function startWallet(port, name, { env = {}, grants = [] } = {}) {
+async function startWallet(port, name, { env = {}, grants = [], mode = 'serve' } = {}) {
   env = { ALLOWED_ORIGINS: E2E_ORIGINATOR, ...env };
   // The port must be free. A process already answering there (another
   // wallet's daemon, a leftover) would take this wallet's requests: the
@@ -80,7 +82,7 @@ async function startWallet(port, name, { env = {}, grants = [] } = {}) {
   // run fails (see teardownWallet), so a failure has the wallet's own log.
   const logPath = path.join(dir, 'serve.log');
   const logFd = fs.openSync(logPath, 'a');
-  const proc = spawn(BSV, ['--port', String(port), 'serve'], {
+  const proc = spawn(BSV, ['--port', String(port), mode], {
     cwd: dir,
     stdio: ['ignore', logFd, logFd],
     detached: false,

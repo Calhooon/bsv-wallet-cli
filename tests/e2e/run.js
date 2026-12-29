@@ -38,9 +38,9 @@ const skipWoc = args.includes('--skip-woc');
 const scenarioFiles = fs.readdirSync(path.join(__dirname, 'scenarios'))
   .filter(f => f.endsWith('.js'))
   .sort();
-// The suite's floor: today's 38 files. A scenario that goes takes this number
+// The suite's floor: today's 39 files. A scenario that goes takes this number
 // down with it, in the same change, for a reader to see.
-const SCENARIOS = 38;
+const SCENARIOS = 39;
 if (scenarioFiles.length < SCENARIOS) {
   throw new Error(`${scenarioFiles.length} scenario files, the suite holds ${SCENARIOS}: one is missing from tests/e2e/scenarios`);
 }
