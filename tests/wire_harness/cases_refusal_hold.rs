@@ -97,7 +97,9 @@ pub(crate) async fn world_named(
     key: &PrivateKey,
 ) -> HashMap<u32, String> {
     match name {
-        "received-rule" => super::cases_received_rule::world(storage, identity, key).await,
+        "received-rule" | "received-default" => {
+            super::cases_received_rule::world(storage, identity, key).await
+        }
         "not-spendable" => super::cases_not_spendable::world(storage, identity, key).await,
         "failed-creator" => super::cases_named_refusals::world(storage, identity, key).await,
         "internalize-held" => {

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use bsv_sdk::primitives::PrivateKey;
 use bsv_wallet_cli::server::{self, ServerConfig};
+use bsv_wallet_toolbox::services::broadcast_memory::BROADCAST_STATUS_SEEN;
 use bsv_wallet_toolbox::{StorageSqlx, Wallet, WalletStorageWriter};
 
 use super::cases::G;
@@ -39,7 +40,8 @@ pub(crate) struct World {
 }
 
 /// Two received coins not yet mined (no proof stored), as an
-/// `internalizeAction` of a payment leaves them: 30,000 and 20,000 sats.
+/// `internalizeAction` of a payment a node holds leaves them, each arrived
+/// over a proven parent: 30,000 and 20,000 sats.
 async fn seed_pending(storage: &StorageSqlx, identity: &str) {
     let user = storage
         .find_or_insert_user(identity)
@@ -66,6 +68,18 @@ async fn seed_pending(storage: &StorageSqlx, identity: &str) {
         .await
         .unwrap()
         .last_insert_rowid();
+        sqlx::query(
+            "INSERT INTO action_records (transaction_id, txid, over_unproven) VALUES (?, ?, 0)",
+        )
+        .bind(tx_row)
+        .bind(txid)
+        .write_on(storage)
+        .await
+        .unwrap();
+        storage
+            .record_broadcast_status(txid, "arc", BROADCAST_STATUS_SEEN)
+            .await
+            .unwrap();
         sqlx::query(
             "INSERT INTO outputs (user_id, transaction_id, basket_id, vout, satoshis, locking_script, txid, type, spendable, change, provided_by, purpose, output_description, derivation_prefix, derivation_suffix, sender_identity_key, created_at, updated_at) \
              VALUES (?, ?, ?, 0, ?, ?, ?, 'P2PKH', 1, 1, 'storage', 'change', 'c', 'SfKxPIJNgdI=', 'NaGLC6fMH50=', ?, ?, ?)",

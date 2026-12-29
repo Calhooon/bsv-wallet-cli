@@ -41,7 +41,7 @@ mod seal;
 #[path = "support/served_internalize.rs"]
 #[allow(dead_code)]
 mod support;
-use bsv_wallet_toolbox::WriteOne;
+use bsv_wallet_toolbox::{WalletStorageProvider, WriteOne};
 use support::*;
 
 /// The door's word and the take (#645, P1).
@@ -291,8 +291,8 @@ async fn an_empty_outputs_leaves_no_transaction_without_an_output() {
 /// sender: change again in `default`, its sender that key, and a spend
 /// that selects it signs. An empty sender, the stable line's 0.13.3
 /// restore, is refused on this line, nothing stored; an action without the
-/// `underReceivedRule` label does not select the restored coin while its
-/// transaction is unproven.
+/// `underReceivedRule` label does not select the restored coin at
+/// `nodeCounted` while its transaction is unproven.
 #[tokio::test]
 async fn own_change_restored_with_the_wallets_identity_key_signs() {
     let root = PrivateKey::random();
@@ -322,10 +322,13 @@ async fn own_change_restored_with_the_wallets_identity_key_signs() {
 
 /// The toolbox's 0.14.0-beta.8.1 `### Hosts`: a restored row "is selected
 /// as any received coin (an unproven one only under the action's
-/// `underReceivedRule` label)". The same spend without the label is passed
+/// `underReceivedRule` label)", at `RECEIVED_TAKE=nodeCounted` since #746
+/// (the default spends it plain). The same spend without the label is passed
 /// over, the coin the wallet's only one (the stable line's 0.18.8 pins its
 /// restores' answer the same way).
 async fn passed_over_without_the_label(wallet: &WalletState) {
+    let take = bsv_wallet_toolbox::ReceivedTake::NodeCounted;
+    wallet.storage().set_received_take(take).await.unwrap();
     let unselected = spend(wallet, false).await.expect_err("not selected");
     assert_eq!(unselected, "Insufficient funds: need 1005, have 0");
 }

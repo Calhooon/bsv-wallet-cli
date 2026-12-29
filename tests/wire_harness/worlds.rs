@@ -644,8 +644,10 @@ impl World {
             "internalize" | "internalize-untaken" => {
                 return seed_internalize(storage, &identity, key).await
             }
-            "received-rule" | "not-spendable" | "failed-creator" | "refusal-held"
-            | "internalize-held" => return world_named(name, storage, &identity, key).await,
+            "received-rule" | "received-default" | "not-spendable" | "failed-creator"
+            | "refusal-held" | "internalize-held" => {
+                return world_named(name, storage, &identity, key).await
+            }
             "pin-spend" | "review-race" => {
                 let roots = seed_funded(storage, &identity, key).await;
                 seed_puzzle(storage, &identity).await;
@@ -719,6 +721,7 @@ impl World {
                 | "internalize"
                 | "internalize-held"
                 | "received-rule"
+                | "received-default"
         ) {
             arc_stub(arc_posts).await
         } else {
