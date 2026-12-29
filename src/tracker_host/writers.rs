@@ -109,16 +109,19 @@ fn same_inputs(one: &TrackedRow, other: &TrackedRow) -> bool {
 }
 
 /// Write what this task heard and kept on `row`, whose word another task's
-/// proof gave ([`Joined::unread`]).
+/// proof gave ([`Joined::unread`]). A chain event it delivers is among them:
+/// the feed's cursor moves past it in this same write, so it is judged from
+/// the row, at the next load that reads the path's header.
 pub(super) async fn store_heard(conn: &mut SqliteConnection, row: &TrackedRow) -> Result<()> {
     sqlx::query(
         "UPDATE tracker_states SET hints = ?, reannounce_beef = ?, reannounce_at = ?, \
-            on_accept = ? WHERE txid = ?",
+            on_accept = ?, chain = ? WHERE txid = ?",
     )
     .bind(serde_json::to_string(&row.hints)?)
     .bind(&row.reannounce_beef)
     .bind(row.reannounce_at.map(i64::try_from).transpose()?)
     .bind(&row.on_accept)
+    .bind(serde_json::to_string(&row.chain)?)
     .bind(&row.txid)
     .execute(conn)
     .await?;
@@ -152,14 +155,21 @@ fn join(base: &TrackedRow, mine: &TrackedRow, theirs: TrackedRow, state: &State)
         Word::Mined(mined) => Some(mined.checked().header().hash.clone()),
         _ => None,
     };
+    let their_path = mine.bump == base.bump && theirs.bump != base.bump;
     let (bump, header_hash) = if mine.bump == base.bump {
         (theirs.bump, theirs.header_hash)
     } else {
         (mine.bump.clone(), checked)
     };
-    // An event delivered meanwhile is still to be judged, by a new path too.
+    // An event delivered meanwhile is still to be judged, by a new path too;
+    // and what this task judged of its own path clears none kept beside
+    // another.
     let chain = if mine.chain == base.chain {
         theirs.chain
+    } else if their_path {
+        let mut chain = theirs.chain;
+        chain.extend(beyond(mine.chain.clone(), &base.chain));
+        chain
     } else {
         let mut chain = mine.chain.clone();
         chain.extend(beyond(theirs.chain, &base.chain));

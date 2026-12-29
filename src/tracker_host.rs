@@ -4242,6 +4242,9 @@ mod ring_gap_tests;
 mod unvouched_tests;
 
 #[cfg(test)]
+mod writers_tests;
+
+#[cfg(test)]
 mod announce_rules_tests;
 
 #[cfg(test)]
