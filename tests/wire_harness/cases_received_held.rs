@@ -72,6 +72,38 @@ pub(crate) async fn record(r: &mut Recorder) {
     );
 }
 
+/// The held payment's coin named in `createAction`'s `inputs` (#746): the
+/// wallet library's refusal, the same with the caller's word and without it.
+/// Recorded last of all, so no file before it moves.
+pub(crate) async fn record_named(r: &mut Recorder) {
+    let paid = beef(Payment::Wallet).await;
+    let txid = bsv_sdk::transaction::Transaction::from_atomic_beef(&paid)
+        .expect("an AtomicBEEF")
+        .id();
+    let mut messages = Vec::new();
+    for (name, word) in [
+        ("receivedHeldNamed", json!("received")),
+        ("receivedHeldNamedNoWord", json!(null)),
+    ] {
+        let named = json!({"outpoint": format!("{txid}.0"), "unlockingScriptLength": 107,
+            "inputDescription": "a held payment"});
+        let mut body = json!({"description": "wire received held", "inputs": [named]});
+        if !word.is_null() {
+            body["allowPending"] = word;
+        }
+        let door = post("/createAction", body);
+        let refused = r.case(&format!("createAction.{name}"), WORLD, door).await;
+        assert_eq!(refused.value("/code"), "CONFLICT");
+        messages.push(refused.value("/message"));
+    }
+    let told = messages[0].as_str().expect("a message");
+    assert!(
+        told.starts_with(&format!("Payment held: {txid} ")),
+        "{told}"
+    );
+    assert_eq!(messages[0], messages[1]);
+}
+
 /// The manifest's notes of these rows.
 pub(crate) fn notes() -> Vec<(String, String)> {
     [
@@ -80,6 +112,8 @@ pub(crate) fn notes() -> Vec<(String, String)> {
         ("314-listActions.receivedHeld.json", "The held payment on the wallet's record: its action is listed `sending`. New."),
         ("315-listOutputs.receivedHeld.json", "The held payment's coin is not listed in `default`: it is no balance until a broadcaster takes the payment. New."),
         ("316-internalizeAction.receivedHeldAgain.json", "The held payment presented again while it is held: the same review-actions error as before (the wallet library merges it into its row and says accepted; no broadcaster has taken it, so a payer's retry does not read as paid). New."),
+        ("320-createAction.receivedHeldNamed.json", "#746: a held payment's coin named in `inputs` under `allowPending: received`: the wallet library refuses it (its `PaymentHeld`), 409 CONFLICT, the message naming the payment, the word it stands on and what it waits for. The gate decides nothing about it. New; recorded last, so no file before it moves."),
+        ("321-createAction.receivedHeldNamedNoWord.json", "#746: the same with no `allowPending`: the same answer, where the gate's own hold answered 403 INPUT_NOT_OFFERED before. New."),
     ]
     .map(|(file, why)| (file.to_string(), why.to_string()))
     .to_vec()

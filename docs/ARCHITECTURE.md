@@ -462,7 +462,7 @@ flowchart TD
     T --> O["Rows: a received transaction (is_outgoing 0),<br/>its outputs as coins, a request"]
     O --> P["Answer<br/>accepted + the post's word<br/>post_word.rs"]
     O -. "adopted" .-> K["Tracker's word<br/>tracker_host.rs tick"]
-    O -. "next spend" .-> G["Spend gate<br/>spend_gate.rs hold_reason<br/>received + no proof: held unless this action's word names it"]
+    O -. "next spend" .-> G["Spend gate<br/>spend_gate.rs hold_reason<br/>received + no proof: the wallet library judges it"]
 ```
 
 **Hop 1, the door.** `internalize_action` (`src/server/handlers.rs:716`)
@@ -544,13 +544,16 @@ its word to `mined`.
 
 **Hop 4, the coin at the next door.** At the next spend's hop 4 the coin is
 a candidate with origin `received` (`candidates`, `src/spend_gate.rs:922-979`,
-`is_outgoing`), and `hold_reason` (`src/spend_gate.rs:878`) offers it with
-no rule only once its creator is `mined` at depth; while its creator's word
-claims nothing about the chain it is offered only under this one action's
-`allowPending: received` (or the scoped form naming it) and held otherwise
-with the reason `received, no proof; ...` and its rule hint
-(`ALLOW_PENDING_HINT`, `src/spend_gate.rs:157-160`),
-whatever `SPEND_OWN_CHANGE` says. The action that spends it carries the
+`is_outgoing`), and `hold_reason` (`src/spend_gate.rs`) offers it with no rule
+once its creator is `mined` at depth. While it is not proven the wallet
+library judges it (#746): the gate hands the library the coin, and this one
+action's `allowPending: received` as the library's label
+(`for_the_library`). Below a node's word the library refuses a coin named
+(`PaymentHeld`, served 409 `CONFLICT`); with no word it passes the coin over,
+and the refusal lists it `received, no proof; ...` with the word that would
+let the action spend it (`ALLOW_PENDING_HINT`), whatever `SPEND_OWN_CHANGE`
+says. A scoped word's scope is the offer: a received coin it does not name
+stays out. The action that spends it carries the
 label `spend-gate:received-pending`, shown as `underRule` by `/listActions`
 (`with_rules`, `src/server/handlers.rs:1134`).
 

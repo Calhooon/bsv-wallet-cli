@@ -401,6 +401,7 @@ impl AppError {
             | T::InvalidArgument(_) => Kind::Validation,
             T::UnspendableCoin { .. }
             | T::FailedAncestor { .. }
+            | T::PaymentHeld { .. }
             | T::Duplicate { .. }
             | T::InvalidOperation(_)
             | T::SharedStore { .. }
@@ -591,6 +592,34 @@ mod tests {
             message: "not signable".to_string(),
         };
         assert_eq!(AppError::from_sign_action(other).kind, Kind::Conflict);
+    }
+
+    /// #746: a coin named out of a received payment the library holds is the
+    /// wallet's state refusing a well-formed request, 409 `CONFLICT`, typed
+    /// or through the SDK's boundary, its message naming the payment and the
+    /// word it stands on.
+    #[test]
+    fn a_held_payments_coin_is_a_conflict_naming_the_payment_and_its_word() {
+        use bsv_wallet_toolbox::storage::ReceivedWord;
+        let txid = "ab".repeat(32);
+        let held = |word| bsv_wallet_toolbox::Error::PaymentHeld {
+            txid: txid.clone(),
+            word,
+        };
+        for word in [
+            ReceivedWord::NoBroadcaster,
+            ReceivedWord::Broadcaster,
+            ReceivedWord::Node,
+        ] {
+            let typed = AppError::from(held(word));
+            let crossed = AppError::from(bsv_sdk::Error::from(held(word)));
+            for served in [typed, crossed] {
+                let answer = (StatusCode::CONFLICT, "CONFLICT");
+                assert_eq!(served.kind.answer(), answer);
+                let names = format!("Payment held: {txid} is valid and held: {}.", word.said());
+                assert!(served.message.starts_with(&names), "{}", served.message);
+            }
+        }
     }
 
     /// #386 (bsv-rs #582 at toolbox 0.14.0-beta.6): a certifier whose
