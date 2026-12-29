@@ -280,19 +280,11 @@ async fn another_users_lost_and_spent_coins_never_enter_a_refusal() {
     let owner = w.owners();
     let gate = opts(1, true).with_allow_received(true);
     lose(&w.program, w.output).await;
-    assert_eq!(
-        assess(owner, w.wallet.services(), &gate, None)
-            .await
-            .unwrap()
-            .held[0]
-            .word,
-        "lost"
-    );
-    assert!(assess(caller, w.wallet.services(), &gate, None)
-        .await
-        .unwrap()
-        .held
-        .is_empty());
+    for user in [owner, caller] {
+        let read = assess(user, w.wallet.services(), &gate, None).await;
+        let read = read.unwrap();
+        assert!(read.held.is_empty() && read.offered.is_empty(), "{read:?}");
+    }
     let spent = sqlx::query("UPDATE outputs SET spent_by = transaction_id WHERE output_id = ?")
         .bind(w.output);
     w.program.write(spent).await;

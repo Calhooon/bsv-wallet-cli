@@ -89,9 +89,8 @@
 //! no rule (R6: never cleared here). A coin the store marks not spendable
 //! with no action of ours spending it (`spendable = 0`, `spent_by` empty:
 //! the relinquished record `reconcile-outputs` writes, the charter's
-//! `lost(c)`) on a `completed` or `unproven` transaction is held `lost`
-//! before its creator is read, as the frozen coin is (#165): the toolbox's
-//! allocation would refuse it, and the gate's word names why.
+//! `lost(c)`) is the library's to pass over or refuse (#746), but in a payment
+//! already made that a `sendWith` names: there it is held `lost`.
 //!
 //! The gate itself still holds a received coin not proven yet, without the
 //! word, in the places the library does not judge it ([`beyond_the_word`]):
@@ -103,11 +102,11 @@
 //! the gate would hold refuses the action with the same `held[]` listing
 //! (the charter's `onCreate`: every input offerable). Its record is read
 //! before its creator (#197, #219): frozen, spent by, then the unspendable
-//! record (`spendable = 0`, no spender). That record is held: `lost` with
-//! `lost: the store marks it not spendable` on `completed` or `unproven`;
-//! otherwise the status with `its transaction is <status>: not spendable until
-//! it is sent`. A failed creator's coin is held here for a `sendWith` alone
-//! (`its transaction is failed: never offered`), else the library refuses it.
+//! record (`spendable = 0`, no spender): held by its creator's status, `its
+//! transaction is <status>: not spendable until it is sent`. On `completed` or
+//! `unproven` it is held for a `sendWith` alone (`lost: the store marks it not
+//! spendable`), as a failed creator's coin is (`its transaction is failed:
+//! never offered`), else the library refuses either.
 //! A nosend coin is held even when its flag is 1. Other live
 //! coins whose flag is 1 read their creator: made change under `SPEND_OWN_CHANGE`, and a received
 //! coin not proven yet goes to the library. Toolbox 0.14
@@ -1038,24 +1037,15 @@ struct Candidate {
     age_minutes: i64,
     proof: Option<Vec<u8>>,
     frozen: bool,
-    /// The store's `spendable = 0` with no spender: the coin is lost.
-    lost: bool,
     /// The library's received rule judges the coin: a receipt by its own
     /// record, and one it does not hold as proven.
     librarys: bool,
 }
 
 impl Candidate {
-    /// The hold the coin's own record makes, its creator unread: frozen
-    /// (the Lean's `coinWord` reads it first), then lost.
+    /// The hold the coin's own record makes, its creator unread: frozen.
     fn record_hold(&self) -> Option<(&'static str, &'static str)> {
-        if self.frozen {
-            Some(("frozen", FROZEN))
-        } else if self.lost {
-            Some(("lost", LOST))
-        } else {
-            None
-        }
+        self.frozen.then_some(("frozen", FROZEN))
     }
 }
 
@@ -1423,20 +1413,24 @@ async fn read_batch<V: WalletServices + ?Sized>(
 }
 
 /// Every coin the toolbox could allocate: a change output of a default
-/// basket, unspent, its transaction `completed` or `unproven`. In the
+/// basket, spendable and unspent, its transaction `completed` or `unproven`. In the
 /// toolbox's preference: completed first, then the largest.
 ///
 /// One pass over the outputs, their transactions by row: the `+` keeps the
-/// status index out of the plan, which would visit every completed
-/// transaction the wallet ever made to find the few with a coin left (#757).
+/// status and spendable indexes out of the plan; the first would visit every
+/// completed transaction the wallet ever made to find the few with a coin left
+/// (#757). A coin marked not spendable with no spender is in no offer of the
+/// library's, so it is read by none of the gate's and listed in no refusal
+/// (#746).
 async fn candidates(coins: UserCoins<'_>) -> Result<Vec<Candidate>> {
     let storage = coins.storage;
     let frozen = crate::tracker_host::frozen_outpoints(storage, coins.user_id).await?;
     let rows = coins
         .query()
         .push(
-            " AND b.name = 'default' AND o.change = 1 AND o.spent_by IS NULL \
-              AND t.txid IS NOT NULL AND +t.status IN ('completed', 'unproven') \
+            " AND b.name = 'default' AND o.change = 1 AND +o.spendable = 1 \
+              AND o.spent_by IS NULL AND t.txid IS NOT NULL \
+              AND +t.status IN ('completed', 'unproven') \
               ORDER BY CASE WHEN t.status = 'completed' THEN 0 ELSE 1 END, o.satoshis DESC",
         )
         .build()
@@ -1460,7 +1454,6 @@ async fn candidates(coins: UserCoins<'_>) -> Result<Vec<Candidate>> {
                 r.get::<String, _>("txid").to_ascii_lowercase(),
                 r.get::<i64, _>("vout"),
             )),
-            lost: r.get::<i64, _>("spendable") == 0,
             librarys: r.get::<i64, _>("librarys") != 0,
         })
         .collect())
@@ -1484,6 +1477,7 @@ const FROZEN: &str = "frozen: never offered";
 /// (`spendable = 0`) and no action of ours spends it (`spent_by` empty), as
 /// `reconcile-outputs` and a relinquish write it (#165; the charter's
 /// `lost(c)`, `Wallet.coinWord`), on a `completed` or `unproven` transaction.
+/// Read for a payment a `sendWith` names and for a scoped word alone (#746).
 const LOST: &str = "lost: the store marks it not spendable";
 
 /// The hold of an input of an open refusal hold (place 4,
@@ -1658,7 +1652,7 @@ async fn assess_inner<V: WalletServices + ?Sized>(
     )
     .await?;
     // Only a coin its own record does not hold needs its creator read: a
-    // creator whose coins are all frozen, lost or held by a refused payment
+    // creator whose coins are all frozen or held by a refused payment
     // is never fetched.
     let mut by_creator: Vec<Pair> = Vec::new();
     join_pairs(
@@ -1850,11 +1844,10 @@ impl From<&bsv_sdk::wallet::CreateActionInput> for NamedInput {
 
 /// The coins a caller named (`createAction`'s `inputs`), judged coin by
 /// coin in record order: frozen, locked (`spent_by`), then an
-/// unspendable record with no spender. Its transaction's status names that
-/// hold: lost on `completed` or `unproven`, otherwise not spendable until
-/// sent. A coin of a failed transaction is the library's to refuse, but for a
-/// payment a `sendWith` names; it and a live coin with flag 1 read their
-/// creator. Returns every named coin it
+/// unspendable record with no spender whose transaction is not sent. Such a
+/// record of a `completed` or `unproven` transaction, and any coin of a
+/// failed one, is the library's to refuse, but for a payment a `sendWith`
+/// names; they and a live coin with flag 1 read their creator. Returns every named coin it
 /// holds. An outpoint that is
 /// not one of this wallet's outputs is left to the toolbox (#746): the
 /// caller's own input, carried whole in its `inputBEEF`, or the toolbox's
@@ -1993,9 +1986,9 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
 }
 
 /// A named coin's record before its creator: frozen, spent by, then `spendable = 0` with no spender.
-/// That record holds: lost on `completed` or `unproven`, otherwise its status
-/// with `not spendable until it is sent`. A coin of a failed transaction is
-/// the library's to refuse, and is held here only for a `sendWith`; it and a
+/// That record holds by its status, `not spendable until it is sent`; lost, on
+/// `completed` or `unproven`, and a coin of a failed transaction are the
+/// library's to refuse, and are held here only for a `sendWith`. They and a
 /// live coin with flag 1 proceed to the creator. `check_scope` keeps its own reads and 400 text:
 /// `spent by <holder>`, while this door adds `(unproven)` or `(failed)`.
 /// Its broader status refusal belongs to the scoped domain (#63, #197).
@@ -2033,16 +2026,16 @@ fn named_record_hold(
         return Some((status, reason));
     }
     let spendable: i64 = row.get("spendable");
-    let unspendable = spendable == 0 && spent_by.is_none();
-    if unspendable {
-        return Some(if offered_status(&status) {
-            ("lost".to_string(), LOST.to_string())
-        } else {
-            let reason = not_sent_reason(&status);
-            (status, reason)
-        });
+    if spendable != 0 || spent_by.is_some() {
+        return None;
     }
-    None
+    if offered_status(&status) {
+        // As a failed creator's: the library's to refuse, but for a payment
+        // already made, whose coins it does not read again.
+        return payment.map(|_| ("lost".to_string(), LOST.to_string()));
+    }
+    let reason = not_sent_reason(&status);
+    Some((status, reason))
 }
 
 /// Heal the holds a 0.15 process left: every coin listed in

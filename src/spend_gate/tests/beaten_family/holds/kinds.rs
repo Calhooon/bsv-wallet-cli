@@ -12,7 +12,8 @@ use crate::spend_gate::tests::{opts, UserCoins};
 use crate::spend_gate::{assess_named, HeldCoin};
 
 /// What the two doors say of the payment's output: whether the plain offer
-/// lists it, and why the named door holds it (`None`: it is offered).
+/// lists it, and why the named door, or the library behind it, refuses it
+/// (`None`: it is offered).
 type Doors = (bool, Option<String>);
 
 /// One kind of output, as the table reads it.
@@ -28,7 +29,8 @@ struct Row {
 
 /// Why a hold of the road keeps an output.
 const PRODUCED: &str = "held: produced by";
-/// Why the record alone keeps an outsider's output.
+/// Why the record alone keeps an outsider's output: marked not spendable, it is
+/// the wallet library's to refuse (#746), so the named door holds nothing.
 const LOST: &str = "lost";
 
 impl Family {
@@ -59,12 +61,20 @@ impl Family {
         let named = [(self.parent.clone(), 0).into()];
         let held = assess_named(coins, &short, &opts(2, true), &named, false).await;
         let held: Vec<HeldCoin> = held.unwrap();
+        let read = "SELECT spendable = 0 FROM outputs WHERE output_id = ?";
+        let off: bool = sqlx::query_scalar(read)
+            .bind(change)
+            .fetch_one(self.storage.pool())
+            .await
+            .unwrap();
         let why = held.into_iter().next().map(|coin| {
-            let known = [PRODUCED, LOST]
-                .into_iter()
-                .find(|w| coin.reason.starts_with(w));
-            known.map_or(coin.reason.clone(), str::to_string)
+            if coin.reason.starts_with(PRODUCED) {
+                PRODUCED.to_string()
+            } else {
+                coin.reason
+            }
         });
+        let why = why.or_else(|| off.then(|| LOST.to_string()));
         (plain, why)
     }
 }
@@ -98,7 +108,7 @@ async fn what_keeps_a_hold_of_no_coin_open_is_what_a_door_could_offer() {
         ),
         (
             (true, false),
-            ((false, lost.clone()), true, (false, lost.clone())),
+            ((false, lost.clone()), true, (false, produced.clone())),
         ),
         ((false, true), ((false, None), true, (false, produced))),
         (

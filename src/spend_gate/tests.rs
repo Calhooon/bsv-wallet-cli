@@ -832,13 +832,12 @@ async fn lost_coins() -> LostCoins {
     }
 }
 
-/// #165, the offer: the lost coin is held `lost` before its creator is
-/// read, though its creator is mined at depth (its block, 900, is never
-/// asked of the header service; the spendable coin's, 902, is); the
-/// consumed coin is the lock's (no candidate of the offer); the spendable
-/// coin is offered.
+/// #165, the offer: the lost coin is no candidate, as the library passes it
+/// over (#746), though its creator is mined at depth (its block, 900, is
+/// never asked of the header service; the spendable coin's, 902, is), nor is
+/// the consumed coin, the lock's; the spendable coin is offered.
 #[tokio::test]
-async fn the_offer_holds_a_lost_coin_by_its_record() {
+async fn the_offer_leaves_out_a_lost_coin() {
     let w = lost_coins().await;
     let a = assess(
         UserCoins::new(&w.storage, w.user),
@@ -849,17 +848,12 @@ async fn the_offer_holds_a_lost_coin_by_its_record() {
     .await
     .unwrap();
     let offered = |id: i64| a.offered.iter().any(|(o, _)| *o == id);
-    let held = a.held.iter().find(|c| c.output_id == w.lost.1).unwrap();
-    assert_eq!(
-        (held.word.as_str(), held.reason.as_str()),
-        ("lost", "lost: the store marks it not spendable")
-    );
-    assert!(held.headers_fault.is_none());
-    assert!(!offered(w.lost.1), "{a:?}");
-    assert!(
-        a.held.iter().all(|c| c.output_id != w.consumed.1) && !offered(w.consumed.1),
-        "a consumed coin is no candidate: {a:?}"
-    );
+    for coin in [w.lost.1, w.consumed.1] {
+        assert!(
+            a.held.iter().all(|c| c.output_id != coin) && !offered(coin),
+            "no candidate: {a:?}"
+        );
+    }
     assert!(offered(w.spendable.1), "{a:?}");
     let asked: Vec<String> = w
         .services
@@ -875,10 +869,11 @@ async fn the_offer_holds_a_lost_coin_by_its_record() {
     );
 }
 
-/// #165, a named input: the lost coin is held `lost`, the consumed coin
-/// `spent by` its spender, the spendable coin passes.
+/// #165, a named input: the consumed coin is held `spent by` its spender; the
+/// spendable coin passes, and so does the lost one, the library's to refuse
+/// ([`lost`]).
 #[tokio::test]
-async fn a_named_lost_coin_is_held_by_its_record_a_consumed_one_by_its_lock() {
+async fn a_named_consumed_coin_is_held_by_its_lock_a_lost_one_is_the_librarys() {
     let w = lost_coins().await;
     let named = |coin: &(String, i64)| {
         let coins = [(coin.0.clone(), 0u32).into()];
@@ -898,13 +893,7 @@ async fn a_named_lost_coin_is_held_by_its_record_a_consumed_one_by_its_lock() {
             .collect::<Vec<_>>()
         }
     };
-    assert_eq!(
-        named(&w.lost).await,
-        vec![(
-            "lost".to_string(),
-            "lost: the store marks it not spendable".to_string()
-        )]
-    );
+    assert!(named(&w.lost).await.is_empty());
     assert_eq!(
         named(&w.consumed).await,
         vec![(
@@ -1033,28 +1022,17 @@ async fn a_lost_coin_beside(
 }
 
 /// #165 under `acceptDelayedBroadcast`, only a lost coin could cover the
-/// payment: the refusal holds it `lost` and nothing is allocated.
+/// payment: refused for funds, nothing offered or listed, nothing allocated.
 #[tokio::test]
-async fn under_delayed_broadcast_a_lost_coin_alone_is_refused_lost() {
-    let (wallet, (lost, lost_id), _) = a_lost_coin_beside(None).await;
+async fn under_delayed_broadcast_a_lost_coin_alone_is_refused_for_funds() {
+    let (wallet, (_, lost_id), _) = a_lost_coin_beside(None).await;
     let Err(GateError::Refused(refusal)) =
         create_action(&wallet, delayed(), "gate.local", &opts(1, true)).await
     else {
         panic!("the lost coin was offered");
     };
-    let held: Vec<_> = refusal
-        .held
-        .iter()
-        .map(|c| (c.outpoint.clone(), c.word.as_str(), c.reason.as_str()))
-        .collect();
-    assert_eq!(
-        held,
-        vec![(
-            format!("{lost}.0"),
-            "lost",
-            "lost: the store marks it not spendable"
-        )]
-    );
+    assert_eq!(refusal.code(), "INSUFFICIENT_FUNDS");
+    assert_eq!((refusal.offered_satoshis, refusal.held.len()), (0, 0));
     assert_eq!(
         spent_by(wallet.storage(), lost_id).await,
         None,
@@ -1083,8 +1061,8 @@ async fn under_delayed_broadcast_the_spendable_coin_funds_beside_a_lost_one() {
     );
 }
 
-/// The scoped word naming a lost received coin (#165, #63): `assess` holds
-/// it `lost`, never offered under the word that would reach it.
+/// The scoped word naming a lost received coin (#165, #63): never offered
+/// under the word that would reach it.
 #[tokio::test]
 async fn the_scoped_word_does_not_offer_a_named_lost_coin() {
     let (storage, user, basket) = storage_for(&("02".to_string() + &"cd".repeat(32))).await;
@@ -1097,11 +1075,7 @@ async fn the_scoped_word_does_not_offer_a_named_lost_coin() {
     let a = assess(UserCoins::new(&storage, user), &services, &gate, None)
         .await
         .unwrap();
-    assert!(a.offered.is_empty(), "{a:?}");
-    assert_eq!(
-        reason_of(&a, &lost).as_deref(),
-        Some("lost: the store marks it not spendable")
-    );
+    assert!(a.offered.is_empty() && a.held.is_empty(), "{a:?}");
 }
 
 /// A named input over `txid`'s output 0, as a caller names one.
@@ -2798,13 +2772,19 @@ type ScopeReading = (
 
 /// The Lean's segment: received, frozen, spent by, lost on completed or
 /// unproven, failed, failed and frozen, and spent of failed. Both doors hold
-/// the same coins but the failed one, with the scoped word's own refusal text.
-/// Swapping spent-by/lost or lost/failed cannot fail these disjoint
-/// predicates; removing lost's status qualifier fails both table tests.
+/// the same coins but the failed and the lost ones, the library's to refuse by
+/// that record at the named door ([`failed_creator`], [`lost`]), with the scoped word's own
+/// refusal text. Swapping spent-by/lost or lost/failed cannot fail these
+/// disjoint predicates.
 const LEAN_SEGMENT_READINGS: [ScopeReading; 10] = [
     (0, None, None),
     (2, Some("spent by "), Some(("locked", "spent by "))),
-    (4, Some(LOST), Some(("lost", LOST))),
+    // Read past its record, the creator's bytes, which this table lacks.
+    (
+        4,
+        Some(LOST),
+        Some(("unknown", crate::proof_length::NO_BYTES)),
+    ),
     (5, Some(FROZEN), Some(("frozen", FROZEN))),
     (
         6,
@@ -2812,7 +2792,7 @@ const LEAN_SEGMENT_READINGS: [ScopeReading; 10] = [
         // The library's to refuse at the named door (`failed_creator`).
         None,
     ),
-    (7, Some(LOST), Some(("lost", LOST))),
+    (7, Some(LOST), None),
     (8, Some(FROZEN), Some(("frozen", FROZEN))),
     (9, Some("spent by "), Some(("locked", "spent by "))),
     (12, Some("spent by "), Some(("locked", "spent by "))),

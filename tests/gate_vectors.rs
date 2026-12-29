@@ -352,7 +352,7 @@ fn words(row: &Value, built: &Built) -> Vec<(&'static str, GateOptions)> {
 }
 
 /// THE LIBRARY'S ANSWER for the coin `id` of a received payment not proven
-/// yet, handed as the door hands it: named to be spent, or in the offer of a
+/// yet, or for one marked not spendable with no spender, handed as the door hands it: named to be spent, or in the offer of a
 /// plain spend, its label on the action where the caller gave the word. The
 /// Lean clause of its refusal; `None` where its rule lets the coin be spent
 /// (the row's creator has no ancestry, so the step then ends at its BEEF).
@@ -386,6 +386,9 @@ async fn librarys(built: &Built, id: i64, opts: &GateOptions, named: bool) -> Op
         }
         Err(Error::ValidationError(why)) if why.ends_with("does not name underReceivedRule") => {
             Some(NO_RULE)
+        }
+        Err(Error::ValidationError(why)) if why.ends_with(" is spent or reserved") => {
+            Some("held by a lock")
         }
         Err(Error::InsufficientFunds { .. }) if !named => Some(NO_RULE),
         other => panic!("{}: the library answered {other:?}", built.txid),
@@ -484,8 +487,10 @@ async fn coin_checks(checks: &mut Checks<'_>, built: &Built) {
         .unwrap();
         let door = format!("assess_named{tag}");
         let left = left_to_the_library(checks.row);
+        let lost = s(checks.row, "coin_lock") == Some("lost");
         let refused = match (built.output_id, held.as_slice()) {
-            (Some(id), []) if left => librarys(built, id, opts, true).await,
+            // Marked not spendable with no spender: the library's too (#746).
+            (Some(id), []) if left || lost => librarys(built, id, opts, true).await,
             // A coin the wallet does not hold is the library's to refuse
             // (#746): the Lean's 'no coin', not offerable.
             (None, _) => Some(not_held(built).await),
