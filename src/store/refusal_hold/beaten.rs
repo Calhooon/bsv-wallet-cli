@@ -437,8 +437,8 @@ pub struct Produced {
 /// one in a basket (offered again once its payment is live, whatever its
 /// column reads), or one in no basket whose column reads spendable, which the
 /// named door offers (a change the caller relinquished is one). An outsider's
-/// output, in no basket and not spendable, is refused `lost` by the record
-/// alone and is not one. The one place that says so: a hold that lists no coin
+/// output, in no basket and not spendable, is refused by the wallet library
+/// for its mark when a caller names it (#746) and is not one. The one place that says so: a hold that lists no coin
 /// stays open for exactly these ([`nothing_to_keep`]), and the gate, which
 /// reads the same rows of [`produced_on`] and keeps every one of them, holds
 /// each of these and beside them only rows no door offers (a spent output,
