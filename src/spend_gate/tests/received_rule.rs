@@ -354,18 +354,17 @@ fn assert_no_word_refusal(err: GateError, txid: &str) {
 }
 
 /// The listing a caller of the served `/listActions` sees of the actions
-/// labelled `by`, with `includeLabels` (`handlers::
+/// labelled `underReceivedRule`, with `includeLabels` (`handlers::
 /// list_actions`, `with_rules`): one action, `txid`, its `underRule` and
 /// its labels sorted.
 async fn assert_listed(
     wallet: &Wallet<StorageSqlx, MockWalletServices>,
-    by: &str,
     txid: &str,
     under_rule: Option<&str>,
     labels: &[&str],
 ) {
     let mut args = list_args();
-    args.labels = vec![by.to_string()];
+    args.labels = vec![TOOLBOX_RECEIVED_LABEL.to_string()];
     args.include_labels = Some(true);
     let list = wallet.list_actions(args, Some("gate.local")).await.unwrap();
     let coins = UserCoins::from_wallet(wallet).await.unwrap();
@@ -387,12 +386,13 @@ async fn assert_listed(
     assert_eq!(shown_labels, labels);
 }
 
-/// A received coin the gate offers WITHOUT the caller's word, because the
-/// tracker's row holds a checked proof at depth (the tracker's own pass, its
-/// proof handed to the storage and deferred), while the toolbox's own record
-/// of the transaction is not yet `completed`. The gate adds no label for a
-/// caller who did not ask (#746), so the toolbox passes the coin over: the
-/// 402, which counts it as offered, and nothing is reserved.
+/// #627, the test that decides: a received coin the gate admits WITHOUT
+/// the caller's word, because the tracker's row holds a checked proof at
+/// depth (the tracker's own pass, its proof handed to the storage and
+/// deferred), while the toolbox's own record of the transaction is not yet
+/// `completed`. A plain spend with no `allowPending`. The gate adds no label:
+/// at the default the library spends the coin on a node's word, and writes
+/// its own label on the action (#746).
 #[tokio::test]
 async fn a_received_coin_the_gate_reads_as_mined_with_no_word() {
     let (wallet, received) = one_read_as_mined().await;
@@ -403,22 +403,20 @@ async fn a_received_coin_the_gate_reads_as_mined_with_no_word() {
     assert_eq!(read.offered.len(), 1, "the gate offers it with no word");
     assert!(read.held.is_empty());
 
-    let answer = spend(&wallet, &[], &no_word()).await;
-    let Err(GateError::Refused(refusal)) = answer else {
-        panic!("not a shortfall: {answer:?}");
-    };
-    assert_eq!(refusal.code(), "INSUFFICIENT_FUNDS");
-    assert_eq!((refusal.offered_satoshis, refusal.held.len()), (9_000, 0));
-    assert_eq!(spender_of(&wallet, &received).await, None);
+    let txid = spend(&wallet, &[], &no_word())
+        .await
+        .expect("the offered coin is selected");
+    // The toolbox's label alone: no word was given, so no record of one.
+    assert_spent(&wallet, &received, &txid, &[STORED_RECEIVED_LABEL]).await;
 }
 
-/// The `--from` door (`create_action_from`, CLI #313) hands its offer to the
-/// toolbox on its own: the named received coin, its transaction completed, is
-/// spent with no word and its action carries the caller's label alone.
+/// The same road on the `--from` door (`create_action_from`, CLI #313),
+/// which hands its offer to the toolbox on its own: the named received
+/// coin, read as mined with no word, is spent and its action carries the
+/// toolbox's label alone.
 #[tokio::test]
-async fn the_from_door_adds_no_label_to_a_plain_spend_of_a_received_coin() {
+async fn the_from_door_carries_the_toolbox_label_alone_for_a_coin_read_as_mined() {
     let (wallet, received) = one_read_as_mined().await;
-    the_library_completes(&wallet, &received).await;
     let made = create_action_from(
         &wallet,
         pay_signed(1_000, Some(vec!["mine".to_string()])),
@@ -429,7 +427,7 @@ async fn the_from_door_adds_no_label_to_a_plain_spend_of_a_received_coin() {
     .await
     .expect("the named coin is spent");
     let txid = made.txid.expect("signed").to_string();
-    assert_spent(&wallet, &received, &txid, &["mine"]).await;
+    assert_spent(&wallet, &received, &txid, &["mine", STORED_RECEIVED_LABEL]).await;
 }
 
 /// At `nodeCounted`, under the door's word the gate offers a received unproven coin and
@@ -557,7 +555,7 @@ async fn a_callers_own_received_rule_label_does_not_get_the_coin() {
     );
 }
 
-/// The spend refused above, once the toolbox has completed
+/// The same spend as the test that decides, once the toolbox has completed
 /// the coin's transaction (its proof gate raised and the proof stored, as
 /// the monitor does under `daemon`): the toolbox selects the coin without
 /// its label, and the action carries the caller's label alone.
@@ -634,28 +632,21 @@ async fn a_served_listing_shows_the_received_rule_label_under_the_word() {
     let (wallet, _) = one_received().await;
     let txid = spend(&wallet, &["mine"], &word()).await.unwrap();
     let labels = ["mine", RECEIVED_PENDING_LABEL, STORED_RECEIVED_LABEL];
-    assert_listed(
-        &wallet,
-        TOOLBOX_RECEIVED_LABEL,
-        &txid,
-        Some("received-pending"),
-        &labels,
-    )
-    .await;
+    assert_listed(&wallet, &txid, Some("received-pending"), &labels).await;
 }
 
-/// What a caller of `listActions` sees of a received coin's spend made with no
-/// word: with `includeLabels` the caller's label alone, and no `underRule`.
+/// What a caller of `listActions` sees of the decided spend, made with no
+/// word: with `includeLabels` the toolbox's label alone beside the
+/// caller's, and no `underRule` (the caller asked for no rule).
 #[tokio::test]
-async fn a_served_listing_shows_the_callers_label_alone_with_no_word() {
-    let (wallet, received) = one_read_as_mined().await;
-    the_library_completes(&wallet, &received).await;
+async fn a_served_listing_shows_the_toolbox_label_alone_with_no_word() {
+    let (wallet, _) = one_read_as_mined().await;
     let txid = spend(&wallet, &["mine"], &no_word()).await.unwrap();
-    assert_listed(&wallet, "mine", &txid, None, &["mine"]).await;
+    assert_listed(&wallet, &txid, None, &["mine", STORED_RECEIVED_LABEL]).await;
 }
 
-/// Beside a coin the tracker reads as mined, an unproven one is neither picked
-/// nor taken by name with no word; and the mined one waits too, until the
+/// At `nodeCounted`, beside a coin the tracker reads as mined, an unproven one
+/// is neither picked nor taken by name; and the mined one waits too, until the
 /// library has completed its transaction (#746).
 #[tokio::test]
 async fn a_coin_read_as_mined_waits_for_the_library_and_reaches_no_other() {
@@ -674,19 +665,13 @@ async fn a_coin_read_as_mined_waits_for_the_library_and_reaches_no_other() {
             "{err}"
         );
     }
-    // More than the mined coin covers, then less: the unproven one is listed.
-    for satoshis in [11_000, 1_000] {
-        let args = pay_signed(satoshis, None);
-        let err = create_action(&wallet, args, "gate.local", &no_word()).await;
-        let Err(GateError::Refused(refusal)) = err else {
-            panic!("not a shortfall: {err:?}");
-        };
-        assert_eq!(refusal.offered_satoshis, 9_000);
-        assert_eq!(refusal.held.len(), 1);
-        assert!(refusal.held[0].outpoint.starts_with(unproven.as_str()));
-    }
+    let err = spend(&wallet, &[], &no_word()).await;
+    let Err(GateError::Refused(refusal)) = err else {
+        panic!("not a shortfall: {err:?}");
+    };
+    assert_eq!(refusal.held.len(), 1);
+    assert!(refusal.held[0].outpoint.starts_with(unproven.as_str()));
 
-    // 1,000 is nearer 5,000 than 9,000: the library's rule keeps it out.
     the_library_completes(&wallet, mined).await;
     let txid = spend(&wallet, &[], &no_word()).await.expect("covered");
     assert_spent(&wallet, mined, &txid, &[]).await;
