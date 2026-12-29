@@ -238,3 +238,155 @@ async fn a_competitor_kept_while_the_payment_was_proved_leaves_the_proof_its_wor
     assert_eq!((word, height), (Some("mined"), Some(NEW)));
     assert_eq!(row.bump, Some(path_of(&payment, NEW)));
 }
+
+/// The hash of the block `services` answer at [`OLD`].
+async fn hash_at_old(services: &MockWalletServices) -> String {
+    let bytes = services.get_header_for_height(OLD).await.unwrap();
+    header_of(&bytes).unwrap().hash
+}
+
+/// What the row stores beside its path.
+async fn stands_at(storage: &StorageSqlx, payment: &str) -> (String, Option<Height>, TrackedRow) {
+    let (word, height, _) = stored_word(storage, payment).await.unwrap().unwrap();
+    let row = load_row(storage, payment).await.unwrap().unwrap();
+    (word, height, row)
+}
+
+/// A dead payment the toolbox proved in the block that is at [`OLD`] by now,
+/// the services that answer that block, and those that answer the one before
+/// it at the same height.
+async fn dead_and_proved(payment: &str) -> (StorageSqlx, MockWalletServices, MockWalletServices) {
+    let (storage, user) = wallet_storage().await;
+    proven_coin(&storage, user, payment, OLD, 1_000).await;
+    super::dead_proof_tests::dead_row(&storage, payment, "abandoned").await;
+    let at_old = |root: &str, tip: &str| {
+        let services = MockWalletServices::new();
+        services.set_header_for_height(header(OLD, root, 0));
+        services.set_tip_header(header_with_hash(905, &tip.repeat(32), 0));
+        services
+    };
+    let (new, before) = (at_old(payment, "0c"), at_old(&"0d".repeat(32), "0a"));
+    (storage, new, before)
+}
+
+/// A pass checks a dead payment's proof against the block about to go; a
+/// pass of another process checks it against the new block at the same
+/// height and stores `mined`. The first one's store leaves that word its
+/// height and its block, so a later fork there still finds the row.
+#[tokio::test]
+async fn a_dead_rows_failed_check_keeps_the_proof_of_the_new_block_at_the_same_height() {
+    let payment = fixture_txid(0xeb);
+    let (storage, new, before) = dead_and_proved(&payment).await;
+    let hash = hash_at_old(&new).await;
+    let clock = FixedClock(1_800_000_000);
+    let (store, txid) = (storage.clone(), payment.clone());
+    let pass = async move {
+        let report = tick(&store, &new, &clock, &opts()).await.unwrap();
+        assert_eq!(report.adopted_mined, [txid]);
+    };
+    let services = FirstHeaders::meanwhile(before, During::Header(OLD), pass);
+    let clock = FixedClock(1_800_000_001);
+    tick(&storage, &services, &clock, &opts()).await.unwrap();
+    assert!(services.other_ran());
+
+    let (word, height, row) = stands_at(&storage, &payment).await;
+    assert_eq!((word.as_str(), height), ("mined", Some(OLD)));
+    assert_eq!(row.header_hash.as_ref(), Some(&hash));
+    assert_eq!(row.bump, Some(path_of(&payment, OLD)));
+    let (other, tip) = (fixture_txid(0xd2), fixture_txid(0xee));
+    let fork = serde_json::json!({
+        "v": 1, "kind": "fork", "height": OLD, "depth": 1,
+        "competingTips": [event_header(OLD, &hash, &payment), event_header(OLD, &other, &tip)],
+    });
+    let fork = decode_envelope(fork.to_string().as_bytes()).unwrap();
+    let told = deliver_chain_event(&storage, &services, &clock, &opts(), 1, fork).await;
+    assert_eq!(told.unwrap().moved.len(), 1, "a fork there names the row");
+}
+
+/// As above, but the other process was also told, before its header service
+/// moved, that the new block is gone: its `mined` waits for the recheck. The
+/// first pass's replay then moves that proof without a fault, and the word
+/// is not written without its height either.
+#[tokio::test]
+async fn a_dead_rows_failed_check_leaves_a_marked_proof_its_height() {
+    let payment = fixture_txid(0xec);
+    let (storage, new, before) = dead_and_proved(&payment).await;
+    let hash = hash_at_old(&new).await;
+    let clock = FixedClock(1_800_000_000);
+    let (store, gone, txid) = (storage.clone(), hash.clone(), payment.clone());
+    let pass = async move {
+        tick(&store, &new, &clock, &opts()).await.unwrap();
+        let reorg = super::tests::reorg_at_900(&gone, &txid);
+        let reorg = decode_envelope(reorg.to_string().as_bytes()).unwrap();
+        let told = deliver_chain_event(&store, &new, &clock, &opts(), 1, reorg).await;
+        let moved = &told.unwrap().moved[0];
+        assert_eq!((moved.word.as_str(), moved.suspect), ("mined", true));
+    };
+    let services = FirstHeaders::meanwhile(before, During::Header(OLD), pass);
+    let clock = FixedClock(1_800_000_001);
+    tick(&storage, &services, &clock, &opts()).await.unwrap();
+    assert!(services.other_ran());
+    let (word, height, row) = stands_at(&storage, &payment).await;
+    assert_eq!((word.as_str(), height), ("mined", Some(OLD)));
+    assert_eq!(row.header_hash, Some(hash));
+    let kept = row.chain_events();
+    assert!(kept.iter().any(|event| event_kind(event) == "reorg"));
+}
+
+/// The delivery that says a payment's block is invalid holds that block's
+/// header alone; a pass of another process proves the payment in the new
+/// block at the same height meanwhile. The proof keeps its word, its height
+/// and its block, the event is kept beside it, and the next pass leaves both.
+#[tokio::test]
+async fn an_invalidation_keeps_the_proof_of_the_new_block_at_the_same_height() {
+    let payment = fixture_txid(0xed);
+    let (storage, services, clock) = mined_at_900(&payment).await;
+    let gone = hash_at_old(&services).await;
+    // The new block holds a second transaction, so its root is another.
+    let txid: Txid = payment.parse().unwrap();
+    let leaves = vec![
+        bsv_sdk::transaction::MerklePathLeaf::new_txid(0, txid),
+        bsv_sdk::transaction::MerklePathLeaf::new(1, fixture_txid(0xd3).parse().unwrap()),
+    ];
+    let path = MerklePath::new(OLD, vec![leaves]).unwrap();
+    let root = path.compute_root(Some(txid)).unwrap().to_string();
+    let path = path.to_hex().unwrap();
+    let new = || {
+        let services = MockWalletServices::builder()
+            .get_merkle_path_response(proof_answer(Some(path.clone())))
+            .build();
+        services.set_header_for_height(header(OLD, &root, 0));
+        services.set_tip_header(header_with_hash(905, &"0c".repeat(32), 0));
+        services
+    };
+    let hash = hash_at_old(&new()).await;
+    let (store, passing, txid) = (storage.clone(), new(), payment.clone());
+    let at = FixedClock(clock.now() + 1);
+    let pass = async move {
+        let report = tick(&store, &passing, &at, &opts()).await.unwrap();
+        assert_eq!(report.mined, [txid]);
+    };
+    let services = FirstHeaders::meanwhile(services, During::Header(OLD), pass);
+    let event = serde_json::json!({ "v": 1, "kind": "invalidated", "blockHash": gone });
+    let event = decode_envelope(event.to_string().as_bytes()).unwrap();
+    deliver_chain_event(&storage, &services, &clock, &opts(), 1, event)
+        .await
+        .unwrap();
+    assert!(services.other_ran());
+    assert_eq!(feed_cursor(&storage).await.unwrap(), 1);
+
+    for now in [None, Some(clock.now() + 2)] {
+        if let Some(now) = now {
+            let pass = tick(&storage, &new(), &FixedClock(now), &opts()).await;
+            pass.unwrap();
+        }
+        let (word, height, row) = stands_at(&storage, &payment).await;
+        assert_eq!((word.as_str(), height), ("mined", Some(OLD)), "{now:?}");
+        assert_eq!(row.header_hash.as_ref(), Some(&hash), "{now:?}");
+        assert_eq!(row.bump.as_ref(), Some(&path), "{now:?}");
+        let kept: Vec<_> = row.chain_events().iter().map(event_kind).collect();
+        assert_eq!(kept, ["invalidated"], "{now:?}");
+    }
+    let guard = spend_guard(&storage, &new(), &clock, &opts(), &payment).await;
+    assert_eq!(guard.unwrap(), Ok(true), "the event named another block");
+}
