@@ -6,15 +6,17 @@ use std::collections::HashSet;
 
 use super::{
     action_rule_labels, assess_inner, assess_named, check_action_scope, create_action,
-    for_the_library, is_shortfall, named_refusal, offered_status, refusal, service_error,
-    Assessment, GateError, GateOptions, HeldCoin, NamedInput, Refusal, UserCoins,
-    NAMED_INPUT_REFUSED, NOT_HELD, OFFER_CAP,
+    for_the_library, is_shortfall, named_refusal, refusal, service_error, Assessment, GateError,
+    GateOptions, HeldCoin, NamedInput, Refusal, UserCoins, NAMED_INPUT_REFUSED, NOT_HELD,
+    OFFER_CAP,
 };
 
-/// The value of named managed coins, used to size a CLI split.
+/// The value of the named coins, used to size a CLI split: a coin named twice
+/// counts twice, and a coin that cannot be spent counts too. The library
+/// refuses both when the split is made.
 ///
 /// # Errors
-/// Returns the named coin's refusal or a storage fault when it cannot be read.
+/// An outpoint that is not a coin of this wallet, or a storage fault.
 pub async fn from_satoshis<V: WalletServices + Send + Sync + 'static>(
     wallet: &Wallet<StorageSqlx, V>,
     from: &[(String, u32)],
@@ -101,12 +103,7 @@ async fn assessment_from<V: WalletServices + ?Sized>(
     // Named coins already passed the same gate. Reserve their slots within
     // the offer cap so a small named coin cannot be dropped by value ranking.
     let ids: Vec<_> = named.iter().map(|coin| coin.id).collect();
-    // The library answers for a named payment it holds, and for one not
-    // proven yet.
-    let held = named.iter().filter(|coin| coin.held).map(|coin| coin.id);
-    let mut librarys: Vec<_> = held.collect();
-    librarys.extend(assessment.unproven.iter().map(|c| c.output_id));
-    verify_final(&assessment, &ids, &librarys, from)?;
+    reject_held(held_of(&assessment, &ids))?;
     assessment.unproven.retain(|c| !ids.contains(&c.output_id));
     let mined = assessment.offer().into_iter().collect();
     let rest = assessment
@@ -142,43 +139,22 @@ pub(super) fn reject_held(held: Vec<HeldCoin>) -> std::result::Result<(), GateEr
     Ok(())
 }
 
-fn verify_final(
-    assessment: &Assessment,
-    ids: &[i64],
-    librarys: &[i64],
-    from: &[(String, u32)],
-) -> std::result::Result<(), GateError> {
-    reject_held(
-        assessment
-            .held
-            .iter()
-            .filter(|coin| ids.contains(&coin.output_id))
-            .cloned()
-            .collect(),
-    )?;
-    for (i, id) in ids.iter().enumerate() {
-        if !assessment.offered.iter().any(|(offered, _)| offered == id)
-            && !assessment.unread.contains(id)
-            && !librarys.contains(id)
-        {
-            return Err(invalid(
-                &format!("{}:{}", from[i].0, from[i].1),
-                "no longer offered by the final assessment",
-            ));
-        }
-    }
-    Ok(())
+/// The named coins the final assessment holds.
+fn held_of(assessment: &Assessment, ids: &[i64]) -> Vec<HeldCoin> {
+    let held = assessment.held.iter();
+    held.filter(|coin| ids.contains(&coin.output_id))
+        .cloned()
+        .collect()
 }
 
-/// A named managed coin.
+/// A named coin of this wallet.
 struct Named {
     id: i64,
     satoshis: u64,
-    /// Of a received payment the library holds (`sending`): its answer, not
-    /// this door's.
-    held: bool,
 }
 
+/// The named coins by their outpoints. Whether each can be spent is the
+/// library's answer (`mustSpend`, #746).
 async fn resolve(
     coins: UserCoins<'_>,
     from: &[(String, u32)],
@@ -188,38 +164,16 @@ async fn resolve(
             "--from names more than {OFFER_CAP} coins"
         )));
     }
-    let mut resolved: Vec<Named> = Vec::with_capacity(from.len());
+    let mut resolved = Vec::with_capacity(from.len());
     for (txid, vout) in from {
-        let outpoint = format!("{txid}:{vout}");
         let row = coins
             .outpoint(txid, *vout)
             .await
             .map_err(GateError::Gate)?
-            .ok_or_else(|| invalid(&outpoint, NOT_HELD))?;
-        let id: i64 = row.get("output_id");
-        let status: String = row.get("status");
-        let held = status == "sending" && row.get::<i64, _>("is_outgoing") == 0;
-        let why = if resolved.iter().any(|known| known.id == id) {
-            Some("named twice")
-        } else if row.get::<Option<i64>, _>("spent_by").is_some() {
-            Some("spent or reserved")
-        } else if row.get::<i64, _>("change") != 1
-            || row.get::<Option<String>, _>("provided_by").as_deref() != Some("storage")
-            || row.get::<Option<String>, _>("basket").as_deref() != Some("default")
-        {
-            Some("not wallet-managed change in the default basket")
-        } else if !offered_status(&status) && !held {
-            Some("its transaction is not completed or unproven")
-        } else {
-            None
-        };
-        if let Some(why) = why {
-            return Err(invalid(&outpoint, why));
-        }
+            .ok_or_else(|| invalid(&format!("{txid}:{vout}"), NOT_HELD))?;
         resolved.push(Named {
-            id,
+            id: row.get("output_id"),
             satoshis: u64::try_from(row.get::<i64, _>("satoshis")).unwrap_or_default(),
-            held,
         });
     }
     Ok(resolved)
@@ -239,23 +193,14 @@ mod tests {
     use super::*;
     use crate::spend_gate::Origin;
     #[test]
-    fn a_named_coin_lost_between_assessments_is_not_added_back() {
+    fn a_named_coin_held_by_the_final_assessment_is_refused() {
         let mut assessment = Assessment {
             offered: vec![(1, 20)],
             ..Default::default()
         };
-        let from = vec![("aa".repeat(32), 0)];
-        assert!(matches!(
-            verify_final(&assessment, &[2], &[], &from),
-            Err(GateError::Scope(_))
-        ));
-        assessment.unread.push(2);
-        assert!(
-            verify_final(&assessment, &[2], &[], &from).is_ok(),
-            "the cap may omit an otherwise offered coin"
-        );
+        assert!(reject_held(held_of(&assessment, &[2])).is_ok());
         assessment.held.push(HeldCoin {
-            outpoint: format!("{}.0", from[0].0),
+            outpoint: format!("{}.0", "aa".repeat(32)),
             satoshis: 5,
             word: "unknown".into(),
             origin: Origin::Received,
@@ -265,8 +210,9 @@ mod tests {
             before_genesis: None,
             output_id: 2,
         });
+        assert!(reject_held(held_of(&assessment, &[1])).is_ok());
         assert!(matches!(
-            verify_final(&assessment, &[2], &[], &from),
+            reject_held(held_of(&assessment, &[2])),
             Err(GateError::Refused(_))
         ));
     }

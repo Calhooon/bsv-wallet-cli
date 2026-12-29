@@ -249,7 +249,7 @@ impl<'a> UserCoins<'a> {
     fn query(self) -> QueryBuilder<Sqlite> {
         let mut query = QueryBuilder::new(
             "SELECT o.output_id, t.txid, o.vout, o.satoshis, o.spent_by, o.spendable, \
-                    o.change, o.provided_by, t.is_outgoing, t.status, b.name AS basket, \
+                    o.change, t.is_outgoing, t.status, b.name AS basket, \
                     CAST((julianday('now') - julianday(o.created_at)) * 1440 AS INTEGER) AS age, \
                     COALESCE(s.txid, s.reference) AS holder, s.status AS spender_status, \
                     (COALESCE(o.purpose, '') = 'receive' AND t.is_outgoing = 0 \
