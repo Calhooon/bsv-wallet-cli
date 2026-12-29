@@ -131,7 +131,11 @@ async fn a_pass_that_dropped_the_old_path_keeps_the_one_another_pass_checked() {
     let services = FirstHeaders::meanwhile(services, During::Path, pass);
     let report = tick(&storage, &services, &clock, &opts()).await.unwrap();
     assert!(services.other_ran());
-    assert_eq!(report.moved, [payment.clone()], "it dropped the old path");
+    assert_eq!(
+        report.moved,
+        std::slice::from_ref(&payment),
+        "it dropped the old path"
+    );
     assert_proved_again(&storage, &payment).await;
 }
 
@@ -150,7 +154,7 @@ async fn an_adoption_whose_path_failed_keeps_the_one_another_pass_checked() {
     let services = FirstHeaders::meanwhile(services, During::Header(OLD), pass);
     let report = tick(&storage, &services, &clock, &opts()).await.unwrap();
     assert!(services.other_ran());
-    assert_eq!(report.adopted_proof_failed, [payment.clone()]);
+    assert_eq!(report.adopted_proof_failed, std::slice::from_ref(&payment));
     assert_proved_again(&storage, &payment).await;
 }
 
