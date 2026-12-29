@@ -7,6 +7,8 @@ use bsv_sdk::{
     primitives::PrivateKey,
     script::LockingScript,
     transaction::{Beef, MerklePath, Transaction, TransactionInput, TransactionOutput},
+    wallet::{CreateActionInput, Outpoint},
+    WalletRefusalClass,
 };
 use bsv_wallet_toolbox::{Services, StorageSqlx, Wallet};
 use serde_json::{json, Value};
@@ -110,6 +112,69 @@ fn request(w: &CarriedWorld, fields: &Value) -> Value {
         .unwrap()
         .extend(fields.as_object().unwrap().clone());
     body
+}
+
+/// THE OPENING RUN of the signer arm's removal (#746): the library handed what
+/// this wallet's door hands it for a carried input, the wallet's coin offered,
+/// with the gate not consulted. It refuses each bad signer, alone and after a
+/// good input of the wallet's own, before it asks a service anything, and
+/// nothing is written: no action, no reserved coin.
+#[tokio::test]
+async fn the_library_refuses_a_carried_input_with_a_bad_signer() {
+    const EMPTY: &str = "The unlockingScript parameter must be hexadecimal string.";
+    const ZERO: &str = "The unlockingScriptLength parameter must be a positive integer.";
+    const NONE: &str = "unlockingScript or unlockingScriptLength required";
+    const MISMATCH: &str = "unlocking script length mismatch: actual 1 vs specified 2";
+    let w = world().await;
+    let offer: Vec<i64> = sqlx::query_scalar("SELECT output_id FROM outputs")
+        .fetch_all(w.wallet.storage().pool())
+        .await
+        .unwrap();
+    assert_eq!(offer.len(), 1);
+    let before = store_state(w.wallet.storage()).await;
+    let rows = stored_rows(w.wallet.storage()).await;
+    let named = |outpoint: &str, script: Option<Vec<u8>>, length| CreateActionInput {
+        outpoint: Outpoint::from_string(outpoint).unwrap(),
+        input_description: "a named input".to_string(),
+        unlocking_script: script,
+        unlocking_script_length: length,
+        sequence_number: None,
+    };
+    for (script, length, why, says_which) in [
+        (None, None, NONE, true),
+        (Some(vec![]), None, EMPTY, false),
+        (Some(vec![]), Some(0), EMPTY, false),
+        (Some(vec![]), Some(1), EMPTY, false),
+        (None, Some(0), ZERO, false),
+        (Some(vec![0x51]), Some(0), ZERO, false),
+        (Some(vec![0x51]), Some(2), MISMATCH, true),
+    ] {
+        for own_before in [false, true] {
+            let puzzle = w.body["inputs"][0]["outpoint"].as_str().unwrap();
+            let mut inputs = vec![named(puzzle, script.clone(), length)];
+            if own_before {
+                inputs.insert(0, named(&format!("{}.0", w.own), None, Some(107)));
+            }
+            let mut args = super::pay(4_991);
+            args.input_beef = Some(serde_json::from_value(w.body["inputBEEF"].clone()).unwrap());
+            args.inputs = Some(inputs);
+            let answer = w
+                .wallet
+                .create_action_offering(args, Some("gate.local"), &offer, &[])
+                .await;
+            let Err(bsv_sdk::Error::WalletRefusal { class, message }) = answer else {
+                panic!("{script:?} {length:?}: not a typed refusal: {answer:?}");
+            };
+            println!("the library: {script:?} {length:?}: {class:?}: {message}");
+            assert_eq!(class, WalletRefusalClass::InvalidParameter);
+            let which = format!("inputs[{}]: ", usize::from(own_before));
+            let which = if says_which { which.as_str() } else { "" };
+            assert!(message.ends_with(&format!("{which}{why}")), "{message}");
+            assert!(w.calls.lock().unwrap().is_empty(), "a service was asked");
+            assert_eq!(stored_rows(w.wallet.storage()).await, rows);
+            assert_eq!(store_state(w.wallet.storage()).await, before);
+        }
+    }
 }
 
 /// Also put an owned named coin before the bad carried input: no creator read.
