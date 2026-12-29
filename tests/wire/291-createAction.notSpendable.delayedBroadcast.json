@@ -33,17 +33,8 @@
     },
     "json": {
       "code": "INSUFFICIENT_FUNDS",
-      "held": [
-        {
-          "ageMinutes": "<uint:2>",
-          "origin": "received",
-          "outpoint": "661c0d4e499abf621e3ec9a02dc15d8342523188732b70e30c1579b52f00e75e.0",
-          "reason": "lost: the store marks it not spendable",
-          "satoshis": 50000,
-          "word": "lost"
-        }
-      ],
-      "message": "Insufficient funds: no offerable coin covers the action (Insufficient funds: need 1005, have 0; 0 sats offered, 1 coin(s) held back)\n  661c0d4e499abf621e3ec9a02dc15d8342523188732b70e30c1579b52f00e75e.0 50000 sats: lost, received, <minutes> min old: lost: the store marks it not spendable",
+      "held": [],
+      "message": "Insufficient funds: no offerable coin covers the action (Insufficient funds: need 1005, have 0; 0 sats offered, 0 coin(s) held back)",
       "offeredSatoshis": 0
     }
   }
