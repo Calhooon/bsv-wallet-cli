@@ -187,6 +187,13 @@ impl Config {
                 "TRUST_SETTINGS",
                 w.trust.as_ref().map_or(NONE, |t| Value::Text(t.shown())),
             ),
+            (
+                super::received_take::VARIABLE,
+                w.received_take
+                    .map_or(Value::None(super::received_take::NOT_SET), |take| {
+                        Value::Text(super::received_take::word(take).to_string())
+                    }),
+            ),
         ]
     }
 

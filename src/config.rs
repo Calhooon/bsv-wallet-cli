@@ -45,6 +45,7 @@ pub mod originator;
 #[cfg(test)]
 mod origins_tests;
 mod read;
+pub mod received_take;
 pub mod refused_coins;
 #[cfg(test)]
 mod seed_tests;
@@ -281,6 +282,10 @@ pub struct WalletSettings {
     /// `TRUST_SETTINGS`: discovery's trusted certifiers and threshold
     /// (#331), else the chain's default certifiers (the toolbox's).
     pub trust: Option<Trust>,
+    /// `RECEIVED_TAKE`: from which word a received payment is counted and
+    /// spent ([`received_take`]), handed to the wallet library as it is;
+    /// `None` (unset or blank) hands it nothing, and the store's value stands.
+    pub received_take: Option<received_take::ReceivedTake>,
 }
 
 impl WalletSettings {
@@ -298,6 +303,7 @@ impl WalletSettings {
             rust_log: raw.get("RUST_LOG").map(str::to_string),
             verbose: flags.verbose,
             trust: raw.kept(raw.given(Trust::VARIABLE).map(Trust::read).transpose()),
+            received_take: received_take::read(raw),
         }
     }
 
@@ -314,13 +320,15 @@ impl WalletSettings {
         }
     }
 
-    /// The separate wallet stream, seeded alike by the hermetic harness, and
+    /// The separate wallet stream, seeded alike by the hermetic harness,
     /// discovery's trust settings (toolbox #388, #331): `TRUST_SETTINGS`'s
-    /// manager, else none, the chain's default certifiers.
+    /// manager, else none, the chain's default certifiers; and
+    /// `RECEIVED_TAKE` where it is set.
     pub fn options(&self) -> bsv_wallet_toolbox::WalletOptions {
         bsv_wallet_toolbox::WalletOptions {
             rng_seed: self.rng_seed,
             settings_manager: self.trust.as_ref().map(|t| t.manager.clone()),
+            received_take: self.received_take,
             ..Default::default()
         }
     }
