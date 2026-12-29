@@ -142,7 +142,8 @@ The CLI offers initialization, address and balance reads, transaction creation,
 internalization, outputs/actions queries, the prepared actions' listing and abort
 (`actions --prepared`, `abort-action`), the store's chain word's repair
 (`repair-chain`) and time-locked gifts. `daemon` runs
-the monitor with the HTTP server; `serve` runs the server alone. Initialization
+the monitor with the HTTP server; `serve` runs the server without the monitor,
+and its own pass beside it ([The tracker pass](#the-tracker-pass)). Initialization
 creates wallet state, while sends and gift actions can spend funds. Use the
 command help for arguments before operating a wallet.
 
@@ -531,7 +532,9 @@ reads from the wallet changes with how the feed is read.
 ([src/broadcast_reconcile.rs](src/broadcast_reconcile.rs),
 `run_served_pass`) every `BROADCAST_RECONCILE_INTERVAL_SECS` (default 60, at least 5;
 `BROADCAST_RECONCILE=0` turns it off, and then the same loop runs the refusal
-holds' close step alone at that interval, nothing else of the pass): the
+holds' close step alone at that interval, nothing else of the pass; where the
+pass starts the wallet library's tasks, below, the interval runs from the end of
+the last pass): the
 tracker's pass, the refusal holds' close step and the spend guard's holds. With
 no person asking the wallet ends no payment and frees no coin of its own:
 [src/monitor_host.rs](src/monitor_host.rs) lists what is off, what still does
@@ -620,8 +623,12 @@ tasks itself, one after the other
 ([src/served_tasks.rs](src/served_tasks.rs)); each tenant of `serve-fleet`
 without `--daemon` does the same. A received coin's payment then reads
 `completed` as under `daemon`, and its change is spent with no
-`allowPending`: 66 s after the block in the hermetic run, of which 60 s are the
-two looks at the tip the gate asks for.
+`allowPending`. The gate rises to a height when two looks in a row, a minute or
+more apart, see one tip there: at the default interval one to two minutes after
+the block, and on a new wallet about two minutes after the start (the first look
+is the first pass's, one interval in, and the second the next one's). In the
+hermetic run, a pass every five seconds, the change is spent about 66 s after the
+block.
 
 - `serve` still does not start the library's send pass (the tracker's age act
   posts a waiting payment there), `fail_abandoned` (an action never signed or
@@ -637,14 +644,16 @@ two looks at the tip the gate asks for.
   lock on `<wallet>.db.tasks.lock` while they run. A second one skips its turn
   and says so (`served_tasks_turn_taken` in the log, `skipped: ...` from a
   command, exit 0); it never waits, and a spend never asks for the lock.
-  `daemon` does not take it.
+  `daemon` does not take it. A job that reads only the exit code cannot tell a
+  skipped turn from a run: read the output, where a skipped turn alone has
+  `skipped` (a key under `--json`), and run the command again.
 
 What the tasks ask beside the pass, which hands them the tip it has just read:
 
 | Task, and how often | The tip stood | The tip moved | A header left | What bounds it |
 |---|---|---|---|---|
-| Review of the stored proofs: at start, then every ten minutes | one header for each height that holds a stored proof, of the last twelve | the same: it does not look at the tip | the same, and for each proof whose block left one merkle path, one status read at the broadcasters and at most one post | twelve headers a review; four proofs mended a call, called again until none is left |
-| Header task: each pass, at least a minute after its last look | nothing | one header | one header for each remembered tip, back to the last that still stands | the twelve tips it remembers |
+| Review of the stored proofs: at start, then ten minutes after the last ended | one header for each height that holds a stored proof, of the last twelve | the same: it does not look at the tip | the same, and for each proof whose block left one merkle path, one status read at the broadcasters and at most one post | twelve headers a review; four proofs mended a call, called again until none is left |
+| Header task: each pass, at least a minute after its last look ended | nothing | one header | one header for each remembered tip, back to the last that still stands | the twelve tips it remembers |
 | Reorg task: after each look | nothing | nothing | one header for each height that left, and for each proof on it what the review asks | four proofs a look, three tries a header |
 | Proof pass: each pass | nothing, until a payment is due to be asked for again or two hours went by | one status ask for the unproven payments together, one merkle path for each that is mined | as when it moved | the store's unproven payments; two paths a second |
 
@@ -1160,7 +1169,8 @@ releasing it means, and writes nothing. `--execute` releases at that moment:
    least one age threshold (`TRACKER_AGE_SECS`, 600 seconds by default) after
    that post and that broadcaster has still not answered. `bsv-wallet daemon`
    makes those offers on its schedule, and `bsv-wallet tick` one when it is
-   due; `serve` makes none. A broadcaster that has since answered a definitive
+   due; `serve` makes none that counts here, since it does not start the wallet
+   library's send pass. A broadcaster that has since answered a definitive
    refusal is no longer waited for, when the record of that offer names the
    payment. A live payment with no post on record that reads is waited for in
    the same way, from the moment its hold opened. A payment already failed is
