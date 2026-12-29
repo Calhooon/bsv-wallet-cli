@@ -18,8 +18,8 @@ use bsv_wallet_toolbox::{StorageSqlx, Wallet, WriteOne};
 
 use super::received_rule::{paid_to_us, pay_signed, received_payment, spender_of, TIP};
 use super::{
-    action_rule_labels, create_action_from, header_with_hash, node_holds, AllowPending,
-    CreateActionArgs, GateError,
+    action_rule_labels, create_action_from, header_with_hash, node_holds, take_at, AllowPending,
+    CreateActionArgs, GateError, FROM_A_NODES_WORD,
 };
 use crate::receive_door::{take_in, TakenIn};
 use crate::test_support::posts::Said;
@@ -177,43 +177,45 @@ async fn the_library_refuses_a_named_received_coin_whose_creator_reads_announced
     the_library_refuses(Heard::Broadcaster, ReceivedWord::Broadcaster).await;
 }
 
-/// From a node's word on the same call spends the coin, and without the
-/// caller's word it is refused by name.
+/// From a node's word on, a coin named by `--from` is spent as the table of
+/// the setting says, and refused by name, nothing written, where it does not.
 #[tokio::test]
-async fn the_library_spends_a_named_received_coin_from_a_nodes_word_on() {
-    let (wallet, txid) = received(Heard::Broadcaster).await;
-    let word = AllowPending::Received;
-    listed(&wallet, &txid, &word).await.unwrap_err();
-    node_holds(wallet.storage(), &txid).await;
-    let bare = listed(&wallet, &txid, &AllowPending::Off).await;
-    let bare = bare.unwrap_err();
-    assert!(bare
-        .to_string()
-        .ends_with("the action does not name underReceivedRule"));
-    let made = listed(&wallet, &txid, &word).await.expect("spent");
-    assert!(made.tx.is_some(), "signed");
-    assert!(spender_of(&wallet, &txid).await.is_some());
+async fn a_named_received_coin_is_spent_from_a_nodes_word_as_the_setting_says() {
+    for (take, plain) in FROM_A_NODES_WORD {
+        for (word, spends) in [(AllowPending::Off, plain), (AllowPending::Received, true)] {
+            let (wallet, txid) = received(Heard::Broadcaster).await;
+            take_at(wallet.storage(), take).await;
+            listed(&wallet, &txid, &word).await.unwrap_err();
+            node_holds(wallet.storage(), &txid).await;
+            let made = listed(&wallet, &txid, &word).await;
+            assert_eq!(made.is_ok(), spends, "{take:?} {word:?}: {made:?}");
+            assert_eq!(spender_of(&wallet, &txid).await.is_some(), spends);
+        }
+    }
 }
 
-/// A plain spend with no word of the caller, the coin in the offer: the
-/// library passes the received coin over, at a node's word too; with the
-/// word it takes it from that word on.
+/// The coin in the offer and not named: the library picks it by the same
+/// table from a node's word on, and passes it over below one at every value.
 #[tokio::test]
-async fn a_plain_spend_with_no_word_is_never_given_an_unproven_received_coin() {
-    for heard in [Heard::Nobody, Heard::Broadcaster, Heard::Node] {
-        let (wallet, txid) = received(heard).await;
-        let offer: Vec<i64> = sqlx::query_scalar("SELECT output_id FROM outputs WHERE txid = ?")
-            .bind(&txid)
-            .fetch_all(wallet.storage().pool())
-            .await
-            .unwrap();
-        for word in [AllowPending::Off, AllowPending::Received] {
-            let made = wallet
-                .create_action_offering(handed(&word), Some("gate.local"), &offer, &[])
-                .await;
-            let spends = heard == Heard::Node && word.is_on();
-            assert_eq!(made.is_ok(), spends, "{heard:?} {word:?}");
-            assert_eq!(spender_of(&wallet, &txid).await.is_some(), spends);
+async fn an_offered_received_coin_is_picked_as_the_setting_says() {
+    for (take, plain) in FROM_A_NODES_WORD {
+        for heard in [Heard::Nobody, Heard::Broadcaster, Heard::Node] {
+            for (word, may) in [(AllowPending::Off, plain), (AllowPending::Received, true)] {
+                let (wallet, txid) = received(heard).await;
+                take_at(wallet.storage(), take).await;
+                let offer: Vec<i64> =
+                    sqlx::query_scalar("SELECT output_id FROM outputs WHERE txid = ?")
+                        .bind(&txid)
+                        .fetch_all(wallet.storage().pool())
+                        .await
+                        .unwrap();
+                let made = wallet
+                    .create_action_offering(handed(&word), Some("gate.local"), &offer, &[])
+                    .await;
+                let spends = heard == Heard::Node && may;
+                assert_eq!(made.is_ok(), spends, "{take:?} {heard:?} {word:?}");
+                assert_eq!(spender_of(&wallet, &txid).await.is_some(), spends);
+            }
         }
     }
 }

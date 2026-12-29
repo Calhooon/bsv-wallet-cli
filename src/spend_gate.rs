@@ -461,11 +461,14 @@ impl AllowPending {
     }
 
     /// The word an action was made under, by the labels it carries: the
-    /// record [`action_rule_labels`] wrote.
+    /// record [`action_rule_labels`] wrote, or the library's own label where
+    /// it spent a received coin with no word. A prepared payment is sent as it
+    /// was built, so either admits the coins it holds.
     pub(crate) fn of_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Self {
+        let library = normalize_label(TOOLBOX_RECEIVED_LABEL);
         let (mut on, mut coins) = (false, Vec::new());
         for label in labels {
-            on |= label == RECEIVED_PENDING_LABEL;
+            on |= label == RECEIVED_PENDING_LABEL || label == library;
             let coin = coin_of_label(label).and_then(|coin| coin.rsplit_once('.'));
             if let Some((txid, vout)) = coin {
                 coins.extend(vout.parse().ok().map(|vout| (txid.to_string(), vout)));

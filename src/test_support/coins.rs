@@ -175,3 +175,15 @@ pub(crate) async fn mined_coin_with_lock(
     }
     (txid, id)
 }
+
+/// The library's record that the planted payment `txid` arrived over proven
+/// parents alone: without one its arrival is not known, and a plain spend
+/// waits for its own proof.
+pub(crate) async fn arrived_over_proven(storage: &StorageSqlx, txid: &str) {
+    let record = sqlx::query(
+        "INSERT INTO action_records (transaction_id, txid, over_unproven) \
+         SELECT transaction_id, txid, 0 FROM transactions WHERE txid = ? \
+         ON CONFLICT(transaction_id) DO UPDATE SET over_unproven = 0",
+    );
+    record.bind(txid).write_on(storage).await.unwrap();
+}

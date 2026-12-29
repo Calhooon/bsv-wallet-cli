@@ -10,6 +10,7 @@ use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::wallet::{Counterparty, CreateActionResult, KeyDeriver, Protocol, SecurityLevel};
 use bsv_sdk::WalletRefusalClass;
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::storage::ReceivedWord;
 use bsv_wallet_toolbox::WriteOne;
 
 const PREFIX: &str = "dGVzdC1wcmVmaXg=";
@@ -179,7 +180,14 @@ async fn the_library_refuses_a_must_spend_coin_it_cannot_spend() {
         let Err(bsv_sdk::Error::WalletRefusal { class, message }) = answer else {
             panic!("{case:?}: {answer:?}");
         };
-        assert_eq!(class, WalletRefusalClass::InvalidParameter, "{case:?}");
+        // A received payment in flight is held, not misnamed.
+        let held = case == Case::Status("sending");
+        let want = if held {
+            WalletRefusalClass::InvalidOperation
+        } else {
+            WalletRefusalClass::InvalidParameter
+        };
+        assert_eq!(class, want, "{case:?}");
         let (txid, id) = &world.named;
         let said = match case {
             Case::Twice => format!("mustSpend[1]: output {id} is named twice"),
@@ -188,6 +196,10 @@ async fn the_library_refuses_a_must_spend_coin_it_cannot_spend() {
             }
             Case::Sent | Case::Prepared | Case::Unsigned | Case::Failed => {
                 format!("mustSpend[0]: output {txid}.0 is spent or reserved")
+            }
+            Case::Status("sending") => {
+                ReceivedWord::NoBroadcaster.said().to_string()
+                    + ". Its coin can be spent once a node holds it"
             }
             Case::Status(status) => {
                 format!(
@@ -221,12 +233,13 @@ async fn the_from_door_answers_for_a_coin_it_cannot_spend() {
             Case::Sent | Case::Prepared | Case::Unsigned => (false, "spent by "),
             Case::Failed => (true, "is spent or reserved"),
             Case::Status("nosend") => (false, "its transaction is nosend"),
+            Case::Status("sending") => (true, "is valid and held: no broadcaster"),
             Case::Status(_) => (true, "is not spendable: its transaction is "),
         };
         let librarys = matches!(
             error,
             GateError::Wallet(bsv_sdk::Error::WalletRefusal {
-                class: WalletRefusalClass::InvalidParameter,
+                class: WalletRefusalClass::InvalidParameter | WalletRefusalClass::InvalidOperation,
                 ..
             })
         );

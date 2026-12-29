@@ -159,6 +159,18 @@ async fn a_send_admits_only_the_coins_the_prepare_named() {
     assert_eq!(answered, SendWithResultStatus::Sending);
 }
 
+/// At the default a payment is prepared over a received coin with no word, and
+/// the library writes its own label. An action already prepared is sent as it
+/// was built: `sendWith` alone sends it, with no word.
+#[tokio::test]
+async fn a_payment_prepared_with_no_word_at_the_default_is_sent_with_none() {
+    let (wallet, _) = wallet_with_received(&PrivateKey::random(), &[9_000]).await;
+    let no_word = opts(1, true);
+    let payment = prepared(&wallet, 1_000, &no_word).await;
+    let answered = sent(&wallet, &payment, &no_word).await;
+    assert_eq!(answered, SendWithResultStatus::Sending);
+}
+
 /// The word an action's labels record is the word it was made under; a
 /// caller's own copy of such a label is stripped, in any case or padding.
 #[test]
