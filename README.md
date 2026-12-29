@@ -784,9 +784,9 @@ once a node holds it, and ask the payer for nothing. One kept in a named basket
 is held by the guard until the action says `allowPending: received`.
 Every named input is the caller's to sign; an outpoint the wallet does not
 hold reaches the toolbox's BEEF verification only when `inputBEEF` carries
-its whole transaction; otherwise the gate answers `400 VALIDATION_ERROR`,
-`not a coin of this wallet`, before any creator read or toolbox call (malformed
-or txid-only BEEF carries none). Such an input names a nonempty
+its whole transaction; otherwise the toolbox answers `400 VALIDATION_ERROR`,
+`output <txid>:<vout> not found in storage`, with nothing written, in the same
+words for any coin that is not this wallet's. Such an input names a nonempty
 `unlockingScript` or a positive `unlockingScriptLength` (a length alone promises
 to sign later through `signAction`): neither field, an empty script, a zero
 length, or a script/length mismatch is the toolbox's `400 VALIDATION_ERROR`,
