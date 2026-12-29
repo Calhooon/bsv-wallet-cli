@@ -2,8 +2,8 @@
 //! library refuses by itself, and what the `--from` door answers.
 
 use super::{
-    fail, in_other_basket, mined_coin_with_lock, pay, set_status, storage_for, store_state,
-    CreateActionArgs, StorageSqlx, Wallet,
+    create_action_from, fail, in_other_basket, mined_coin_with_lock, opts, pay, set_status,
+    storage_for, store_state, CreateActionArgs, GateError, StorageSqlx, Wallet,
 };
 use crate::tracker_host::tests::{header, header_with_hash};
 use bsv_sdk::primitives::PrivateKey;
@@ -196,6 +196,43 @@ async fn the_library_refuses_a_must_spend_coin_it_cannot_spend() {
             }
         };
         assert!(message.ends_with(&said), "{case:?}: {message}");
+        assert_eq!(all_of(&world).await, before, "{case:?}: nothing written");
+    }
+}
+
+/// THE DOOR'S ANSWER for `--from`: the library's own refusal, but where
+/// another hold of this wallet's gate is read first (a coin an action of ours
+/// spends, one of a failed transaction or of a `noSend` one). Nothing is
+/// written either way.
+#[tokio::test]
+async fn the_from_door_answers_for_a_coin_it_cannot_spend() {
+    for case in CASES {
+        let world = world_of(case).await;
+        let from: Vec<_> = named(&world, case).into_iter().map(|c| (c.0, 0)).collect();
+        let before = all_of(&world).await;
+        let gate = opts(1, true);
+        let answer =
+            create_action_from(&world.wallet, pay(1_000), "from.local", &gate, &from).await;
+        let error = answer.unwrap_err();
+        println!("--from, {case:?}: {error}");
+        let (by_library, why) = match case {
+            Case::Twice => (true, "is named twice"),
+            Case::Basket | Case::ChangeInBasket => (true, "is not wallet-managed change"),
+            Case::Sent | Case::Prepared | Case::Unsigned => (false, "spent by "),
+            Case::Failed | Case::Status("failed") => (false, "its transaction is failed"),
+            Case::Status("nosend") => (false, "its transaction is nosend"),
+            Case::Status(_) => (true, "is not spendable: its transaction is "),
+        };
+        let librarys = matches!(
+            error,
+            GateError::Wallet(bsv_sdk::Error::WalletRefusal {
+                class: WalletRefusalClass::InvalidParameter,
+                ..
+            })
+        );
+        let gates = matches!(&error, GateError::Refused(r) if r.code() == "INPUT_NOT_OFFERED");
+        assert_eq!((librarys, gates), (by_library, !by_library), "{case:?}");
+        assert!(error.to_string().contains(why), "{case:?}: {error}");
         assert_eq!(all_of(&world).await, before, "{case:?}: nothing written");
     }
 }
