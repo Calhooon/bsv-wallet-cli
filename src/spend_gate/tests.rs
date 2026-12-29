@@ -9,8 +9,8 @@ use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::wallet::{CreateActionOptions, CreateActionOutput, WalletInterface};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::wallet::trim_ecmascript;
-use bsv_wallet_toolbox::WalletStorageWriter;
 use bsv_wallet_toolbox::WriteOne;
+use bsv_wallet_toolbox::{ReceivedTake, WalletStorageProvider, WalletStorageWriter};
 use chrono::Utc;
 
 /// The toolbox's opt-in label as a listing reads it back: since toolbox
@@ -36,6 +36,20 @@ mod retaken;
 mod send_with;
 mod served_change;
 mod user_scope;
+
+/// `RECEIVED_TAKE`'s table for a received coin a node holds, no block yet,
+/// its parents proven: may a plain spend take it? One under the caller's
+/// word may at every value.
+const FROM_A_NODES_WORD: [(ReceivedTake, bool); 3] = [
+    (ReceivedTake::Node, true),
+    (ReceivedTake::NodeCounted, false),
+    (ReceivedTake::CheckedProof, false),
+];
+
+/// The store as a wallet built at `RECEIVED_TAKE` = `take` leaves it.
+async fn take_at(storage: &StorageSqlx, take: ReceivedTake) {
+    storage.set_received_take(take).await.unwrap();
+}
 
 const LOCK: &str = "76a914dbc0a7c84983c5bf199b7b2d41b3acf0408ee5aa88ac";
 

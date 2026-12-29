@@ -8,7 +8,7 @@ use super::{
     CreateActionArgs, GateError, StorageSqlx, UserCoins, Wallet, RECEIVED_COIN_LABEL,
     RECEIVED_PENDING_LABEL, TOOLBOX_RECEIVED_LABEL,
 };
-use super::{labels_of, list_args, opts, pay, STORED_RECEIVED_LABEL};
+use super::{labels_of, list_args, opts, pay, take_at, ReceivedTake, STORED_RECEIVED_LABEL};
 use crate::tracker_host::tests::{header, header_with_hash};
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::transaction::MerklePath;
@@ -432,7 +432,7 @@ async fn the_from_door_adds_no_label_to_a_plain_spend_of_a_received_coin() {
     assert_spent(&wallet, &received, &txid, &["mine"]).await;
 }
 
-/// Under the door's word the gate offers a received unproven coin and
+/// At `nodeCounted`, under the door's word the gate offers a received unproven coin and
 /// passes the toolbox's label beside its own, so the coin is selected and
 /// the spend signs; with no word the toolbox passes the coin over, the
 /// refusal lists it, and it stays spendable and unreserved. The gate's offer alone, without
@@ -440,6 +440,7 @@ async fn the_from_door_adds_no_label_to_a_plain_spend_of_a_received_coin() {
 #[tokio::test]
 async fn under_the_word_a_received_coin_is_selected_and_the_spend_signs() {
     let (wallet, received) = one_received().await;
+    take_at(wallet.storage(), ReceivedTake::NodeCounted).await;
     let err = spend(&wallet, &[], &no_word())
         .await
         .expect_err("passed over with no word");
@@ -533,6 +534,7 @@ async fn under_the_scoped_word_only_the_named_received_coin_is_selected() {
 #[tokio::test]
 async fn a_callers_own_received_rule_label_does_not_get_the_coin() {
     let (wallet, received) = one_received().await;
+    take_at(wallet.storage(), ReceivedTake::NodeCounted).await;
     let forged = [
         TOOLBOX_RECEIVED_LABEL,
         "underreceivedrule",
@@ -658,6 +660,7 @@ async fn a_served_listing_shows_the_callers_label_alone_with_no_word() {
 #[tokio::test]
 async fn a_coin_read_as_mined_waits_for_the_library_and_reaches_no_other() {
     let (wallet, txids) = wallet_with_received(&PrivateKey::random(), &[9_000, 5_000]).await;
+    take_at(wallet.storage(), ReceivedTake::NodeCounted).await;
     let (mined, unproven) = (&txids[0], &txids[1]);
     tracker_proves_received(&wallet, mined, TIP - 1).await;
 

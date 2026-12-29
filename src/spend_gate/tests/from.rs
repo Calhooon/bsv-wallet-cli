@@ -81,12 +81,14 @@ async fn funded_receipt() -> (Wallet<StorageSqlx, MockWalletServices>, String, i
         .bind(basket).bind(row.get::<String, _>("derivation_prefix")).bind(row.get::<String, _>("derivation_suffix"))
         .bind(&txid).write_on(wallet.storage()).await.unwrap();
     super::node_holds(wallet.storage(), &txid).await;
+    crate::test_support::coins::arrived_over_proven(wallet.storage(), &txid).await;
     (wallet, txid, proven_id)
 }
 
 #[tokio::test]
 async fn named_receipt_requires_the_rule_then_is_signed_with_proven_coin_untouched() {
     let (wallet, receipt, proven_id) = funded_receipt().await;
+    super::take_at(wallet.storage(), super::ReceivedTake::NodeCounted).await;
     let from = vec![(receipt.clone(), 0)];
     let args = draft_payment(1_000);
     let plain = opts(1, true);
