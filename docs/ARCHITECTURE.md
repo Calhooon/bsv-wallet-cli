@@ -906,10 +906,10 @@ tracker's pass, the holds' close step), with no monitor and no coin-count warnin
 it for development. Its pass starts four of the monitor's tasks itself (the
 review of the stored proofs, the header task, the reorg task, the proof pass:
 `src/served_tasks.rs`; README, "The wallet library's tasks under `serve`"), so
-a proof is stored and the change of a received coin is spent as under `daemon`. Three of the monitor's passes are off, `unfail`, `purge`
-and `review_status`, and it never ends a received payment by
-the count of its offers: `src/monitor_host.rs` says why, once, for `daemon` and
-`tick`. The header service publishes a feed of chain events (a
+a proof is stored and the change of a received coin is spent as under `daemon`. Two of the monitor's passes, `unfail` and
+`review_status`, run without the part that gives coins back, and it never ends a
+received payment by the count of its offers: `src/monitor_host.rs` says why,
+once, for `daemon` and `tick`. The header service publishes a feed of chain events (a
 new tip, a reorganisation). This is how the wallet reads it.
 
 - The daemon reads the feed by its page endpoint alone, pulled by the served pass before each tick: one `GET /events` from the stored cursor, more only while `hasMore`, at most 20 pages, none between passes (#618). No stream, no timer of its own.
