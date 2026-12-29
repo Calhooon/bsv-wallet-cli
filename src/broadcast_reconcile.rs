@@ -523,7 +523,12 @@ pub async fn run_pass(
         }
     }
 
-    // 4. Kept-locked inputs.
+    // 4. Kept-locked inputs, after the hold of each released payment that
+    // this pass or an earlier word found alive is open again: the pass that
+    // hears a take leaves no coin of it free to spend.
+    if opts.execute {
+        crate::refusal_hold::reopen_alive(storage, Utc::now().timestamp()).await?;
+    }
     report.locked = storage
         .recheck_locked_inputs(services, opts.max_locked_checks, opts.execute)
         .await?;
