@@ -15,7 +15,7 @@ mod statements;
 use bsv_wallet_toolbox::WriteOne;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use bsv_wallet_cli::spend_gate::{assess, assess_named, GateOptions, UserCoins};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
@@ -35,6 +35,21 @@ fn count(ran: &Ran) {
 /// The statements heard since the last call.
 fn heard() -> Vec<String> {
     std::mem::take(&mut *RAN.lock().unwrap())
+}
+
+/// Every reader the pool may have, held at once and let go. The pool is full
+/// from the first call on, so no later statement finds it opening a connection
+/// and counts that one's two set-up pragmas (#858). And a connection comes
+/// back only when its worker has answered a ping, after it said its last
+/// statement: every read before this call is heard once it returns.
+async fn every_reader(storage: &StorageSqlx) {
+    let pool = storage.pool();
+    let most = pool.options().get_max_connections();
+    let mut held = Vec::new();
+    for _ in 0..most {
+        held.push(pool.acquire().await.unwrap());
+    }
+    assert_eq!(pool.size(), most, "the pool is full");
 }
 
 /// The statements of `ran` beyond those of `than`, each as often as it ran more.
@@ -147,17 +162,17 @@ async fn one_gate_read_costs_the_same_with_no_one_and_a_hundred_beaten_payments(
         let opening = opening.elapsed();
         let holds = bsv_wallet_cli::refusal_hold::open_holds(storage.pool()).await;
         assert_eq!(holds.unwrap().len(), usize::try_from(beaten).unwrap());
-        // The fewest of three reads: the worker logs a statement after it
-        // answers it, and a pool may open a connection during one.
+        // The fewest of three reads: the writer, or a reader only now opened,
+        // may say its last statement from before them during the first.
         let mut reads = Vec::new();
         for _ in 0..3 {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            every_reader(&storage).await;
             services.reset_history();
             heard();
             let started = Instant::now();
             read().await;
             let took = started.elapsed();
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            every_reader(&storage).await;
             reads.push((heard(), services.total_calls(), took));
         }
         reads.sort_by_key(|(ran, calls, _)| (ran.len(), *calls));
@@ -196,13 +211,14 @@ async fn one_gate_read_costs_the_same_with_no_one_and_a_hundred_beaten_payments(
     // What grows with the wallet's past is walked once, the outputs, for the
     // coins nothing spends; every transaction is found by an index, a named
     // coin's too.
+    every_reader(&storage).await;
     heard();
     read().await;
     let named = [(format!("{:064x}", 7), 0).into()];
     let (coins, opts) = (UserCoins::new(&storage, user), GateOptions::default());
     let held = assess_named(coins, &services, &opts, &named, false).await;
     assert!(held.is_ok(), "a coin of this wallet: {held:?}");
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    every_reader(&storage).await;
     let texts: BTreeSet<String> = heard().into_iter().collect();
     assert!(texts.len() > 8, "the statements were kept: {texts:#?}");
     let walks = walks(&storage, texts).await;
