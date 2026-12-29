@@ -132,6 +132,8 @@ pub(crate) struct Built {
     /// The header at the creator's proof height, as the service answers.
     pub(crate) live_at_proof: Option<BlockHeader>,
     pub(crate) output_id: Option<i64>,
+    /// The creator's row.
+    pub(crate) tx_row: Option<i64>,
     pub(crate) origin: Option<Origin>,
 }
 
@@ -195,16 +197,21 @@ pub(crate) async fn build(row: &Value) -> Built {
         proof: None,
         live_at_proof,
         output_id: None,
+        tx_row: None,
         origin: None,
     };
     if b(row, "coin_held") == Some(true) {
         let made = s(row, "creator_origin") == Some("made");
         let tx_row = insert_action(&built, creator, &built.txid, made, creator_status(row)).await;
         evidence(row, &mut built, made).await;
+        if !made {
+            librarys_word(row, &built).await;
+        }
         if b(row, "dead_lineage") == Some(true) {
             dead_parent(&built, creator, tx_row).await;
         }
         built.output_id = Some(insert_coin(row, &built, tx_row).await);
+        built.tx_row = Some(tx_row);
         built.origin = Some(if made { Origin::Made } else { Origin::Received });
     }
     built
@@ -279,6 +286,24 @@ pub(crate) async fn evidence(row: &Value, built: &mut Built, made: bool) {
             key_of(row)
         ),
     }
+}
+
+/// The wallet library's own record of a received payment's word: a
+/// broadcaster's receipt, a node's word, or the node's word it keeps of a
+/// block that left the chain (its `keep_block_word_on`).
+async fn librarys_word(row: &Value, built: &Built) {
+    use bsv_wallet_toolbox::services::broadcast_memory::BROADCAST_STATUS_SEEN;
+    use bsv_wallet_toolbox::BROADCAST_STATUS_ACCEPTED;
+    let (who, status) = match s(row, "creator_word") {
+        Some("announced") => ("arcade", BROADCAST_STATUS_ACCEPTED),
+        Some("seen") => ("arcade", BROADCAST_STATUS_SEEN),
+        Some("stale") => ("replaced-block", BROADCAST_STATUS_SEEN),
+        _ => return,
+    };
+    let kept = built
+        .storage
+        .record_broadcast_status(&built.txid, who, status);
+    kept.await.unwrap();
 }
 
 /// The creator's proof: coinbase-style at the row's proof height.
@@ -389,7 +414,8 @@ pub(crate) async fn insert_coin(row: &Value, built: &Built, tx_row: i64) -> i64 
 }
 
 /// An output `(txid, vout, satoshis)` of the transaction row `tx_row`, a
-/// change output of the default basket.
+/// change output of the default basket, its purpose the library's: `receive`
+/// on a received payment.
 pub(crate) async fn insert_output(
     built: &Built,
     tx_row: i64,
@@ -398,11 +424,12 @@ pub(crate) async fn insert_output(
     spent_by: Option<i64>,
 ) -> i64 {
     sqlx::query(
-        "INSERT INTO outputs (user_id, transaction_id, basket_id, vout, satoshis, locking_script, txid, type, spendable, change, provided_by, purpose, output_description, spent_by) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'P2PKH', ?, 1, 'storage', 'change', 'c', ?)",
+        "INSERT INTO outputs (user_id, transaction_id, basket_id, vout, satoshis, locking_script, txid, type, spendable, change, provided_by, purpose, derivation_prefix, derivation_suffix, output_description, spent_by) \
+         SELECT ?, t.transaction_id, ?, ?, ?, ?, ?, 'P2PKH', ?, 1, 'storage', \
+                CASE t.is_outgoing WHEN 0 THEN 'receive' ELSE 'change' END, 'cA==', 'cw==', 'c', ? \
+         FROM transactions t WHERE t.transaction_id = ?",
     )
     .bind(built.user)
-    .bind(tx_row)
     .bind(built.basket)
     .bind(i64::from(vout))
     .bind(satoshis)
@@ -410,6 +437,7 @@ pub(crate) async fn insert_output(
     .bind(txid)
     .bind(i64::from(spendable))
     .bind(spent_by)
+    .bind(tx_row)
     .write_on(&built.storage)
     .await
     .unwrap()

@@ -27,6 +27,9 @@
 //!   `dead_lineage` (#163), a candidate's proof read as the gate reads it.
 //! - `hold_reason` on that reading: the creator's door (`door_spendable`;
 //!   `guard_depth` where the reason names the depth).
+//! - the wallet library's own create step ([`librarys`]), where the gate
+//!   leaves a received coin not proven yet to it (#746): its refusal is the
+//!   door's answer.
 //! - `assess_named` (a named input) and `assess` (the allocation's offer):
 //!   `offerable`, and `offerable_clause` from the hold's reason. A row with
 //!   `allow_received` true is asked under the plain word and under the
@@ -47,10 +50,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use bsv_sdk::primitives::hash::sha256;
 use bsv_wallet_cli::spend_gate::{
     assess, assess_named, hold_reason, lineage_candidates, AllowPending, GateError, GateOptions,
-    Origin, UserCoins,
+    Origin, UserCoins, TOOLBOX_RECEIVED_LABEL,
 };
 use bsv_wallet_cli::tracker_host::{read_creators, TickOptions};
-use gate_vectors_store::{b, build, height, key_of, n, s, Built};
+use bsv_wallet_toolbox::storage::{AuthId, CreateActionDoor, WalletStorageWriter};
+use gate_vectors_store::{b, build, height, insert_output, key_of, n, s, Built};
 use serde_json::Value;
 
 const VECTORS: &[u8] = include_bytes!("vectors/wallet_gate_vectors.json");
@@ -237,7 +241,6 @@ async fn free_received_coin() -> (Built, u32) {
 /// hold offers these received coins under the word, so both mappings bite.
 #[tokio::test]
 async fn a_named_inputs_status_hold_maps_to_its_record_or_creator_clause() {
-    use bsv_wallet_toolbox::WalletStorageWriter;
     let (built, spend_depth) = free_received_coin().await;
     let gate = GateOptions {
         spend_depth,
@@ -354,6 +357,53 @@ fn words(row: &Value, built: &Built) -> Vec<(&'static str, GateOptions)> {
     ]
 }
 
+/// THE LIBRARY'S ANSWER for the coin `id` of a received payment not proven
+/// yet, handed as the door hands it: named to be spent, or in the offer of a
+/// plain spend, its label on the action where the caller gave the word. The
+/// Lean clause of its refusal; `None` where its rule lets the coin be spent
+/// (the row's creator has no ancestry, so the step then ends at its BEEF).
+/// Below a node's word the library names the payment, whatever the caller's
+/// word; a row with no word says first that no rule was named.
+async fn librarys(built: &Built, id: i64, opts: &GateOptions, named: bool) -> Option<&'static str> {
+    use bsv_wallet_toolbox::Error;
+    const NO_RULE: &str = "door: no rule for the creator's origin";
+    let word = opts.allow_pending.is_on();
+    let args = serde_json::json!({"description": "gate vectors",
+        "labels": if word { vec![TOOLBOX_RECEIVED_LABEL] } else { vec![] },
+        "outputs": [{"lockingScript": "51", "satoshis": 1, "outputDescription": "one satoshi"}]});
+    let args = serde_json::from_value(args).unwrap();
+    let ids = [id];
+    let door = CreateActionDoor {
+        offer: Some(&ids),
+        must_spend: if named { &ids } else { &[] },
+        sign_and_process: None,
+    };
+    let auth = AuthId::with_user_id(format!("02{}", "ab".repeat(32)), built.user);
+    let answer = built.storage.create_action_at_door(&auth, args, door).await;
+    match answer.map_err(bsv_wallet_toolbox::storage::DoorRefusal::into_error) {
+        Err(Error::UnspendableCoin { .. }) => None,
+        Err(Error::PaymentHeld { txid, .. }) => {
+            assert_eq!(txid, built.txid);
+            Some(if word {
+                "door: the rule refuses the creator's word"
+            } else {
+                NO_RULE
+            })
+        }
+        Err(Error::ValidationError(why)) if why.ends_with("does not name underReceivedRule") => {
+            Some(NO_RULE)
+        }
+        Err(Error::InsufficientFunds { .. }) if !named => Some(NO_RULE),
+        other => panic!("{}: the library answered {other:?}", built.txid),
+    }
+}
+
+/// Whether the row's creator is a received payment the gate leaves to the
+/// library where it does not hold it.
+fn left_to_the_library(row: &Value) -> bool {
+    s(row, "creator_origin") == Some("received") && s(row, "creator_word") != Some("mined")
+}
+
 /// The creator's reading and its door.
 async fn creator_checks(checks: &mut Checks<'_>, built: &Built, origin: Origin) {
     let words = words(checks.row, built);
@@ -382,10 +432,22 @@ async fn creator_checks(checks: &mut Checks<'_>, built: &Built, origin: Origin) 
     // `doorSpendable`, and the gate's hold word says the mark first.
     let mut unmarked = reading.clone();
     unmarked.suspect = false;
+    // The creator's door apart from the row's coin, which may be locked: the
+    // library is asked for a free one beside it.
+    let left = left_to_the_library(checks.row);
+    let mut beside = None;
+    if let (true, Some(tx_row)) = (left, built.tx_row) {
+        let coin = (built.txid.as_str(), built.vout + 1, 1_000);
+        beside = Some(insert_output(built, tx_row, coin, true, None).await);
+    }
     for (tag, opts) in &words {
         let door = hold_reason(&unmarked, origin, opts);
         let name = format!("hold_reason{tag}");
-        checks.field(&name, "door_spendable", &door.is_none());
+        let refused = match beside {
+            Some(id) if door.is_none() => librarys(built, id, opts, true).await.is_some(),
+            _ => door.is_some(),
+        };
+        checks.field(&name, "door_spendable", &!refused);
         if let Some(depth) = depth_of(door.as_deref()) {
             checks.field(&name, "guard_depth", &depth);
         }
@@ -413,15 +475,21 @@ async fn coin_checks(checks: &mut Checks<'_>, built: &Built) {
             Err(e) => panic!("{}: assess_named: {e}", checks.key),
         };
         let door = format!("assess_named{tag}");
+        let left = left_to_the_library(checks.row);
+        let refused = match (built.output_id, held.as_deref()) {
+            (Some(id), Some([])) if left => librarys(built, id, opts, true).await,
+            _ => None,
+        };
         checks.field(
             &door,
             "offerable",
-            &held.as_ref().is_some_and(Vec::is_empty),
+            &(refused.is_none() && held.as_ref().is_some_and(Vec::is_empty)),
         );
         let held = held.unwrap_or_default();
         if built.output_id.is_some() {
             let reason = held.first().map(|c| c.reason.as_str());
-            checks.field(&door, "offerable_clause", &clause_of(reason));
+            let clause = refused.map_or_else(|| clause_of(reason), str::to_string);
+            checks.field(&door, "offerable_clause", &clause);
         }
 
         let a = assess(
@@ -433,13 +501,28 @@ async fn coin_checks(checks: &mut Checks<'_>, built: &Built) {
         .await
         .unwrap();
         let door = format!("assess{tag}");
-        let offered = built
+        let mut offered = built
             .output_id
             .is_some_and(|id| a.offered.iter().any(|(o, _)| *o == id));
+        // What the gate leaves to the library is in the offer; its answer
+        // decides, and what a caller is told of a coin passed over is listed.
+        let listed = a
+            .unproven
+            .iter()
+            .find(|c| Some(c.output_id) == built.output_id);
+        if let Some(id) = built
+            .output_id
+            .filter(|_| left && (offered || listed.is_some()))
+        {
+            let refused = librarys(built, id, opts, false).await;
+            let told = listed.map(|c| clause_of(Some(&c.reason)));
+            assert_eq!(refused, told.as_deref(), "{}", checks.key);
+            offered = refused.is_none();
+        }
         checks.field(&door, "offerable", &offered);
         let held = built
             .output_id
-            .and_then(|id| a.held.iter().find(|c| c.output_id == id));
+            .and_then(|id| a.held.iter().chain(&a.unproven).find(|c| c.output_id == id));
         // A coin neither offered nor held is no candidate (locked, lost or
         // absent): its clause is the store's, not a reason.
         if offered || held.is_some() {
