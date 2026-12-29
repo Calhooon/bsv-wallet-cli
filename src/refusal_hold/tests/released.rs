@@ -9,8 +9,7 @@
 //! fixtures ([`Fixture`]) for the broadcaster and the chain index; nothing
 //! reaches the network.
 
-use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
-use bsv_wallet_toolbox::services::{GetStatusForTxidsResult, TxStatusDetail};
+use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
 
 use super::{ended, held, locked_input, opts, payment, row_of, set_req, set_tx, NOW};
@@ -18,7 +17,7 @@ use crate::broadcast_verify::BroadcastVerifier;
 use crate::refusal_hold::release::{Refusal, Releaser, Verdict};
 use crate::refusal_hold::{close_ended, end, CloseReport, EndedBy};
 use crate::store::refusal_hold::seam::{self, At};
-use crate::test_support::holds::beaten;
+use crate::test_support::holds::{beaten, reconcile_by_hand, take_lands};
 use crate::test_support::{fixture_txid, Fixture, Markers};
 use crate::tracker_host::tests::{header, header_with_hash, wallet_storage};
 use crate::tracker_host::TickOptions;
@@ -207,7 +206,7 @@ async fn release_held_gives_the_claimed_request_back_when_the_retire_faults() {
 /// they were; asked again with every source answering, it is released.
 #[tokio::test]
 async fn release_held_keeps_the_hold_while_a_status_source_does_not_answer() {
-    use bsv_wallet_toolbox::services::mock::MockErrorKind;
+    use bsv_wallet_toolbox::services::mock::{MockErrorKind, MockResponse};
     let (storage, t, coin) = a_hold(0x84).await;
     let down = MockWalletServices::builder()
         .get_status_for_txids_response(MockResponse::Error(
@@ -372,10 +371,7 @@ async fn the_close_step_opens_again_a_released_failed_payment_a_broadcaster_took
     let by = ended(&storage, &t).await.1;
     assert_eq!(by.as_deref(), Some("operator"), "nobody took it yet");
 
-    let known = MockWalletServices::builder()
-        .get_status_for_txids_response(MockResponse::Success(known(&t)))
-        .build();
-    assert!(storage.raise_if_held(&known, &t).await.unwrap());
+    take_lands(&storage, &t).await;
     let words = crate::store::refusal_hold::payment_words(storage.pool(), &t).await;
     let still = (Some("failed".to_string()), Some("invalid".to_string()));
     assert_eq!(words.unwrap(), still, "the library keeps the words");
@@ -400,6 +396,47 @@ async fn the_close_step_opens_again_a_released_failed_payment_a_broadcaster_took
     open_again_once(&storage, &t, &coin, &markers).await;
 }
 
+/// The same payment, its take heard before the by-hand pass's own re-check of
+/// locked inputs, with no close step run: the pass opens the hold again ahead
+/// of that re-check, so the command that heard the take leaves its coin held.
+#[tokio::test]
+async fn the_pass_by_hand_opens_a_taken_payments_hold_before_it_frees_the_coin() {
+    let (storage, t, coin) = a_hold(0x8d).await;
+    set_tx(&storage, &t, "failed").await;
+    released(&storage, &t).await;
+    take_lands(&storage, &t).await;
+    let (markers, _guard) = Markers::capture();
+    let report = reconcile_by_hand(&storage, &MockWalletServices::new()).await;
+    assert_eq!(report.locked.restored, 1, "the coin's column is back");
+    assert_eq!(ended(&storage, &t).await, (None, None), "by the pass alone");
+    open_again_once(&storage, &t, &coin, &markers).await;
+}
+
+/// A reader that comes ahead of every writer (`balance`, `actions`, `GET
+/// /health`) shows the hold the next spend opens again, once, and writes
+/// nothing: its row still reads ended.
+#[tokio::test]
+async fn a_reader_shows_the_hold_of_a_taken_payment_before_a_writer_opens_it() {
+    use crate::store::refusal_hold::beside::{listed_holds, Beside};
+    let (storage, t, coin) = a_hold(0x90).await;
+    set_tx(&storage, &t, "failed").await;
+    released(&storage, &t).await;
+    let shown = || async {
+        let kept = Beside::read(storage.pool()).await.unwrap();
+        let listed = listed_holds(storage.pool(), NOW).await.unwrap();
+        let listed: Vec<String> = listed.into_iter().map(|h| h.txid).collect();
+        (kept.sums().refused, kept.keeps(&coin.0, 0), listed)
+    };
+    assert_eq!(shown().await, ((0, 0), false, vec![]), "released");
+    take_lands(&storage, &t).await;
+    let held = ((1, 5_000), true, vec![t.clone()]);
+    assert_eq!(shown().await, held, "no writer yet");
+    let by = ended(&storage, &t).await.1;
+    assert_eq!(by.as_deref(), Some("operator"), "a read writes nothing");
+    assert!(the_gate_holds(&storage, &coin).await);
+    assert_eq!(shown().await, held, "opened by the gate");
+}
+
 /// A broadcaster's take on record opens no released hold of a payment
 /// another transaction beat: one whose request reads `doubleSpend`, and one
 /// of road `beaten`, which `release-held` releases without asking who took it.
@@ -420,23 +457,6 @@ async fn a_take_on_record_opens_no_released_hold_of_a_beaten_payment() {
         let read = crate::store::refusal_hold::holds_to_close(storage.pool()).await;
         let alive = read.unwrap().1;
         assert!(alive.is_empty(), "{road}, {request}: {alive:?}");
-    }
-}
-
-/// The status source's answer that it knows `t`, unmined.
-fn known(t: &str) -> GetStatusForTxidsResult {
-    GetStatusForTxidsResult {
-        name: "mock".to_string(),
-        status: "success".to_string(),
-        error: None,
-        results: vec![TxStatusDetail {
-            txid: t.to_string(),
-            status: "known".to_string(),
-            depth: Some(0),
-            block_hash: None,
-            block_height: None,
-            merkle_path: None,
-        }],
     }
 }
 
