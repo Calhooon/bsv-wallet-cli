@@ -60,6 +60,7 @@ The field names are BRC-100 at `5119a9b` (2026-10-19), the line's pin of record:
   | `internalize-untaken` | `internalize`'s rows with no broadcaster to reach (a closed local port, the network sealed), so a payment taken in is held (rows 312 to 316, and its coin named at `createAction`, rows 320 and 321) |
   | `received-rule` | no coin of its own (the basket wanting none, so an exact spend makes no change), the stranger's payments' parents seeded, and a local ARC; its coins are the two received payments rows 272 and 273 take in through the toolbox's own `internalizeAction` (purpose `receive`, unproven), the coins the toolbox's received-coin rule reaches (rows 272 to 281, #627); kept apart so no other world's coins or listings move |
   | `not-spendable` | one mined coin the wallet can sign for (50,000 sats, a one-leaf block of its own that the header stub answers), then marked `spendable = 0` with no spender by an SQL update, the record `reconcile-outputs --execute`, `cleanup-abandoned --execute` and the spend guard write for a coin never to be selected; no broadcaster (a closed port); row 291 (#646) |
+  | `failed-creator` | one output of a payment of ours that failed (50,000 sats, no proof), kept in the basket `kept`; row 322 (#746) |
   | `refusal-held` | one mined coin (40,000 sats, a one-leaf block of its own that the header stub answers) spent by our refused payment `7a..7a` (`sending`, its request `unsent`, the tracker's word `built`), whose refusal hold is open (road `daemon`, opened at a fixed hour), then the coin's column flipped back to spendable with no spender; rows 301 to 303 and 305 (the hold default) |
   | `broken-holds` | `fresh` with the refusal hold's two tables there to read and keeping none of the columns the read asks, so `GET /health` answers 500 `ERR_HEALTH` (row 306) |
 
@@ -157,7 +158,7 @@ A new served call or refusal gets a case in one of the `record_*` functions `rec
 
 A fixture's reason goes in the manifest's `notes`, written by the recorder (`write_manifest` in `tests/wire_harness/recorder.rs`, which gathers the note lists there and in the `cases_*.rs` files), so it is re-recorded with the file.
 
-Removing a fixture: `a_recording_is_not_a_replay` holds a floor on the number of fixtures (`listed.len() > 318` today: the corpus holds 319). A fixture that goes takes that number down in the same change, for a reader to see.
+Removing a fixture: `a_recording_is_not_a_replay` holds a floor on the number of fixtures (`listed.len() > 322` today: the corpus holds 323). A fixture that goes takes that number down in the same change, for a reader to see.
 
 Two recordings in a row are byte-identical: a re-record with no change in `src/` leaves `git status` clean. A bound request value is written as `<bound>`, never as the value sent, for that reason.
 

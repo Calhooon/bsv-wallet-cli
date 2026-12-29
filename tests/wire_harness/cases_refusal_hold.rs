@@ -99,6 +99,7 @@ pub(crate) async fn world_named(
     match name {
         "received-rule" => super::cases_received_rule::world(storage, identity, key).await,
         "not-spendable" => super::cases_not_spendable::world(storage, identity, key).await,
+        "failed-creator" => super::cases_named_refusals::world(storage, identity, key).await,
         "internalize-held" => {
             super::held_world::seed_internalize_held(storage, identity, key).await
         }
