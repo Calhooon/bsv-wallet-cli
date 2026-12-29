@@ -521,10 +521,9 @@ async fn a_proof_whose_root_does_not_match_leaves_the_stored_word() {
 /// A `failed` parent whose proof checks reads mined, and its child is
 /// offered as before, now by the reading. The allocation never lists a
 /// `failed` creator's coin (the toolbox's candidates are `completed` or
-/// `unproven`), so P1 is absent there. The named door holds P1 on its failed
-/// transaction's status before reading the proof; D still reads the proof.
-/// This PR 213 agreement test moves for P: beta offered its named coin,
-/// which the toolbox's `FailedAncestor` would refuse anyway. `kill` now uses
+/// `unproven`), so P1 is absent there. The gate holds no named coin on its
+/// own creator's failed status: the library refuses P1 whatever its proof
+/// (`failed_creator`). `kill` uses
 /// the toolbox's failure write, including `spendable = 0`, instead of a raw
 /// transaction-status UPDATE.
 #[tokio::test]
@@ -534,10 +533,7 @@ async fn a_failed_parent_whose_proof_checks_leaves_its_child_offered() {
     let services = headers_with(&p, 800, 900);
     assert_eq!(
         doors_at(&store, &services, &opts(1, true), (&p, 1)).await,
-        (
-            None,
-            Some("its transaction is failed: never offered".to_string())
-        )
+        (None, None)
     );
     assert_eq!(
         both_doors(&store, &services, &opts(1, true), &d).await,

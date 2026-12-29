@@ -202,7 +202,7 @@ async fn the_library_refuses_a_must_spend_coin_it_cannot_spend() {
 
 /// THE DOOR'S ANSWER for `--from`: the library's own refusal, but where
 /// another hold of this wallet's gate is read first (a coin an action of ours
-/// spends, one of a failed transaction or of a `noSend` one). Nothing is
+/// spends, or one of a `noSend` transaction). Nothing is
 /// written either way.
 #[tokio::test]
 async fn the_from_door_answers_for_a_coin_it_cannot_spend() {
@@ -219,7 +219,7 @@ async fn the_from_door_answers_for_a_coin_it_cannot_spend() {
             Case::Twice => (true, "is named twice"),
             Case::Basket | Case::ChangeInBasket => (true, "is not wallet-managed change"),
             Case::Sent | Case::Prepared | Case::Unsigned => (false, "spent by "),
-            Case::Failed | Case::Status("failed") => (false, "its transaction is failed"),
+            Case::Failed => (true, "is spent or reserved"),
             Case::Status("nosend") => (false, "its transaction is nosend"),
             Case::Status(_) => (true, "is not spendable: its transaction is "),
         };

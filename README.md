@@ -792,13 +792,19 @@ to sign later through `signAction`): neither field, an empty script, a zero
 length, or a script/length mismatch is the toolbox's `400 VALIDATION_ERROR`,
 with nothing written ([the gate vectors](docs/GATE-VECTORS.md#the-divergences)).
 The named coin is read frozen, spent by, then its unspendable record
-(`spendable = 0` with no spender), before its creator. That record is held
-whatever its transaction's status: `lost` on `completed` or `unproven`, with
-`lost: the store marks it not spendable`; `failed` on a failed transaction,
-with `its transaction is failed: never offered`; otherwise the status,
+(`spendable = 0` with no spender), before its creator. That record is held:
+`lost` on `completed` or `unproven`, with
+`lost: the store marks it not spendable`; otherwise the status,
 with `its transaction is <status>: not spendable until it is sent`.
-A failed or nosend coin is held even with flag 1. A live coin with flag 1 reads its
+A nosend coin is held even with flag 1. A live coin with flag 1 reads its
 creator under the own-change rule; a received one goes to the library.
+A coin of a failed transaction is the library's to refuse, whatever its flag:
+named in `inputs`, `409 CONFLICT`, `Failed ancestor: <txid> is failed in this
+wallet; ...`. If that transaction is a received payment with no proof, a call
+without `allowPending: received` reads the guard's hold of a received coin
+first (`403 INPUT_NOT_OFFERED`, `received, no proof; ...`). A payment a
+`sendWith` names whose coin is of a failed transaction is held by the guard,
+`its transaction is failed: never offered`.
 Toolbox 0.14.0-beta.1 leaves noSend output flags spendable. The gate holds
 those coins by `nosend` status until the action is sent: a `createAction`
 naming its txid in `sendWith` sends it (#147). The spending permission is asked

@@ -2,7 +2,10 @@
 //! library answers for it by itself on each road, and what it writes.
 
 use super::must_spend::{all_of, world, World};
-use super::{in_other_basket, named_input, pay, set_status, CreateActionArgs, WriteOne};
+use super::{
+    create_action, create_action_from, in_other_basket, named_input, opts, pay, served_gate_error,
+    set_status, CreateActionArgs, WriteOne,
+};
 use bsv_sdk::wallet::{CreateActionOptions, CreateActionResult, SendWithResultStatus};
 use bsv_sdk::{Txid, WalletRefusalClass};
 
@@ -211,5 +214,83 @@ async fn the_library_queues_a_send_with_over_a_failed_creator() {
             assert_eq!(sent.status, SendWithResultStatus::Sending, "{case}");
             assert_ne!(all_of(&world).await, before, "{case}: written");
         }
+    }
+}
+
+/// THE DOOR'S ANSWER for a coin of a failed creator named in `inputs` and by
+/// `--from`: the library's, but for a received payment with no proof when the
+/// call gives no word. There the hold of a received coin is read first. Nothing
+/// is written.
+#[tokio::test]
+async fn the_door_answers_for_a_coin_of_a_failed_creator() {
+    for (made, proven, word) in [
+        (true, true, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (false, false, false),
+    ] {
+        for (kept, up) in [Kept::Basket, Kept::Default, Kept::Change]
+            .into_iter()
+            .flat_map(|kept| [(kept, true), (kept, false)])
+        {
+            let world = failed(kept, up, proven).await;
+            let (txid, id) = world.named.clone();
+            if made {
+                let sql = "UPDATE transactions SET is_outgoing = 1 WHERE transaction_id = \
+                           (SELECT transaction_id FROM outputs WHERE output_id = ?)";
+                by_hand(&world, sql, id).await;
+            }
+            let before = all_of(&world).await;
+            let gate = opts(1, true).with_allow_received(word);
+            let mut args = pay(1_000);
+            args.inputs = Some(vec![named_input(&txid)]);
+            let inputs = create_action(&world.wallet, args, "gate.local", &gate).await;
+            let from = [(txid.clone(), 0)];
+            let from =
+                create_action_from(&world.wallet, pay(1_000), "gate.local", &gate, &from).await;
+            assert_eq!(all_of(&world).await, before, "{kept:?}: nothing written");
+
+            let by_inputs = match kept {
+                Kept::Change => (400, "VALIDATION_ERROR", UNMANAGED.to_string()),
+                _ => (409, "CONFLICT", failed_ancestor(&txid)),
+            };
+            let by_from = (
+                400,
+                "VALIDATION_ERROR",
+                must_spend_why(kept, up).to_string(),
+            );
+            let received = "received, no proof; offered under allowPending: received";
+            for (answer, librarys) in [(inputs, by_inputs), (from, by_from)] {
+                let (status, code, said) = if made || proven || word {
+                    librarys
+                } else {
+                    (403, "INPUT_NOT_OFFERED", received.to_string())
+                };
+                let (served, body) = served_gate_error(answer.unwrap_err()).await;
+                let case = format!("{kept:?}, made {made}, proven {proven}, word {word}: {body}");
+                assert_eq!((served, &body["code"]), (status, &code.into()), "{case}");
+                let message = body["message"].as_str().unwrap();
+                assert!(message.ends_with(&said), "{case}");
+            }
+        }
+    }
+}
+
+/// THE DOOR'S ANSWER for a `sendWith` over a failed creator: the gate's own
+/// hold, posted at once or later, alone or beside a new action. Nothing is
+/// written.
+#[tokio::test]
+async fn the_door_holds_a_send_with_over_a_failed_creator() {
+    for (beside, delayed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (world, txid) = prepared_on_a_failed(true).await;
+        let before = all_of(&world).await;
+        let args = send_of(txid, beside, delayed);
+        let answer = create_action(&world.wallet, args, "gate.local", &opts(1, true)).await;
+        let (served, body) = served_gate_error(answer.unwrap_err()).await;
+        assert_eq!((served, &body["code"]), (403, &"INPUT_NOT_OFFERED".into()));
+        let reason = &body["held"][0]["reason"];
+        assert_eq!(reason, "its transaction is failed: never offered");
+        assert_eq!(all_of(&world).await, before, "nothing written");
     }
 }

@@ -202,7 +202,6 @@ fn clause_of(reason: Option<&str>) -> String {
     } else if reason.starts_with("dead lineage:") {
         "dead lineage"
     } else if reason.ends_with(": never offered") {
-        // Both `<word>` and the named door's `its transaction is failed`.
         "door: a chain word against the creator"
     } else if reason.contains("; received, no proof;")
         || reason.contains("; received, confirming again;")
@@ -236,9 +235,9 @@ async fn free_received_coin() -> (Built, u32) {
     (build(row).await, height(row, "spend_depth").unwrap())
 }
 
-/// An unspendable not-yet-sent record maps to the lock clause; a failed
-/// transaction maps to the creator's chain word. Removing the status/flag
-/// hold offers these received coins under the word, so both mappings bite.
+/// An unspendable not-yet-sent record maps to the lock clause. Removing the
+/// status hold offers these received coins under the word, so it bites. A coin
+/// of a failed transaction is the library's to refuse (#746).
 #[tokio::test]
 async fn a_named_inputs_status_hold_maps_to_its_record_or_creator_clause() {
     let (built, spend_depth) = free_received_coin().await;
@@ -249,7 +248,7 @@ async fn a_named_inputs_status_hold_maps_to_its_record_or_creator_clause() {
         tracker: TickOptions::default(),
         ..GateOptions::default()
     };
-    for status in ["nosend", "unsigned", "sending", "failed"] {
+    for status in ["nosend", "unsigned", "sending"] {
         built
             .storage
             .mark_internalized_tx_failed(&built.txid)
@@ -277,16 +276,11 @@ async fn a_named_inputs_status_hold_maps_to_its_record_or_creator_clause() {
             "{status} was offered under allowPending: received"
         );
         assert_eq!(held[0].word, status);
-        let (ending, clause) = if status == "failed" {
-            ("never offered", "door: a chain word against the creator")
-        } else {
-            ("not spendable until it is sent", "held by a lock")
-        };
         assert_eq!(
             held[0].reason,
-            format!("its transaction is {status}: {ending}")
+            format!("its transaction is {status}: not spendable until it is sent")
         );
-        assert_eq!(clause_of(Some(&held[0].reason)), clause);
+        assert_eq!(clause_of(Some(&held[0].reason)), "held by a lock");
     }
 }
 

@@ -2893,7 +2893,7 @@ type ScopeReading = (
 
 /// The Lean's segment: received, frozen, spent by, lost on completed or
 /// unproven, failed, failed and frozen, and spent of failed. Both doors hold
-/// the same coins, with the scoped word's own refusal text.
+/// the same coins but the failed one, with the scoped word's own refusal text.
 /// Swapping spent-by/lost or lost/failed cannot fail these disjoint
 /// predicates; removing lost's status qualifier fails both table tests.
 const LEAN_SEGMENT_READINGS: [ScopeReading; 10] = [
@@ -2904,7 +2904,8 @@ const LEAN_SEGMENT_READINGS: [ScopeReading; 10] = [
     (
         6,
         Some("its transaction is failed"),
-        Some(("failed", "its transaction is failed: never offered")),
+        // The library's to refuse at the named door (`failed_creator`).
+        None,
     ),
     (7, Some(LOST), Some(("lost", LOST))),
     (8, Some(FROZEN), Some(("frozen", FROZEN))),
@@ -3101,35 +3102,6 @@ async fn assert_status_door(
         }
     }
     assert_eq!(wallet.services().call_count("get_chain_tip_header"), 0);
-}
-
-#[tokio::test]
-async fn a_failed_named_input_is_held_on_its_status_under_every_word() {
-    let (wallet, coins) = scope_wallet().await;
-    let before = stored_rows(wallet.storage()).await;
-    let txid = &coins[6];
-    let flag: i64 = sqlx::query_scalar("SELECT spendable FROM outputs WHERE txid = ?")
-        .bind(txid)
-        .fetch_one(wallet.storage().pool())
-        .await
-        .unwrap();
-    assert_eq!(flag, 0, "the toolbox's failure write");
-    for flag in [0, 1] {
-        sqlx::query("UPDATE outputs SET spendable = ? WHERE txid = ?")
-            .bind(flag)
-            .bind(txid)
-            .write_on(wallet.storage())
-            .await
-            .unwrap();
-        assert_status_door(
-            &wallet,
-            txid,
-            "failed",
-            "its transaction is failed: never offered",
-        )
-        .await;
-    }
-    assert_eq!(stored_rows(wallet.storage()).await, before);
 }
 
 /// A spendable received unsigned or sending coin reads its live
