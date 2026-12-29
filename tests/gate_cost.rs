@@ -14,7 +14,6 @@ mod statements;
 
 use bsv_wallet_toolbox::WriteOne;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -26,14 +25,27 @@ use statements::Ran;
 /// The transactions of the store beside the beaten payments.
 const TRANSACTIONS: i64 = 100_000;
 
-static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
-
-/// The text of each statement counted.
-static TEXTS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// The text of each statement counted, in the order they were heard.
+static RAN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn count(ran: &Ran) {
-    STATEMENTS.fetch_add(1, Ordering::SeqCst);
-    TEXTS.lock().unwrap().insert(ran.text().to_string());
+    RAN.lock().unwrap().push(ran.text().to_string());
+}
+
+/// The statements heard since the last call.
+fn heard() -> Vec<String> {
+    std::mem::take(&mut *RAN.lock().unwrap())
+}
+
+/// The statements of `ran` beyond those of `than`, each as often as it ran more.
+fn beyond(ran: &[String], than: &[String]) -> Vec<String> {
+    let mut left = ran.to_vec();
+    for text in than {
+        if let Some(at) = left.iter().position(|t| t == text) {
+            left.remove(at);
+        }
+    }
+    left
 }
 
 async fn run(storage: &StorageSqlx, sql: &'static str, args: &[i64]) {
@@ -141,19 +153,15 @@ async fn one_gate_read_costs_the_same_with_no_one_and_a_hundred_beaten_payments(
         for _ in 0..3 {
             tokio::time::sleep(Duration::from_millis(200)).await;
             services.reset_history();
-            STATEMENTS.store(0, Ordering::SeqCst);
+            heard();
             let started = Instant::now();
             read().await;
             let took = started.elapsed();
             tokio::time::sleep(Duration::from_millis(200)).await;
-            reads.push((
-                STATEMENTS.load(Ordering::SeqCst),
-                services.total_calls(),
-                took,
-            ));
+            reads.push((heard(), services.total_calls(), took));
         }
-        reads.sort();
-        let (statements, calls, _) = reads[0];
+        reads.sort_by_key(|(ran, calls, _)| (ran.len(), *calls));
+        let (ran, calls, _) = reads[0].clone();
         reads.sort_by_key(|(_, _, took)| *took);
         let kept = Instant::now();
         let now = 1_900_000_000;
@@ -161,30 +169,41 @@ async fn one_gate_read_costs_the_same_with_no_one_and_a_hundred_beaten_payments(
             .await
             .unwrap();
         println!(
-            "beaten {beaten}: {statements} statements, {calls} service calls, median {:?} (the \
+            "beaten {beaten}: {} statements, {calls} service calls, median {:?} (the \
              holds' part {:?}); the read that opened the holds {opening:?}",
+            ran.len(),
             reads[1].2,
             kept.elapsed()
         );
-        costs.push((statements, calls));
+        costs.push((ran, calls));
     }
-    assert!(costs[0].0 > 0, "the statements were counted");
+    let [none, one, hundred] = &costs[..] else {
+        unreachable!("three costs")
+    };
+    assert!(!none.0.is_empty(), "the statements were counted");
     // What the families of the open holds made is one read more (#790), for
     // one payment and for a hundred; with no hold open it does not run.
-    assert_eq!(costs[1], (costs[0].0 + 1, costs[0].1));
-    assert_eq!(costs[1], costs[2]);
+    for (what, less, more, by) in [("one held", none, one, 1), ("100 held", one, hundred, 0)] {
+        assert_eq!(
+            (more.0.len(), more.1),
+            (less.0.len() + by, less.1),
+            "{what}: only with it {:#?}; only without it {:#?}",
+            beyond(&more.0, &less.0),
+            beyond(&less.0, &more.0)
+        );
+    }
 
     // What grows with the wallet's past is walked once, the outputs, for the
     // coins nothing spends; every transaction is found by an index, a named
     // coin's too.
-    TEXTS.lock().unwrap().clear();
+    heard();
     read().await;
     let named = [(format!("{:064x}", 7), 0).into()];
     let (coins, opts) = (UserCoins::new(&storage, user), GateOptions::default());
     let held = assess_named(coins, &services, &opts, &named, false).await;
     assert!(held.is_ok(), "a coin of this wallet: {held:?}");
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let texts = std::mem::take(&mut *TEXTS.lock().unwrap());
+    let texts: BTreeSet<String> = heard().into_iter().collect();
     assert!(texts.len() > 8, "the statements were kept: {texts:#?}");
     let walks = walks(&storage, texts).await;
     let of = |table: &str| {
