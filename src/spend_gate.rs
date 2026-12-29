@@ -2041,8 +2041,8 @@ fn named_record_hold(
     let status: String = row.get("status");
     // The library refuses such a coin named by a caller, whatever its flag
     // (#746). A payment already made it queues for a later post with no look
-    // at its ancestors (toolbox `process_action.rs` `queue_sends`), so a
-    // `sendWith` keeps this hold.
+    // at its ancestors (toolbox `process_action.rs`), so a `sendWith` keeps
+    // this hold.
     if status == "failed" {
         return payment.map(|_| (status, FAILED.to_string()));
     }
