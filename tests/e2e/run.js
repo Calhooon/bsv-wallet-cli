@@ -38,9 +38,9 @@ const skipWoc = args.includes('--skip-woc');
 const scenarioFiles = fs.readdirSync(path.join(__dirname, 'scenarios'))
   .filter(f => f.endsWith('.js'))
   .sort();
-// The suite's floor: today's 37 files. A scenario that goes takes this number
+// The suite's floor: today's 38 files. A scenario that goes takes this number
 // down with it, in the same change, for a reader to see.
-const SCENARIOS = 37;
+const SCENARIOS = 38;
 if (scenarioFiles.length < SCENARIOS) {
   throw new Error(`${scenarioFiles.length} scenario files, the suite holds ${SCENARIOS}: one is missing from tests/e2e/scenarios`);
 }
@@ -117,8 +117,8 @@ async function main() {
 
     // Start test wallets
     console.log('  Starting test wallets...');
-    // The test wallets' ports (defaults 3370, 3371; scenario 23's third
-    // wallet 3372): off every port ~/bsv/prod-test-wallets/REGISTRY.md
+    // The test wallets' ports (defaults 3370, 3371; the third wallet of
+    // scenarios 23 and 38, 3372): off every port ~/bsv/prod-test-wallets/REGISTRY.md
     // reserves (3323, 3330 to 3344: the harness's old 3323 was the
     // registry's recipient seat, and the 2026-10-23 run went through that
     // seat's daemon). WALLET_A_PORT, WALLET_B_PORT, WALLET_C_PORT move
