@@ -518,11 +518,11 @@ async fn log_breach(storage: &StorageSqlx, hold: &OpenHold) -> Result<()> {
 /// it `sending` after the retire), and says so; one a broadcaster took says
 /// that; any other is failed by a road other than its hold's ends.
 fn breach_words(hold: &OpenHold, taken: bool) -> &'static str {
-    if hold.tx_status.as_deref() == Some("failed") && hold.req_status.as_deref() == Some("sending")
-    {
+    let failed = hold.tx_status.as_deref() == Some("failed");
+    if failed && hold.req_status.as_deref() == Some("sending") {
         "a held payment reads failed with its request sending: a release that met a post; its \
          hold stands"
-    } else if taken {
+    } else if failed && taken {
         "a held payment reads failed and a broadcaster took it: it may still be mined; its \
          hold stands"
     } else {
