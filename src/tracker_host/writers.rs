@@ -112,20 +112,21 @@ fn same_inputs(one: &TrackedRow, other: &TrackedRow) -> bool {
     inputs(one) == inputs(other)
 }
 
-/// Write what this task heard and kept on `row`, whose word another task's
+/// Write what this task heard, did and kept on `row`, whose word another task's
 /// proof gave ([`Joined::unread`]). A chain event it delivers is among them:
 /// the feed's cursor moves past it in this same write, so it is judged from
 /// the row, at the next load that reads the path's header.
 pub(super) async fn store_heard(conn: &mut SqliteConnection, row: &TrackedRow) -> Result<()> {
     sqlx::query(
         "UPDATE tracker_states SET hints = ?, reannounce_beef = ?, reannounce_at = ?, \
-            on_accept = ?, chain = ? WHERE txid = ?",
+            on_accept = ?, chain = ?, acts = ? WHERE txid = ?",
     )
     .bind(serde_json::to_string(&row.hints)?)
     .bind(&row.reannounce_beef)
     .bind(row.reannounce_at.map(i64::try_from).transpose()?)
     .bind(&row.on_accept)
     .bind(serde_json::to_string(&row.chain)?)
+    .bind(row.acts.stored()?)
     .bind(&row.txid)
     .execute(conn)
     .await?;
@@ -134,6 +135,9 @@ pub(super) async fn store_heard(conn: &mut SqliteConnection, row: &TrackedRow) -
 
 /// Store `row` in the middle of a task's work and take what the store holds
 /// after it: `row` and `state` are the joined ones where another task wrote.
+/// Answers `false` where `headers` cannot check the path stored by now: `row`
+/// then stays as it was loaded, so its next store is joined again and leaves
+/// that path its word ([`Joined::unread`]).
 ///
 /// # Errors
 ///
@@ -144,17 +148,21 @@ pub(super) async fn store_and_take<H: Headers>(
     state: &mut State,
     now: Timestamp,
     (params, headers): (&Params, &H),
-) -> Result<()> {
+) -> Result<bool> {
     store_row(storage, row, state, now, (params, headers)).await?;
     if let Some(kept) = load_row(storage, &row.txid).await? {
         if same_inputs(&kept, row) {
             row.loaded = kept.loaded;
         } else {
-            *state = kept.replay(params, headers).0;
+            let (replayed, fault) = kept.replay(params, headers);
+            if fault.is_some() {
+                return Ok(false);
+            }
+            *state = replayed;
             *row = kept;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// `mine` where this task changed it since `base`, else `theirs`.

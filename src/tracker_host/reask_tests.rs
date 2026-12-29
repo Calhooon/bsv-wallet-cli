@@ -345,6 +345,46 @@ async fn the_passs_store_keeps_what_a_door_wrote_meanwhile() {
     assert_eq!((row.asks, row.next_ask_at), (1, Some(T0 + 3 + AGE)));
 }
 
+/// A pass makes the age act while another proves the payment in a block the
+/// first one's headers do not hold. The proof stands, nothing is posted, and
+/// the act is on the row: its pause holds should that block go.
+#[tokio::test]
+async fn an_age_act_is_kept_beside_a_path_this_pass_cannot_read() {
+    for (monitor_runs, _) in SIDES {
+        let scene = Scene::new("unproven").await;
+        scene.announced().await;
+        let (storage, payment) = (scene.storage.clone(), scene.payment.clone());
+        let new = path_of(&payment, HEIGHT + 2);
+        let passing = MockWalletServices::builder()
+            .get_merkle_path_response(proof_answer(Some(new.clone())))
+            .build();
+        passing.set_header_for_height(header(HEIGHT + 2, &payment, 0));
+        passing.set_tip_header(header_with_hash(HEIGHT + 5, &"0c".repeat(32), 0));
+        let store = storage.clone();
+        let pass = async move {
+            let report = tick(&store, &passing, &FixedClock(T0 + AGE), &opts()).await;
+            assert_eq!(report.unwrap().mined.len(), 1);
+        };
+        let services = FirstHeaders::meanwhile(scene.services, During::Path, pass);
+        let (now, opts) = (
+            T0 + AGE + 1,
+            TickOptions {
+                monitor_runs,
+                ..opts()
+            },
+        );
+        let report = tick(&storage, &services, &FixedClock(now), &opts).await;
+        assert!(services.other_ran());
+        assert!(report.unwrap().posted.is_empty());
+        let row = load_row(&storage, &payment).await.unwrap().unwrap();
+        assert_eq!(row.stored_word.as_deref(), Some("mined"));
+        assert_eq!(row.bump, Some(new));
+        let acts = row.acts.stored().unwrap().expect("the act is kept");
+        let acts: serde_json::Value = serde_json::from_str(&acts).unwrap();
+        assert_eq!((&acts["asks"], &acts["last"]), (&1.into(), &now.into()));
+    }
+}
+
 /// Under the library's monitor the age act asks for the proof at its own pace
 /// and posts nothing: the monitor's own passes post the payment again.
 #[tokio::test]
