@@ -1568,7 +1568,7 @@ impl Withheld {
     }
 }
 
-/// The named record of a failed transaction, whatever its spendable flag.
+/// The hold of a payment's coin whose creator is failed ([`send_with`]).
 const FAILED: &str = "its transaction is failed: never offered";
 
 /// An unspendable named record whose live transaction has not been sent.
@@ -1855,9 +1855,10 @@ impl From<&bsv_sdk::wallet::CreateActionInput> for NamedInput {
 /// The coins a caller named (`createAction`'s `inputs`), judged coin by
 /// coin in record order: frozen, locked (`spent_by`), then an
 /// unspendable record with no spender. Its transaction's status names that
-/// hold: lost on `completed` or `unproven`, failed on `failed`, otherwise
-/// not spendable until sent. A failed transaction holds even with flag 1;
-/// a live coin with flag 1 reads its creator. Returns every named coin it
+/// hold: lost on `completed` or `unproven`, otherwise not spendable until
+/// sent. A coin of a failed transaction is the library's to refuse, but for a
+/// payment a `sendWith` names; it and a live coin with flag 1 read their
+/// creator. Returns every named coin it
 /// holds. An outpoint that is
 /// not one of this wallet's outputs is not a coin of ours: the caller's
 /// error ([`GateError::Scope`], [`NOT_HELD`]), before a creator is read
@@ -2010,10 +2011,10 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
 }
 
 /// A named coin's record before its creator: frozen, spent by, then `spendable = 0` with no spender.
-/// That record always holds: lost on `completed` or `unproven`, failed on
-/// `failed`, otherwise its status with `not spendable until it is sent`.
-/// A failed coin is held whatever its flag; only a live coin with flag 1
-/// proceeds to its creator. `check_scope` keeps its own reads and 400 text:
+/// That record holds: lost on `completed` or `unproven`, otherwise its status
+/// with `not spendable until it is sent`. A coin of a failed transaction is
+/// the library's to refuse, and is held here only for a `sendWith`; it and a
+/// live coin with flag 1 proceed to the creator. `check_scope` keeps its own reads and 400 text:
 /// `spent by <holder>`, while this door adds `(unproven)` or `(failed)`.
 /// Its broader status refusal belongs to the scoped domain (#63, #197).
 /// `payment` is the action the coin is judged for when it already spends it
@@ -2038,6 +2039,13 @@ fn named_record_hold(
         ));
     }
     let status: String = row.get("status");
+    // The library refuses such a coin named by a caller, whatever its flag
+    // (#746). A payment already made it queues for a later post with no look
+    // at its ancestors (toolbox `process_action.rs` `queue_sends`), so a
+    // `sendWith` keeps this hold.
+    if status == "failed" {
+        return payment.map(|_| (status, FAILED.to_string()));
+    }
     if status == "nosend" {
         let reason = not_sent_reason(&status);
         return Some((status, reason));
@@ -2047,15 +2055,10 @@ fn named_record_hold(
     if unspendable {
         return Some(if offered_status(&status) {
             ("lost".to_string(), LOST.to_string())
-        } else if status == "failed" {
-            (status, FAILED.to_string())
         } else {
             let reason = not_sent_reason(&status);
             (status, reason)
         });
-    }
-    if status == "failed" {
-        return Some((status, FAILED.to_string()));
     }
     None
 }

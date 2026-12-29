@@ -6,11 +6,9 @@
   - **Not this wallet's change, or kept in a named basket:** `mustSpend[0]:
     output <txid>.<vout> is not wallet-managed change`. Both are still
     `VALIDATION_ERROR` under `--json`.
-  - **Spent or reserved by another action, or of a failed transaction:** the
-    coin is listed with the reason (`spent by <txid> (unproven)`, `its
-    transaction is failed: never offered`), and `--json` prints
-    `INPUT_NOT_OFFERED` with the `held` list, where it printed
-    `VALIDATION_ERROR`.
+  - **Spent or reserved by another action:** the coin is listed with the reason
+    (`spent by <txid> (unproven)`), and `--json` prints `INPUT_NOT_OFFERED` with
+    the `held` list, where it printed `VALIDATION_ERROR`.
   - **`split --from`** reads its size first: a coin of 500 satoshis or less
     answers `Balance too low to split`, whatever else is wrong with it.
   - **Under `--json`**, `send`, `split`, `drain` and `gift-send` print any
