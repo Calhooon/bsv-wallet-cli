@@ -224,7 +224,10 @@ module.exports = {
         await stub('/reject', { count: 1 });
         let ticked = run(walletC, ['tick']);
         // C's own `serve` was at the library's tasks: the turn is skipped, and asked for again.
-        for (let i = 0; i < 5 && ticked.stdout.startsWith('skipped:'); i++) ticked = run(walletC, ['tick']);
+        for (let i = 0; i < 5 && ticked.stdout.startsWith('skipped:'); i++) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          ticked = run(walletC, ['tick']);
+        }
         const offered = await stub('/reject');
         await stub('/reject', { count: 0 });
         assert(offered.rejectNext === 0, `offer ${nth}: the pass offered the payment again and the stub refused it (tick exit ${ticked.status}): ${ticked.stdout} ${ticked.stderr}`);
