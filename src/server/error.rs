@@ -254,6 +254,9 @@ impl AppError {
             }
             GateError::Scope(message) => Self::new(Kind::Validation, message),
             GateError::Wallet(e) => Self::from(e),
+            // The library's own "could not verify now": a merkle root the
+            // header service did not answer for, with nothing written.
+            GateError::CouldNotLook(e) => Self::new(Kind::HeadersUnavailable, e.to_string()),
             GateError::Gate(e) => Self::from_pre_door(e, "spend gate"),
         }
     }

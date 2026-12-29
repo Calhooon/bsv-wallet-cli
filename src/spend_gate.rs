@@ -934,7 +934,8 @@ impl Refusal {
 /// A command's gated `createAction`: under `--json` a refusal is printed as
 /// [`Refusal::to_json`] on stdout and the process exits 1, as the text
 /// refusal does, and so is the store busy, as [`busy_json`] (#44), and the
-/// caller's own error, this wallet's or the library's, as `{code, message}`;
+/// caller's own error, this wallet's or the library's, or the library's
+/// "could not look", as `{code, message}`;
 /// anything else is returned as it was.
 pub fn refused_as_json<T>(
     result: std::result::Result<T, GateError>,
@@ -948,6 +949,14 @@ pub fn refused_as_json<T>(
         }
         Err(e) if json && e.is_store_busy() => {
             println!("{}", busy_json(&e.to_string()));
+            std::process::exit(1);
+        }
+        Err(e @ GateError::CouldNotLook(_)) if json => {
+            let code = Kind::HeadersUnavailable.code();
+            println!(
+                "{}",
+                serde_json::json!({"code": code, "message": e.to_string()})
+            );
             std::process::exit(1);
         }
         Err(
@@ -994,6 +1003,10 @@ pub enum GateError {
     Refused(Refusal),
     /// The toolbox's own error, as it gave it.
     Wallet(bsv_sdk::Error),
+    /// The library could not look up a merkle root the action needs
+    /// ([`Self::of_build`]): nothing is written and no coin taken, so the
+    /// same call may be made again.
+    CouldNotLook(bsv_sdk::Error),
     /// The store or the header service failed under the gate.
     Gate(anyhow::Error),
     /// The caller's scoped word names a coin that is not a received coin
@@ -1007,7 +1020,7 @@ impl std::fmt::Display for GateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(r) => r.fmt(f),
-            Self::Wallet(e) => e.fmt(f),
+            Self::Wallet(e) | Self::CouldNotLook(e) => e.fmt(f),
             Self::Gate(e) => write!(f, "Storage error: spend gate: {e}"),
             Self::Scope(message) => f.write_str(message),
         }
@@ -1017,6 +1030,22 @@ impl std::fmt::Display for GateError {
 impl std::error::Error for GateError {}
 
 impl GateError {
+    /// The library's error of a call that builds an action. Its typed fault
+    /// (a `TransportFault`, or a `WalletFault` of the `Service` family) is the
+    /// header service's: it comes ahead of the action's one write, and a post,
+    /// after it, answers its faults as results. A call that only sends builds
+    /// nothing and is not read so.
+    fn of_build(e: bsv_sdk::Error) -> Self {
+        use bsv_sdk::{Error, WalletFaultFamily};
+        match &e {
+            Error::TransportFault { .. } => Self::CouldNotLook(e),
+            Error::WalletFault(fault) if fault.family == WalletFaultFamily::Service => {
+                Self::CouldNotLook(e)
+            }
+            _ => Self::Wallet(e),
+        }
+    }
+
     /// The store busy, by its type (#44): the toolbox's `WalletBusy` from
     /// the door, or a pre-door read or write that hit SQLite's busy or the
     /// writer's ceiling. Never by its words.
@@ -2213,7 +2242,7 @@ async fn run_offered<V: WalletServices + Send + Sync + 'static>(
         .await;
     #[cfg(test)]
     let _ = tests::AT_THE_DOOR.try_with(|at| at());
-    answer.map_err(GateError::Wallet)
+    answer.map_err(GateError::of_build)
 }
 
 /// `createAction` through the gate: the toolbox allocates only coins the
@@ -2453,6 +2482,8 @@ async fn run_gated<V: WalletServices + Send + Sync + 'static>(
             class: WalletRefusalClass::InvalidOperation,
             ..
         })) if lazy => {}
+        // A coin past the first offer may need no root nobody could look up.
+        Err(GateError::CouldNotLook(_)) if lazy => {}
         Err(GateError::Wallet(e)) if is_shortfall(&e) => {
             if !lazy {
                 return Err(refusal(coins, &first, &e, outputs).await);
