@@ -3627,7 +3627,7 @@ fn faulted_creator_is_held_before_any_word_or_rule_is_read() {
         for gate in every_word(&txid) {
             for origin in [Origin::Made, Origin::Received] {
                 assert_eq!(
-                    hold_reason(&reading, origin, (&txid, 0), &gate).as_deref(),
+                    hold_reason(&reading, origin, &gate).as_deref(),
                     Some("headers unavailable: header service unavailable"),
                     "{word}, {origin:?}, {gate:?}"
                 );
@@ -3775,6 +3775,7 @@ async fn a_stale_creator_is_offered_under_the_rule_a_pending_one_is() {
     let n = stale_coin(&storage, (user, basket), &named, false).await;
     let o = stale_coin(&storage, (user, basket), &other, false).await;
     let services = headers_with(&"0c".repeat(32), 900, 900);
+    const STALE: &str = "stale: its block left the chain";
     let held = |hint: &str| format!("{STALE}; received, confirming again; {hint}");
     let scoped = AllowPending::ReceivedOnly(vec![(named.clone(), 0)]);
     let cases = [
@@ -3839,7 +3840,7 @@ fn a_dead_creator_is_never_offered_under_any_rule() {
             .flat_map(|g| [(g, Origin::Made), (g, Origin::Received)])
         {
             assert_eq!(
-                hold_reason(&reading, origin, (&txid, 0), gate),
+                hold_reason(&reading, origin, gate),
                 Some(format!("{word}: never offered")),
                 "{word}, {origin:?}, {gate:?}"
             );
@@ -3883,7 +3884,7 @@ fn a_suspect_stale_creator_is_held_under_every_rule() {
     let reading = marked("stale", false, 0);
     for (gate, origin) in every_rule(&txid) {
         assert_eq!(
-            hold_reason(&reading, origin, (&txid, 0), &gate).as_deref(),
+            hold_reason(&reading, origin, &gate).as_deref(),
             Some(SUSPECT),
             "{origin:?}, {gate:?}"
         );
@@ -3905,7 +3906,7 @@ fn a_suspect_pending_creator_is_held_under_every_rule() {
     for reading in &readings {
         for (gate, origin) in every_rule(&txid) {
             assert_eq!(
-                hold_reason(reading, origin, (&txid, 0), &gate).as_deref(),
+                hold_reason(reading, origin, &gate).as_deref(),
                 Some(SUSPECT),
                 "{}, {origin:?}, {gate:?}",
                 reading.word
@@ -3957,7 +3958,7 @@ fn a_creator_the_store_holds_no_bytes_of_is_held_on_the_stores_cause() {
     };
     for (gate, origin) in every_rule(&txid) {
         assert_eq!(
-            hold_reason(&unread, origin, (&txid, 0), &gate).as_deref(),
+            hold_reason(&unread, origin, &gate).as_deref(),
             Some(crate::proof_length::NO_BYTES),
             "{origin:?}, {gate:?}"
         );
@@ -3969,7 +3970,7 @@ fn a_creator_the_store_holds_no_bytes_of_is_held_on_the_stores_cause() {
     };
     let (gate, origin) = every_rule(&txid).into_iter().next().unwrap();
     assert_eq!(
-        hold_reason(&service, origin, (&txid, 0), &gate).as_deref(),
+        hold_reason(&service, origin, &gate).as_deref(),
         Some("headers unavailable: no header service answered")
     );
 }

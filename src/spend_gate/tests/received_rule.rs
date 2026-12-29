@@ -8,7 +8,7 @@ use super::{
     CreateActionArgs, GateError, StorageSqlx, UserCoins, Wallet, RECEIVED_COIN_LABEL,
     RECEIVED_PENDING_LABEL, TOOLBOX_RECEIVED_LABEL,
 };
-use super::{labels_of, list_args, opts, pay, reason_of, STORED_RECEIVED_LABEL};
+use super::{labels_of, list_args, opts, pay, STORED_RECEIVED_LABEL};
 use crate::tracker_host::tests::{header, header_with_hash};
 use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::transaction::MerklePath;
@@ -394,15 +394,15 @@ async fn the_from_door_carries_the_toolbox_label_alone_for_a_coin_read_as_mined(
 
 /// Under the door's word the gate offers a received unproven coin and
 /// passes the toolbox's label beside its own, so the coin is selected and
-/// the spend signs; with no word the gate's answer is unchanged and the
-/// coin stays spendable and unreserved. The gate's offer alone, without
+/// the spend signs; with no word the toolbox passes the coin over, the
+/// refusal lists it, and it stays spendable and unreserved. The gate's offer alone, without
 /// the toolbox's label, is refused by the toolbox.
 #[tokio::test]
 async fn under_the_word_a_received_coin_is_selected_and_the_spend_signs() {
     let (wallet, received) = one_received().await;
     let err = spend(&wallet, &[], &no_word())
         .await
-        .expect_err("held with no word");
+        .expect_err("passed over with no word");
     assert_no_word_refusal(err, &received);
     assert_eq!(spender_of(&wallet, &received).await, None);
 
@@ -562,9 +562,9 @@ async fn a_received_coin_the_toolbox_completed_is_spent_with_no_label() {
 }
 
 /// An offer that holds no received coin the toolbox has not completed
-/// carries no label, whatever else the wallet holds: a mined coin is
-/// offered and funds the spend while a received unproven coin, held with
-/// no word, is outside the offer.
+/// but one left to its rule carries no label: a mined coin is offered and
+/// funds the spend, and the library passes over the received unproven coin
+/// beside it.
 #[tokio::test]
 async fn an_offer_with_no_received_unproven_coin_carries_no_label() {
     let (wallet, received) = one_received().await;
@@ -586,10 +586,8 @@ async fn an_offer_with_no_received_unproven_coin_carries_no_label() {
         .await
         .unwrap();
     assert_eq!(read.offer(), vec![mined_id]);
-    assert!(
-        reason_of(&read, &received).is_some(),
-        "the received coin is held"
-    );
+    let left: Vec<_> = read.unproven.iter().map(|c| &c.outpoint).collect();
+    assert_eq!(left, [&format!("{received}.0")], "left to the library");
 
     // A template: the mined coin's lock is no key of this wallet's.
     let mut args = pay(1_000);
@@ -636,4 +634,40 @@ async fn a_served_listing_shows_the_toolbox_label_alone_with_no_word() {
     let (wallet, _) = one_read_as_mined().await;
     let txid = spend(&wallet, &["mine"], &no_word()).await.unwrap();
     assert_listed(&wallet, &txid, None, &["mine", STORED_RECEIVED_LABEL]).await;
+}
+
+/// The library's label reaches every received coin of an offer, so the one
+/// the gate adds with no word (#627) never stands on an offer that holds a
+/// received coin not proven: beside a coin read as mined, the unproven one is
+/// neither picked nor taken by name.
+#[tokio::test]
+async fn the_label_given_with_no_word_reaches_no_unproven_coin() {
+    let (wallet, txids) = wallet_with_received(&PrivateKey::random(), &[9_000, 5_000]).await;
+    let (mined, unproven) = (&txids[0], &txids[1]);
+    tracker_proves_received(&wallet, mined, TIP - 1).await;
+
+    // Named beside the mined one: no label, and the library refuses it.
+    let both = [(mined.clone(), 0), (unproven.clone(), 0)];
+    let args = pay_signed(1_000, None);
+    let err = create_action_from(&wallet, args, "gate.local", &no_word(), &both).await;
+    let err = err.expect_err("the library refuses it").to_string();
+    assert!(
+        err.contains("the action does not name underReceivedRule"),
+        "{err}"
+    );
+
+    // More than the mined coin covers: refused, the unproven one listed.
+    let args = pay_signed(11_000, None);
+    let err = create_action(&wallet, args, "gate.local", &no_word()).await;
+    let Err(GateError::Refused(refusal)) = err else {
+        panic!("not a shortfall: {err:?}");
+    };
+    assert_eq!(refusal.offered_satoshis, 9_000);
+    assert_eq!(refusal.held.len(), 1);
+    assert!(refusal.held[0].outpoint.starts_with(unproven.as_str()));
+
+    // 1,000 is nearer 5,000 than 9,000: only the offer keeps it out.
+    let txid = spend(&wallet, &[], &no_word()).await.expect("covered");
+    assert_spent(&wallet, mined, &txid, &[STORED_RECEIVED_LABEL]).await;
+    assert_eq!(spender_of(&wallet, unproven).await, None);
 }

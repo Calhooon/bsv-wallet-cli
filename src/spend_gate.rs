@@ -30,14 +30,19 @@
 //!    (`internalizeAction`, any counterparty's payment) with no proof is
 //!    never offered by a host setting (`ruleFor` reads no `received` arm
 //!    host-wide); or
-//! 3. its creator's word is `pending`, the coin was received, and this one
-//!    action names the rule at the door: `allowPending: "received"` on the
-//!    served `/createAction`, `--allow-pending received` on `send`, `drain`,
-//!    `split` and `gift-send` ([`GateOptions::allow_received`]). **R1 (d)**
+//! 3. its creator's word is `pending`, the coin was received, and the wallet
+//!    library takes it. **The library judges such a coin, not this gate**
+//!    (#746): below a node's word no action reaches it, named or not
+//!    (`PaymentHeld`), and from that word on a pick takes it under the
+//!    action's word alone. The gate hands the library the coin, and the
+//!    caller's word as the library's own label ([`for_the_library`]), and the
+//!    door carries its answer back. The action names the word at the door:
+//!    `allowPending: "received"` on the served `/createAction`,
+//!    `--allow-pending received` on `send`, `drain`, `split` and `gift-send`
+//!    ([`GateOptions::allow_received`]). **R1 (d)**
 //!    (the owner's ruling of 2026-10-18 00:1xZ; `lean/Wallet.lean`
-//!    `receivedPending`, `ruleFor`): the rule under the word is the
-//!    ruling's own, any creator word that claims nothing about the chain,
-//!    never a host setting, and there is no environment variable for it.
+//!    `receivedPending`, `ruleFor`): the word is the action's, never a
+//!    host setting, and there is no environment variable for it.
 //!    The body of every such coin was checked at internalize: the toolbox
 //!    refuses an incomplete ancestry and checks every merkle root the BEEF
 //!    carries against the header service in Strict mode
@@ -54,7 +59,7 @@
 //!    case: an offer holding such a coin (offered by 1. above, the
 //!    tracker's checked proof at depth, while the toolbox has not yet
 //!    completed its transaction) carries the toolbox's label alone
-//!    ([`labelled_for_offer`], #627). A 0.15 store's
+//!    ([`for_the_library`], #627). A 0.15 store's
 //!    records (`spend_gate_actions`, by txid or by reference) keep
 //!    answering; nothing writes them from 0.16.
 //!
@@ -88,6 +93,11 @@
 //! before its creator is read, as the frozen coin is (#165): the toolbox's
 //! allocation would refuse it, and the gate's word names why.
 //!
+//! The gate itself still holds a received coin not proven yet, without the
+//! word, in the places the library does not judge it ([`beyond_the_word`]):
+//! outside a scoped word, in a payment already made that a `sendWith` sends,
+//! and where the library's record reads proven while our headers do not.
+//!
 //! Coins a caller names (`createAction`'s `inputs`) pass the same per-coin judgment ([`assess_named`]); a named coin
 //! the gate would hold refuses the action with the same `held[]` listing
 //! (the charter's `onCreate`: every input offerable). Its record is read
@@ -98,8 +108,8 @@
 //! never offered` on failure; otherwise the status
 //! with `its transaction is <status>: not spendable until it is sent`.
 //! Failed and nosend coins are held even when their flag is 1. Other live
-//! coins whose flag is 1 read their creator: made change under `SPEND_OWN_CHANGE`, a received
-//! coin under the action's `allowPending: received` word. Toolbox 0.14
+//! coins whose flag is 1 read their creator: made change under `SPEND_OWN_CHANGE`, and a received
+//! coin not proven yet goes to the library. Toolbox 0.14
 //! leaves a `noSend` action's output flags set; its status still holds them;
 //! a `noSend` output named as an input is held `nosend` until its payment is
 //! sent (`sendWith`, [`send_with`]). Every named hold is served as
@@ -183,7 +193,7 @@
 // wrapped (#751).
 #![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -244,6 +254,8 @@ impl<'a> UserCoins<'a> {
                     o.change, o.provided_by, t.is_outgoing, t.status, b.name AS basket, \
                     CAST((julianday('now') - julianday(o.created_at)) * 1440 AS INTEGER) AS age, \
                     COALESCE(s.txid, s.reference) AS holder, s.status AS spender_status, \
+                    (COALESCE(o.purpose, '') = 'receive' AND t.is_outgoing = 0 \
+                     AND t.status IN ('unproven', 'sending')) AS librarys, \
                     p.merkle_path, o.locking_script, o.derivation_prefix, \
                     o.derivation_suffix, o.sender_identity_key \
              FROM outputs o \
@@ -1027,6 +1039,9 @@ struct Candidate {
     frozen: bool,
     /// The store's `spendable = 0` with no spender: the coin is lost.
     lost: bool,
+    /// The library's received rule judges the coin: a receipt by its own
+    /// record, and one it does not hold as proven.
+    librarys: bool,
 }
 
 impl Candidate {
@@ -1050,6 +1065,10 @@ pub struct Assessment {
     pub offered: Vec<(i64, u64)>,
     /// Coins held back, with why.
     pub held: Vec<HeldCoin>,
+    /// Received coins neither this gate nor the library reads as proven, of a
+    /// call that gives no word: the library is handed them and judges them ([`for_the_library`]). Counted
+    /// in no sum here; a shortfall lists them as the coins it passed over.
+    pub unproven: Vec<HeldCoin>,
     /// Coins not read (enough was offered before them), and the coins past
     /// the offer's cap; not offered.
     pub unread: Vec<i64>,
@@ -1235,18 +1254,14 @@ fn blocks(n: u64) -> String {
     }
 }
 
-/// Why `reading` holds the coin `outpoint` of `origin`, or `None` when it
-/// is offered. A fault outranks every reading (the gate could not look);
+/// Why `reading` holds the coin of `origin`, or `None` when the gate does not
+/// hold it: it is offered, or it was received and is not proven yet, which
+/// the wallet library judges ([`beyond_the_word`]). A fault outranks every reading (the gate could not look);
 /// then the mark, for every word and under every rule: the stack's
 /// `Wallet.offerableUnder` checks `!a.tracker.suspect` apart from the door
 /// (`lean/Wallet.lean` at 103c5bd, 261-267), so a suspect creator is held
 /// whatever its word, not only a `mined` one (#211); then the door.
-pub fn hold_reason(
-    reading: &CreatorReading,
-    origin: Origin,
-    outpoint: (&str, u32),
-    opts: &GateOptions,
-) -> Option<String> {
+pub fn hold_reason(reading: &CreatorReading, origin: Origin, opts: &GateOptions) -> Option<String> {
     if let Some(fault) = &reading.fault {
         // A creator whose bytes the store cannot produce: a hold of its own
         // kind, the store's cause, which no wait cures.
@@ -1261,51 +1276,68 @@ pub fn hold_reason(
     if reading.offered() {
         return None;
     }
-    let depth = format!(
-        "depth {}: {}",
-        opts.spend_depth
-            .max(crate::tracker_host::DEFAULT_SPEND_DEPTH),
-        blocks(reading.depth)
-    );
     match reading.word {
-        "mined" => Some(depth),
+        "mined" => Some(short_of_depth(reading, opts)),
         "rejected" | "conflicted" | "abandoned" => Some(format!("{}: never offered", reading.word)),
-        // `stale` ranks as `seen` at the door (the owner's ruling 7a of
-        // 2026-10-20, `lean/Wallet.lean` `doorWord`): its proof's block left
-        // the chain and the transaction is confirming again, offered under
-        // the rule a pending creator's coin is and never with no rule.
-        "stale" => rule_hold(origin, outpoint, opts, STALE, "received, confirming again"),
-        // `pending`: the word claims nothing about the chain.
-        _ => rule_hold(origin, outpoint, opts, &depth, "received, no proof"),
+        // Our own change whose creator claims nothing about the chain, or is
+        // `stale`, which ranks as `seen` at the door (the owner's ruling 7a
+        // of 2026-10-20, `lean/Wallet.lean` `doorWord`): R1 (b)'s rule.
+        _ if origin == Origin::Made && !opts.own_change => Some(format!(
+            "{}; own change, SPEND_OWN_CHANGE=0",
+            unproven_word(reading, opts)
+        )),
+        _ => None,
     }
 }
 
-/// The word a held `stale` creator's reason opens with.
-const STALE: &str = "stale: its block left the chain";
+/// The depth asked for and the creator's own.
+fn short_of_depth(reading: &CreatorReading, opts: &GateOptions) -> String {
+    let asked = opts
+        .spend_depth
+        .max(crate::tracker_host::DEFAULT_SPEND_DEPTH);
+    format!("depth {asked}: {}", blocks(reading.depth))
+}
 
-/// The door of a creator whose word claims nothing about the chain (or
-/// ranks as such): only R1's rule for our own change (b), or the action's
-/// word for a received coin (d), offers it. `word` opens the reason and
-/// `received` says what the received creator is.
-fn rule_hold(
+/// What a reason says first of a creator that is not proven.
+fn unproven_word(reading: &CreatorReading, opts: &GateOptions) -> String {
+    if reading.word == "stale" {
+        "stale: its block left the chain".to_string()
+    } else {
+        short_of_depth(reading, opts)
+    }
+}
+
+/// What a caller is told of a received coin not proven yet that the action's
+/// word does not reach. Whether it may be spent is the wallet library's
+/// answer, and this is no hold, but in the three places the library does not
+/// judge it: under a scoped word, whose scope it is not told; for a payment
+/// already made, whose coins it does not read again (`sendWith`); and where
+/// its own record holds the payment as proven while our headers do not.
+fn beyond_the_word(
+    reading: &CreatorReading,
     origin: Origin,
-    outpoint: (&str, u32),
+    (txid, vout): (&str, u32),
     opts: &GateOptions,
-    word: &str,
-    received: &str,
 ) -> Option<String> {
-    match origin {
-        Origin::Received if opts.allow_pending.reaches(outpoint.0, outpoint.1) => None,
-        Origin::Received if opts.allow_pending.is_on() => {
-            Some(format!("{word}; {received}; {NOT_NAMED_HINT}"))
-        }
-        Origin::Received => Some(format!("{word}; {received}; {ALLOW_PENDING_HINT}")),
-        Origin::Made if opts.own_change => None,
-        Origin::Made => Some(format!("{word}; own change, SPEND_OWN_CHANGE=0")),
+    let word = &opts.allow_pending;
+    if origin == Origin::Made || reading.offered() || word.reaches(txid, vout) {
+        return None;
     }
+    let received = if reading.word == "stale" {
+        "received, confirming again"
+    } else {
+        "received, no proof"
+    };
+    let hint = if word.is_on() {
+        NOT_NAMED_HINT
+    } else {
+        ALLOW_PENDING_HINT
+    };
+    let first = unproven_word(reading, opts);
+    Some(format!("{first}; {received}; {hint}"))
 }
 
-/// Why the gate holds the coin `outpoint` of `origin`: the creator's door
+/// Why the gate holds a coin of `origin` made by `txid`: the creator's door
 /// ([`hold_reason`]), then the lineage rule, in the Lean's clause order
 /// (`WalletGate.clause`: the door, then `deadLineage`); a dead lineage
 /// outranks a header fault, which only says the gate could not look. A
@@ -1316,14 +1348,14 @@ fn coin_hold(
     reading: &CreatorReading,
     dead: &HashMap<String, DeadAncestor>,
     origin: Origin,
-    outpoint: (&str, u32),
+    txid: &str,
     opts: &GateOptions,
 ) -> Option<(String, Option<String>)> {
     let lineage = match origin {
-        Origin::Made => dead.get(outpoint.0),
+        Origin::Made => dead.get(txid),
         Origin::Received => None,
     };
-    match (hold_reason(reading, origin, outpoint, opts), lineage) {
+    match (hold_reason(reading, origin, opts), lineage) {
         (Some(_), Some(ancestor)) if reading.fault.is_some() => Some((ancestor.reason(), None)),
         (None, Some(ancestor)) => Some((ancestor.reason(), None)),
         (reason, _) => reason.map(|reason| (reason, headers_error(reading))),
@@ -1426,6 +1458,7 @@ async fn candidates(coins: UserCoins<'_>) -> Result<Vec<Candidate>> {
                 r.get::<i64, _>("vout"),
             )),
             lost: r.get::<i64, _>("spendable") == 0,
+            librarys: r.get::<i64, _>("librarys") != 0,
         })
         .collect())
 }
@@ -1708,26 +1741,39 @@ async fn assess_inner<V: WalletServices + ?Sized>(
             continue;
         };
         // The gate's own holds, then the Genesis hold (#634).
-        let hold = coin_hold(reading, &dead, c.origin, (&c.txid, vout), opts)
+        let hold = coin_hold(reading, &dead, c.origin, &c.txid, opts)
             .map(|(reason, fault)| (reason, fault, None))
             .or_else(|| {
                 opts.genesis_held(c.output_id)
                     .map(|held| (held.reason.clone(), None, Some(held.holder)))
             });
-        match hold {
-            None if !covered => out.offered.push((c.output_id, c.satoshis)),
-            None => out.unread.push(c.output_id),
-            Some((reason, headers_fault, before_genesis)) => out.held.push(HeldCoin {
-                outpoint: format!("{}.{}", c.txid, c.vout),
-                satoshis: c.satoshis,
-                word: reading.word.to_string(),
-                origin: c.origin,
-                age_minutes: c.age_minutes,
-                reason,
-                headers_fault,
-                before_genesis,
-                output_id: c.output_id,
-            }),
+        let listed = |(reason, headers_fault, before_genesis)| HeldCoin {
+            outpoint: format!("{}.{}", c.txid, c.vout),
+            satoshis: c.satoshis,
+            word: reading.word.to_string(),
+            origin: c.origin,
+            age_minutes: c.age_minutes,
+            reason,
+            headers_fault,
+            before_genesis,
+            output_id: c.output_id,
+        };
+        let beyond = || beyond_the_word(reading, c.origin, (&c.txid, vout), opts);
+        if let Some(hold) = hold {
+            out.held.push(listed(hold));
+        } else if let Some(reason) = beyond() {
+            // The library's label names no coin: a scoped word's scope is
+            // the offer.
+            let coin = listed((reason, None, None));
+            if c.librarys && !opts.allow_pending.is_on() {
+                out.unproven.push(coin);
+            } else {
+                out.held.push(coin);
+            }
+        } else if covered {
+            out.unread.push(c.output_id);
+        } else {
+            out.offered.push((c.output_id, c.satoshis));
         }
     }
     cap_offer(&mut out, OFFER_CAP);
@@ -1919,11 +1965,21 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
         } else {
             match reading {
                 Some(reading) => {
-                    let judged = coin_hold(reading, &dead, origin, (&txid, vout), opts);
-                    let reason = judged.map(|(reason, fault)| {
-                        headers_fault = fault;
-                        reason
-                    });
+                    let judged = coin_hold(reading, &dead, origin, &txid, opts);
+                    // The library judges a received coin it does not hold as
+                    // proven, but it is not told a word's scope, and it
+                    // judges no coin of a payment already made.
+                    let ours = by.is_some()
+                        || opts.allow_pending.is_on()
+                        || r.get::<i64, _>("librarys") == 0;
+                    let beyond = || beyond_the_word(reading, origin, (&txid, vout), opts);
+                    let reason = match judged {
+                        Some((reason, fault)) => {
+                            headers_fault = fault;
+                            Some(reason)
+                        }
+                        None => ours.then(beyond).flatten(),
+                    };
                     (reading.word.to_string(), reason)
                 }
                 None => ("unknown".to_string(), Some("not read".to_string())),
@@ -2071,52 +2127,68 @@ pub async fn heal_before_spend<V: WalletServices + ?Sized>(
     crate::refusal_hold::beaten::close_before_spend(storage, services, tick).await;
 }
 
-/// The action's labels for one offer (#627): when the offer holds a
-/// received coin the toolbox has not completed and the labels do not
-/// already name the toolbox's rule (the door's word adds it,
-/// [`action_rule_labels`]; a caller's own copy was stripped), the toolbox's
-/// label is added alone. The gate admitted the coin by its own reading of
-/// a checked proof at depth and no word was given, so no
-/// [`RECEIVED_PENDING_LABEL`] is written and no `underRule` is shown. The
-/// offer bounds what the toolbox may take, so the label reaches no coin
-/// outside it.
-async fn labelled_for_offer(
+/// What the library is handed for one offer: the action's labels and the
+/// output ids. With the caller's word the labels carry it already
+/// ([`action_rule_labels`]).
+///
+/// With none, the received coins not proven yet are in the offer and no label
+/// is: the library passes them over. The library's label is added alone for a
+/// received coin the gate read as mined at depth while the library has not
+/// completed its transaction (#627), with no [`RECEIVED_PENDING_LABEL`] and so
+/// no `underRule`. That label would reach every received coin of the offer,
+/// so such an offer holds no other: `offer` alone when each of its received
+/// coins is one of `mined`, the coins the gate offers itself.
+async fn for_the_library(
     storage: &StorageSqlx,
     mut args: CreateActionArgs,
-    offer: &[i64],
-) -> std::result::Result<CreateActionArgs, GateError> {
+    mut offer: Vec<i64>,
+    mined: &HashSet<i64>,
+    unproven: &[HeldCoin],
+) -> std::result::Result<(CreateActionArgs, Vec<i64>), GateError> {
     let named = args
         .labels
         .iter()
         .flatten()
         .any(|l| normalize_label(l) == TOOLBOX_RECEIVED_LABEL.to_lowercase());
-    if !named
-        && crate::store::offer_holds_received_unproven(storage.pool(), offer)
-            .await
-            .map_err(GateError::Gate)?
-    {
+    if named {
+        return Ok((args, offer));
+    }
+    let received = |offer| crate::store::offer_holds_received_unproven(storage.pool(), offer);
+    let others: Vec<i64> = offer
+        .iter()
+        .copied()
+        .filter(|id| !mined.contains(id))
+        .collect();
+    let (any, other) = (received(&offer).await, received(&others).await);
+    if any.map_err(GateError::Gate)? && !other.map_err(GateError::Gate)? {
         args.labels
             .get_or_insert_with(Vec::new)
             .push(TOOLBOX_RECEIVED_LABEL.to_string());
+        return Ok((args, offer));
     }
-    Ok(args)
+    let room = OFFER_CAP.saturating_sub(offer.len());
+    let more = unproven.iter().map(|c| c.output_id);
+    offer.extend(more.take(room));
+    Ok((args, offer))
 }
 
 /// One toolbox call, offered the coins the assessment offers: the door.
-/// Its caller settles the action's labels for this offer before it
-/// ([`labelled_for_offer`]).
 async fn run_offered<V: WalletServices + Send + Sync + 'static>(
     wallet: &Wallet<StorageSqlx, V>,
     args: CreateActionArgs,
     originator: &str,
     assessment: &Assessment,
-) -> bsv_sdk::Result<CreateActionResult> {
+) -> std::result::Result<CreateActionResult, GateError> {
+    let offer = assessment.offer();
+    let mined = offer.iter().copied().collect();
+    let (args, offer) =
+        for_the_library(wallet.storage(), args, offer, &mined, &assessment.unproven).await?;
     let answer = wallet
-        .create_action_offering(args, Some(originator), &assessment.offer(), &[])
+        .create_action_offering(args, Some(originator), &offer, &[])
         .await;
     #[cfg(test)]
     let _ = tests::AT_THE_DOOR.try_with(|at| at());
-    answer
+    answer.map_err(GateError::Wallet)
 }
 
 /// `createAction` through the gate: the toolbox allocates only coins the
@@ -2175,7 +2247,7 @@ async fn build<V: WalletServices + Send + Sync + 'static>(
     // review): only the door's word writes it. Without the word, an offer
     // holding a received coin the gate read as mined while the toolbox has
     // not yet completed its transaction carries the toolbox's label alone
-    // (`labelled_for_offer`, in `run_gated`; #627).
+    // (`for_the_library`, in `run_offered`; #627).
     action_rule_labels(&mut args, &opts.allow_pending);
     let made = run_gated(coins, wallet, args, originator, opts).await?;
     signed(wallet.storage(), &made).await;
@@ -2234,7 +2306,7 @@ async fn check_action_scope(
 /// after a caller's own copies are stripped. Without
 /// the word the action carries neither, whatever the caller sent; the
 /// toolbox's label alone may still be added for the offer
-/// ([`labelled_for_offer`]).
+/// ([`for_the_library`]).
 fn action_rule_labels(args: &mut CreateActionArgs, rule: &AllowPending) {
     strip_rule_label(&mut args.labels);
     if rule.is_on() {
@@ -2400,55 +2472,43 @@ async fn run_gated<V: WalletServices + Send + Sync + 'static>(
         .await
         .map_err(GateError::Gate)?;
     let lazy = !first.unread.is_empty();
-    let offered = labelled_for_offer(wallet.storage(), args.clone(), &first.offer()).await?;
-    match run_offered(wallet, offered, originator, &first).await {
+    match run_offered(wallet, args.clone(), originator, &first).await {
         Ok(result) => return Ok(result),
         // An unspendable coin in the lazy offer: the coins not read may
         // cover without it (F7 of the #44 CLI review).
-        Err(e)
-            if lazy
-                && matches!(
-                    e,
-                    bsv_sdk::Error::WalletRefusal {
-                        class: WalletRefusalClass::InvalidOperation,
-                        ..
-                    }
-                ) => {}
-        Err(e)
-            if !matches!(
-                e,
-                bsv_sdk::Error::WalletRefusal {
-                    class: WalletRefusalClass::InsufficientFunds,
-                    ..
-                }
-            ) =>
-        {
-            return Err(GateError::Wallet(e))
+        Err(GateError::Wallet(bsv_sdk::Error::WalletRefusal {
+            class: WalletRefusalClass::InvalidOperation,
+            ..
+        })) if lazy => {}
+        Err(GateError::Wallet(e)) if is_shortfall(&e) => {
+            if !lazy {
+                return Err(refusal(coins, &first, &e, outputs).await);
+            }
         }
-        Err(e) if !lazy => return Err(refusal(coins, &first, &e, outputs).await),
-        Err(_) => {}
+        Err(e) => return Err(e),
     }
     // The lazy read left coins unread: read every coin and try once more
     // (the header service read once more only if the first read did not).
     let full = assess_inner(coins, wallet.services(), opts, None, !first.headers_retried)
         .await
         .map_err(GateError::Gate)?;
-    let args = labelled_for_offer(wallet.storage(), args, &full.offer()).await?;
     match run_offered(wallet, args, originator, &full).await {
-        Ok(result) => Ok(result),
-        Err(e)
-            if matches!(
-                e,
-                bsv_sdk::Error::WalletRefusal {
-                    class: WalletRefusalClass::InsufficientFunds,
-                    ..
-                }
-            ) =>
-        {
+        Err(GateError::Wallet(e)) if is_shortfall(&e) => {
             Err(refusal(coins, &full, &e, outputs).await)
         }
-        Err(e) => Err(GateError::Wallet(e)),
+        answer => answer,
     }
+}
+
+/// The library's typed shortfall.
+fn is_shortfall(e: &bsv_sdk::Error) -> bool {
+    matches!(
+        e,
+        bsv_sdk::Error::WalletRefusal {
+            class: WalletRefusalClass::InsufficientFunds,
+            ..
+        }
+    )
 }
 
 /// The funds' refusal, or "could not verify now" (#59) when the coins held
@@ -2462,6 +2522,7 @@ async fn refusal(
     outputs: u64,
 ) -> GateError {
     let mut held = assessment.held.clone();
+    held.extend(assessment.unproven.iter().cloned());
     match locked(coins).await {
         Ok(mut l) => held.append(&mut l),
         Err(fault) => return GateError::Gate(fault),

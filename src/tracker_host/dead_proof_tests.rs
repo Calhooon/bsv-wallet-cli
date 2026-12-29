@@ -702,7 +702,7 @@ async fn a_made_creator_tracked_without_its_path_reads_built_with_its_door_and_r
                 own_change,
                 ..GateOptions::default()
             };
-            hold_reason(reading, Origin::Made, (&txid, 0), &opts)
+            hold_reason(reading, Origin::Made, &opts)
         })
     };
     let before = creator(&storage, &services, &txid).await;

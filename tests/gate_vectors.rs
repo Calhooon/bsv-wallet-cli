@@ -383,7 +383,7 @@ async fn creator_checks(checks: &mut Checks<'_>, built: &Built, origin: Origin) 
     let mut unmarked = reading.clone();
     unmarked.suspect = false;
     for (tag, opts) in &words {
-        let door = hold_reason(&unmarked, origin, (&built.txid, built.vout), opts);
+        let door = hold_reason(&unmarked, origin, opts);
         let name = format!("hold_reason{tag}");
         checks.field(&name, "door_spendable", &door.is_none());
         if let Some(depth) = depth_of(door.as_deref()) {

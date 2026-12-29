@@ -16,7 +16,10 @@ use bsv_wallet_toolbox::storage::ReceivedWord;
 use bsv_wallet_toolbox::{StorageSqlx, Wallet, WriteOne};
 
 use super::received_rule::{paid_to_us, pay_signed, received_payment, spender_of, TIP};
-use super::{action_rule_labels, header_with_hash, node_holds, AllowPending, CreateActionArgs};
+use super::{
+    action_rule_labels, create_action_from, header_with_hash, node_holds, AllowPending,
+    CreateActionArgs, GateError,
+};
 use crate::receive_door::{take_in, TakenIn};
 use crate::test_support::posts::Said;
 use crate::test_support::TestChainTracker;
@@ -106,6 +109,17 @@ async fn listed(
         .await
 }
 
+/// The coin `txid`.0 as `createAction`'s `inputs` name it.
+fn input(txid: &str) -> CreateActionInput {
+    CreateActionInput {
+        outpoint: bsv_sdk::wallet::Outpoint::new(txid.parse().unwrap(), 0),
+        input_description: "a received coin".to_string(),
+        unlocking_script: None,
+        unlocking_script_length: Some(107),
+        sequence_number: None,
+    }
+}
+
 /// The library asked for the same coin as `createAction`'s `inputs` name it.
 async fn as_input(
     wallet: &Mocked,
@@ -113,13 +127,7 @@ async fn as_input(
     word: &AllowPending,
 ) -> bsv_sdk::Result<CreateActionResult> {
     let mut args = handed(word);
-    args.inputs = Some(vec![CreateActionInput {
-        outpoint: bsv_sdk::wallet::Outpoint::new(txid.parse().unwrap(), 0),
-        input_description: "a received coin".to_string(),
-        unlocking_script: None,
-        unlocking_script_length: Some(107),
-        sequence_number: None,
-    }]);
+    args.inputs = Some(vec![input(txid)]);
     wallet
         .create_action_offering(args, Some("gate.local"), &[], &[])
         .await
@@ -257,4 +265,72 @@ async fn the_library_sends_a_prepared_payment_over_a_held_receipt() {
         .expect("the library refuses nothing");
     let results = sent.send_with_results.expect("results");
     assert_eq!(results[0].status, SendWithResultStatus::Sending);
+}
+
+/// WHERE THE LIBRARY DOES NOT REFUSE: a receipt its own record holds as
+/// proven while our headers no longer carry its block (`serve`, where no
+/// monitor takes the proof back). It spends the coin with no word, so the
+/// gate still holds it.
+#[tokio::test]
+async fn the_library_spends_a_completed_receipt_whose_block_left_the_chain() {
+    let root = PrivateKey::random();
+    let owner = crate::test_support::coins::storage_for(&root.public_key().to_hex()).await;
+    let (storage, user, basket) = owner;
+    let (txid, id) =
+        crate::test_support::coins::mined_coin(&storage, (user, basket), 0xf5, 50_000, 900).await;
+    sqlx::query("UPDATE outputs SET purpose = 'receive' WHERE output_id = ?")
+        .bind(id)
+        .write_on(&storage)
+        .await
+        .unwrap();
+    crate::tracker_host::tests::stale_row(&storage, &txid, 900).await;
+    let services = super::headers_with(&"0c".repeat(32), 900, 905);
+    let wallet = Wallet::new(Some(root), storage, services).await.unwrap();
+    assert_eq!(creator_word(&wallet, &txid).await, "stale");
+
+    let gate = super::opts(1, true);
+    let refused = super::create_action(&wallet, super::delayed(), "gate.local", &gate).await;
+    let Err(GateError::Refused(refusal)) = refused else {
+        panic!("the gate handed it over: {refused:?}");
+    };
+    assert_eq!(refusal.held.len(), 1);
+    assert!(refusal.held[0].reason.starts_with("stale: "));
+    assert_eq!(super::spent_by(wallet.storage(), id).await, None);
+
+    let made = wallet
+        .create_action_offering(super::delayed(), Some("gate.local"), &[id], &[])
+        .await;
+    assert!(made
+        .expect("the library refuses nothing")
+        .signable_transaction
+        .is_some());
+}
+
+/// AT THE DOOR ITSELF, the arm gone: a coin named by `--from` or in `inputs`
+/// whose payment no node holds is refused in the library's words, whatever
+/// the caller's word, and nothing is written.
+#[tokio::test]
+async fn the_door_carries_the_librarys_answer_for_a_named_held_payment() {
+    for (heard, stands_on) in [
+        (Heard::Nobody, ReceivedWord::NoBroadcaster),
+        (Heard::Broadcaster, ReceivedWord::Broadcaster),
+    ] {
+        let (wallet, txid) = received(heard).await;
+        for word in [AllowPending::Off, AllowPending::Received] {
+            let gate = super::opts(1, true).with_allow_pending(word);
+            let from = [(txid.clone(), 0)];
+            let args = pay_signed(1_000, None);
+            let named = create_action_from(&wallet, args, "gate.local", &gate, &from).await;
+            let mut args = pay_signed(1_000, None);
+            args.inputs = Some(vec![input(&txid)]);
+            let input = super::create_action(&wallet, args, "gate.local", &gate).await;
+            for answer in [named, input] {
+                let Err(GateError::Wallet(err)) = answer else {
+                    panic!("not the library's answer: {answer:?}");
+                };
+                assert_payment_held(&err, &txid, stands_on);
+            }
+        }
+        assert_eq!(spender_of(&wallet, &txid).await, None);
+    }
 }
