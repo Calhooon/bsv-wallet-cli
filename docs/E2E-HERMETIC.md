@@ -1,6 +1,6 @@
 # The hermetic e2e run (#74)
 
-`E2E_HERMETIC=1 node tests/e2e/run.js` runs the 38 e2e scenarios with nothing
+`E2E_HERMETIC=1 node tests/e2e/run.js` runs the 39 e2e scenarios with nothing
 leaving the machine and no sat moving. The mainnet run (`node tests/e2e/run.js`
 against the funder daemon on :3320) is unchanged and stays the release gate;
 the hermetic run is the gate of every PR (the `e2e-hermetic` job of
@@ -89,7 +89,8 @@ toolbox's proof gate (`max_acceptable_proof_height`) opens under `serve` at the
 second look at the tip, a minute or more after the first (README, "The wallet library's
 tasks under `serve`"), so the coin is a received unproven coin and the funder
 spends it under `allowPending: received`, exactly as every coin of the mainnet
-run is spent. Scenario 38 waits for the gate and spends with no such word.
+run is spent. Scenario 39 spends such a coin with no word, at the default;
+scenario 38 waits for the gate at `RECEIVED_TAKE=nodeCounted`.
 
 ## The routes the stub serves
 
@@ -105,8 +106,8 @@ Each answers in the shape the toolbox's provider or the CLI's rung parses
 `GET /getPresentHeight`, `GET /findChainTipHeaderHex`,
 `GET /findHeaderHexForHeight?height=N` (404 and an error frame off the chain),
 `GET /findHeaderHexForBlockHash?hash=H`. The chain-event feed's page
-endpoint, `GET /events`, is not served: `serve` reads no feed (only
-`daemon`'s served pass pulls it, #618), and the harness runs `serve`.
+endpoint, `GET /events` (pulled by `daemon`'s served pass alone, #618),
+answers an empty page: scenario 39 runs a `daemon`.
 
 `/woc`: `GET /tx/{txid}` and `GET /tx/hash/{txid}` (the auditor's and the
 verifier's chain index; `confirmations` 0 in the mempool), `GET /tx/{txid}/hex`,
@@ -215,9 +216,8 @@ funding block is proven by the BUMP inside its BEEF instead.
   issuance URL validator requires public HTTPS, then verifies the BRC-52
   signature and decrypts the selected field with the #203 symmetric key.
 
-- **The chain-event feed** (`GET /events`, pulled by `daemon`'s served pass,
-  or at use by the served `createAction` with the pass off, #618): not read by `serve`,
-  not served.
+- **The chain-event feed's events** (`GET /events`, #618): the stub's page is
+  always empty.
 - **Arcade V2**, the wallet's default broadcaster (#300): the stub plays
   classic ARC only, so the harness sets `ARC_MODE=classic` explicitly until
   #299 gives the stub an Arcade face. Arcade's `/tx/{txid}` status route and
@@ -305,7 +305,7 @@ mutation run by hand can judge a mutant by it. No workflow sets it, and
   `E2E_WALLET_TMP` as for any run. It fails on the suite's non-zero exit, a
   walled attempt at an undeclared host (`Walled: ... 0 new` read), an unserved
   route (`Unserved: 0`), a missing stat line, and a passed count short of
-  the scenarios (38) less those skipped, as the `e2e-hermetic` job does.
+  the scenarios (39) less those skipped, as the `e2e-hermetic` job does.
 - **The ports**: wallets A, B and C on 3370 to 3372, the browser gate scenes' D on 3374 (#411), the funder on 3373, the
   stub on 3380 and the inspector UI on 9321, fixed: one suite at a time per
   host (`--jobs 1` under cargo-mutants). The test

@@ -287,8 +287,8 @@ value there. The file is read whole before any of it is taken:
   setting is the fleet process's own, one value for every seat. A seat's line
   for one of `ARC_MODE`, `ARCADE`, `ARC_URL`, `PUBLIC_CALLBACK_URL`,
   `CALLBACK_TOKEN`, `CHAINTRACKS_URL`, `BREAK_GLASS_EXPLORER_HEADERS`,
-  `TAAL_API_KEY`, `MAIN_TAAL_API_KEY`, `AUTH_TOKEN`, `BIND_ADDR` and `RELAY_URL`
-  that differs from the process's value refuses the fleet; a line for any other
+  `TAAL_API_KEY`, `MAIN_TAAL_API_KEY`, `AUTH_TOKEN`, `BIND_ADDR`, `RELAY_URL`
+  and `RECEIVED_TAKE` that differs from the process's value refuses the fleet; a line for any other
   setting (`SPEND_DEPTH`, `ALLOWED_ORIGINS`, `TLS_CERT_PATH`) is not taken, and
   the start names the file and the setting in a warning
   (`fleet_seat_setting_not_taken`).
@@ -622,16 +622,13 @@ height its proof gate stands at, and only its own header task raises the gate.
 tasks itself, one after the other
 ([src/served_tasks.rs](src/served_tasks.rs)); each tenant of `serve-fleet`
 without `--daemon` does the same. A received coin's payment then reads
-`completed` as under `daemon`, and the coin and its change are spent with no
-`allowPending`. Until then they wait, though this wallet's tracker may read the
-payment mined already; `allowPending: "received"` spends them at once. The gate
-rises to a height when two looks in a row, a minute or
-more apart, see one tip there: at the default interval one to two minutes after
+`completed` as under `daemon`. A plain spend waits for that where
+`RECEIVED_TAKE` asks a proof; at the default it does not. The gate rises to a
+height when two looks in a row, a minute or more apart, see one tip there: at the default interval one to two minutes after
 the block, and on a new wallet about two minutes after the start (the first look
 is the first pass's, one interval in, and the second the next one's). In the
-hermetic run, a pass every five seconds, the coin is spent about 66 s after the
-block. Under `daemon` it is one to three minutes, by the timers of the library's
-own monitor.
+hermetic run, a pass every five seconds, the proof is stored about 66 s after
+the block.
 
 - `serve` still does not start the library's send pass (the tracker's age act
   posts a waiting payment there), `fail_abandoned` (an action never signed or
@@ -642,7 +639,7 @@ own monitor.
   the same four. `tracker-tick` starts none either; `tick` is one run of the
   monitor.
 - With `BROADCAST_RECONCILE=0` no pass runs, so neither do the tasks: no proof
-  is stored, and the coin and its change wait. With `CHAINTRACKS_URL=off` no proof can be
+  is stored and what waits for one goes on waiting. With `CHAINTRACKS_URL=off` no proof can be
   checked, and none is started.
 - One caller at a time: the pass, `tick` and `tracker-tick` take an advisory
   lock on `<wallet>.db.tasks.lock` while they run. A second one skips its turn
@@ -692,8 +689,35 @@ included, and the guard writes nothing around the call. (Through 0.15.0 the
 guard held every coin it did not offer by its `change` flag for the call and
 restored it after, a write after the broadcast; a `daemon` or `serve` start
 makes change again any coin a 0.15 process left held in `spend_gate_holds`.)
-Two settings:
+Three settings:
 
+- `RECEIVED_TAKE` (default `node`): when a payment you received is counted and
+  when it can be spent. It is the wallet library's setting and its table; this
+  wallet passes the word on and adds no rule of its own (#746).
+
+  | value | in the balance and the lists | spent by a plain action | spent by an action that says `allowPending: received` |
+  |---|---|---|---|
+  | `node` | once a node holds the payment | once a node holds it (*) | once a node holds it |
+  | `nodeCounted` | once a node holds it | once it is mined and its proof checked | once a node holds it |
+  | `checkedProof` | once it is mined and its proof checked | once it is mined and its proof checked | once a node holds it |
+
+  (*) A payment your payer made from money that was not mined yet, or one whose
+  arrival the store cannot tell, is spent by a plain action only after its own
+  proof, at every value; an action that asks (`allowPending: received`, whole
+  or naming the coin) spends it once a node holds it (the owner's ruling of
+  2026-12-29). "A node holds it" is a node's own word that it has the
+  transaction, never a broadcaster's receipt.
+
+  The wallet's store keeps the value: a command given none changes nothing, and
+  loosening it takes an explicit `node`. `bsv-wallet config` shows both, the
+  value given here and the one the store keeps.
+
+  Your own change is not a received payment: at `node` it is spent at once, at
+  the other two what you built on a received payment waits for that payment's
+  proof or the word. A payment whose rival's proof this wallet holds is spent
+  by no action. The cost of `node` is the sender's double-spend: a payment that
+  loses to another takes with it what you built on it. Received coins with no
+  proof are picked last. A payment already prepared is sent as it was built.
 - `SPEND_DEPTH` (default 1, and the floor: a smaller number reads as 1): the
   depth the block holding a coin's transaction must reach, checked against the
   header service's headers of the moment; the tip is depth 1. The stack's
@@ -703,22 +727,18 @@ Two settings:
   (bsv-wallet-toolbox-rs #1083).
 - `SPEND_OWN_CHANGE` (default `1`; `0` turns it off): offer our own change
   (`made`: a transaction this wallet created and signed) whose transaction has
-  no block yet. The charter's **R1 (b)**: the one rule a host may name for a
-  coin whose creator is not yet mined is for its own change. A received coin
-  (`internalizeAction`, any counterparty's payment) with no proof is never
-  offered under any host setting. Once it is mined, the coin and our own change
-  built on it are spent with no word when the wallet library holds the payment's
-  proof ([above](#the-wallet-librarys-tasks-under-serve)). Here the guard
-  departs from the reference toolbox, which spends unproven coins whoever made them.
+  no block yet (the charter's **R1 (b)**). A received coin is
+  `RECEIVED_TAKE`'s.
 
-One word per action, never a setting: `allowPending: "received"` in the
+One word per action: `allowPending: "received"` in the
 served `/createAction` body (beside `options`; absent or any other value is
 off), or `--allow-pending received` on `send`, `drain`, `split` and
 `gift-send`. The charter's **R1 (d)** (the owner's ruling of 2026-10-18):
 under it, and only for that action, a received coin whose transaction has no
-block yet is offered; its body was checked at internalize (the toolbox refuses
+block yet is offered once a node holds it, whatever `RECEIVED_TAKE` says and
+however the payment arrived. Its body was checked at internalize (the toolbox refuses
 an incomplete ancestry and checks every proof it carries against the header
-service), so the one word trusted is the sender's broadcast. Its cost: if the
+service), so the one word trusted is a node's. Its cost: if the
 sender double-spends, this action becomes `conflicted` and the coins of ours
 it spent are lost with it, though nothing of ours was ever lost in fact. The
 action carries the word as its labels, `spend-gate:received-pending` and the
@@ -731,11 +751,10 @@ template keeps it. The label is the gate's alone: a caller's own
 `spend-gate:received-pending` or `underReceivedRule` (in any case) is stripped from `createAction`'s
 and `internalizeAction`'s labels, so it grants nothing; the strip compares a label
 as the toolbox stores it, after ECMAScript trim (U+FEFF included) and
-lowercase. Nor does the gate write either for a caller who gave no word: a
-payment only a mined coin the library has not completed yet could cover is `402
-INSUFFICIENT_FUNDS`, the coin counted in `offeredSatoshis`. The records a 0.15
-store made (`spend_gate_actions`) keep answering. There is no environment
-variable for it.
+lowercase. At the default the wallet library writes `underReceivedRule` itself
+on an action it gave such a coin with no word; that action shows no
+`underRule`. The records a 0.15
+store made (`spend_gate_actions`) keep answering.
 
 The word may name the coins it reaches (0.18.0, #63, from LOW's fleet: a
 funder that just paid a seat can vouch for that coin and not for a payout
@@ -775,7 +794,7 @@ reads the word the door reads, `lean/Tracker.lean` `onProof_of_rootChecks`
 puts a checked proof above every word; #163); a coin whose transaction is `stale` (its proof's block left the
 chain, the transaction confirming again) ranks as an unproven one, offered
 under the same rule (our own change under `SPEND_OWN_CHANGE`, a received
-coin under the action's word) and never with no rule (the owner's ruling 7a
+coin as `RECEIVED_TAKE` and the action's word say) and never with no rule (the owner's ruling 7a
 of 2026-10-20); a coin whose creator is `mined` at or above the
 `forkHeight` of a `split` the feed delivered is held until that split's
 `splitResolved` (the open splits are kept in `tracker_meta`, `open_splits`,
@@ -788,8 +807,9 @@ hold refuses the action, `403 INPUT_NOT_OFFERED` with the same `held` list.
 A named coin of a received payment not proven yet is the wallet library's to
 judge: while no node holds the payment the answer is `409 CONFLICT`, `Payment
 held: <txid> is valid and held: ...`, whatever the action's word; ask again
-once a node holds it, and ask the payer for nothing. One kept in a named basket
-is held by the guard until the action says `allowPending: received`.
+once a node holds it, and ask the payer for nothing. From then on it is spent
+as `RECEIVED_TAKE` says. One kept in a named basket is held by the guard until
+the action says `allowPending: received`, at every value.
 Every named input is the caller's to sign; an outpoint the wallet does not
 hold reaches the toolbox's BEEF verification only when `inputBEEF` carries
 its whole transaction; otherwise the toolbox answers `400 VALIDATION_ERROR`,
@@ -877,8 +897,8 @@ retried.
 
 `send` and `split` accept repeatable `--from txid:vout` to require those
 managed coins as inputs. `--coin` only scopes `--allow-pending received`;
-`--from` selects what is spent. An unmined receipt still needs the received
-rule, and a foreign, spent or unmanaged coin is refused by name, an unmanaged
+`--from` selects what is spent. An unmined receipt is spent as `RECEIVED_TAKE`
+says, and a foreign, spent or unmanaged coin is refused by name, an unmanaged
 one or one named twice in the wallet library's words. The toolbox
 allocates and signs the named coins as managed change, then funds any remainder
 and fee from the rest of the offer. `split --from` sizes its outputs from the
@@ -909,7 +929,7 @@ A refused call answers `{"code", "message"}` (the gate's refusals add
 | 501 | `NOT_IMPLEMENTED`, `PRIVILEGED_NOT_SUPPORTED`, `SEND_WITH_NOT_SUPPORTED` | an unsupported operation or missing sign session; a privileged request when no privileged keyring is held; a `createAction` naming a non-empty `noSendChange` (#147), refused before anything is built, stored or posted |
 | 502 | `SERVICE_ERROR`, `BROADCAST_REJECTED` | a typed transport/service fault; a broadcast no broadcaster took, retired |
 | 503 | `STORE_BUSY` | the store busy (#44, beside bsv-low #828): body `{"code":"STORE_BUSY","message":"<the error>"}`, header `Retry-After: 1` |
-| 503 | `HEADERS_UNAVAILABLE` | "could not verify now" (#59): the header service did not answer, twice, for coins that could have covered the action (or for every named input); body the refusal's (`message` naming the service's error, `offeredSatoshis`, `held`), header `Retry-After: 2`. Nothing written, built, locked or posted |
+| 503 | `HEADERS_UNAVAILABLE` | "could not verify now" (#59): the header service did not answer, twice, for coins that could have covered the action (or for every named input); body the refusal's (`message` naming the service's error, `offeredSatoshis`, `held`), header `Retry-After: 2`. The same code and header, with `message` alone, where the wallet library could not look up a merkle root a `createAction` needs. Nothing written, built, locked or posted |
 
 `listActions`, `listOutputs`, `listCertificates`, `discoverByIdentityKey` and `discoverByAttributes` require each supplied `limit` to be in `1..=10000`; each violation is `400 VALIDATION_ERROR` before the toolbox, while omitted paging fields remain omitted. A negative `listOutputs.offset` passes through unchanged for BRC-100's newest-first paging (`-1` starts at the newest output).
 

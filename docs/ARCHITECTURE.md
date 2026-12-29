@@ -136,8 +136,9 @@ service did not answer for is read once more after a two-second pause, once
 per call (`read_batch` in `src/spend_gate.rs`, #59). Each coin's hold or offer is
 `hold_reason` (`src/spend_gate.rs:878`) over its creator's reading: mined at
 depth and not suspect, offered; our own `made` change under
-`SPEND_OWN_CHANGE`; a received pending coin under this action's word and
-within its scope; a stale creator's coin under the same rules, as a pending
+`SPEND_OWN_CHANGE`; a received pending coin by the wallet library's table
+(`RECEIVED_TAKE`) and this action's word, within its scope; a stale creator's
+coin under the same rules, as a pending
 one's (ruling 7a, #162); frozen, rejected, conflicted, abandoned or under an
 open split, held with its reason. After the door, the lineage
 (`lineage_candidates`, one read of the store for the whole call, #163):
@@ -547,16 +548,20 @@ its word to `mined`.
 **Hop 4, the coin at the next door.** At the next spend's hop 4 the coin is
 a candidate with origin `received` (`candidates`, `src/spend_gate.rs:922-979`,
 `is_outgoing`), and `hold_reason` (`src/spend_gate.rs`) offers it with no rule
-once its creator is `mined` at depth. Until the wallet library has completed
-its transaction the library judges it (#746): the gate hands the library the
-coin (`for_the_library`), and this one action's `allowPending: received` as the
-library's label (`action_rule_labels`), never a label of its own. With no word
-a coin the tracker reads mined so waits for the library to hold its proof,
-about a minute after the block under `serve`, one to three under `daemon`.
-Below a node's word the library refuses a coin named
-(`PaymentHeld`, served 409 `CONFLICT`); with no word it passes the coin over,
-and the refusal lists it `received, no proof; ...` with the word that would
-let the action spend it (`ALLOW_PENDING_HINT`), whatever `SPEND_OWN_CHANGE`
+once its creator is `mined` at depth. While it is not proven the wallet
+library judges it (#746): the gate hands the library the coin, and this one
+action's `allowPending: received` as the library's label
+(`for_the_library`). `RECEIVED_TAKE` is the library's own setting, read once
+(`src/config/received_take.rs`), handed to it with the wallet's options only
+where it is set, and kept by the store; nothing here decides by it, and
+`bsv-wallet config` alone shows the store's value (`src/store/received.rs`). At
+`node` the library spends the coin from a node's word on, with no word of the
+caller's, and labels the action itself, but for a payment that arrived over a
+parent with no proof, which waits for its proof or the caller's word. Below a
+node's word the library refuses a coin named (`PaymentHeld`, served 409
+`CONFLICT`); where its table says wait it passes the coin over, and the refusal
+lists it `received, no proof; ...` with the word that would let the action
+spend it (`ALLOW_PENDING_HINT`), whatever `SPEND_OWN_CHANGE`
 says. A scoped word's scope is the offer: a received coin it does not name
 stays out. The action that spends it carries the
 label `spend-gate:received-pending`, shown as `underRule` by `/listActions`
@@ -673,7 +678,7 @@ The tests are named by their function; `cargo test <name>` runs each.
 | I3 | **A negative needs two clean answers.** "Absent", "unspent" and "not listed" are acted on only when two independent providers answered cleanly and agree; one answer with the others faulting is "could not look". | wallet charter section 2 (an explorer's positive is a hint; a stranger's spend becomes fact only by a checked proof); broadcaster charter B3 (instances never vote) | `is_definitive` (`src/broadcast_verify.rs:398`), `ask_chain_indexes` (`src/broadcast_verify.rs:948`), `is_utxo` (`src/commands/cleanup_abandoned.rs:275-287`) and `is_utxo` (`:350-365`), `RateGate` (`src/explorers.rs:12-25`) | `absence_is_definitive_only_when_broadcaster_and_chain_index_agree` (`src/broadcast_verify.rs:1438`), `chain_index_absence_alone_never_rejects` (`src/broadcast_verify.rs:1705`), `broadcaster_absence_alone_never_rejects` (`src/broadcast_verify.rs:1685`), `one_explorers_no_spend_known_is_not_unspent` (`src/commands/cleanup_abandoned.rs:2477`), `one_negative_and_faults_is_could_not_decide` (`src/commands/cleanup_abandoned.rs:2773`), `missing_from_one_explorers_set_is_could_not_decide_never_spent` (`src/commands/sync.rs:836`) |
 | I4 | **The wallet reads its own records at the moment of decision.** A stored proof is replayed against the headers of the moment every time it is read; the gate, the tracker and the repair passes decide from the wallet's rows and the header service, never from an explorer's word or a proof's age. | wallet charter section 2 ("from its own earlier assembly", `stillConfirmed`) and section 4 (the spend attempt's recheck); tracker charter section 2 | `replay` (`src/tracker_host.rs:658`), `read_creators` (`src/tracker_host.rs:2029`), `tracker_states` (`src/tracker_host.rs:24-31`), `run_pass` (`src/broadcast_reconcile.rs:637-652`), `stored_locking_script` (`src/commands/cleanup_abandoned.rs:221`) | `the_readme_spend_guard_runs_as_the_host` (`src/tracker_host.rs:3058`, step 3: the header moved, not mined), `the_spend_depth_holds_a_coin_until_its_block_is_deep_enough` (`src/tracker_host.rs:3002`), `the_served_pass_adopts_an_unproven_creator_and_a_proven_completed_one` (`src/tracker_host.rs:3142`), `the_served_pass_asks_for_a_proof_and_never_a_chain_index` (`src/broadcast_reconcile.rs:1470`), `execute_reads_the_header_again_demotes_a_moved_root_and_keeps_a_kept_one` (`src/commands/reproof.rs:611`), `the_locking_script_of_an_outpoint_comes_from_our_own_rows` (`src/commands/cleanup_abandoned.rs:2849`), `a_reorg_whose_new_block_carries_the_root_moves_nothing_and_fetches_nothing` (`src/chain_feed_tests.rs:716`) |
 | I5 | **A coin a live action consumed is spent, never a hold.** An input of an action of ours is `spent by <txid>` for as long as that action lives; it is never a candidate, never a hold that clears, and is released only on evidence that the action is dead. | wallet charter section 1 (`locked(t)`, "held until `t` is mined or dead"), section 2 (the lock is the one word the wallet writes), section 4 (#72's release only on evidence) | `locked` (`src/spend_gate.rs:981`), `candidates` (`src/spend_gate.rs:922`: `spent_by IS NULL`), `spent_by` (`src/spend_gate.rs:52-54`), `reserve_inputs` (`src/respend.rs`, rewritten after the pin) | `a_consumed_coin_is_listed_as_spent_by_its_spender` (`src/spend_gate/tests.rs:313`), `the_spent_by_reason_names_the_spenders_state` (`src/spend_gate/tests.rs:2019`), `a_definitive_absence_keeps_an_unknown_input_locked` (`src/commands/cleanup_abandoned.rs:1790`), `retire_keeps_an_input_the_chain_cannot_vouch_for` (`src/server/broadcast_follow_up.rs:873`) |
-| I6 | **The word is per action and never a setting.** A received unmined coin is offered only under `allowPending: received` named on that one action, recorded as its label by the toolbox in the action's own transaction; no environment variable names it and a caller's copy of the label grants nothing. | wallet charter section 2 (R1 (d)) and section 8 (the R1 (d) row) | `AllowPending::from_json` (`src/server/handlers.rs:483`), `word` (`src/main.rs:233`), `RECEIVED_PENDING_LABEL` (`src/spend_gate.rs:1437-1443`), `strip_rule_label` (`src/spend_gate.rs:746`), `hold_reason` (`src/spend_gate.rs:878`) | `a_received_pending_coin_is_held_under_both_settings` (`src/spend_gate/tests.rs:192`), `the_door_word_offers_a_received_pending_coin_and_nothing_else` (`:564`), `only_the_word_received_opens_the_door` (`:617`), `the_word_is_parsed_from_the_route_and_the_flags` (`:2196`), `a_forged_rule_label_is_stripped_and_grants_nothing` (`:1265`), `the_scoped_word_offers_only_the_named_received_coins` (`:2051`), `a_template_under_the_word_carries_its_label_and_keeps_it_aborted` (`:1149`) |
+| I6 | **The word is per action, and the setting is the library's.** `allowPending: received` is named on one action and recorded as its label by the toolbox in the action's own transaction; a caller's copy of the label grants nothing. When a received unmined coin is spent without it is the wallet library's `RECEIVED_TAKE`, passed through; nothing here decides by it. | wallet charter section 2 (R1 (d)) and section 8 (the R1 (d) row) | `AllowPending::from_json` (`src/server/handlers.rs:483`), `word` (`src/main.rs:233`), `RECEIVED_PENDING_LABEL` (`src/spend_gate.rs:1437-1443`), `strip_rule_label` (`src/spend_gate.rs:746`), `hold_reason` (`src/spend_gate.rs:878`) | `a_received_pending_coin_is_left_to_the_library_under_both_settings` (`src/spend_gate/tests.rs`), `an_offered_received_coin_is_picked_as_the_setting_says` (`src/spend_gate/tests/library_received.rs`), `the_door_word_offers_a_received_pending_coin_and_nothing_else` (`:564`), `only_the_word_received_opens_the_door` (`:617`), `the_word_is_parsed_from_the_route_and_the_flags` (`:2196`), `a_forged_rule_label_is_stripped_and_grants_nothing` (`:1265`), `the_scoped_word_offers_only_the_named_received_coins` (`:2051`), `a_template_under_the_word_carries_its_label_and_keeps_it_aborted` (`:1149`) |
 | I7 | **The served shape is MetaNet's.** Every endpoint takes and answers the MetaNet Client's JSON (`protocolID`, `keyID`, number arrays for bytes, AtomicBEEF in `tx`), and a refusal is `{code, message}` with the status by the error's class, the busy answer by its type. | wallet charter section 3 (the doors are BRC-100's) and section 6 (the busy answer's shape, R8) | `src/server/types.rs`, `AppError` (`src/server/handlers.rs:295-330`); the later #81 extraction puts the typed error mapping in `src/server/error.rs` | **held in part.** `tests/integration.rs` (57 tests, every endpoint with the MetaNet request shape, e.g. `test_create_verify_signature_roundtrip`, `test_get_public_key_identity`, `test_create_action_insufficient_funds`); `no_message_is_store_busy_by_its_words_and_no_4xx_says_it` (`src/server/handlers/tests.rs:25`) and `the_typed_wallet_busy_from_the_door_is_503_retry_after_one` (`:88`); the later `the_typed_mapping_serves_what_the_prefix_table_served` is cited by name; `the_refusal_as_json_is_the_routes_body` (`src/spend_gate/tests.rs:1551`); `cors_exposes_retry_after` (`src/server/handlers/tests.rs:190`). No test compares a served body byte for byte with a recorded body of the MetaNet Client's own; that fixture is #69 (the oracle's wire fixtures, wave 1), not a new issue |
 
 Two more the code keeps, beside the seven asked: **a retire is the host's
@@ -871,6 +876,7 @@ not a variable.
 - `BREAK_GLASS_EXPLORER_HEADERS` (off by default): `1`, `true` or `yes` lets the toolbox ask WhatsOnChain, then Bitails, for headers when the header service gives no answer, each call logged at warn.
 - `SPEND_DEPTH` (default 1, the floor: below 1 reads as 1): the gate holds a coin until its block is that deep, and a competitor's proof ends a hold of this wallet only at that depth (section 10). The wallet library does not read it yet: the depth at which a competitor's proof ends a payment is one block on this line (bsv-wallet-toolbox-rs #1083).
 - `SPEND_OWN_CHANGE` (default 1): `0`, `false`, `no` or `off` holds our own unmined change.
+- `RECEIVED_TAKE` (default `node`): when a received payment is counted and spent, the wallet library's own setting: `node`, `nodeCounted` or `checkedProof` (README's table). Any other value is refused at start by name. The library keeps it in the store: a process that opens the wallet without it changes nothing, and loosening it takes an explicit `node`.
 - `TRUST_SETTINGS`: discovery's trusted certifiers and threshold, the reference's trust settings JSON; unset is the chain's default certifiers (#331).
 - `RUST_LOG`: the tracing filter. Without it, `bsv_wallet=info,tower_http=info`; one that does not parse reads as that default. `--verbose` is `debug` for every crate. Logs go to stderr.
 
