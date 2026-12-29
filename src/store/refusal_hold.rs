@@ -166,6 +166,23 @@ type HoldRow = (
     Option<i64>,
 );
 
+/// The one statement of [`HOLD_ROWS`] and [`HOLD_ROWS_BY_WORDS`]: `$taken`
+/// is what is read as alive again beside the payment's two words.
+macro_rules! hold_rows_sql {
+    ($taken:literal) => {
+        concat!(
+            "SELECT h.txid, h.opened_at, h.road, h.reason, h.held_inputs, h.held_satoshis, \
+             (SELECT t.status FROM transactions t WHERE t.txid = h.txid LIMIT 1) AS tx, \
+             (SELECT r.status FROM proven_tx_reqs r WHERE r.txid = h.txid LIMIT 1) AS req, \
+             h.ended_at FROM refusal_holds h WHERE h.ended_at IS NULL \
+             OR (?1 AND h.ended_by = 'operator' AND (COALESCE(tx, 'failed') <> 'failed' \
+             OR COALESCE(req, 'invalid') NOT IN ('invalid', 'doubleSpend') ",
+            $taken,
+            ")) ORDER BY h.opened_at, h.txid"
+        )
+    };
+}
+
 /// The read of [`hold_rows`]: every open hold, and with `?1` every hold
 /// ended `operator`, whenever it ended (its whole life), whose payment is
 /// alive again, so a released hold whose payment stays failed is never
@@ -179,26 +196,27 @@ type HoldRow = (
 ///   `release-held` refuses `taken` on such a row, so one found here was
 ///   heard after the release. A beaten payment is released without that
 ///   question, and is judged by its words alone.
-pub(crate) const HOLD_ROWS: &str = "SELECT h.txid, h.opened_at, h.road, h.reason, \
-     h.held_inputs, h.held_satoshis, \
-     (SELECT t.status FROM transactions t WHERE t.txid = h.txid LIMIT 1) AS tx, \
-     (SELECT r.status FROM proven_tx_reqs r WHERE r.txid = h.txid LIMIT 1) AS req, \
-     h.ended_at FROM refusal_holds h WHERE h.ended_at IS NULL \
-     OR (?1 AND h.ended_by = 'operator' AND (COALESCE(tx, 'failed') <> 'failed' \
-     OR COALESCE(req, 'invalid') NOT IN ('invalid', 'doubleSpend') \
-     OR (h.road <> 'beaten' AND COALESCE(req, 'invalid') <> 'doubleSpend' \
+pub(crate) const HOLD_ROWS: &str = hold_rows_sql!(
+    "OR (h.road <> 'beaten' AND COALESCE(req, 'invalid') <> 'doubleSpend' \
      AND EXISTS (SELECT 1 FROM broadcast_seen b WHERE b.txid = h.txid \
-     AND b.status IN ('accepted', 'handed', 'seen', 'mined'))))) \
-     ORDER BY h.opened_at, h.txid";
+     AND b.status IN ('accepted', 'handed', 'seen', 'mined')))"
+);
+
+/// [`HOLD_ROWS`] without the broadcast memory: for the open holds alone, and
+/// for a store without that table.
+const HOLD_ROWS_BY_WORDS: &str = hold_rows_sql!("");
 
 /// The hold rows: the open holds, and with `released` every hold the
 /// operator ended whose payment is alive again, whenever it ended
 /// ([`HOLD_ROWS`]).
 async fn hold_rows(reader: &SqlitePool, released: bool) -> Result<Vec<HoldRow>> {
-    Ok(sqlx::query_as(HOLD_ROWS)
-        .bind(released)
-        .fetch_all(reader)
-        .await?)
+    let memory = released && tables_present(reader, &["broadcast_seen"]).await? > 0;
+    let sql = if memory {
+        HOLD_ROWS
+    } else {
+        HOLD_ROWS_BY_WORDS
+    };
+    Ok(sqlx::query_as(sql).bind(released).fetch_all(reader).await?)
 }
 
 /// A row as an [`OpenHold`], with its end's time.
