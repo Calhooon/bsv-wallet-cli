@@ -1241,14 +1241,17 @@ While a daemon runs on the same store, a post it had already taken up can
 still go out after a release; this host re-reads the payment after the
 retire and at every pass (with `BROADCAST_RECONCILE=0`, at the pass's
 interval all the same) and holds its coins again when it finds the payment
-alive: the close step opens again, however long after the release, the
+alive. The next spend or pass, whichever comes first (every spend before it
+chooses a coin, the close step, and `reconcile-broadcasts --execute` before it
+returns any coin), opens again, however long after the release, the
 hold of a payment whose transaction reads a word other than `failed`,
 whose request reads a word other than `invalid` and `doubleSpend`, or which
 a broadcaster is on record as having taken though both words still say it is
 dead (a payment already `failed` when it was released, its coins not yet
 returned), logging `refusal_hold_reopened_after_release` at error. A beaten
-payment is judged by its two words alone. The step asks no service whether a
-released payment is alive: it reads what the wallet already heard. Stop the
+payment is judged by its two words alone. None of them asks a service whether a
+released payment is alive: each reads what the wallet already heard. `balance`,
+`actions` and `GET /health` show such a hold before it is opened again. Stop the
 daemon for a release where that is possible. A payment left `failed` with its
 request `sending` after a `sending` refusal is a release that met a post: its hold
 stands, and the close step's `refusal_hold_breach` line says that state; for
