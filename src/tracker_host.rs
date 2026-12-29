@@ -5107,6 +5107,12 @@ pub(crate) mod tests {
     /// The caller's header service answers another root at `height`, so the
     /// row replays `stale` (the recheck on the new branch).
     pub(crate) async fn stale_row(storage: &StorageSqlx, txid: &str, height: u32) {
+        stale_state(storage, txid, height).await;
+        crate::test_support::store_subject(storage, txid).await;
+    }
+
+    /// [`stale_row`]'s tracker row alone, for a transaction the store holds.
+    pub(crate) async fn stale_state(storage: &StorageSqlx, txid: &str, height: u32) {
         ensure_tables(storage).await.unwrap();
         let gone = header_with_hash(height, txid, 0).hash;
         let reorg = serde_json::json!({
@@ -5123,7 +5129,6 @@ pub(crate) mod tests {
         .write_on(storage)
         .await
         .unwrap();
-        crate::test_support::store_subject(storage, txid).await;
     }
 
     async fn deliver(
