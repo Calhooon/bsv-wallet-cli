@@ -2,16 +2,15 @@
 //! `create_action` and at the served `POST /createAction` (#646, the hold
 //! of #165): four answers that had no test of their own.
 //!
-//! 1. the signed form under `acceptDelayedBroadcast`: refused for funds,
-//!    nothing allocated, and nothing stored for the monitor's send pass to
-//!    post;
-//! 2. the same action posted at once: refused for funds;
+//! 1. the signed form under `acceptDelayedBroadcast`: refused, the coin
+//!    named `lost`, nothing allocated, and nothing stored for the
+//!    monitor's send pass to post;
+//! 2. the same action posted at once: refused, the coin named `lost`;
 //! 3. a received coin the spend guard itself holds (its own write), under
 //!    `allowPending: received`, posted at once and accepting delayed
 //!    broadcast: refused both times, the guard's row untouched;
 //! 4. the served road, `options.acceptDelayedBroadcast: true`: the status,
-//!    the code and an empty `held[]`: the library passes the coin over
-//!    (#746), and the answer names none.
+//!    the code and the `held[]` entry.
 //!
 //! Every coin here is one the wallet can sign for (a BRC-29 derivation of
 //! its own root key), so a gate that offered it would sign a spend and
@@ -47,6 +46,10 @@ const SUFFIX: &str = "dGVzdC1zdWZmaXg=";
 /// The block of the lost coin, and the header service's tip.
 const MINED_AT: u32 = 800;
 const TIP: u32 = 900;
+const LOST: &str = "lost: the store marks it not spendable";
+/// The reason where the spend guard made the mark.
+const GUARDED: &str = "lost: the store marks it not spendable; the spend guard holds it: no \
+                       status source holds its transaction yet";
 
 /// The P2PKH lock (hex) of the key `root` signs a coin of the derivation
 /// [`PREFIX`], [`SUFFIX`] with (BRC-29, counterparty self).
@@ -169,11 +172,13 @@ async fn send_pass(storage: &StorageSqlx) -> (usize, usize) {
 }
 
 /// `args` through the gate's `create_action`: refused for funds with
-/// nothing offered and `held[]` empty. A panic says what was built instead.
-async fn assert_refused(
+/// nothing offered, and `held[]` the coin `txid`.0 alone, its word `lost`
+/// and its reason `why`. A panic says what was built instead.
+async fn assert_refused_lost(
     wallet: &Wallet<StorageSqlx, MockWalletServices>,
     args: CreateActionArgs,
     gate: &GateOptions,
+    (txid, why): (&str, &str),
 ) {
     let refusal = match create_action(wallet, args, "gate.local", gate).await {
         Err(GateError::Refused(refusal)) => refusal,
@@ -187,24 +192,27 @@ async fn assert_refused(
     println!("{} {refusal}", refusal.code());
     assert_eq!(refusal.code(), "INSUFFICIENT_FUNDS");
     assert_eq!(refusal.offered_satoshis, 0, "{refusal}");
-    assert!(refusal.held.is_empty(), "{refusal}");
+    assert_eq!(refusal.held.len(), 1, "{refusal}");
+    let coin = &refusal.held[0];
+    assert_eq!(coin.outpoint, format!("{txid}.0"));
+    assert_eq!((coin.word.as_str(), coin.reason.as_str()), ("lost", why));
 }
 
 /// (1) #646, the signed form: the only coin is mined and marked not
 /// spendable with no spender, and the action is signed and accepts delayed
-/// broadcast. The library refuses for funds with nothing offered, nothing is
-/// allocated, and the transactions and the
+/// broadcast. The gate refuses for funds with nothing offered, `held[]` names
+/// the coin `lost`, nothing is allocated, and the transactions and the
 /// requests are as before the call: no `sending` transaction and no
 /// `unsent` request, so the monitor's send pass, run here against a mock
 /// broadcaster of its own, posts nothing. (The stable line's 0.18.9, which has
 /// no hold, stores a signed spend of the coin `sending`, and that pass
 /// posts it: #646's table.)
 #[tokio::test]
-async fn a_signed_action_under_delayed_broadcast_is_refused_and_leaves_nothing_to_send() {
+async fn a_signed_action_under_delayed_broadcast_is_refused_lost_and_leaves_nothing_to_send() {
     let (wallet, lost, id) = a_wallet_with_one_lost_coin().await;
     let before = records(wallet.storage()).await;
 
-    assert_refused(&wallet, signed(true), &opts(1, true)).await;
+    assert_refused_lost(&wallet, signed(true), &opts(1, true), (&lost, LOST)).await;
 
     let after = records(wallet.storage()).await;
     assert_eq!(after, before, "the transactions, the requests, the coins");
@@ -258,15 +266,16 @@ async fn the_control_the_same_coin_spendable_is_signed_stored_sending_and_sent_b
 }
 
 /// (2) #646, posted at once: the same action with no delayed broadcast.
-/// Refused for funds, nothing offered, allocated, stored or posted. (The
-/// stable line's 0.18.9 refuses it too, with `50000 sats offered`: the gate
-/// here counts no such coin as offered.)
+/// Nothing is offered and `held[]` names the coin `lost`. The stable
+/// line's 0.18.9 refuses this action for funds as well, with `50000 sats
+/// offered, 0 coin(s) held back`, the coin unnamed (#646's table): what
+/// the hold adds here is the word. Nothing allocated, stored or posted.
 #[tokio::test]
-async fn a_signed_action_posted_at_once_is_refused() {
-    let (wallet, _, _) = a_wallet_with_one_lost_coin().await;
+async fn a_signed_action_posted_at_once_is_refused_lost_by_name() {
+    let (wallet, lost, _) = a_wallet_with_one_lost_coin().await;
     let before = records(wallet.storage()).await;
 
-    assert_refused(&wallet, signed(false), &opts(1, true)).await;
+    assert_refused_lost(&wallet, signed(false), &opts(1, true), (&lost, LOST)).await;
     assert_eq!(records(wallet.storage()).await, before);
     assert_eq!(wallet.services().call_count("post_beef"), 0);
 }
@@ -331,10 +340,9 @@ async fn a_wallet_with_a_received_coin_no_broadcaster_took(
 /// nothing allocated, stored or posted, the guard's row untouched, and the
 /// guard's next run quiet.
 ///
-/// The refusal: `INSUFFICIENT_FUNDS`, nothing offered, `held[]` empty, as for
-/// a coin `reconcile-outputs` or `cleanup-abandoned` relinquished. It does not
-/// say that the guard holds a coin, nor that the hold ends once a status
-/// source holds the transaction.
+/// The refusal: `INSUFFICIENT_FUNDS`, nothing offered, the coin in `held[]`
+/// with the word `lost` and a reason that says the hold is the guard's
+/// ([`GUARDED`]).
 #[tokio::test]
 async fn a_received_coin_the_spend_guard_holds_is_refused_under_the_received_word() {
     let (wallet, received, id) = a_wallet_with_a_received_coin_no_broadcaster_took().await;
@@ -358,7 +366,7 @@ async fn a_received_coin_the_spend_guard_holds_is_refused_under_the_received_wor
     assert_eq!(word.allow_pending, AllowPending::Received);
     for delayed in [false, true] {
         println!("guard-held, delayed={delayed}:");
-        assert_refused(&wallet, signed(delayed), &word).await;
+        assert_refused_lost(&wallet, signed(delayed), &word, (&received, GUARDED)).await;
         assert_eq!(records(storage).await, before, "delayed={delayed}");
         assert_eq!(guard_rows(storage).await, guarded, "delayed={delayed}");
     }
@@ -384,9 +392,13 @@ type Seen = Arc<std::sync::Mutex<Vec<String>>>;
 /// other), built by `test_support::mock_services`: this file's head says
 /// what it can reach. The header service and the ARC are one loopback stub
 /// that answers the coin's block and the tip and records every request.
-/// (router, the served wallet, the stub's record.)
-async fn a_served_wallet_with_one_lost_coin(
-) -> (axum::Router, crate::server::handlers::WalletState, Seen) {
+/// (router, the served wallet, the coin's txid, the stub's record.)
+async fn a_served_wallet_with_one_lost_coin() -> (
+    axum::Router,
+    crate::server::handlers::WalletState,
+    String,
+    Seen,
+) {
     use crate::test_support::{header_answer, mock_services, serve_router};
     let root = PrivateKey::random();
     let (storage, lost, _) = a_store_with_one_lost_coin(&root).await;
@@ -411,7 +423,7 @@ async fn a_served_wallet_with_one_lost_coin(
     );
     let config = crate::server::ServerConfig::admitting(["test.local"]).unwrap();
     let router = crate::server::make_router(wallet.clone(), config);
-    (router, wallet, seen)
+    (router, wallet, lost, seen)
 }
 
 /// `POST /createAction` of one payment of 1,000 satoshis with `options`,
@@ -440,11 +452,12 @@ async fn post_create_action(
 /// `options.acceptDelayedBroadcast: true` on a store seeded as in (1),
 /// through the served router and its handler (the spend guard's run, then
 /// the gate), signed by default and with `signAndProcess` spelled out.
-/// The answer is 402 `INSUFFICIENT_FUNDS`, `offeredSatoshis` 0 and `held[]`
-/// empty; the store is as before and no post reached the broadcaster's stub.
+/// The answer is 402 `INSUFFICIENT_FUNDS`, `offeredSatoshis` 0, and
+/// `held[]` carries the coin with the word `lost`; the store is as before
+/// and no post reached the broadcaster's stub.
 #[tokio::test]
-async fn the_served_create_action_under_delayed_broadcast_answers_402() {
-    let (router, wallet, seen) = a_served_wallet_with_one_lost_coin().await;
+async fn the_served_create_action_under_delayed_broadcast_answers_402_with_the_coin_lost() {
+    let (router, wallet, lost, seen) = a_served_wallet_with_one_lost_coin().await;
     let before = records(wallet.storage()).await;
 
     for options in [
@@ -456,7 +469,20 @@ async fn the_served_create_action_under_delayed_broadcast_answers_402() {
         assert_eq!(status, 402, "{answer}");
         assert_eq!(answer["code"], "INSUFFICIENT_FUNDS");
         assert_eq!(answer["offeredSatoshis"], 0);
-        assert_eq!(answer["held"], serde_json::json!([]), "{answer}");
+        assert_eq!(answer["held"].as_array().unwrap().len(), 1, "{answer}");
+        let coin = &answer["held"][0];
+        assert_eq!(coin["outpoint"], format!("{lost}.0"));
+        assert_eq!(coin["word"], "lost");
+        assert_eq!(coin["reason"], LOST);
+        assert_eq!(coin["satoshis"], 50_000);
+        assert_eq!(coin["origin"], "received");
+        assert!(
+            answer["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{lost}.0 50000 sats: lost")),
+            "{answer}"
+        );
         assert_eq!(records(wallet.storage()).await, before, "the store");
     }
     let seen = seen.lock().unwrap().clone();
