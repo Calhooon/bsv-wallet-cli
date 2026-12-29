@@ -27,6 +27,7 @@ mod library_received;
 mod lineage;
 mod lost;
 mod must_spend;
+mod not_completed_yet;
 mod not_held;
 mod not_spendable;
 mod received_rule;
