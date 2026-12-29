@@ -547,10 +547,13 @@ its word to `mined`.
 **Hop 4, the coin at the next door.** At the next spend's hop 4 the coin is
 a candidate with origin `received` (`candidates`, `src/spend_gate.rs:922-979`,
 `is_outgoing`), and `hold_reason` (`src/spend_gate.rs`) offers it with no rule
-once its creator is `mined` at depth. While it is not proven the wallet
-library judges it (#746): the gate hands the library the coin, and this one
-action's `allowPending: received` as the library's label
-(`for_the_library`). Below a node's word the library refuses a coin named
+once its creator is `mined` at depth. Until the wallet library has completed
+its transaction the library judges it (#746): the gate hands the library the
+coin (`for_the_library`), and this one action's `allowPending: received` as the
+library's label (`action_rule_labels`), never a label of its own. With no word
+a coin the tracker reads mined so waits for the library to hold its proof,
+about a minute after the block under `serve`, one to three under `daemon`.
+Below a node's word the library refuses a coin named
 (`PaymentHeld`, served 409 `CONFLICT`); with no word it passes the coin over,
 and the refusal lists it `received, no proof; ...` with the word that would
 let the action spend it (`ALLOW_PENDING_HINT`), whatever `SPEND_OWN_CHANGE`
@@ -906,7 +909,7 @@ tracker's pass, the holds' close step), with no monitor and no coin-count warnin
 it for development. Its pass starts four of the monitor's tasks itself (the
 review of the stored proofs, the header task, the reorg task, the proof pass:
 `src/served_tasks.rs`; README, "The wallet library's tasks under `serve`"), so
-a proof is stored and the change of a received coin is spent as under `daemon`. Two of the monitor's passes, `unfail` and
+a proof is stored, and a received coin and its change are spent with no word, as under `daemon`. Two of the monitor's passes, `unfail` and
 `review_status`, run without the part that gives coins back, one, `purge`, is
 off, and it never ends a received payment by the count of its offers:
 `src/monitor_host.rs` says so, once, for `daemon` and `tick`. The header service publishes a feed of chain events (a

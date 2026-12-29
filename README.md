@@ -622,13 +622,16 @@ height its proof gate stands at, and only its own header task raises the gate.
 tasks itself, one after the other
 ([src/served_tasks.rs](src/served_tasks.rs)); each tenant of `serve-fleet`
 without `--daemon` does the same. A received coin's payment then reads
-`completed` as under `daemon`, and its change is spent with no
-`allowPending`. The gate rises to a height when two looks in a row, a minute or
+`completed` as under `daemon`, and the coin and its change are spent with no
+`allowPending`. Until then they wait, though this wallet's tracker may read the
+payment mined already; `allowPending: "received"` spends them at once. The gate
+rises to a height when two looks in a row, a minute or
 more apart, see one tip there: at the default interval one to two minutes after
 the block, and on a new wallet about two minutes after the start (the first look
 is the first pass's, one interval in, and the second the next one's). In the
-hermetic run, a pass every five seconds, the change is spent about 66 s after the
-block.
+hermetic run, a pass every five seconds, the coin is spent about 66 s after the
+block. Under `daemon` it is one to three minutes, by the timers of the library's
+own monitor.
 
 - `serve` still does not start the library's send pass (the tracker's age act
   posts a waiting payment there), `fail_abandoned` (an action never signed or
@@ -639,7 +642,7 @@ block.
   the same four. `tracker-tick` starts none either; `tick` is one run of the
   monitor.
 - With `BROADCAST_RECONCILE=0` no pass runs, so neither do the tasks: no proof
-  is stored and the change waits. With `CHAINTRACKS_URL=off` no proof can be
+  is stored, and the coin and its change wait. With `CHAINTRACKS_URL=off` no proof can be
   checked, and none is started.
 - One caller at a time: the pass, `tick` and `tracker-tick` take an advisory
   lock on `<wallet>.db.tasks.lock` while they run. A second one skips its turn
@@ -703,8 +706,10 @@ Two settings:
   no block yet. The charter's **R1 (b)**: the one rule a host may name for a
   coin whose creator is not yet mined is for its own change. A received coin
   (`internalizeAction`, any counterparty's payment) with no proof is never
-  offered under any host setting. Here the guard departs from the reference
-  toolbox, which spends unproven coins whoever made them.
+  offered under any host setting. Once it is mined, the coin and our own change
+  built on it are spent with no word when the wallet library holds the payment's
+  proof ([above](#the-wallet-librarys-tasks-under-serve)). Here the guard
+  departs from the reference toolbox, which spends unproven coins whoever made them.
 
 One word per action, never a setting: `allowPending: "received"` in the
 served `/createAction` body (beside `options`; absent or any other value is
@@ -726,7 +731,9 @@ template keeps it. The label is the gate's alone: a caller's own
 `spend-gate:received-pending` or `underReceivedRule` (in any case) is stripped from `createAction`'s
 and `internalizeAction`'s labels, so it grants nothing; the strip compares a label
 as the toolbox stores it, after ECMAScript trim (U+FEFF included) and
-lowercase. The records a 0.15
+lowercase. Nor does the gate write either for a caller who gave no word: a
+payment only a mined coin the library has not completed yet could cover is `402
+INSUFFICIENT_FUNDS`, the coin counted in `offeredSatoshis`. The records a 0.15
 store made (`spend_gate_actions`) keep answering. There is no environment
 variable for it.
 
