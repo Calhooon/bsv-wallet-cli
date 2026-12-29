@@ -15,5 +15,8 @@
     listed is now `received, no proof; offered under allowPending: received`.
     Adding the word does not spend the coin: the answer is then one of the
     above.
+  - **Kept by another hold of the wallet's** (frozen, spent by another action,
+    a creator its tracker reads `rejected` or `conflicted`, and the rest): still
+    403 `INPUT_NOT_OFFERED`, with that hold's reason.
   - **A `sendWith` that names a prepared payment built on a failed one**
     answers as before: 403 `INPUT_NOT_OFFERED`, and nothing is sent.

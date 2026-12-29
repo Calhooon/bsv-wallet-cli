@@ -64,7 +64,7 @@
 //!
 //! # The served loop (0.6.0)
 //!
-//! `serve` runs a pass every 60 s in the background: the Arcade SSE drain
+//! `serve` runs a pass 60 s after the last ended: the Arcade SSE drain
 //! (verdicts go through the same mapping as the monitor's SSE task and the
 //! webhook), the tracker's pass (`tracker_host::tick`: each of the wallet's
 //! unproven transactions holds a word, a broadcaster's word is a hint, and
@@ -854,8 +854,8 @@ async fn close_holds<C: bsv_tracker::Clock>(
     report
 }
 
-/// Spawn the served loop: one pass every `BROADCAST_RECONCILE_INTERVAL_SECS`
-/// (default 60), one summary line per pass; with `BROADCAST_RECONCILE=0`
+/// Spawn the served loop: one pass `BROADCAST_RECONCILE_INTERVAL_SECS`
+/// (default 60) after the last ended, one summary line per pass; with `BROADCAST_RECONCILE=0`
 /// the refusal holds' close step alone at that interval
 /// ([`close_step_alone`]). Under `serve` the pass drains the wallet's
 /// Arcade SSE stream when it has one, and starts the wallet library's own

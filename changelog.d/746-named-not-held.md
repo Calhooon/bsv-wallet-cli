@@ -11,3 +11,4 @@
     at byte <n>: ...`.
   - **Named beside a coin this wallet holds back:** the answer is now
     `403 INPUT_NOT_OFFERED` with that coin in `held`, whichever is named first.
+    Beside an own coin the library refuses, the first named answers.

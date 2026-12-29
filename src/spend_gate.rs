@@ -103,12 +103,12 @@
 //! the gate would hold refuses the action with the same `held[]` listing
 //! (the charter's `onCreate`: every input offerable). Its record is read
 //! before its creator (#197, #219): frozen, spent by, then the unspendable
-//! record (`spendable = 0`, no spender). That record is held whatever its
-//! transaction's status: `lost` with `lost: the store marks it not spendable`
-//! on `completed` or `unproven`; `failed` with `its transaction is failed:
-//! never offered` on failure; otherwise the status
-//! with `its transaction is <status>: not spendable until it is sent`.
-//! Failed and nosend coins are held even when their flag is 1. Other live
+//! record (`spendable = 0`, no spender). That record is held: `lost` with
+//! `lost: the store marks it not spendable` on `completed` or `unproven`;
+//! otherwise the status with `its transaction is <status>: not spendable until
+//! it is sent`. A failed creator's coin is held here for a `sendWith` alone
+//! (`its transaction is failed: never offered`), else the library refuses it.
+//! A nosend coin is held even when its flag is 1. Other live
 //! coins whose flag is 1 read their creator: made change under `SPEND_OWN_CHANGE`, and a received
 //! coin not proven yet goes to the library. Toolbox 0.14
 //! leaves a `noSend` action's output flags set; its status still holds them;
