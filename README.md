@@ -797,7 +797,7 @@ The named coin is read frozen, spent by, then its unspendable record
 its status, `its transaction is <status>: not spendable until it is sent`. On
 `completed` or `unproven` it is the library's to refuse: named in `inputs`,
 `400 VALIDATION_ERROR`, `... appears to have been spent (spendable=false)`; in
-a plain payment it is passed over, and a refusal for funds lists no such coin.
+a plain payment it is passed over, and a refusal for funds still lists it.
 A payment a `sendWith` names whose coin is so marked is held by the guard,
 `lost: the store marks it not spendable`.
 A nosend coin is held even with flag 1. A live coin with flag 1 reads its
@@ -825,15 +825,16 @@ outside `completed` and `unproven` with `400 VALIDATION_ERROR`.
 The test tables `LEAN_SEGMENT_READINGS` and `SCOPED_WORD_DOMAIN_READINGS`
 separate the Lean's segment, where both doors agree, from the scoped word's
 domain (own change, live pre-broadcast statuses and a non-default basket),
-where their readings differ. The allocation's candidate filter and listing
-are unchanged.
+where their readings differ. A coin marked not spendable is no candidate of
+the allocation; the listing below names it, read once the library has refused.
 When no offered coin covers the action, the refusal lists every coin held
 back: its outpoint, the word (the stored tracker word when its creator's
 check faults), the origin (`made` or `received`), its age in
 minutes since the wallet learned of it, and why (`depth 1: 0 blocks`,
 `received, no proof; offered under allowPending: received`,
 `own change, SPEND_OWN_CHANGE=0`,
-`stale: its block left the chain; received, confirming again; offered under allowPending: received`, `dead lineage: ancestor <txid> conflicted`, `spent by <txid> (unproven)`, `frozen: never offered`, `its transaction is failed: never offered`,
+`stale: its block left the chain; received, confirming again; offered under allowPending: received`, `dead lineage: ancestor <txid> conflicted`, `spent by <txid> (unproven)`, `frozen: never offered`,
+`lost: the store marks it not spendable` (with `; the spend guard holds it: no status source holds its transaction yet` where the guard marked it), `its transaction is failed: never offered`,
 `its transaction is nosend: not spendable until it is sent`).
 `spent by <txid> (unproven)` names an input the live action `<txid>` consumed,
 spent for good; the coin leaves the listing when that spender is completed (its

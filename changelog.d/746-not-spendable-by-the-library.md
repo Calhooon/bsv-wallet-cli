@@ -1,11 +1,15 @@
 - **A coin the wallet has marked not spendable is refused in the wallet
-  library's words, and is no longer listed when funds are short (#746).** It is
+  library's words when it is named, and is still told when funds are short
+  (#746).** It is
   a coin `reconcile-outputs` or `cleanup-abandoned` turned off, or one whose
   payment no broadcaster took. It is still never spent, and a refused call
   still writes and sends nothing.
-  - **A payment it alone could cover:** still 402 `INSUFFICIENT_FUNDS` with
-    `offeredSatoshis` 0, but `held[]` and the message no longer name the coin.
-    They named it `lost: the store marks it not spendable`.
+  - **A payment it alone could cover:** the same answer, 402
+    `INSUFFICIENT_FUNDS` with `offeredSatoshis` 0 and the coin in `held[]` and
+    the message, `lost: the store marks it not spendable`, now after the other
+    coins held back. Where the spend guard made the mark, because no broadcaster
+    took the coin's payment, the reason goes on: `; the spend guard holds it: no
+    status source holds its transaction yet`.
   - **Named in `createAction`'s `inputs`:** 400 `VALIDATION_ERROR`, `output
     <txid>:<vout> appears to have been spent (spendable=false)`. It was 403
     `INPUT_NOT_OFFERED`. This wallet's own change named there is refused as any
