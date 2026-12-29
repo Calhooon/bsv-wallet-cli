@@ -26,6 +26,7 @@ mod from;
 mod library_received;
 mod lineage;
 mod must_spend;
+mod not_held;
 mod not_spendable;
 mod received_rule;
 mod refusal_hold;
