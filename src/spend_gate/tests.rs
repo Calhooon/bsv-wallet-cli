@@ -25,6 +25,7 @@ mod failed_creator;
 mod from;
 mod library_received;
 mod lineage;
+mod lost;
 mod must_spend;
 mod not_held;
 mod not_spendable;
