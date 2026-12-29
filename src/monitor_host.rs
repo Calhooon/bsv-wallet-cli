@@ -2,13 +2,15 @@
 //! `serve-fleet --daemon` and `tick` alike: which of the library's passes
 //! run, and its pace for offering a payment again.
 //!
-//! Every pass of the library's monitor runs. Two run without the part that
-//! could give a coin back while the payment that spends it may yet be mined
-//! (#746, the library's #1085):
+//! One pass of the library's is off, `purge`: it stays off on this line and
+//! comes back with a later pin. Every other runs, two of them without the
+//! part that could give a coin back while the payment that spends it may yet
+//! be mined (#746, the library's #1085):
 //!
 //! - `unfail` without its re-check of locked inputs. It raises a payment read
 //!   as failed that the network holds, opens that payment's own outputs and
-//!   asks again for bytes that could not be read.
+//!   asks again for bytes that could not be read. It asks about twenty ended
+//!   payments a pass, oldest first.
 //! - `review_status` with no give-back. It settles a request that disagrees
 //!   with its payment, and ends by the library's rule what is built on an
 //!   ended one. A received payment beside another transaction's stored proof
@@ -16,11 +18,6 @@
 //!
 //! The coins either leaves locked wait for the re-check under "What this
 //! wallet's own timers leave to a person".
-//!
-//! `purge` runs at the library's own age, 30 days (`PurgeConfig::default`,
-//! which its monitor reads and no option of ours sets). It must stay at 2 or
-//! more: `unfail` asks about a failed payment once a day at the slowest, by
-//! the request the purge would delete.
 //!
 //! `fail_abandoned` runs: it ends an action that was never signed or sent and
 //! frees its coins, and leaves one the library's record says was given to a
@@ -141,14 +138,20 @@ fn offer_pace() -> OfferPace {
     }
 }
 
-/// The monitor over `storage`, not started: `options` as they are, and the
-/// two passes that could give a coin back run without that part.
+/// `options` with the purge off.
+fn with_purge_off(mut options: MonitorOptions) -> MonitorOptions {
+    options.tasks.purge = TaskConfig::disabled();
+    options
+}
+
+/// The monitor over `storage`, not started: the purge off, and the two passes
+/// that could give a coin back run without that part.
 pub fn monitor<V: WalletServices + 'static>(
     storage: Arc<StorageSqlx>,
     services: Arc<V>,
     options: MonitorOptions,
 ) -> Result<Monitor<StorageSqlx, V>> {
-    let monitor = Monitor::with_offer_pace(storage, services, options, offer_pace())?;
+    let monitor = Monitor::with_offer_pace(storage, services, with_purge_off(options), offer_pace())?;
     Ok(monitor
         .unfail_without_recheck()
         .review_status_without_give_back())
@@ -160,21 +163,21 @@ mod passes_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bsv_wallet_toolbox::monitor::tasks::PurgeConfig;
 
-    /// No pass is off, and the purge's age is one `unfail` can live with.
     #[test]
-    fn every_pass_is_on_and_the_purges_age_is_two_days_or_more() {
-        let tasks = MonitorOptions::default().tasks;
-        assert!(tasks.unfail.enabled);
-        assert!(tasks.purge.enabled);
-        assert!(tasks.review_status.enabled);
-        assert!(tasks.fail_abandoned.enabled);
-        assert!(tasks.send_waiting.enabled);
-        let own = code(include_str!("monitor_host.rs"));
-        let built = &own[own.find("pub fn monitor<").unwrap()..];
-        assert!(!built.contains("disabled()"), "{built}");
-        assert!(PurgeConfig::default().max_age_days >= 2);
+    fn the_purge_is_off_and_every_other_pass_is_as_the_library_sets_it() {
+        let ours = with_purge_off(MonitorOptions::default()).tasks;
+        assert!(!ours.purge.enabled);
+        assert!(ours.unfail.enabled);
+        assert!(ours.review_status.enabled);
+        assert!(ours.fail_abandoned.enabled);
+        assert!(ours.send_waiting.enabled);
+
+        // The purge put back, nothing else differs.
+        let library = MonitorOptions::default().tasks;
+        let mut back = ours;
+        back.purge = library.purge.clone();
+        assert_eq!(format!("{back:?}"), format!("{library:?}"));
     }
 
     /// Each fact is read from the tasks that make it so, and from no other.
@@ -240,7 +243,7 @@ mod tests {
         }
     }
 
-    /// The one monitor `src/` builds is this module's, giving no coin back. A
+    /// The one monitor `src/` builds is this module's, the purge off and no coin given back. A
     /// unit test's own (`spend_gate/tests.rs`) starts nothing of a person's.
     #[test]
     fn no_command_builds_a_monitor_of_its_own() {
@@ -263,7 +266,7 @@ mod tests {
         assert_eq!(built, ["monitor_host.rs", "spend_gate/tests.rs"]);
         let own = code(include_str!("monitor_host.rs"));
         let call = own.split("Monitor::").nth(1).unwrap();
-        assert!(call.starts_with("with_offer_pace(storage, services, options, offer_pace())"));
+        assert!(call.starts_with("with_offer_pace(storage, services, with_purge_off(options)"));
         assert!(call.contains(".unfail_without_recheck()"));
         assert!(call.contains(".review_status_without_give_back()"));
     }
