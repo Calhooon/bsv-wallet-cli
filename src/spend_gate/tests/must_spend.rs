@@ -17,14 +17,14 @@ const SUFFIX: &str = "dGVzdC1zdWZmaXg=";
 
 /// A real store of two mined change coins the wallet signs for, 50,000 and
 /// 40,000 satoshis: each its transaction and its output id.
-struct World {
-    wallet: Wallet<StorageSqlx, MockWalletServices>,
-    named: (String, i64),
-    other: i64,
-    basket: i64,
+pub(super) struct World {
+    pub(super) wallet: Wallet<StorageSqlx, MockWalletServices>,
+    pub(super) named: (String, i64),
+    pub(super) other: i64,
+    pub(super) basket: i64,
 }
 
-async fn world() -> World {
+pub(super) async fn world() -> World {
     let root = PrivateKey::random();
     let (storage, user, basket) = storage_for(&root.public_key().to_hex()).await;
     let key = KeyDeriver::new(Some(root.clone()))
@@ -150,12 +150,12 @@ fn named(world: &World, case: Case) -> Vec<(String, i64)> {
 
 /// Every coin, its spender and flags, each table's count, every
 /// transaction's status, and the posts made: what a refusal leaves as it was.
-async fn all_of(world: &World) -> Vec<String> {
+pub(super) async fn all_of(world: &World) -> Vec<String> {
     let storage = world.wallet.storage();
     let mut rows = store_state(storage).await;
     let statuses: Vec<String> = sqlx::query_scalar(
         "SELECT transaction_id || ' ' || status || ' ' || COALESCE(txid, '-') FROM transactions \
-         ORDER BY transaction_id",
+         UNION ALL SELECT 'request ' || proven_tx_req_id || ' ' || status FROM proven_tx_reqs",
     )
     .fetch_all(storage.pool())
     .await
