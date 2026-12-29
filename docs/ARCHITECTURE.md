@@ -40,7 +40,8 @@ headers and proofs). `daemon` (`run`, `src/commands/daemon.rs:10`, through
 `start`, `src/commands/daemon_tenant.rs:39`) runs the toolbox's monitor, the header
 service's chain-event feed (`chain_feed::run`, `src/chain_feed.rs:167`), the served pass
 (`spawn_served_loop`, `src/broadcast_reconcile.rs:693`) and the server; `serve`
-(`run`, `src/commands/serve.rs:6`) runs the server and the served pass only. The
+(`run`, `src/commands/serve.rs:6`) runs the server and the served pass, which starts
+four of the toolbox's tasks there (`src/served_tasks.rs`). The
 one headers machine is the header service at `CHAINTRACKS_URL`
 (read at start where the services are built, `CHAINTRACKS_URL` at
 `src/services_env.rs:234`, and by the tenant, `CHAINTRACKS_URL` at
@@ -270,8 +271,8 @@ hint and before the tick, so no step writes over one that nobody ran (#847):
 of the toolbox's couriers (`Courier`, `src/tracker_host.rs:321`), checked by
 the tracker against the snapshot; a hint that names competitors reads their
 proofs too, and an age posts the payment once to each broadcaster through the
-library's `host_post`, but only where the library's monitor does not post
-(`TickOptions::posts_by_age`). Every post this wallet makes itself goes through
+library's `host_post`, but only where the library's send pass does not run
+(`TickOptions::posts_by_age`): under `serve` and `tracker-tick`. Every post this wallet makes itself goes through
 `src/host_post.rs`. A row two tasks write at once is joined
 (`src/tracker_host/writers.rs`). A proof also arrives pushed: Arcade's
 webhook (`arc_callback`, `src/server/mod.rs:328`; `ingest_arc_payload`,
@@ -902,7 +903,10 @@ not a variable.
 server and the served pass: use it for production. `serve` is the HTTP
 server and the served pass (every 60 s: the broadcasters' events, the
 tracker's pass, the holds' close step), with no monitor and no coin-count warning: use
-it for development. Three of the monitor's passes are off, `unfail`, `purge`
+it for development. Its pass starts four of the monitor's tasks itself (the
+review of the stored proofs, the header task, the reorg task, the proof pass:
+`src/served_tasks.rs`; README, "The wallet library's tasks under `serve`"), so
+a proof is stored and the change of a received coin is spent as under `daemon`. Three of the monitor's passes are off, `unfail`, `purge`
 and `review_status`, and it never ends a received payment by
 the count of its offers: `src/monitor_host.rs` says why, once, for `daemon` and
 `tick`. The header service publishes a feed of chain events (a

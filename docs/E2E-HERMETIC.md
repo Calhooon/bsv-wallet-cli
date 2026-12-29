@@ -1,6 +1,6 @@
 # The hermetic e2e run (#74)
 
-`E2E_HERMETIC=1 node tests/e2e/run.js` runs the 37 e2e scenarios with nothing
+`E2E_HERMETIC=1 node tests/e2e/run.js` runs the 38 e2e scenarios with nothing
 leaving the machine and no sat moving. The mainnet run (`node tests/e2e/run.js`
 against the funder daemon on :3320) is unchanged and stays the release gate;
 the hermetic run is the gate of every PR (the `e2e-hermetic` job of
@@ -84,12 +84,12 @@ stub's header for that height (`/findHeaderHexForHeight`), as it would against
 the real header service. The check is shown to run: the harness then offers a
 forged coinbase (`POST /_stub/forge`: a BUMP claiming it alone in the recorded
 block at the last fixture height, whose root is not that header's) and the
-run is fatal unless the funder refuses it and its balance does not move. The proof itself is not stored: the toolbox's proof
-gate (`max_acceptable_proof_height`, written by the monitor) is closed under
-`serve`, so the coin is a received unproven coin and the funder spends it under
-`allowPending: received`, exactly as every coin of the mainnet run is spent.
-`bsv-wallet tick` in the funder's directory would open the gate; the chaos suite
-(#97) may want that.
+run is fatal unless the funder refuses it and its balance does not move. The proof itself is not stored at once: the
+toolbox's proof gate (`max_acceptable_proof_height`) opens under `serve` at the
+second look at the tip, a minute after the start (README, "The wallet library's
+tasks under `serve`"), so the coin is a received unproven coin and the funder
+spends it under `allowPending: received`, exactly as every coin of the mainnet
+run is spent. Scenario 38 waits for the gate and spends with no such word.
 
 ## The routes the stub serves
 
@@ -305,7 +305,7 @@ mutation run by hand can judge a mutant by it. No workflow sets it, and
   `E2E_WALLET_TMP` as for any run. It fails on the suite's non-zero exit, a
   walled attempt at an undeclared host (`Walled: ... 0 new` read), an unserved
   route (`Unserved: 0`), a missing stat line, and a passed count short of
-  the scenarios (37) less those skipped, as the `e2e-hermetic` job does.
+  the scenarios (38) less those skipped, as the `e2e-hermetic` job does.
 - **The ports**: wallets A, B and C on 3370 to 3372, the browser gate scenes' D on 3374 (#411), the funder on 3373, the
   stub on 3380 and the inspector UI on 9321, fixed: one suite at a time per
   host (`--jobs 1` under cargo-mutants). The test

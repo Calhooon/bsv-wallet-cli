@@ -35,7 +35,7 @@ cargo test --test integration
 
 The integration tests spin up an in-process Axum server per test and exercise all 28 endpoints against it. No test may move satoshis or reach a real service: CI runs them behind a closed proxy, and a test that builds an HTTP client calls `seal_network()` first (`src/test_support/seal.rs`; a test under `tests/` mounts that file by `#[path]`), so it is sealed on your machine too.
 
-The end-to-end harness drives the release binary through 37 scenarios against a local stub: see [tests/e2e/README.md](tests/e2e/README.md).
+The end-to-end harness drives the release binary through 38 scenarios against a local stub: see [tests/e2e/README.md](tests/e2e/README.md).
 
 A few integration tests run against a daemon with a funded wallet. They skip themselves unless `WALLET_URL` is set, and they spend real satoshis:
 

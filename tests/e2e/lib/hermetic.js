@@ -185,7 +185,7 @@ class StubHandle {
  * BRC-29 address (the same derivation every transfer of this harness uses),
  * and the funder internalizes its AtomicBEEF. The BEEF's root is checked by
  * the wallet against the stub's header; the proof itself is held back by the
- * toolbox's proof gate (closed under `serve`, no monitor), so the coin is a
+ * toolbox's proof gate (closed for a wallet's first minute), so the coin is a
  * received unproven coin, spent under `allowPending: received` as every coin
  * of the mainnet run is.
  */
