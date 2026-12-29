@@ -699,7 +699,7 @@ Three settings:
   |---|---|---|---|
   | `node` | once a node holds the payment | once a node holds it (*) | once a node holds it |
   | `nodeCounted` | once a node holds it | once it is mined and its proof checked | once a node holds it |
-  | `checkedProof` | once it is mined and its proof checked | once it is mined and its proof checked | once a node holds it |
+  | `checkedProof` | once it is mined and its proof checked | once it is mined and its proof checked | once a node holds it, a coin the action itself names; the wallet's own pick passes over a payment still held |
 
   (*) A payment your payer made from money that was not mined yet, or one whose
   arrival the store cannot tell, is spent by a plain action only after its own
@@ -709,8 +709,10 @@ Three settings:
   transaction, never a broadcaster's receipt.
 
   The wallet's store keeps the value: a command given none changes nothing, and
-  loosening it takes an explicit `node`. `bsv-wallet config` shows both, the
-  value given here and the one the store keeps.
+  loosening it takes an explicit `node`. Tightening it does not take back a
+  payment already counted, though a plain spend of it then waits for its proof.
+  `bsv-wallet config` shows both, the value given here and the one the store
+  keeps.
 
   Your own change is not a received payment: at `node` it is spent at once, at
   the other two what you built on a received payment waits for that payment's
