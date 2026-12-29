@@ -492,10 +492,15 @@ crate::log_once::memory! {
 
 /// Log `hold`'s breach, once a hold a process and again only when the
 /// payment's words change.
-fn log_breach(hold: &OpenHold) {
+///
+/// # Errors
+///
+/// A failed read of who took the payment.
+async fn log_breach(storage: &StorageSqlx, hold: &OpenHold) -> Result<()> {
+    let taker = crate::store::refusal_hold::memory_taker(storage.pool(), &hold.txid).await?;
     let words = (hold.tx_status.clone(), hold.req_status.clone());
     if !with_breaches(|logged| logged.newly(&hold.txid, words)) {
-        return;
+        return Ok(());
     }
     tracing::error!(
         marker = "refusal_hold_breach",
@@ -503,39 +508,33 @@ fn log_breach(hold: &OpenHold) {
         tx_status = hold.tx_status.as_deref().unwrap_or("none"),
         req_status = hold.req_status.as_deref().unwrap_or("none"),
         "{}",
-        breach_words(hold)
+        breach_words(hold, taker.is_some())
     );
+    Ok(())
 }
 
 /// The breach line's words for `hold`: a payment left `failed` with its
 /// request `sending` is a release that met a post (`release-held` refused
-/// it `sending` after the retire), and says so; any other is failed by a
-/// road other than its hold's ends.
-fn breach_words(hold: &OpenHold) -> &'static str {
+/// it `sending` after the retire), and says so; one a broadcaster took says
+/// that; any other is failed by a road other than its hold's ends.
+fn breach_words(hold: &OpenHold, taken: bool) -> &'static str {
     if hold.tx_status.as_deref() == Some("failed") && hold.req_status.as_deref() == Some("sending")
     {
         "a held payment reads failed with its request sending: a release that met a post; its \
+         hold stands"
+    } else if taken {
+        "a held payment reads failed and a broadcaster took it: it may still be mined; its \
          hold stands"
     } else {
         "a held payment is failed by a road other than its hold's ends; its hold stays open"
     }
 }
 
-/// Whether a released hold's payment is alive again: its transaction reads
-/// a word other than `failed`, or its request one other than `invalid` (a
-/// competitor's `doubleSpend` is a death, not a post).
-fn alive_again(hold: &OpenHold) -> bool {
-    hold.tx_status.as_deref().is_some_and(|t| t != "failed")
-        || hold
-            .req_status
-            .as_deref()
-            .is_some_and(|r| r != "invalid" && r != "doubleSpend")
-}
-
 /// Open again every hold of `released` (ended `operator`, with the time of
-/// that end) whose payment is alive again: a post that went out after its
-/// release. The same row, the inputs it listed, `opened_at` now; one line
-/// at error each. A hold whose payment stays failed is left as it is.
+/// that end, its payment alive again as
+/// [`crate::store::refusal_hold::holds_to_close`] reads it): a post that went
+/// out after its release. The same row, the inputs it listed, `opened_at`
+/// now; one line at error each.
 /// Answers the holds opened again, as open holds.
 async fn reopen_posted_after_release(
     storage: &StorageSqlx,
@@ -544,9 +543,6 @@ async fn reopen_posted_after_release(
 ) -> Result<Vec<OpenHold>> {
     let mut reopened = Vec::new();
     for (hold, earlier_end) in released {
-        if !alive_again(&hold) {
-            continue;
-        }
         if !crate::store::refusal_hold::reopen_released(storage, &hold.txid, now).await? {
             continue;
         }
@@ -745,7 +741,7 @@ async fn close_breached<V: WalletServices + ?Sized>(
         crate::store::refusal_hold::dead_roots_of(pool, &hold.txid).await?
     };
     if roots.is_empty() {
-        log_breach(hold);
+        log_breach(storage, hold).await?;
         report.breaches.push(hold.txid.clone());
     }
     for root in &roots {

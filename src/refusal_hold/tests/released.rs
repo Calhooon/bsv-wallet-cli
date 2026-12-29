@@ -11,7 +11,7 @@
 
 use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::services::{GetStatusForTxidsResult, TxStatusDetail};
-use bsv_wallet_toolbox::StorageSqlx;
+use bsv_wallet_toolbox::{StorageSqlx, WriteOne};
 
 use super::{ended, held, locked_input, opts, payment, row_of, set_req, set_tx, NOW};
 use crate::broadcast_verify::BroadcastVerifier;
@@ -400,6 +400,29 @@ async fn the_close_step_opens_again_a_released_failed_payment_a_broadcaster_took
     open_again_once(&storage, &t, &coin, &markers).await;
 }
 
+/// A broadcaster's take on record opens no released hold of a payment
+/// another transaction beat: one whose request reads `doubleSpend`, and one
+/// of road `beaten`, which `release-held` releases without asking who took it.
+#[tokio::test]
+async fn a_take_on_record_opens_no_released_hold_of_a_beaten_payment() {
+    for (seed, request, road) in [(0x8e, "doubleSpend", "daemon"), (0x8f, "invalid", "beaten")] {
+        let (storage, t, _) = a_hold(seed).await;
+        released(&storage, &t).await;
+        set_req(&storage, &t, request).await;
+        sqlx::query("UPDATE refusal_holds SET road = ? WHERE txid = ?")
+            .bind(road)
+            .bind(&t)
+            .write_on(&storage)
+            .await
+            .unwrap();
+        let took = storage.record_broadcast_seen(&t, "arc", "seen").await;
+        took.unwrap();
+        let read = crate::store::refusal_hold::holds_to_close(storage.pool()).await;
+        let alive = read.unwrap().1;
+        assert!(alive.is_empty(), "{road}, {request}: {alive:?}");
+    }
+}
+
 /// The status source's answer that it knows `t`, unmined.
 fn known(t: &str) -> GetStatusForTxidsResult {
     GetStatusForTxidsResult {
@@ -442,9 +465,10 @@ async fn open_again_once(storage: &StorageSqlx, t: &str, coin: &(String, i64), m
 /// The close step's read over the hold table ([`HOLD_ROWS`]): the plan
 /// SQLite takes with the operator's ended holds read (whenever they ended)
 /// is the plan of the open holds' read alone: one scan of the hold table,
-/// the payment's two words read by index for the row and for the filter
-/// that fetches only a released hold whose payment is alive again; the
-/// whole-life look-back adds no scan. The plan is printed for the record.
+/// the payment's two words and the broadcast memory read by index, for the
+/// row and for the filter that fetches only a released hold whose payment is
+/// alive again; the whole-life look-back adds no scan. The plan is printed
+/// for the record.
 ///
 /// [`HOLD_ROWS`]: crate::store::refusal_hold::HOLD_ROWS
 #[tokio::test]
@@ -479,7 +503,7 @@ async fn the_whole_life_look_back_takes_the_open_holds_plan() {
         "one scan, of the hold table: {whole_life:?}"
     );
     assert!(scans[0].starts_with("SCAN h"), "{whole_life:?}");
-    for table in ["t", "r"] {
+    for table in ["t", "r", "b"] {
         assert!(
             whole_life
                 .iter()
