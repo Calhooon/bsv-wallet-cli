@@ -633,8 +633,8 @@ block.
 - `serve` still does not start the library's send pass (the tracker's age act
   posts a waiting payment there), `fail_abandoned` (an action never signed or
   sent keeps its coins until `bsv-wallet tick` or a `daemon` ends it), or
-  `unfail`, `review_status` and `purge` (a payment wrongly read as failed waits
-  for a `tick` or a `daemon`).
+  `unfail` and `review_status` (a payment wrongly read as failed waits for a
+  `tick` or a `daemon`). `purge` is off under `daemon` and `tick` too.
 - `daemon` and `serve-fleet --daemon` start none of this: their monitor runs
   the same four. `tracker-tick` starts none either; `tick` is one run of the
   monitor.
