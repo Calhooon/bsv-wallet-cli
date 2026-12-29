@@ -1,7 +1,8 @@
 /**
  * E2E.38: a person's own change under `serve`, with no word of theirs (#746).
  *
- * A third wallet, C (:3372), runs `serve` alone, its pass every five seconds.
+ * A third wallet, C (:3372), runs `serve` alone, its pass every five seconds,
+ * at `RECEIVED_TAKE=nodeCounted`: at the default no change waits (scenario 39).
  * A pays it one coin, the stub mines it, and C spends it plain: no
  * `allowPending`, nothing named. What is left is C's own change, which stands
  * on a received coin. The wallet library offers such change to a plain spend
@@ -51,7 +52,7 @@ async function stub(route, body) {
 
 module.exports = {
   name: 'serve-change',
-  description: 'under serve alone, the change of a mined received coin is spent with no word of the caller',
+  description: 'under serve alone at RECEIVED_TAKE=nodeCounted, the change of a mined received coin is spent with no word of the caller',
 
   async run(walletA, walletB, assert) {
     if (!hermetic.enabled || record.enabled) {
@@ -59,7 +60,7 @@ module.exports = {
       return { skipped: 'hermetic alone, not recorded' };
     }
     const walletC = await startWallet(C_PORT, 'wallet-C', {
-      env: { BROADCAST_RECONCILE_INTERVAL_SECS: '5', TRACKER_AGE_SECS: '5' },
+      env: { RECEIVED_TAKE: 'nodeCounted', BROADCAST_RECONCILE_INTERVAL_SECS: '5', TRACKER_AGE_SECS: '5' },
     });
     let keep = false;
     try {
