@@ -387,6 +387,13 @@ async fn a_coin_under_an_open_refusal_hold_is_never_turned_on() {
         named(&txid, HELD)
     );
 
+    // As a release leaves it: retired, then its hold ended.
+    for sql in [
+        "UPDATE transactions SET status = 'failed' WHERE reference = 'held'",
+        "UPDATE proven_tx_reqs SET status = 'invalid' WHERE status = 'unsent'",
+    ] {
+        run_sql(&storage, sql).await;
+    }
     let now = chrono::Utc::now().timestamp();
     let ended = crate::store::refusal_hold::end(&storage, &payment, "operator", now).await;
     assert!(ended.unwrap());
