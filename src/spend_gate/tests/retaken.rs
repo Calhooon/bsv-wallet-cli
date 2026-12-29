@@ -34,7 +34,7 @@ use crate::test_support::{Remembering, TestChainTracker};
 use crate::tracker_host::take_door_tests::Live;
 
 const SATS: u64 = 9_000;
-const HELD_WITHOUT_THE_WORD: &str =
+const TOLD_WITHOUT_THE_WORD: &str =
     "depth 1: 0 blocks; received, no proof; offered under allowPending: received";
 
 /// A broadcaster that takes `txid` or refuses it, over status sources that do
@@ -109,14 +109,19 @@ async fn reopened(storage: &StorageSqlx, txid: &str) {
 type Gated = Wallet<StorageSqlx, MockWalletServices>;
 
 /// What the gate says of the wallet's one coin: the sats of each offered
-/// coin, and the reason of each held one.
+/// coin, and what a caller is told of each other, held or left to the
+/// library.
 async fn gate(wallet: &Gated, opts: &GateOptions) -> (Vec<u64>, Vec<String>) {
     let coins = UserCoins::from_wallet(wallet).await.unwrap();
     let read = assess(coins, wallet.services(), opts, None).await.unwrap();
     assert!(read.unread.is_empty(), "{read:?}");
     (
         read.offered.iter().map(|(_, sats)| *sats).collect(),
-        read.held.into_iter().map(|h| h.reason).collect(),
+        read.held
+            .into_iter()
+            .chain(read.unproven)
+            .map(|h| h.reason)
+            .collect(),
     )
 }
 
@@ -182,7 +187,7 @@ async fn an_ended_payment_a_broadcaster_then_takes_is_offered_as_a_received_coin
     assert!(live.hear(storage, None).await, "the take");
     assert_eq!(live.word(storage).await, "seen");
     assert!(live.state.retaken());
-    let held = vec![HELD_WITHOUT_THE_WORD.to_string()];
+    let held = vec![TOLD_WITHOUT_THE_WORD.to_string()];
     assert_eq!(gate(&wallet, &no_word()).await, (Vec::new(), held));
     assert_eq!(gate(&wallet, &word()).await, (vec![SATS], Vec::new()));
     let sum = basket_beside_holds(storage.pool()).await.unwrap();

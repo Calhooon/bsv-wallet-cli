@@ -6397,7 +6397,6 @@ pub(crate) mod tests {
             crate::spend_gate::hold_reason(
                 &stale,
                 crate::spend_gate::Origin::Made,
-                (&txid, 0),
                 &gate(own_change),
             )
         };

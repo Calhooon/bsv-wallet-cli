@@ -93,8 +93,14 @@ async fn named_receipt_requires_the_rule_then_is_signed_with_proven_coin_untouch
     let refused = create_action_from(&wallet, args.clone(), "from.test", &plain, &from)
         .await
         .unwrap_err();
-    assert!(matches!(refused, GateError::Refused(_)));
-    assert!(refused.to_string().contains(&receipt));
+    // The library's answer, by name.
+    assert!(matches!(refused, GateError::Wallet(_)), "{refused:?}");
+    let refused = refused.to_string();
+    assert!(refused.contains(&receipt), "{refused}");
+    assert!(
+        refused.ends_with("the action does not name underReceivedRule"),
+        "{refused}"
+    );
     let ruled = plain.with_allow_pending(AllowPending::ReceivedOnly(from.clone()));
     let answer = create_action_from(&wallet, args.clone(), "from.test", &ruled, &from)
         .await
