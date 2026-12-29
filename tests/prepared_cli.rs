@@ -31,6 +31,8 @@ use bsv_wallet_toolbox::{StorageSqlx, Wallet, WalletStorageWriter};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
+#[path = "prepared_cli/from.rs"]
+mod from;
 #[path = "prepared_cli/reads.rs"]
 mod reads;
 
