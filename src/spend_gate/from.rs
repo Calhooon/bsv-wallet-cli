@@ -2,7 +2,6 @@
 use bsv_sdk::wallet::{CreateActionArgs, CreateActionResult};
 use bsv_wallet_toolbox::{StorageSqlx, Wallet, WalletServices};
 use sqlx::Row;
-use std::collections::HashSet;
 
 use super::{
     action_rule_labels, assess_inner, assess_named, check_action_scope, create_action,
@@ -61,15 +60,11 @@ pub async fn create_action_from<V: WalletServices + Send + Sync + 'static>(
     let coins = UserCoins::from_wallet(wallet)
         .await
         .map_err(GateError::Gate)?;
-    let (assessment, ids, mined) = assessment_from(coins, wallet.services(), opts, from).await?;
+    let (assessment, ids) = assessment_from(coins, wallet.services(), opts, from).await?;
     action_rule_labels(&mut args, &opts.allow_pending);
     let outputs = args.outputs.iter().flatten().map(|o| o.satoshis).sum();
-    // As on the ordinary door. With no word, a named coin the gate did not
-    // read as mined keeps the library's label off the action: the library
-    // answers for it by name.
-    let offer = assessment.offer();
-    let (args, offer) =
-        for_the_library(wallet.storage(), args, offer, &mined, &assessment.unproven).await?;
+    // As on the ordinary door: the library answers for a named coin by name.
+    let offer = for_the_library(&assessment);
     match wallet
         .create_action_offering(args, Some(originator), &offer, &ids)
         .await
@@ -83,14 +78,14 @@ pub async fn create_action_from<V: WalletServices + Send + Sync + 'static>(
     }
 }
 
-/// The assessment with the named coins ahead of its offer, their output ids,
-/// and the ids the gate offers itself.
+/// The assessment with the named coins ahead of its offer, and their output
+/// ids.
 async fn assessment_from<V: WalletServices + ?Sized>(
     coins: UserCoins<'_>,
     services: &V,
     opts: &GateOptions,
     from: &[(String, u32)],
-) -> std::result::Result<(Assessment, Vec<i64>, HashSet<i64>), GateError> {
+) -> std::result::Result<(Assessment, Vec<i64>), GateError> {
     // A command's own door: its caller is the owner.
     check_action_scope(coins, opts, true).await?;
     let named = resolve(coins, from).await?;
@@ -105,7 +100,6 @@ async fn assessment_from<V: WalletServices + ?Sized>(
     let ids: Vec<_> = named.iter().map(|coin| coin.id).collect();
     reject_held(held_of(&assessment, &ids))?;
     assessment.unproven.retain(|c| !ids.contains(&c.output_id));
-    let mined = assessment.offer().into_iter().collect();
     let rest = assessment
         .offered
         .iter()
@@ -115,7 +109,7 @@ async fn assessment_from<V: WalletServices + ?Sized>(
         .collect::<Vec<_>>();
     assessment.offered = named.iter().map(|coin| (coin.id, coin.satoshis)).collect();
     assessment.offered.extend(rest);
-    Ok((assessment, ids, mined))
+    Ok((assessment, ids))
 }
 
 /// Every named coin must be offerable: one held by a rule is the refusal;

@@ -135,9 +135,9 @@ async fn plain(wallet: &Mocked) -> Result<(), GateError> {
     Ok(())
 }
 
-/// The coin is spent plain once the tracker reads it mined. Its change is
-/// refused while the library's gate is closed, however many passes run inside
-/// the minute, and spent plain from the pass that sees the tip a second time.
+/// The coin is refused while the library's gate is closed, though the tracker
+/// reads it mined, however many passes run inside the minute. From the pass
+/// that sees the tip a second time it is spent plain, and its change at once.
 #[tokio::test]
 async fn under_serve_the_change_of_a_mined_received_coin_is_spent_plain() {
     let (wallet, txid) = one_received_and_mined().await;
@@ -145,7 +145,6 @@ async fn under_serve_the_change_of_a_mined_received_coin_is_spent_plain() {
     for (secs, clock) in [(0, 0), (5, 601), (10, 1_300)] {
         served.pass(&wallet, secs, clock).await;
     }
-    plain(&wallet).await.expect("the received coin, plain");
     for secs in [15, 55, 59] {
         served.pass(&wallet, secs, 1_300).await;
         let Err(GateError::Refused(refused)) = plain(&wallet).await else {
@@ -156,6 +155,7 @@ async fn under_serve_the_change_of_a_mined_received_coin_is_spent_plain() {
     }
     served.pass(&wallet, 60, 1_300).await;
     assert_eq!(held(&wallet, &txid).await, (TIP, "completed".to_string()));
+    plain(&wallet).await.expect("the received coin, plain");
     plain(&wallet).await.expect("its change, plain");
 }
 
