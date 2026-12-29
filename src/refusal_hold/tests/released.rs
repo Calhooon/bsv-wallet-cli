@@ -9,7 +9,8 @@
 //! fixtures ([`Fixture`]) for the broadcaster and the chain index; nothing
 //! reaches the network.
 
-use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
+use bsv_wallet_toolbox::services::{GetStatusForTxidsResult, TxStatusDetail};
 use bsv_wallet_toolbox::StorageSqlx;
 
 use super::{ended, held, locked_input, opts, payment, row_of, set_req, set_tx, NOW};
@@ -206,7 +207,7 @@ async fn release_held_gives_the_claimed_request_back_when_the_retire_faults() {
 /// they were; asked again with every source answering, it is released.
 #[tokio::test]
 async fn release_held_keeps_the_hold_while_a_status_source_does_not_answer() {
-    use bsv_wallet_toolbox::services::mock::{MockErrorKind, MockResponse};
+    use bsv_wallet_toolbox::services::mock::MockErrorKind;
     let (storage, t, coin) = a_hold(0x84).await;
     let down = MockWalletServices::builder()
         .get_status_for_txids_response(MockResponse::Error(
@@ -354,6 +355,66 @@ async fn the_close_step_opens_again_a_hold_released_a_month_before_the_post() {
     let (markers, _guard) = Markers::capture();
     close_at(&storage, NOW + 30 * 86_400).await;
     open_again_once(&storage, &t, &coin, &markers).await;
+}
+
+/// A post heard after the release of a payment already `failed`, its coin
+/// still locked: the wallet library keeps the words `failed` and `invalid`
+/// and records the take beside them. The close step opens the hold again on
+/// that record, once, so the coin is held at the gate after the re-check of
+/// locked inputs gives its column back; a second release is refused `taken`,
+/// and the breach line names the take.
+#[tokio::test]
+async fn the_close_step_opens_again_a_released_failed_payment_a_broadcaster_took() {
+    let (storage, t, coin) = a_hold(0x8c).await;
+    set_tx(&storage, &t, "failed").await;
+    released(&storage, &t).await;
+    close_at(&storage, NOW + 30).await;
+    let by = ended(&storage, &t).await.1;
+    assert_eq!(by.as_deref(), Some("operator"), "nobody took it yet");
+
+    let known = MockWalletServices::builder()
+        .get_status_for_txids_response(MockResponse::Success(known(&t)))
+        .build();
+    assert!(storage.raise_if_held(&known, &t).await.unwrap());
+    let words = crate::store::refusal_hold::payment_words(storage.pool(), &t).await;
+    let still = (Some("failed".to_string()), Some("invalid".to_string()));
+    assert_eq!(words.unwrap(), still, "the library keeps the words");
+
+    let (markers, _guard) = Markers::capture();
+    close_at(&storage, NOW + 60).await;
+    open_again_once(&storage, &t, &coin, &markers).await;
+    let breach = markers.named("refusal_hold_breach");
+    assert_eq!(breach.len(), 1, "{breach:?}");
+    let words = breach[0].message.as_deref().unwrap();
+    assert!(words.contains("a broadcaster took it"), "{words}");
+
+    let unspent = MockWalletServices::new();
+    let recheck = storage.recheck_locked_inputs(&unspent, 20, true).await;
+    assert_eq!(recheck.unwrap().restored, 1, "the coin's column is back");
+    assert!(the_gate_holds(&storage, &coin).await, "and it is held");
+
+    let verdict = release(&storage, &t).await.unwrap();
+    let refused = matches!(&verdict, Verdict::Refused(Refusal::Taken(_)));
+    assert!(refused, "{verdict:?}");
+    close_at(&storage, NOW + 120).await;
+    open_again_once(&storage, &t, &coin, &markers).await;
+}
+
+/// The status source's answer that it knows `t`, unmined.
+fn known(t: &str) -> GetStatusForTxidsResult {
+    GetStatusForTxidsResult {
+        name: "mock".to_string(),
+        status: "success".to_string(),
+        error: None,
+        results: vec![TxStatusDetail {
+            txid: t.to_string(),
+            status: "known".to_string(),
+            depth: Some(0),
+            block_hash: None,
+            block_height: None,
+            merkle_path: None,
+        }],
+    }
 }
 
 /// A hold of seed `seed` the operator released, its payment then written
