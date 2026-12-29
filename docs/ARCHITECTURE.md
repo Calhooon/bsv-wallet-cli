@@ -270,7 +270,8 @@ hint and before the tick, so no step writes over one that nobody ran (#847):
 of the toolbox's couriers (`Courier`, `src/tracker_host.rs:321`), checked by
 the tracker against the snapshot; a hint that names competitors reads their
 proofs too, and an age posts the payment once to each broadcaster through the
-library's `host_post`. A row two tasks write at once is joined
+library's `host_post`, but only where the library's monitor does not run
+(`TickOptions::posts_by_age`): beside it the monitor's passes post. A row two tasks write at once is joined
 (`src/tracker_host/writers.rs`). A proof also arrives pushed: Arcade's
 webhook (`arc_callback`, `src/server/mod.rs:328`; `ingest_arc_payload`,
 `src/arc_ingest.rs:61`, the toolbox's one judgment for the SSE frame and the

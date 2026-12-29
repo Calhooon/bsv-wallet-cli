@@ -10,7 +10,7 @@
 //! | `reorg`, `proof_failed`, `fork`, `recheck`, a kind this host does not name | our own proof, by the payment's id |
 //! | `hint` | our own proof; and the proof of each competitor the hint names |
 //! | `competitor_gone` ([`Acts::owed`]) | our own proof and every named competitor's; nothing is posted |
-//! | `age` | our own proof; where no path that checks came, the payment posted once to each broadcaster |
+//! | `age` | our own proof; where no path that checks came and no monitor of the library's runs ([`TickOptions::posts_by_age`]), the payment posted once to each broadcaster |
 //! | `spend` | the spend guard's recheck (`guard_state`) |
 //!
 //! Two paces, both the age threshold doubled up to 64 times. An ask that
@@ -383,7 +383,8 @@ impl<'a, V: WalletServices + ?Sized> Acting<'a, V> {
     /// The age act, when the tick wrote `age` and its own pace has passed:
     /// ask for our proof, then post the payment once to each broadcaster,
     /// unless the ask brought a path that checks. Only a payment its user
-    /// told this wallet to send is posted; for another the act only asks.
+    /// told this wallet to send is posted, and only where this host is the
+    /// one that posts ([`TickOptions::posts_by_age`]); else the act only asks.
     ///
     /// # Errors
     ///
@@ -406,7 +407,9 @@ impl<'a, V: WalletServices + ?Sized> Acting<'a, V> {
         }
         row.acts.asks = row.acts.asks.saturating_add(1);
         row.acts.last = Some(self.now);
-        if !crate::store::told_to_send(self.storage.pool(), &row.txid).await? {
+        if !self.opts.posts_by_age()
+            || !crate::store::told_to_send(self.storage.pool(), &row.txid).await?
+        {
             return Ok(());
         }
         // The pace is stored before the bytes leave: whatever stops this pass

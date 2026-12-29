@@ -40,7 +40,7 @@
 //! kind, and its pace, is in [`reasks`]: one proof request for one
 //! transaction, the proof of a competitor a broadcaster named, and once a
 //! payment is past the age threshold with no proof, one post of it to each
-//! broadcaster. A word whose root moved
+//! broadcaster where no monitor of the library's runs. A word whose root moved
 //! (`Reask::Reorg`) is asked ahead of the rest, at most [`REORG_ASKS_PER_PASS`] a pass.
 //! A mined row is read again when a chain event of the header service's feed
 //! names it, when a spend names it ([`spend_guard`]), or when a pass finds its
@@ -1789,8 +1789,9 @@ pub struct TickOptions {
     /// The toolbox's monitor runs its reorg or review task in this process
     /// (the daemon): a `stale` episode's status read and its one announce
     /// are the toolbox's (`reask_lost_proof`, after its demotion), and the
-    /// pass makes neither. `false` under `serve` and `tracker-tick`, which
-    /// run no monitor: the pass's own follow-up runs.
+    /// pass makes neither, and the age act posts nothing
+    /// ([`Self::posts_by_age`]). `false` under `serve` and `tracker-tick`,
+    /// which run no monitor: the pass's own follow-up runs.
     pub monitor_runs: bool,
     /// `REFUSED_PAYMENT_COINS`: whether the hold of a beaten payment whose
     /// competitor was never found waits for a person (`hold`) or ends by
@@ -1840,6 +1841,14 @@ impl TickOptions {
     pub fn floored(mut self) -> Self {
         self.spend_depth = self.spend_depth.max(DEFAULT_SPEND_DEPTH);
         self
+    }
+
+    /// Whether the age act posts, the one place that decides it: where the
+    /// wallet library's monitor runs, its own passes (`send_waiting`,
+    /// `check_for_proofs`) post a waiting payment again at their pace, so
+    /// there this host only asks for the proof (#847).
+    fn posts_by_age(&self) -> bool {
+        !self.monitor_runs
     }
 
     fn params(&self) -> Params {
