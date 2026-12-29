@@ -794,10 +794,13 @@ to sign later through `signAction`): neither field, an empty script, a zero
 length, or a script/length mismatch is the toolbox's `400 VALIDATION_ERROR`,
 with nothing written ([the gate vectors](docs/GATE-VECTORS.md#the-divergences)).
 The named coin is read frozen, spent by, then its unspendable record
-(`spendable = 0` with no spender), before its creator. That record is held:
-`lost` on `completed` or `unproven`, with
-`lost: the store marks it not spendable`; otherwise the status,
-with `its transaction is <status>: not spendable until it is sent`.
+(`spendable = 0` with no spender), before its creator. That record is held by
+its status, `its transaction is <status>: not spendable until it is sent`. On
+`completed` or `unproven` it is the library's to refuse: named in `inputs`,
+`400 VALIDATION_ERROR`, `... appears to have been spent (spendable=false)`; in
+a plain payment it is passed over, and a refusal for funds lists no such coin.
+A payment a `sendWith` names whose coin is so marked is held by the guard,
+`lost: the store marks it not spendable`.
 A nosend coin is held even with flag 1. A live coin with flag 1 reads its
 creator under the own-change rule; a received one goes to the library.
 A coin of a failed transaction is the library's to refuse, whatever its flag:
