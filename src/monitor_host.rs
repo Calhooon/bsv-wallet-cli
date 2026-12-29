@@ -7,9 +7,12 @@
 //! while the payment may yet be mined. Each comes back on with the library
 //! commit that makes it safe (#746).
 //!
-//! `send_waiting` stays on, and a received payment nobody takes is never
-//! ended by the count of its offers: with `unfail` off nothing would bring it
-//! back were it mined later (bsv-wallet-toolbox-rs #1008).
+//! `send_waiting` and `check_for_proofs` stay on, and post a waiting payment
+//! again at the library's pace, so the tracker's age act posts nothing beside
+//! this monitor (`tracker_host::TickOptions::posts_by_age`, #847). A received
+//! payment nobody takes is never ended by the count of its offers: with
+//! `unfail` off nothing would bring it back were it mined later
+//! (bsv-wallet-toolbox-rs #1008).
 //!
 //! # What this wallet's own timers leave to a person
 //!

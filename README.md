@@ -557,7 +557,9 @@ broadcasters at a lock time, and the follow-up of a `stale` word (below).
 
 A payment still `announced` or `seen` with no proof `TRACKER_AGE_SECS`
 (default 600) after its last news is asked for again, and where no path that
-checks comes it is posted once to each broadcaster. The next time is one
+checks comes it is posted once to each broadcaster, under `serve` and
+`tracker-tick`. Under `daemon` and `serve-fleet --daemon` this step only asks:
+the wallet library's monitor posts it again at its own pace. The next time is one
 threshold later, then twice as long each time, up to 64 times it. An action
 its user did not tell the wallet to send (`noSend`, or signed and not handed
 over) is asked for and never posted. The post is on the wallet library's

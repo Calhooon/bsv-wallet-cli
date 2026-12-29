@@ -31,9 +31,22 @@ struct Scene {
     services: MockWalletServices,
     payment: TxId,
     competitor: TxId,
+    /// The wallet library's monitor runs beside the pass, and posts.
+    monitor_runs: bool,
 }
 
+/// The two sides: no monitor of the library's (`serve`, `tracker-tick`), and
+/// under it (`daemon`, `serve-fleet --daemon`); with the age act's posts.
+const SIDES: [(bool, usize); 2] = [(false, 1), (true, 0)];
+
 impl Scene {
+    fn beside(self, monitor_runs: bool) -> Self {
+        Self {
+            monitor_runs,
+            ..self
+        }
+    }
+
     /// Our payment out under `status`, with no word heard. No courier has a
     /// path; the competitor's bytes are answered; a broadcaster has ours.
     async fn new(status: &str) -> Self {
@@ -94,6 +107,7 @@ impl Scene {
             services,
             payment,
             competitor,
+            monitor_runs: false,
         }
     }
 
@@ -127,7 +141,11 @@ impl Scene {
 
     async fn pass(&self, at: Timestamp) -> TickReport {
         self.services.reset_history();
-        tick(&self.storage, &self.services, &FixedClock(at), &opts())
+        let opts = TickOptions {
+            monitor_runs: self.monitor_runs,
+            ..opts()
+        };
+        tick(&self.storage, &self.services, &FixedClock(at), &opts)
             .await
             .unwrap()
     }
@@ -170,16 +188,19 @@ impl Scene {
 }
 
 /// Scene 1: `announced` past the threshold and a broadcaster's word naming a
-/// competitor, in one pass. The competitor is read, our proof is asked for,
-/// and the age act posts once.
+/// competitor, in one pass. The competitor is read and our proof is asked
+/// for on both sides; the age act posts once where no monitor runs.
 #[tokio::test]
 async fn a_named_competitor_and_a_due_age_are_both_carried_out_in_one_pass() {
-    let scene = Scene::new("unproven").await;
-    scene.announced().await;
-    scene.names_the_competitor(T0 + AGE).await;
-    scene.pass(T0 + AGE).await;
-    assert_eq!(scene.acts(), (1, 1, 1), "ours, the competitor's, the posts");
-    assert_eq!(scene.word().await, "announced");
+    for (monitor_runs, posts) in SIDES {
+        let scene = Scene::new("unproven").await.beside(monitor_runs);
+        scene.announced().await;
+        scene.names_the_competitor(T0 + AGE).await;
+        scene.pass(T0 + AGE).await;
+        let asked = "ours, the competitor's, the posts";
+        assert_eq!(scene.acts(), (1, 1, posts), "{asked}: {monitor_runs}");
+        assert_eq!(scene.word().await, "announced");
+    }
 }
 
 /// Scene 2: the competitor's block is gone, so the word comes back from the
@@ -188,40 +209,42 @@ async fn a_named_competitor_and_a_due_age_are_both_carried_out_in_one_pass() {
 /// age falls due one threshold later and not at every reload.
 #[tokio::test]
 async fn a_return_from_a_conflict_asks_for_both_proofs_and_posts_nothing() {
-    let scene = Scene::new("unproven").await;
-    scene.announced().await;
-    let was = beaten::Beaten::default();
-    let kept = beaten::Beaten {
-        proof: Some(beaten::CompetitorProof {
-            txid: scene.competitor.clone(),
-            raw: hex::encode(rivals().1),
-            path: path_of(&scene.competitor, HEIGHT),
-            height: HEIGHT,
-            header_hash: "0b".repeat(32),
-        }),
-        competitors: vec![scene.competitor.clone()],
-        ..Default::default()
-    };
-    let gone = beaten::Beaten {
-        proof: None,
-        ..kept.clone()
-    };
-    let back = T0 + 10 * AGE;
-    for (rows, word) in [((&was, &kept), "conflicted"), ((&kept, &gone), "announced")] {
-        let mut headers = HeaderSnapshot::take(&scene.services, []).await;
-        let (storage, services, payment) = (&scene.storage, &scene.services, &scene.payment);
-        let opts = opts();
-        let written = beaten::keep(storage, services, &mut headers, &opts, payment, rows, back);
-        assert!(written.await.unwrap());
-        assert_eq!(scene.word().await, word);
-        // Another block at that height from here on.
-        services.set_header_for_height(header(HEIGHT, &"0d".repeat(32), 0));
-    }
-    scene.pass(back).await;
-    assert_eq!(scene.acts(), (1, 1, 0), "ours, the competitor's, the posts");
-    for (at, posts) in [(back + AGE - 1, 0), (back + AGE, 1)] {
-        scene.pass(at).await;
-        assert_eq!(scene.posts(), posts, "at {}", at - back);
+    for (monitor_runs, due) in SIDES {
+        let scene = Scene::new("unproven").await.beside(monitor_runs);
+        scene.announced().await;
+        let was = beaten::Beaten::default();
+        let kept = beaten::Beaten {
+            proof: Some(beaten::CompetitorProof {
+                txid: scene.competitor.clone(),
+                raw: hex::encode(rivals().1),
+                path: path_of(&scene.competitor, HEIGHT),
+                height: HEIGHT,
+                header_hash: "0b".repeat(32),
+            }),
+            competitors: vec![scene.competitor.clone()],
+            ..Default::default()
+        };
+        let gone = beaten::Beaten {
+            proof: None,
+            ..kept.clone()
+        };
+        let back = T0 + 10 * AGE;
+        for (rows, word) in [((&was, &kept), "conflicted"), ((&kept, &gone), "announced")] {
+            let mut headers = HeaderSnapshot::take(&scene.services, []).await;
+            let (storage, services, payment) = (&scene.storage, &scene.services, &scene.payment);
+            let opts = opts();
+            let written = beaten::keep(storage, services, &mut headers, &opts, payment, rows, back);
+            assert!(written.await.unwrap());
+            assert_eq!(scene.word().await, word);
+            // Another block at that height from here on.
+            services.set_header_for_height(header(HEIGHT, &"0d".repeat(32), 0));
+        }
+        scene.pass(back).await;
+        assert_eq!(scene.acts(), (1, 1, 0), "ours, the competitor's, the posts");
+        for (at, posts) in [(back + AGE - 1, 0), (back + AGE, due)] {
+            scene.pass(at).await;
+            assert_eq!(scene.posts(), posts, "at {}", at - back);
+        }
     }
 }
 
@@ -229,20 +252,22 @@ async fn a_return_from_a_conflict_asks_for_both_proofs_and_posts_nothing() {
 /// a coin of that payment ahead of the pass. The competitor is still read.
 #[tokio::test]
 async fn a_spend_attempt_ahead_of_the_pass_loses_no_competitor() {
-    let scene = Scene::new("unproven").await;
-    scene.announced().await;
-    scene.names_the_competitor(T0 + 1).await;
-    let (clock, opts) = (FixedClock(T0 + 2), opts());
-    let (storage, services, payment) = (&scene.storage, &scene.services, &scene.payment);
-    let guard = spend_guard(storage, services, &clock, &opts, payment).await;
-    assert_eq!(guard.unwrap(), Ok(false));
-    let coin = [(payment.clone(), None)];
-    let read = read_creators(storage, services, &opts, &coin)
-        .await
-        .unwrap();
-    assert!(!read[payment].offered());
-    scene.pass(T0 + 3).await;
-    assert_eq!(scene.acts(), (1, 1, 0), "ours, the competitor's, the posts");
+    for (monitor_runs, _) in SIDES {
+        let scene = Scene::new("unproven").await.beside(monitor_runs);
+        scene.announced().await;
+        scene.names_the_competitor(T0 + 1).await;
+        let (clock, opts) = (FixedClock(T0 + 2), opts());
+        let (storage, services, payment) = (&scene.storage, &scene.services, &scene.payment);
+        let guard = spend_guard(storage, services, &clock, &opts, payment).await;
+        assert_eq!(guard.unwrap(), Ok(false));
+        let coin = [(payment.clone(), None)];
+        let read = read_creators(storage, services, &opts, &coin)
+            .await
+            .unwrap();
+        assert!(!read[payment].offered());
+        scene.pass(T0 + 3).await;
+        assert_eq!(scene.acts(), (1, 1, 0), "ours, the competitor's, the posts");
+    }
 }
 
 /// The spend guard and the pass load, step and store one row from different
@@ -318,6 +343,57 @@ async fn the_passs_store_keeps_what_a_door_wrote_meanwhile() {
     let heard: Vec<&str> = row.hints.iter().map(|h| h.source.as_str()).collect();
     assert_eq!(heard, ["arcade|accepted", "arcade|unknown", "taal|seen"]);
     assert_eq!((row.asks, row.next_ask_at), (1, Some(T0 + 3 + AGE)));
+}
+
+/// Under the library's monitor the age act asks for the proof at its own pace
+/// and posts nothing: the monitor's own passes post the payment again.
+#[tokio::test]
+async fn under_the_librarys_monitor_the_age_act_asks_and_posts_nothing() {
+    let scene = Scene::new("unproven").await.beside(true);
+    scene.announced().await;
+    let due = [
+        (AGE - 1, 0),
+        (AGE, 1),
+        (AGE + 60, 0),
+        (2 * AGE, 1),
+        (4 * AGE - 1, 0),
+        (4 * AGE, 1),
+    ];
+    for (at, asks) in due {
+        let report = scene.pass(T0 + at).await;
+        assert_eq!(scene.acts(), (asks, 0, 0), "at {at}");
+        assert!(report.posted.is_empty());
+        assert_eq!(scene.word().await, "announced");
+    }
+}
+
+/// With no monitor of the library's the age act posts once, on the library's
+/// record (`host_post`): the start and the answer are in the request's history.
+#[tokio::test]
+async fn with_no_monitor_the_age_act_posts_once_on_the_librarys_record() {
+    let scene = Scene::new("unproven").await;
+    scene.announced().await;
+    sqlx::query(
+        "INSERT INTO proven_tx_reqs (txid, status, attempts, history, notified, notify, raw_tx, \
+            created_at, updated_at) \
+         SELECT txid, 'unmined', 0, '{}', 0, '{}', raw_tx, created_at, updated_at \
+         FROM transactions WHERE txid = ?",
+    )
+    .bind(&scene.payment)
+    .write_on(&scene.storage)
+    .await
+    .unwrap();
+    let report = scene.pass(T0 + AGE).await;
+    assert_eq!(scene.acts(), (1, 0, 1), "ours, the competitor's, the posts");
+    assert_eq!(report.posted, std::slice::from_ref(&scene.payment));
+    assert!(report.faults.is_empty(), "{:?}", report.faults);
+    let history: String = sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")
+        .bind(&scene.payment)
+        .fetch_one(scene.storage.pool())
+        .await
+        .unwrap();
+    assert!(history.contains("submissionStarted"), "{history}");
+    assert!(history.contains("arcade"), "the answer: {history}");
 }
 
 fn taken() -> PostBeefResult {
