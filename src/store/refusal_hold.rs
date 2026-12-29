@@ -168,17 +168,27 @@ type HoldRow = (
 
 /// The read of [`hold_rows`]: every open hold, and with `?1` every hold
 /// ended `operator`, whenever it ended (its whole life), whose payment is
-/// alive again: its transaction reads a word other than `failed`, or its
-/// request one other than `invalid` and `doubleSpend` (the filter of
-/// `refusal_hold::alive_again`, so a released hold whose payment stays
-/// failed is never fetched); by `opened_at` and txid.
+/// alive again, so a released hold whose payment stays failed is never
+/// fetched; by `opened_at` and txid. The one reading of alive again:
+/// - its transaction reads a word other than `failed`; or
+/// - its request reads one other than `invalid` and `doubleSpend` (a
+///   competitor's word is a death, not a post); or
+/// - the broadcast memory says a broadcaster took it ([`memory_taker`]'s
+///   words). The wallet library keeps `failed` and `invalid` over a take
+///   heard while an input is still locked, and records the take there.
+///   `release-held` refuses `taken` on such a row, so one found here was
+///   heard after the release. A beaten payment is released without that
+///   question, and is judged by its words alone.
 pub(crate) const HOLD_ROWS: &str = "SELECT h.txid, h.opened_at, h.road, h.reason, \
      h.held_inputs, h.held_satoshis, \
      (SELECT t.status FROM transactions t WHERE t.txid = h.txid LIMIT 1) AS tx, \
      (SELECT r.status FROM proven_tx_reqs r WHERE r.txid = h.txid LIMIT 1) AS req, \
      h.ended_at FROM refusal_holds h WHERE h.ended_at IS NULL \
      OR (?1 AND h.ended_by = 'operator' AND (COALESCE(tx, 'failed') <> 'failed' \
-     OR COALESCE(req, 'invalid') NOT IN ('invalid', 'doubleSpend'))) \
+     OR COALESCE(req, 'invalid') NOT IN ('invalid', 'doubleSpend') \
+     OR (h.road <> 'beaten' AND COALESCE(req, 'invalid') <> 'doubleSpend' \
+     AND EXISTS (SELECT 1 FROM broadcast_seen b WHERE b.txid = h.txid \
+     AND b.status IN ('accepted', 'handed', 'seen', 'mined'))))) \
      ORDER BY h.opened_at, h.txid";
 
 /// The hold rows: the open holds, and with `released` every hold the
