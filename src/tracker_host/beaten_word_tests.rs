@@ -438,10 +438,12 @@ async fn a_row_without_a_kept_proof_is_written_without_a_read_of_the_holds() {
     prove_ours(&storage, &payment).await;
     let mut row = load_row(&storage, &payment).await.unwrap().unwrap();
     row.verdict = Some(keeps);
-    write(row.clone()).await.unwrap();
+    write(row).await.unwrap();
     let word = stored_word(&storage, &payment).await.unwrap().unwrap().0;
     assert_eq!(word, "mined");
 
+    // As stored by now: over an older load, the write above is another task's.
+    let mut row = load_row(&storage, &payment).await.unwrap().unwrap();
     row.bump = None;
     let read = write(row).await.unwrap_err();
     assert!(format!("{read:#}").contains("no such column"), "{read:#}");

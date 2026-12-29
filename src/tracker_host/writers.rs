@@ -168,7 +168,9 @@ fn join(
     // One this task dropped, or kept though its root check failed, gives way
     // to the one the other task stored meanwhile.
     let gives_way = mine.bump == base.bump || (checked.is_none() && theirs.bump.is_some());
-    let their_path = gives_way && theirs.bump != base.bump;
+    let their_path = gives_way
+        && (theirs.bump != base.bump
+            || (theirs.header_hash.is_some() && theirs.header_hash != base.header_hash));
     let (bump, header_hash) = if mine.bump == base.bump || their_path {
         (theirs.bump, theirs.header_hash)
     } else {
