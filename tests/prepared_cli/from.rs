@@ -7,7 +7,8 @@ use serde_json::Value;
 
 const PAYEE: &str = "12tRsyKopKkn5kpxhgNUZ7WaddmU8b8X3w";
 
-/// The library's own refusals (a coin named twice, one that is not change)
+/// The library's own refusals (a coin named twice, one of a failed
+/// transaction, one that is not change)
 /// and this wallet's hold (a coin a payment spends): exit 1, one line of JSON
 /// on stdout under `--json`, the same words on stderr without it.
 #[test]
@@ -49,6 +50,13 @@ fn send_from_a_coin_it_cannot_spend_prints_the_refusal_under_json() {
         };
         refused(&[&change, &change], "VALIDATION_ERROR", "is named twice");
         refused(&[&taken], "INPUT_NOT_OFFERED", "spent by ");
+        sqlx::query("UPDATE transactions SET status = 'failed' WHERE txid = ?")
+            .bind(&p.txid)
+            .write_on(&store)
+            .await
+            .unwrap();
+        let why = "is not spendable: its transaction is failed";
+        refused(&[&change], "VALIDATION_ERROR", why);
         sqlx::query("UPDATE outputs SET change = 0 WHERE txid = ?")
             .bind(&p.txid)
             .write_on(&store)
