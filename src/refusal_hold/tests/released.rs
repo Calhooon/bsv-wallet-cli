@@ -454,8 +454,8 @@ async fn a_take_on_record_opens_no_released_hold_of_a_beaten_payment() {
             .unwrap();
         let took = storage.record_broadcast_seen(&t, "arc", "seen").await;
         took.unwrap();
-        let read = crate::store::refusal_hold::holds_to_close(storage.pool()).await;
-        let alive = read.unwrap().1;
+        let alive = crate::store::refusal_hold::reopen_alive(&storage, NOW).await;
+        let alive = alive.unwrap();
         assert!(alive.is_empty(), "{road}, {request}: {alive:?}");
     }
 }

@@ -1,7 +1,6 @@
 //! The hold record's reads and write for a release that meets a post: the
-//! close step's one read of the open holds and of the holds the operator
-//! ended ([`holds_to_close`]), the end of such a hold undone when its
-//! payment was posted after the release ([`reopen_released`]), and the
+//! holds the operator ended whose payment is alive again ([`alive_again`]),
+//! the end of such a hold undone ([`reopen_alive`]), and the
 //! payment's two words read again after the retire ([`payment_words`]);
 //! with the test builds' seam in the retire.
 
@@ -11,31 +10,58 @@ use sqlx::SqlitePool;
 
 use super::{hold_of, hold_rows, readable, OpenHold};
 
-/// The close step's one read: every open hold, and beside them every hold
-/// ended `operator` whose payment is alive again, whenever it ended (the
-/// hold's whole life), with its end's time (its words the payment's now),
-/// so a payment posted after its release is seen however late the post
-/// lands; a released hold whose payment stays failed is not fetched. A store without the
-/// tables answers none and creates none; the read is the one
-/// [`open_holds`] makes, its scan of the hold table the same.
+/// Every hold ended `operator` whose payment is alive again ([`HOLD_ROWS`],
+/// the one reading of that), whenever it ended (the hold's whole life), with
+/// its end's time and its payment's words now: a payment posted after its
+/// release is seen however late the post lands. One read, of the hold table
+/// alone, on a store with no hold the operator ended. The caller knows the
+/// record's tables are there ([`readable`]).
 ///
-/// [`open_holds`]: super::open_holds
+/// [`HOLD_ROWS`]: super::HOLD_ROWS
+/// [`readable`]: super::readable
 ///
 /// # Errors
 ///
 /// A failed read.
-pub async fn holds_to_close(reader: &SqlitePool) -> Result<(Vec<OpenHold>, Vec<(OpenHold, i64)>)> {
-    if !readable(reader).await? {
-        return Ok((Vec::new(), Vec::new()));
+pub(super) async fn alive_again(reader: &SqlitePool) -> Result<Vec<(OpenHold, i64)>> {
+    let released: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM refusal_holds h WHERE h.ended_by = 'operator')",
+    )
+    .fetch_one(reader)
+    .await?;
+    if !released {
+        return Ok(Vec::new());
     }
-    let (mut open, mut released) = (Vec::new(), Vec::new());
-    for row in hold_rows(reader, true).await? {
-        match hold_of(row) {
-            (hold, Some(ended_at)) => released.push((hold, ended_at)),
-            (hold, None) => open.push(hold),
+    let rows = hold_rows(reader, true).await?.into_iter().map(hold_of);
+    Ok(rows
+        .filter_map(|(hold, ended_at)| Some((hold, ended_at?)))
+        .collect())
+}
+
+/// Open again every hold of [`alive_again`], `opened_at` now. Answers those
+/// this call opened, each with the time of its earlier end; a write only when
+/// there is one. A store without the tables has none.
+///
+/// # Errors
+///
+/// A failed read or write.
+pub async fn reopen_alive(storage: &StorageSqlx, now: i64) -> Result<Vec<(OpenHold, i64)>> {
+    if !readable(storage.pool()).await? {
+        return Ok(Vec::new());
+    }
+    reopen_needed(storage, now).await
+}
+
+/// [`reopen_alive`] on a store known to hold the record's tables.
+pub(super) async fn reopen_needed(storage: &StorageSqlx, now: i64) -> Result<Vec<(OpenHold, i64)>> {
+    let mut reopened = Vec::new();
+    for (hold, earlier_end) in alive_again(storage.pool()).await? {
+        if reopen_released(storage, &hold.txid, now).await? {
+            let opened_at = now;
+            reopened.push((OpenHold { opened_at, ..hold }, earlier_end));
         }
     }
-    Ok((open, released))
+    Ok(reopened)
 }
 
 /// Open again the hold of `txid` that the operator ended, its payment
@@ -47,7 +73,7 @@ pub async fn holds_to_close(reader: &SqlitePool) -> Result<(Vec<OpenHold>, Vec<(
 /// # Errors
 ///
 /// A failed write.
-pub async fn reopen_released(storage: &StorageSqlx, txid: &str, now: i64) -> Result<bool> {
+async fn reopen_released(storage: &StorageSqlx, txid: &str, now: i64) -> Result<bool> {
     let reopened = sqlx::query(
         "UPDATE refusal_holds SET ended_at = NULL, ended_by = NULL, opened_at = ? \
          WHERE txid = ? AND ended_by = 'operator'",
