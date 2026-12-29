@@ -1314,8 +1314,8 @@ fn unproven_word(reading: &CreatorReading, opts: &GateOptions) -> String {
 /// judge it: under a scoped word, whose scope it is not told; for a payment
 /// already made, whose coins it does not read again (`sendWith`); where its
 /// own record holds the payment as proven while our headers do not; and for a
-/// coin named in `inputs` that is no change of ours, whose word it does not
-/// ask for there.
+/// coin named in `inputs` that is no change of ours, which keeps this line's
+/// hold until the library's one setting for a received payment answers it.
 fn beyond_the_word(
     reading: &CreatorReading,
     origin: Origin,
@@ -1971,11 +1971,15 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
                     let judged = coin_hold(reading, &dead, origin, &txid, opts);
                     // The library judges a received coin it does not hold as
                     // proven, but it is not told a word's scope, and it
-                    // judges no coin of a payment already made. Nor does it ask
-                    // for the word of a coin that is no change of ours: its
-                    // `inputs` path reads the node's word alone (toolbox
+                    // judges no coin of a payment already made. A coin that is
+                    // no change of ours, named in `inputs`, keeps this wallet's
+                    // hold as on every other road of this line: the library's
+                    // `inputs` path reads the node's word alone today (toolbox
                     // `create_action/inputs.rs:60-73`; `must_spend.rs:157`
-                    // asks). This line goes the day that path asks too.
+                    // reads the caller's word too), and whether such a coin is
+                    // spent or refused with no word is becoming ONE setting of
+                    // the library's (`received_take`, its issue 1088). This line
+                    // goes with the pin of that change, at either value.
                     let ours = by.is_some()
                         || opts.allow_pending.is_on()
                         || r.get::<i64, _>("change") == 0
