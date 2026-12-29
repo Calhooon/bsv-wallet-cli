@@ -59,7 +59,8 @@ pub fn setting_note(name: &str) -> Option<&'static str> {
     Some(match name {
         "BROADCAST_RECONCILE" => {
             "the served pass asks for proofs, announces again and holds; it ends no payment and \
-             frees no coin (`bsv-wallet reconcile-broadcasts --execute` does)"
+             frees no coin (`bsv-wallet reconcile-broadcasts --execute` does); under `serve` it \
+             also starts the tasks that store the proofs, and with it off none is stored"
         }
         "BROADCAST_ABSENCE_MINUTES" => {
             "read by `reconcile-broadcasts`, `cleanup-abandoned` and `release-held` alone; no \
@@ -189,6 +190,9 @@ mod tests {
             o.tasks.review_proven_txs.enabled = false;
         });
         assert_eq!(no_demotion, (false, true));
+        // Under `serve` no send pass runs: the wallet's age act posts.
+        let served = Beside::served();
+        assert_eq!((served.follows_stale, served.posts), (true, false));
         assert_eq!((false, false), {
             let none = Beside::default();
             (none.follows_stale, none.posts)

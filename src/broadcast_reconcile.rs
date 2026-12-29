@@ -70,7 +70,9 @@
 //! unproven transactions holds a word, a broadcaster's word is a hint, and
 //! a proof is asked for one named transaction when a hint disagrees or its
 //! age is due), the refusal holds' close step and the spend guard's holds.
-//! It asks no chain index, and it ends no payment and frees no coin
+//! Where no library monitor runs it then starts four of the wallet library's
+//! own tasks, which store the proofs ([`crate::served_tasks`]).
+//! The pass itself asks no chain index, ends no payment and frees no coin
 //! ([`crate::monitor_host`] lists what is off and why). A transaction is
 //! retired only on the definitive absence (the broadcaster's own negative
 //! and every voting chain index's clean 404), which the served follow-up
