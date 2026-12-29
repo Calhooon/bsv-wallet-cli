@@ -139,7 +139,9 @@ pub(crate) async fn read_on(conn: &mut SqliteConnection, txid: &str) -> Result<B
 /// none kept, the word of the replay, whose own re-ask then looks for the
 /// payment's own proof. Where the row keeps something else than `was` by now,
 /// another writer was here since the read: nothing is written, and the answer
-/// is `false`.
+/// is `false`. So it is where another task proved the payment meanwhile in a
+/// block whose header `headers` does not hold: no word can be given beside
+/// that path, and the caller's next look reads it.
 ///
 /// The one place a competitor's proof leaves a row. A write without the proof
 /// `was` had opens again, itself, the holds that proof ended, so no order of
@@ -180,6 +182,7 @@ pub async fn keep<V: WalletServices + ?Sized>(
     let view = (&opts.params(), &*headers);
     let joined = Box::pin(writers::joined(storage, &mut tx, (&row, &state), view)).await?;
     let (row, state) = match &joined {
+        Some(both) if both.unread => return Ok(false),
         Some(both) => (&both.row, &both.state),
         None => (&row, &state),
     };

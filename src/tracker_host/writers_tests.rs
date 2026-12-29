@@ -4,14 +4,15 @@
 //! SQLite and the toolbox's mock services; nothing reaches the network.
 
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::BROADCAST_STATUS_MINED;
 
 use super::tests::{
-    event_header, header, header_with_hash, mined_at_900, opts, path_of, proof_answer, proven_coin,
-    wallet_storage, FixedClock,
+    event_header, header, header_with_hash, insert_tx, mined_at_900, opts, path_of, proof_answer,
+    proven_coin, wallet_storage, FixedClock,
 };
 use super::*;
 use crate::test_support::first_headers::{During, FirstHeaders};
-use crate::test_support::fixture_txid;
+use crate::test_support::{fixture_txid, p2pkh, raw_tx, txid_of};
 
 /// The payment's first block, and the one it is proved in again.
 const OLD: Height = 900;
@@ -151,4 +152,85 @@ async fn an_adoption_whose_path_failed_keeps_the_one_another_pass_checked() {
     assert!(services.other_ran());
     assert_eq!(report.adopted_proof_failed, [payment.clone()]);
     assert_proved_again(&storage, &payment).await;
+}
+
+/// The write that keeps a competitor's proof loads an unproven payment and
+/// reads the competitor's block; a pass of another process proves the
+/// payment itself at 901 meanwhile. Nothing is kept over that proof, and the
+/// answer says so: the row stays `mined` at its height, and the judge's next
+/// look, which reads that block too, keeps the competitor beside it.
+#[tokio::test]
+async fn a_competitor_kept_while_the_payment_was_proved_leaves_the_proof_its_word() {
+    let coin = fixture_txid(0x31);
+    let ours = raw_tx(&[(&coin, 0)], &[(900, p2pkh([0x41; 20]))]);
+    let theirs = raw_tx(&[(&coin, 0)], &[(700, p2pkh([0x42; 20]))]);
+    let (payment, competitor) = (txid_of(&ours), txid_of(&theirs));
+    let (storage, user) = wallet_storage().await;
+    insert_tx(&storage, user, &payment, "unproven").await;
+    sqlx::query("UPDATE transactions SET raw_tx = ? WHERE txid = ?")
+        .bind(&ours)
+        .bind(&payment)
+        .write_on(&storage)
+        .await
+        .unwrap();
+    let now = 1_800_000_000;
+    storage
+        .record_broadcast_status(&payment, "arcade", BROADCAST_STATUS_MINED)
+        .await
+        .unwrap();
+    // The payment's row, unproven, and the judge's read of it.
+    ensure_tables(&storage).await.unwrap();
+    door_word(&storage, &payment).await;
+
+    let services = MockWalletServices::new();
+    moved_headers(&services, &payment);
+    let block = header(OLD, &competitor, 0);
+    let header_hash = header_of(&block.to_binary()).unwrap().hash;
+    services.set_header_for_height(block);
+    let none = beaten::Beaten::default();
+    let kept = beaten::Beaten {
+        proof: Some(beaten::CompetitorProof {
+            txid: competitor.clone(),
+            raw: hex::encode(&theirs),
+            path: path_of(&competitor, OLD),
+            height: OLD,
+            header_hash,
+        }),
+        ..Default::default()
+    };
+    let pass = proves_again(storage.clone(), payment.clone(), now, 1);
+    let services = FirstHeaders::meanwhile(services, During::Header(OLD), pass);
+    let (opts, rows) = (opts(), (&none, &kept));
+    let mut headers = HeaderSnapshot::take(&services, []).await;
+    let first = beaten::keep(
+        &storage,
+        &services,
+        &mut headers,
+        &opts,
+        &payment,
+        rows,
+        now + 2,
+    )
+    .await;
+    assert!(services.other_ran());
+    assert_proved_again(&storage, &payment).await;
+    assert!(!first.unwrap(), "it kept nothing, and says so");
+    assert_eq!(beaten::read(&storage, &payment).await.unwrap(), none);
+
+    let next = beaten::keep(
+        &storage,
+        &services,
+        &mut headers,
+        &opts,
+        &payment,
+        rows,
+        now + 3,
+    )
+    .await;
+    assert!(next.unwrap());
+    assert_eq!(beaten::read(&storage, &payment).await.unwrap(), kept);
+    let (row, height) = proved_row(&storage, &payment).await;
+    let word = row.stored_word.as_deref();
+    assert_eq!((word, height), (Some("mined"), Some(NEW)));
+    assert_eq!(row.bump, Some(path_of(&payment, NEW)));
 }
