@@ -112,6 +112,7 @@ pub(crate) async fn broadcast_claim<V: WalletServices>(
         return Err(anyhow!(refusal));
     }
 
+    // An `unrecorded` answer needs nothing more here: `post` warned, and the payment stays held.
     let posted = host_post::post(storage, services, &beef, &claim_txid)
         .await
         .map_err(|e| anyhow!("broadcast failed: {e}"))?;
