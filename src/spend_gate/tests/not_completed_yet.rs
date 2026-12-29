@@ -1,45 +1,61 @@
 //! A received coin R1 the tracker reads as mined while the wallet library has
-//! not completed its transaction yet: a plain spend reaches nothing its caller
-//! did not ask for, and the caller's word reaches it at once (#746). Real
-//! SQLite and the toolbox's mock services; nothing reaches the network.
+//! not completed its transaction yet, beside a coin that waits: no plain spend
+//! gets from R1 what its caller did not ask for (#746). Real SQLite and the
+//! toolbox's mock services; nothing reaches the network.
 
 use bsv_sdk::primitives::PrivateKey;
-use bsv_wallet_toolbox::MonitorStorage;
+use bsv_sdk::wallet::CreateActionResult;
+use bsv_wallet_toolbox::storage::ReceivedWord;
+use bsv_wallet_toolbox::{MonitorStorage, WriteOne};
 
-use super::library_received::Mocked;
+use super::library_received::{assert_payment_held, input, Mocked};
 use super::received_rule::{
     no_word, pay_signed, spender_of, the_library_completes, tracker_proves_received,
     wallet_with_received, word, TIP,
 };
-use super::{create_action, create_action_from, pay, AllowPending, GateError, GateOptions};
+use super::{
+    create_action, create_action_from, pay, take_at, AllowPending, GateError, GateOptions,
+    ReceivedTake,
+};
 
-/// The two roads to a coin.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Road {
-    /// The library picks among the coins offered.
-    Pick,
-    /// `send --from` names the coin.
-    From,
+/// A wallet of R1 (9,000), mined to the tracker alone, and another received
+/// payment of `beside` that a node holds; their txids.
+async fn r1_beside(beside: u64) -> (Mocked, String, String) {
+    let (wallet, mut txids) = wallet_with_received(&PrivateKey::random(), &[9_000, beside]).await;
+    tracker_proves_received(&wallet, &txids[0], TIP - 1).await;
+    let other = txids.remove(1);
+    (wallet, txids.remove(0), other)
 }
 
-/// A signed payment of `satoshis` by `road`, `coin` named where the road names
-/// one.
+/// [`r1_beside`], the other payment R2 on record as one that arrived over a
+/// parent with no proof.
+async fn r1_and_r2() -> (Mocked, String) {
+    let (wallet, _, r2) = r1_beside(5_000).await;
+    let over = "UPDATE action_records SET over_unproven = 1 WHERE txid = ?";
+    let over = sqlx::query(over).bind(&r2).write_on(wallet.storage()).await;
+    assert_eq!(over.unwrap().rows_affected(), 1);
+    (wallet, r2)
+}
+
+/// A payment of 1,000 naming `txid`.0 in `inputs`.
+async fn naming(
+    wallet: &Mocked,
+    txid: &str,
+    gate: &GateOptions,
+) -> Result<CreateActionResult, GateError> {
+    let mut args = pay_signed(1_000, None);
+    args.inputs = Some(vec![input(txid)]);
+    create_action(wallet, args, "gate.local", gate).await
+}
+
+/// A signed payment of `satoshis`, by the pick or by `--from` `named`.
 async fn paid(
     wallet: &Mocked,
     satoshis: u64,
-    road: Road,
-    coin: &(String, u32),
-    gate: &GateOptions,
-) -> Result<(), GateError> {
+    named: &[(String, u32)],
+) -> Result<CreateActionResult, GateError> {
     let args = pay_signed(satoshis, None);
-    let made = match road {
-        Road::Pick => create_action(wallet, args, "gate.local", gate).await,
-        Road::From => {
-            let named = std::slice::from_ref(coin);
-            create_action_from(wallet, args, "gate.local", gate, named).await
-        }
-    };
-    made.map(|made| assert!(made.tx.is_some(), "signed"))
+    create_action_from(wallet, args, "gate.local", &no_word(), named).await
 }
 
 /// The actions this wallet made.
@@ -50,104 +66,125 @@ async fn made(wallet: &Mocked) -> i64 {
         .unwrap()
 }
 
-/// The refusal of a plain spend: short of funds by the pick, by name (`why`)
-/// from `--from`.
-fn assert_refused(road: Road, answer: Result<(), GateError>, why: &str) {
-    match (road, answer.expect_err("a plain spend is refused")) {
-        (Road::Pick, GateError::Refused(refusal)) => {
-            assert_eq!(refusal.code(), "INSUFFICIENT_FUNDS");
-        }
-        (Road::From, GateError::Wallet(err)) => {
-            assert!(err.to_string().contains(why), "{err}");
-        }
-        (_, other) => panic!("{road:?}: {other:?}"),
-    }
+/// At the default, R2 as the wallet's change, named in `inputs`: a plain spend
+/// is refused by the owner's ruling. The word passes that rule and meets the
+/// library's next one: change is never named in `inputs`.
+#[tokio::test]
+async fn beside_r1_a_plain_spend_naming_a_payment_over_an_unproven_parent_is_held() {
+    let (wallet, r2) = r1_and_r2().await;
+    let plain = naming(&wallet, &r2, &no_word()).await;
+    let Err(GateError::Wallet(err)) = plain else {
+        panic!("not the library's answer: {plain:?}");
+    };
+    assert_payment_held(&err, &r2, ReceivedWord::Node);
+    let asked = naming(&wallet, &r2, &word()).await.unwrap_err();
+    assert!(asked.to_string().contains("unmanaged input"), "{asked}");
+    assert_eq!(
+        (made(&wallet).await, spender_of(&wallet, &r2).await),
+        (0, None)
+    );
 }
 
-/// R1 (9,000) mined to the tracker alone, beside C1, this wallet's own change
-/// built on another received payment (20,000) that a node merely holds:
-/// (wallet, R1's txid, the payment's txid, C1).
-async fn r1_beside_c1() -> (Mocked, String, String, (String, u32)) {
-    let (wallet, mut txids) = wallet_with_received(&PrivateKey::random(), &[9_000, 20_000]).await;
-    let (payment, r1) = (txids.remove(1), txids.remove(0));
-    tracker_proves_received(&wallet, &r1, TIP - 1).await;
+/// The two halves of the ruling at that door, R2 a coin a caller may name in
+/// `inputs` (no change of the wallet's): refused plain, taken under the word.
+#[tokio::test]
+async fn beside_r1_an_unmanaged_payment_over_an_unproven_parent_asks_for_the_word() {
+    let (wallet, r2) = r1_and_r2().await;
+    let unmanaged = sqlx::query("UPDATE outputs SET change = 0 WHERE txid = ?").bind(&r2);
+    unmanaged.write_on(wallet.storage()).await.unwrap();
+    let plain = naming(&wallet, &r2, &no_word()).await;
+    assert!(matches!(plain, Err(GateError::Refused(_))), "{plain:?}");
+    assert_eq!(
+        (made(&wallet).await, spender_of(&wallet, &r2).await),
+        (0, None)
+    );
+    naming(&wallet, &r2, &word()).await.expect("under the word");
+    assert!(spender_of(&wallet, &r2).await.is_some());
+}
+
+/// The same two halves by `--from`.
+#[tokio::test]
+async fn beside_r1_from_a_payment_over_an_unproven_parent_asks_for_the_word() {
+    let (wallet, r2) = r1_and_r2().await;
+    let named = [(r2.clone(), 0)];
+    paid(&wallet, 1_000, &named).await.expect_err("held");
+    assert_eq!(
+        (made(&wallet).await, spender_of(&wallet, &r2).await),
+        (0, None)
+    );
+    let args = pay_signed(1_000, None);
+    let asked = create_action_from(&wallet, args, "gate.local", &word(), &named).await;
+    asked.expect("under the word");
+    assert!(spender_of(&wallet, &r2).await.is_some());
+}
+
+/// Where a received coin waits for its proof (`take`), so does C1, this
+/// wallet's own change built on one: beside R1 neither the pick nor `--from`
+/// (`by_name`) takes it, and both do once the payment is proven.
+async fn change_on_an_unmined_payment_waits(take: ReceivedTake, by_name: bool) {
+    let (wallet, r1, payment) = r1_beside(20_000).await;
     let scope = AllowPending::ReceivedOnly(vec![(payment.clone(), 0)]);
     let scoped = no_word().with_allow_pending(scope);
     let first = create_action(&wallet, pay(1_000), "gate.local", &scoped).await;
     let first = first.unwrap().txid.expect("signed").to_string();
     let taken = wallet.storage().mark_transaction_seen_on_network(&first);
     assert!(taken.await.unwrap(), "the network has it");
-    let vout: u32 = sqlx::query_scalar(
+    let c1: u32 = sqlx::query_scalar(
         "SELECT vout FROM outputs WHERE txid = ? AND change = 1 ORDER BY satoshis DESC",
     )
     .bind(&first)
     .fetch_one(wallet.storage().pool())
     .await
     .unwrap();
-    assert_eq!(spender_of(&wallet, &r1).await, None);
-    (wallet, r1, payment, (first, vout))
-}
+    take_at(wallet.storage(), take).await;
 
-/// Beside R1, a spend only C1 can cover: refused plain with nothing signed,
-/// taken at once under the caller's word, and taken plain once the library has
-/// completed the payment C1 stands on, R1 still waiting.
-async fn change_on_an_unmined_payment(road: Road) {
-    // More than R1 holds, so the pick needs C1; by name any amount does.
-    let satoshis = if road == Road::Pick { 12_000 } else { 500 };
-
-    let (wallet, _, _, c1) = r1_beside_c1().await;
-    let asked = paid(&wallet, satoshis, road, &c1, &word()).await;
-    asked.expect("under the caller's word");
-
-    let (wallet, r1, payment, c1) = r1_beside_c1().await;
+    let c1 = [(first, c1)];
+    // More than R1 holds: the pick needs C1.
+    let (named, satoshis): (&[_], _) = if by_name { (&c1, 500) } else { (&[], 12_000) };
     let before = made(&wallet).await;
-    let plain = paid(&wallet, satoshis, road, &c1, &no_word()).await;
-    assert_refused(road, plain, "stands on a received coin not yet proven");
+    let answer = paid(&wallet, satoshis, named).await.map(|m| m.txid);
+    let refused = answer.expect_err("C1 waits");
+    if by_name {
+        let why = "stands on a received coin not yet proven";
+        assert!(refused.to_string().contains(why), "{refused}");
+    } else {
+        let GateError::Refused(refusal) = refused else {
+            panic!("not a shortfall: {refused:?}");
+        };
+        assert_eq!(refusal.code(), "INSUFFICIENT_FUNDS");
+    }
     assert_eq!(made(&wallet).await, before, "nothing signed");
 
     the_library_completes(&wallet, &payment).await;
-    let plain = paid(&wallet, satoshis, road, &c1, &no_word()).await;
-    plain.expect("its payment is completed");
+    paid(&wallet, satoshis, named).await.expect("proven");
     assert_eq!(spender_of(&wallet, &r1).await, None, "R1 still waits");
 }
 
 #[tokio::test]
-async fn beside_r1_change_on_an_unmined_payment_is_not_picked_with_no_word() {
-    change_on_an_unmined_payment(Road::Pick).await;
+async fn beside_r1_change_on_an_unmined_payment_is_not_picked_at_node_counted() {
+    change_on_an_unmined_payment_waits(ReceivedTake::NodeCounted, false).await;
 }
 
 #[tokio::test]
-async fn beside_r1_change_on_an_unmined_payment_is_not_taken_by_name_with_no_word() {
-    change_on_an_unmined_payment(Road::From).await;
-}
-
-/// R1 itself: refused plain until the library completes its payment, then
-/// taken; under the caller's word taken at once.
-async fn r1_itself(road: Road) {
-    for asked in [true, false] {
-        let (wallet, txids) = wallet_with_received(&PrivateKey::random(), &[9_000]).await;
-        let r1 = (txids[0].clone(), 0);
-        tracker_proves_received(&wallet, &r1.0, TIP - 1).await;
-        let gate = if asked { word() } else { no_word() };
-        if !asked {
-            let plain = paid(&wallet, 1_000, road, &r1, &gate).await;
-            assert_refused(road, plain, "the action does not name underReceivedRule");
-            assert_eq!(made(&wallet).await, 0, "nothing signed");
-            assert_eq!(spender_of(&wallet, &r1.0).await, None);
-            the_library_completes(&wallet, &r1.0).await;
-        }
-        let taken = paid(&wallet, 1_000, road, &r1, &gate).await;
-        taken.unwrap_or_else(|err| panic!("{road:?}, asked {asked}: {err}"));
-        assert!(spender_of(&wallet, &r1.0).await.is_some());
-    }
+async fn beside_r1_change_on_an_unmined_payment_is_not_named_at_node_counted() {
+    change_on_an_unmined_payment_waits(ReceivedTake::NodeCounted, true).await;
 }
 
 #[tokio::test]
-async fn r1_is_picked_with_no_word_only_once_the_library_completes_it() {
-    r1_itself(Road::Pick).await;
+async fn beside_r1_change_on_an_unmined_payment_is_not_picked_at_checked_proof() {
+    change_on_an_unmined_payment_waits(ReceivedTake::CheckedProof, false).await;
 }
 
 #[tokio::test]
-async fn r1_is_taken_by_name_with_no_word_only_once_the_library_completes_it() {
-    r1_itself(Road::From).await;
+async fn beside_r1_change_on_an_unmined_payment_is_not_named_at_checked_proof() {
+    change_on_an_unmined_payment_waits(ReceivedTake::CheckedProof, true).await;
+}
+
+/// At the default a spend of R1 and of a coin a node merely holds, together.
+#[tokio::test]
+async fn at_the_default_r1_and_a_coin_a_node_holds_are_spent_together() {
+    let (wallet, r1, held) = r1_beside(5_000).await;
+    paid(&wallet, 11_000, &[]).await.expect("both cover it");
+    assert!(spender_of(&wallet, &r1).await.is_some());
+    assert!(spender_of(&wallet, &held).await.is_some());
 }
