@@ -222,7 +222,9 @@ module.exports = {
         sql(walletC, `UPDATE proven_tx_reqs SET created_at = datetime(created_at, '-1 hour'), history = json_set(history, '$.offers.lastAt', '2026-01-01T00:00:00Z') WHERE txid = '${txid}'`);
         await new Promise(resolve => setTimeout(resolve, 1500));
         await stub('/reject', { count: 1 });
-        const ticked = run(walletC, ['tick']);
+        let ticked = run(walletC, ['tick']);
+        // C's own `serve` was at the library's tasks: the turn is skipped, and asked for again.
+        for (let i = 0; i < 5 && ticked.stdout.startsWith('skipped:'); i++) ticked = run(walletC, ['tick']);
         const offered = await stub('/reject');
         await stub('/reject', { count: 0 });
         assert(offered.rejectNext === 0, `offer ${nth}: the pass offered the payment again and the stub refused it (tick exit ${ticked.status}): ${ticked.stdout} ${ticked.stderr}`);
