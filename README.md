@@ -1248,9 +1248,9 @@ a broadcaster is on record as having taken though both words still say it is
 dead (a payment already `failed` when it was released, its coins not yet
 returned), logging `refusal_hold_reopened_after_release` at error. A beaten
 payment is judged by its two words alone. The step asks no service whether a
-released payment is alive: it reads what the wallet already heard. Stop the daemon for a
-release where that is possible. A payment left `failed` with its request
-`sending` after a `sending` refusal is a release that met a post: its hold
+released payment is alive: it reads what the wallet already heard. Stop the
+daemon for a release where that is possible. A payment left `failed` with its
+request `sending` after a `sending` refusal is a release that met a post: its hold
 stands, and the close step's `refusal_hold_breach` line says that state; for
 one left `failed` that a broadcaster took, the line says that.
 
