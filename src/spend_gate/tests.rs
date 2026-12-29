@@ -29,6 +29,7 @@ mod received_rule;
 mod refusal_hold;
 mod retaken;
 mod send_with;
+mod served_change;
 mod user_scope;
 
 const LOCK: &str = "76a914dbc0a7c84983c5bf199b7b2d41b3acf0408ee5aa88ac";
