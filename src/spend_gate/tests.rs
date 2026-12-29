@@ -1022,17 +1022,28 @@ async fn a_lost_coin_beside(
 }
 
 /// #165 under `acceptDelayedBroadcast`, only a lost coin could cover the
-/// payment: refused for funds, nothing offered or listed, nothing allocated.
+/// payment: the refusal holds it `lost` and nothing is allocated.
 #[tokio::test]
-async fn under_delayed_broadcast_a_lost_coin_alone_is_refused_for_funds() {
-    let (wallet, (_, lost_id), _) = a_lost_coin_beside(None).await;
+async fn under_delayed_broadcast_a_lost_coin_alone_is_refused_lost() {
+    let (wallet, (lost, lost_id), _) = a_lost_coin_beside(None).await;
     let Err(GateError::Refused(refusal)) =
         create_action(&wallet, delayed(), "gate.local", &opts(1, true)).await
     else {
         panic!("the lost coin was offered");
     };
-    assert_eq!(refusal.code(), "INSUFFICIENT_FUNDS");
-    assert_eq!((refusal.offered_satoshis, refusal.held.len()), (0, 0));
+    let held: Vec<_> = refusal
+        .held
+        .iter()
+        .map(|c| (c.outpoint.clone(), c.word.as_str(), c.reason.as_str()))
+        .collect();
+    assert_eq!(
+        held,
+        vec![(
+            format!("{lost}.0"),
+            "lost",
+            "lost: the store marks it not spendable"
+        )]
+    );
     assert_eq!(
         spent_by(wallet.storage(), lost_id).await,
         None,

@@ -330,9 +330,87 @@ async fn a_relinquished_coin_is_not_marked() {
     assert_eq!(row(&world, id).await, (1, None));
 }
 
+/// The reason a person short of funds reads for a coin `way` marked.
+fn told(way: Way) -> &'static str {
+    match way {
+        Way::Guard => {
+            "lost: the store marks it not spendable; the spend guard holds it: no status source \
+             holds its transaction yet"
+        }
+        _ => super::LOST,
+    }
+}
+
+/// The word and the reason of each entry of the refusal's `held` for `txid`.0.
+fn entries(body: &serde_json::Value, txid: &str) -> Vec<(String, String)> {
+    let held = body["held"].as_array().unwrap().iter();
+    held.filter(|coin| coin["outpoint"] == format!("{txid}.0"))
+        .map(|coin| {
+            let text = |key: &str| coin[key].as_str().unwrap().to_string();
+            (text("word"), text("reason"))
+        })
+        .collect()
+}
+
+/// The pick's refusal for funds, as the route serves it: nothing offered, and
+/// the message counts the coins its list names.
+async fn short(world: &World) -> serde_json::Value {
+    let answer = create_action(&world.wallet, pay(1_000), "gate.local", &opts(1, true)).await;
+    let (status, body) = served_gate_error(answer.unwrap_err()).await;
+    println!("short of funds: {status} {body}");
+    assert_eq!((status, &body["code"]), (402, &"INSUFFICIENT_FUNDS".into()));
+    assert_eq!(body["offeredSatoshis"], 0);
+    let count = body["held"].as_array().unwrap().len();
+    let said = format!("0 sats offered, {count} coin(s) held back");
+    assert!(body["message"].as_str().unwrap().contains(&said), "{body}");
+    body
+}
+
+/// A spend the wallet can pay beside a marked coin is made, whoever marked it,
+/// and the marked coin is as it was: the listing is a refusal's alone.
+#[tokio::test]
+async fn a_spend_beside_a_marked_coin_is_made() {
+    for way in WAYS {
+        let world = lost(way, false).await;
+        let made = create_action(&world.wallet, pay(1_000), "gate.local", &opts(1, true)).await;
+        assert!(made.unwrap().txid.is_some(), "{way:?}");
+        assert_eq!(row(&world, world.named.1).await, (0, None), "{way:?}");
+        assert!(row(&world, world.other).await.1.is_some(), "{way:?}");
+    }
+}
+
+/// A marked coin another record holds too is listed once: frozen by that word;
+/// under a refused payment's hold, as marked, the reason that was read first.
+#[tokio::test]
+async fn a_marked_coin_held_twice_is_listed_once() {
+    let world = lost(Way::Reconcile, false).await;
+    let (txid, _) = world.named.clone();
+    flag(&world, world.other, false).await;
+    let storage = world.wallet.storage();
+    crate::store::refusal_hold::ensure_schema(storage)
+        .await
+        .unwrap();
+    for sql in [
+        "INSERT INTO refusal_holds (txid, opened_at, road, reason, held_inputs, held_satoshis) \
+         SELECT printf('%064x', 7), 100, 'daemon', 'a test', 1, 50000 WHERE ? <> ''",
+        "INSERT INTO refusal_hold_inputs (txid, source_txid, vout, satoshis) \
+         SELECT printf('%064x', 7), ?, 0, 50000",
+    ] {
+        let write = sqlx::query(sql).bind(&txid);
+        write.write_on(storage).await.unwrap();
+    }
+    let said = |word: &str, why: &str| vec![(word.to_string(), why.to_string())];
+    let body = short(&world).await;
+    assert_eq!(entries(&body, &txid), said("lost", super::LOST));
+    super::freeze(storage, &txid, 7).await;
+    let body = short(&world).await;
+    assert_eq!(entries(&body, &txid), said("frozen", super::FROZEN));
+}
+
 /// THE DOOR'S ANSWER for a coin marked not spendable, by the pick, named in
 /// `inputs` and by `--from`: the library's, whoever marked it, with nothing
-/// written. The spend guard's coin named in `inputs` is played without a
+/// written. Short of funds, the person is told of the marked change that could
+/// have paid and of who marked it. The spend guard's coin named in `inputs` is played without a
 /// stored parent, so the library asks for that first.
 #[tokio::test]
 async fn the_door_answers_for_a_coin_marked_not_spendable() {
@@ -347,12 +425,11 @@ async fn the_door_answers_for_a_coin_marked_not_spendable() {
             flag(&world, world.other, false).await;
             let before = all_of(&world).await;
 
-            let answer = create_action(&world.wallet, pay(1_000), "gate.local", &gate).await;
-            let (status, body) = served_gate_error(answer.unwrap_err()).await;
-            println!("the pick, {case}: {status} {body}");
-            assert_eq!((status, &body["code"]), (402, &"INSUFFICIENT_FUNDS".into()));
-            assert_eq!(body["held"], serde_json::json!([]), "{case}");
-            assert_eq!(body["offeredSatoshis"], 0, "{case}");
+            let mut said = vec![("lost".to_string(), told(way).to_string())];
+            if basket_coin {
+                said.clear(); // Never picked, so never listed.
+            }
+            assert_eq!(entries(&short(&world).await, &txid), said, "{case}");
 
             let mut args = pay(1_000);
             args.inputs = Some(vec![named_input(&txid)]);
