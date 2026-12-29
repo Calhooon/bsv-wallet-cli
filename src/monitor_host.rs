@@ -2,10 +2,15 @@
 //! `serve-fleet --daemon` and `tick` alike: which of the library's passes
 //! run, and its pace for offering a payment again.
 //!
-//! Four passes are off. `unfail`, `purge`, `review_status` and
-//! `fail_abandoned` can each still end a payment, or free a coin it spends,
-//! while the payment may yet be mined. Each comes back on with the library
-//! commit that makes it safe (#746).
+//! Three passes are off. `unfail`, `purge` and `review_status` can each still
+//! end a payment, or free a coin it spends, while the payment may yet be
+//! mined. Each comes back on with the library commit that makes it safe
+//! (#746).
+//!
+//! `fail_abandoned` runs: it ends an action that was never signed or sent and
+//! frees its coins, and leaves one the library's record says was given to a
+//! broadcaster. Every post this wallet makes itself is on that record
+//! (`host_post`).
 //!
 //! `send_waiting` and `check_for_proofs` stay on, and post a waiting payment
 //! again at the library's pace, so the tracker's age act posts nothing beside
@@ -59,8 +64,9 @@ pub fn setting_note(name: &str) -> Option<&'static str> {
              timer retires on an absence"
         }
         "RECONCILE_ABANDONED" => {
-            "no effect in this version: the daemon does not reconcile abandoned payments (run \
-             `bsv-wallet cleanup-abandoned --execute`)"
+            "no effect in this version: an action never signed or sent is ended by the wallet \
+             library's own pass and its coins come free; an abandoned payment that was sent waits \
+             for `bsv-wallet cleanup-abandoned --execute`"
         }
         "SPEND_DEPTH" => {
             "read by the spend gate and this wallet's own holds; the wallet library does not \
@@ -105,14 +111,13 @@ fn offer_pace() -> OfferPace {
     }
 }
 
-/// `options` with the four passes off.
+/// `options` with the three passes off.
 fn with_passes_off(mut options: MonitorOptions) -> MonitorOptions {
     let tasks = &mut options.tasks;
     for task in [
         &mut tasks.unfail,
         &mut tasks.purge,
         &mut tasks.review_status,
-        &mut tasks.fail_abandoned,
     ] {
         *task = TaskConfig::disabled();
     }
@@ -133,20 +138,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_four_passes_are_off_and_every_other_is_as_the_library_sets_it() {
+    fn the_three_passes_are_off_and_every_other_is_as_the_library_sets_it() {
         let ours = with_passes_off(MonitorOptions::default()).tasks;
         assert!(!ours.unfail.enabled);
         assert!(!ours.purge.enabled);
         assert!(!ours.review_status.enabled);
-        assert!(!ours.fail_abandoned.enabled);
+        assert!(ours.fail_abandoned.enabled);
 
-        // The four put back, nothing else differs: `send_waiting` is on.
+        // The three put back, nothing else differs: `send_waiting` is on.
         let library = MonitorOptions::default().tasks;
         let mut back = ours;
         back.unfail = library.unfail.clone();
         back.purge = library.purge.clone();
         back.review_status = library.review_status.clone();
-        back.fail_abandoned = library.fail_abandoned.clone();
         assert_eq!(format!("{back:?}"), format!("{library:?}"));
         assert!(back.send_waiting.enabled);
     }

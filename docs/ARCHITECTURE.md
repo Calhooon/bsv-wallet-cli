@@ -270,8 +270,9 @@ hint and before the tick, so no step writes over one that nobody ran (#847):
 of the toolbox's couriers (`Courier`, `src/tracker_host.rs:321`), checked by
 the tracker against the snapshot; a hint that names competitors reads their
 proofs too, and an age posts the payment once to each broadcaster through the
-library's `host_post`, but only where the library's monitor does not run
-(`TickOptions::posts_by_age`): beside it the monitor's passes post. A row two tasks write at once is joined
+library's `host_post`, but only where the library's monitor does not post
+(`TickOptions::posts_by_age`). Every post this wallet makes itself goes through
+`src/host_post.rs`. A row two tasks write at once is joined
 (`src/tracker_host/writers.rs`). A proof also arrives pushed: Arcade's
 webhook (`arc_callback`, `src/server/mod.rs:328`; `ingest_arc_payload`,
 `src/arc_ingest.rs:61`, the toolbox's one judgment for the SSE frame and the
@@ -767,6 +768,7 @@ files of this pinned map.
 | `src/gift/claim.rs` | 236 | The signed claim transaction, pure | wallet host |
 | `src/gift/template_data.rs` | 9 | The compiled covenant's prefix and suffix (generated) | wallet host |
 | `src/gift/covenant_vectors.json` | | The covenant's vectors | wallet host |
+| `src/host_post.rs` | 85 | The one place this wallet posts by the chain services: the start, the post and the answer on the library's record | broadcaster client |
 | `src/test_support.rs` | 292 | A local server standing in for an explorer or a header service, counting requests | plumbing (tests) |
 | `src/LEARNING.md`, `src/server/LEARNING.md`, `src/commands/LEARNING.md` | | Per-directory dated lessons, from 2026-02-24 on; some predate the gate and the tracker host. The three per-directory guides that stood beside them went on 2026-12-27; what was still true of them is section 12 | docs |
 
@@ -900,8 +902,8 @@ not a variable.
 server and the served pass: use it for production. `serve` is the HTTP
 server and the served pass (every 60 s: the broadcasters' events, the
 tracker's pass, the holds' close step), with no monitor and no coin-count warning: use
-it for development. Four of the monitor's passes are off, `unfail`, `purge`,
-`review_status` and `fail_abandoned`, and it never ends a received payment by
+it for development. Three of the monitor's passes are off, `unfail`, `purge`
+and `review_status`, and it never ends a received payment by
 the count of its offers: `src/monitor_host.rs` says why, once, for `daemon` and
 `tick`. The header service publishes a feed of chain events (a
 new tip, a reorganisation). This is how the wallet reads it.
@@ -1029,6 +1031,7 @@ guards at the top of its own file.
 | `tests/arch_no_error_words.rs` (A8) | an error classified by its words (`e.to_string().contains(..)`), in any shipped file |
 | `tests/arch_tracker_doors.rs` (A9) | the tracker's switch that lets an ended transaction come back, which this host does not yet support |
 | `tests/arch_raw_writer.rs` (A10) | the store's raw writer, in shipped code or in a test: a write goes through `write_tx` or `WriteOne::write_on` |
+| `tests/arch_host_posts.rs` (A11) | a post to a broadcaster outside `src/host_post.rs`: one the wallet library's record does not hold, whose coins its `fail_abandoned` could free |
 | `tests/arch_sql_sites.rs` | a list of the tracker's stored words that misses one (a missing word misreads a coin) |
 | `tests/coin_table_writers.rs` | a new file that writes a coin table (`outputs`, `transactions`, `proven_tx_reqs`, `proven_txs`) |
 | `tests/http_client_holders.rs` | a new file that holds an HTTP client |
