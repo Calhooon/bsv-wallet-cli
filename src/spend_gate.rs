@@ -57,7 +57,7 @@
 //!    passes over a received coin whose transaction it does not hold as
 //!    `completed`. Without the word the gate hands over neither, and a coin
 //!    offered by 1. above whose transaction the toolbox has not completed
-//!    yet waits until it has (#746). A 0.15 store's
+//!    yet waits as `RECEIVED_TAKE` says ([`for_the_library`]). A 0.15 store's
 //!    records (`spend_gate_actions`, by txid or by reference) keep
 //!    answering; nothing writes them from 0.16.
 //!
