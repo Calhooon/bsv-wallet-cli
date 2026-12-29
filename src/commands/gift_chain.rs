@@ -55,8 +55,8 @@ pub(crate) struct ClaimPost {
 }
 
 /// Post the claim through the wallet's broadcasters (the ladder the wallet's
-/// own sends use, with its broadcast memory), never a post to an explorer. An error is "could not post"; a refusal
-/// is an answer.
+/// own sends use, with its broadcast memory), never a post to an explorer. An
+/// error is "could not post"; a refusal is an answer.
 ///
 /// The BEEF is the deposit and the claim. The deposit carries its merkle
 /// proof when the header service checks one for it (`get_merkle_path`
