@@ -26,13 +26,13 @@ use axum::response::IntoResponse;
 
 /// One wallet on its store, and what another program wrote to the file
 /// since: a second user (`owner`), its default basket and one coin.
-struct TwoUsers {
-    wallet: Wallet<StorageSqlx, MockWalletServices>,
+pub(super) struct TwoUsers {
+    pub(super) wallet: Wallet<StorageSqlx, MockWalletServices>,
     /// The wallet's own user and default basket.
     me: (i64, i64),
     /// The other program's user and its default basket.
     owner: (i64, i64),
-    txid: String,
+    pub(super) txid: String,
     output: i64,
     /// The other program, for what it writes later.
     program: AnotherProgram,
@@ -42,9 +42,9 @@ struct TwoUsers {
 
 /// The wallet alone on its store's file, before another program writes to
 /// it: the wallet, its user and default basket, and the store's folder.
-struct Alone {
-    wallet: Wallet<StorageSqlx, MockWalletServices>,
-    me: (i64, i64),
+pub(super) struct Alone {
+    pub(super) wallet: Wallet<StorageSqlx, MockWalletServices>,
+    pub(super) me: (i64, i64),
     dir: tempfile::TempDir,
 }
 
@@ -122,7 +122,7 @@ async fn holds_a_wallet(storage: &StorageSqlx, user: i64) {
     storage.write(held).await;
 }
 
-async fn one_wallet() -> Alone {
+pub(super) async fn one_wallet() -> Alone {
     let root = PrivateKey::random();
     let dir = tempfile::tempdir().unwrap();
     let (storage, me, basket) =
@@ -143,7 +143,7 @@ async fn one_wallet() -> Alone {
     }
 }
 
-async fn another_program_writes(alone: Alone) -> TwoUsers {
+pub(super) async fn another_program_writes(alone: Alone) -> TwoUsers {
     let program = AnotherProgram::on(&alone.dir).await;
     let owner = another_programs_user(&program).await;
     let txid = theirs();
