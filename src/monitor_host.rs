@@ -151,7 +151,8 @@ pub fn monitor<V: WalletServices + 'static>(
     services: Arc<V>,
     options: MonitorOptions,
 ) -> Result<Monitor<StorageSqlx, V>> {
-    let monitor = Monitor::with_offer_pace(storage, services, with_purge_off(options), offer_pace())?;
+    let monitor =
+        Monitor::with_offer_pace(storage, services, with_purge_off(options), offer_pace())?;
     Ok(monitor
         .unfail_without_recheck()
         .review_status_without_give_back())
