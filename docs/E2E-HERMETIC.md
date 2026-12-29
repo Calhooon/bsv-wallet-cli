@@ -86,7 +86,7 @@ forged coinbase (`POST /_stub/forge`: a BUMP claiming it alone in the recorded
 block at the last fixture height, whose root is not that header's) and the
 run is fatal unless the funder refuses it and its balance does not move. The proof itself is not stored at once: the
 toolbox's proof gate (`max_acceptable_proof_height`) opens under `serve` at the
-second look at the tip, a minute after the start (README, "The wallet library's
+second look at the tip, a minute or more after the first (README, "The wallet library's
 tasks under `serve`"), so the coin is a received unproven coin and the funder
 spends it under `allowPending: received`, exactly as every coin of the mainnet
 run is spent. Scenario 38 waits for the gate and spends with no such word.

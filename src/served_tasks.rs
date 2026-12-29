@@ -8,12 +8,16 @@
 //! tasks itself, one after the other, each pass:
 //!
 //! 1. the review of the stored proofs, at the first pass before anything is
-//!    observed and then at the library's own pace for it (ten minutes): the
-//!    one net for a block that left while the process was down;
+//!    observed and then at the library's own pace for it (ten minutes, from
+//!    the end of the last): the one net for a block that left while the
+//!    process was down;
 //! 2. the header task, given the tip the tracker's pass has just read. The
-//!    gate rises when two looks in a row see one tip, so a look is never made
-//!    sooner after the last than the library's own pace (a minute), whatever
-//!    the pass's interval;
+//!    gate rises when two looks in a row see one tip, a count and no clock, so
+//!    this process makes a look only in a pass that began the library's own
+//!    pace (a minute) or more after its last look ended, whatever the pass's
+//!    interval and however long a pass ran. The first look of a process is
+//!    made in its first pass, and the library counts it with the last one on
+//!    the store's record (the process before's, or a `tick`'s);
 //! 3. the reorg task, on the header task's queue, after each look;
 //! 4. the proof pass, which decides itself whether anything is due.
 //!
@@ -41,8 +45,8 @@ use bsv_wallet_toolbox::{
 };
 
 /// What a caller whose turn another holds says.
-pub const TURN_TAKEN: &str =
-    "another process of this wallet is running the wallet library's tasks; nothing done this time";
+pub const TURN_TAKEN: &str = "another process of this wallet is running the wallet library's \
+     tasks or a tracker pass; nothing done this time";
 
 /// The turn to run the library's tasks on the store at `db`: an advisory lock
 /// on the file `<db>.tasks.lock`, held until the answer is dropped, a killed

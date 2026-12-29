@@ -1,5 +1,5 @@
 - **Under `serve` the change of a received coin is spent with no word of the
-  caller, about a minute after the coin's block (#746).** Until now `serve`
+  caller, one to two minutes after the coin's block (#746).** Until now `serve`
   stored no merkle proof, so a payment never read `completed` and a plain
   `createAction` that needed the change of a received coin was answered 402
   `INSUFFICIENT_FUNDS` until `bsv-wallet tick` or `daemon` was run. `serve`, and

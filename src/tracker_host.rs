@@ -106,13 +106,14 @@
 //! The action's status is the toolbox's.
 //!
 //! One rule, not two: where the toolbox's monitor runs its reorg and review
-//! tasks (the daemon, [`TickOptions::beside`]), the follow-up of the
+//! tasks (the daemon), or the served pass starts them itself (`serve`,
+//! [`crate::served_tasks`]; [`TickOptions::beside`]), the follow-up of the
 //! episode is the toolbox's (bsv-wallet-toolbox-rs 0.10.0
 //! `reask_lost_proof`, run once right after the demotion that starts the
 //! episode), and this pass marks the row `monitor` and reads no status and
-//! announces nothing. Where no monitor runs (`serve`, `tracker-tick`), the
-//! follow-up is this pass's. Either way one status read and at most one
-//! announce per episode.
+//! announces nothing. Where neither task runs (`tracker-tick`, and `serve`
+//! with `CHAINTRACKS_URL=off`), the follow-up is this pass's. Either way one
+//! status read and at most one announce per episode.
 //!
 //! One re-ask is an announce, not a proof request: a transaction a
 //! broadcaster called not final (a forced `gift-claim` before its lock
