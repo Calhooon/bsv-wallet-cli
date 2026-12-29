@@ -1087,6 +1087,8 @@ async fn a_coin_whose_transaction_drew_an_immediate_refusal_is_not_selected() {
 #[tokio::test]
 async fn the_same_coin_is_selected_once_a_status_source_holds_its_transaction() {
     let (storage, root, p, coin) = refused_coin().await;
+    // Its parent is mined and proven, as `refused_coin` plants it.
+    crate::test_support::coins::arrived_over_proven(&storage, &p).await;
     crate::spend_guard::run(&storage).await.unwrap();
     assert_eq!(output_state(&storage, coin).await.0, 0, "held");
 
