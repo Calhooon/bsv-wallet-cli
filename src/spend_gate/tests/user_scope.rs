@@ -194,15 +194,10 @@ async fn a_second_identity_on_a_store_is_refused() {
     );
 }
 
-async fn refusal_response(w: &TwoUsers, txid: &str, scoped: bool) -> serde_json::Value {
-    let mut args = pay(1_000);
-    let gate = if scoped {
-        opts(1, true).with_allow_pending(AllowPending::ReceivedOnly(vec![(txid.into(), 0)]))
-    } else {
-        args.inputs = Some(vec![named_input(txid)]);
-        opts(1, true)
-    };
-    let (result, asked) = at_the_door(create_action(&w.wallet, args, "gate.local", &gate)).await;
+async fn refusal_response(w: &TwoUsers, txid: &str) -> serde_json::Value {
+    let gate = opts(1, true).with_allow_pending(AllowPending::ReceivedOnly(vec![(txid.into(), 0)]));
+    let door = create_action(&w.wallet, pay(1_000), "gate.local", &gate);
+    let (result, asked) = at_the_door(door).await;
     let err = result.unwrap_err();
     assert!(matches!(err, GateError::Scope(_)), "{err:?}");
     assert!(!asked, "the toolbox was asked");
@@ -214,12 +209,14 @@ async fn refusal_response(w: &TwoUsers, txid: &str, scoped: bool) -> serde_json:
     serde_json::from_slice(&body).unwrap()
 }
 
-async fn not_held(scoped: bool) {
+/// A coin named in `inputs` is the library's to answer (`not_held.rs`).
+#[tokio::test]
+async fn another_users_scoped_coin_is_not_held() {
     let w = two_users().await;
     let before = stored_rows(w.wallet.storage()).await;
     let absent = fixture_txid(0xcd);
-    let foreign = refusal_response(&w, &w.txid, scoped).await;
-    let missing = refusal_response(&w, &absent, scoped).await;
+    let foreign = refusal_response(&w, &w.txid).await;
+    let missing = refusal_response(&w, &absent).await;
     assert_eq!(foreign["code"], "VALIDATION_ERROR");
     let message = foreign["message"].as_str().unwrap();
     assert!(message.ends_with(NOT_HELD), "{foreign}");
@@ -234,16 +231,6 @@ async fn not_held(scoped: bool) {
 }
 
 #[tokio::test]
-async fn another_users_named_input_is_not_held() {
-    not_held(false).await;
-}
-
-#[tokio::test]
-async fn another_users_scoped_coin_is_not_held() {
-    not_held(true).await;
-}
-
-#[tokio::test]
 async fn only_the_owner_holds_and_is_offered_the_coin() {
     let w = two_users().await;
     let owner = w.owners();
@@ -251,7 +238,7 @@ async fn only_the_owner_holds_and_is_offered_the_coin() {
     let outpoints = [(w.txid.clone(), 0)];
     let named = [(w.txid.clone(), 0).into()];
     let plain = opts(1, true);
-    let held = assess_named(owner, w.wallet.services(), &plain, &named, &[], false)
+    let held = assess_named(owner, w.wallet.services(), &plain, &named, false)
         .await
         .unwrap();
     assert_eq!(
@@ -269,7 +256,7 @@ async fn only_the_owner_holds_and_is_offered_the_coin() {
     let scoped = plain.with_allow_pending(AllowPending::ReceivedOnly(outpoints.to_vec()));
     assert_eq!(check_scope(owner, &outpoints).await.unwrap(), None);
     assert!(
-        assess_named(owner, w.wallet.services(), &scoped, &named, &[], false)
+        assess_named(owner, w.wallet.services(), &scoped, &named, false)
             .await
             .unwrap()
             .is_empty()
@@ -367,7 +354,7 @@ async fn another_users_failed_transaction_leaves_our_child_offered() {
     assert_eq!(reason_of(&a, &child), None, "{:?}", a.held);
     assert_eq!(a.offered.len(), 1);
     let (coins, named) = (UserCoins::new(storage, me), [(child.clone(), 0).into()]);
-    let named = assess_named(coins, w.wallet.services(), &gate, &named, &[], false).await;
+    let named = assess_named(coins, w.wallet.services(), &gate, &named, false).await;
     assert!(named.unwrap().is_empty());
     let lineage = lineage_candidates(storage, me).await.unwrap();
     assert!(lineage.dead(&HashMap::new()).is_empty());

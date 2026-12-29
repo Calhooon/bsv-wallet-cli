@@ -108,7 +108,6 @@ async fn doors_at(
         services,
         opts,
         &[(txid.to_string(), vout).into()],
-        &[],
         false,
     )
     .await
@@ -326,7 +325,6 @@ async fn a_named_coin_of_a_dead_lineage_refuses_the_action_and_stores_nothing() 
         wallet.services(),
         &opts(1, true),
         &[(d, 0).into()],
-        &[],
         false,
     )
     .await
@@ -412,7 +410,6 @@ async fn named_pair(
         services,
         opts,
         &[(p.to_string(), 1).into(), (d.to_string(), 0).into()],
-        &[],
         false,
     )
     .await
@@ -765,7 +762,6 @@ async fn the_named_door_retries_with_the_allocations_header_calls() {
         &services,
         &gate,
         &[(d, 0).into()],
-        &[],
         true,
     )
     .await

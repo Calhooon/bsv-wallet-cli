@@ -117,14 +117,10 @@
 //! `403 INPUT_NOT_OFFERED`; the scoped word keeps its earlier domain check
 //! and its own 400. The tests separate the Lean's segment, where both
 //! doors agree, from that scoped domain. A named outpoint that
-//! is not a coin of this wallet is refused at the gate too, the caller's
-//! 400 ([`GateError::Scope`], [`NOT_HELD`]), before anything is stored or
-//! the toolbox asked (#166; the charter: a coin is an output of ours, and
-//! the door decides before the store is asked). The one outpoint left to
-//! the toolbox is the caller's own input whose transaction its `inputBEEF`
-//! carries whole (a covenant, a puzzle): not a coin of ours, and the
-//! toolbox checks the BEEF and the caller's signer fields, whose refusal the
-//! door carries (#746).
+//! is not a coin of this wallet is the toolbox's to answer (#746): it takes
+//! the caller's own input whose transaction its `inputBEEF` carries whole (a
+//! covenant, a puzzle), checks the BEEF and the caller's signer fields, and
+//! refuses any other, nothing written; the door carries its refusal.
 //!
 //! # The shape: the offer
 //!
@@ -999,9 +995,9 @@ pub enum GateError {
     /// The store or the header service failed under the gate.
     Gate(anyhow::Error),
     /// The caller's scoped word names a coin that is not a received coin
-    /// this wallet could spend (#63), or a named input is not a coin of
-    /// this wallet (#166), or its `inputBEEF` proves a transaction of
-    /// exactly 64 bytes (BRC-237): the caller's error, before the door.
+    /// this wallet could spend (#63), or its `inputBEEF` proves a
+    /// transaction of exactly 64 bytes (BRC-237): the caller's error,
+    /// before the door.
     Scope(String),
 }
 
@@ -1860,12 +1856,9 @@ impl From<&bsv_sdk::wallet::CreateActionInput> for NamedInput {
 /// payment a `sendWith` names; it and a live coin with flag 1 read their
 /// creator. Returns every named coin it
 /// holds. An outpoint that is
-/// not one of this wallet's outputs is not a coin of ours: the caller's
-/// error ([`GateError::Scope`], [`NOT_HELD`]), before a creator is read
-/// (#166), unless `carried` (the transactions the caller's `inputBEEF`
-/// carries whole, [`carried_txids`]) holds its transaction: the caller's own
-/// input (a covenant, a puzzle), left to the toolbox, its signer fields too
-/// (#746). When `retry` (the
+/// not one of this wallet's outputs is left to the toolbox (#746): the
+/// caller's own input, carried whole in its `inputBEEF`, or the toolbox's
+/// refusal. When `retry` (the
 /// named door's read) and the header service did not answer for a reading
 /// of the call (a creator's or a lineage candidate's), those readings are
 /// read once more after [`HEADER_RETRY_PAUSE`] (#59), through
@@ -1881,7 +1874,6 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
     services: &V,
     opts: &GateOptions,
     named: &[NamedInput],
-    carried: &[String],
     retry: bool,
 ) -> std::result::Result<Vec<HeldCoin>, GateError> {
     let storage = coins.storage;
@@ -1897,18 +1889,8 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
             .outpoint(&txid, *vout)
             .await
             .map_err(GateError::Gate)?;
-        match row {
-            Some(r) => named_coins.push((txid, *vout, r, input.payment.as_ref())),
-            None if input.payment.is_some() => {}
-            None if carried.contains(&txid) => {}
-            None => {
-                return Err(GateError::Scope(named_refusal(
-                    "inputs",
-                    &format!("{txid}.{vout}"),
-                    "a coin this wallet could spend",
-                    NOT_HELD,
-                )))
-            }
+        if let Some(r) = row {
+            named_coins.push((txid, *vout, r, input.payment.as_ref()));
         }
     }
     let withheld = Withheld::read(storage).await.map_err(GateError::Gate)?;
@@ -2243,11 +2225,10 @@ async fn build<V: WalletServices + Send + Sync + 'static>(
 ) -> std::result::Result<CreateActionResult, GateError> {
     let named: Vec<NamedInput> = args.inputs.iter().flatten().map(NamedInput::from).collect();
     if !named.is_empty() {
-        let carried = carried_txids(args.input_beef.as_deref());
         // A reading the header service did not answer for, a named coin's
         // creator or a lineage candidate, is read once more (#59), as the
         // allocation's are.
-        let held = assess_named(coins, wallet.services(), opts, &named, &carried, true).await?;
+        let held = assess_named(coins, wallet.services(), opts, &named, true).await?;
         from::reject_held(held)?;
     }
     // The action carries the word it was created under (R1 (d)) as its
@@ -2330,23 +2311,6 @@ fn action_rule_labels(args: &mut CreateActionArgs, rule: &AllowPending) {
     }
 }
 
-/// The transactions a caller's `inputBEEF` carries whole (not a txid-only
-/// entry): a named input over one of them that is not a coin of this wallet
-/// is the caller's own, left to the toolbox, which checks the BEEF. A BEEF
-/// that does not parse carries none.
-fn carried_txids(input_beef: Option<&[u8]>) -> Vec<String> {
-    input_beef
-        .and_then(|b| bsv_sdk::transaction::Beef::from_binary(b).ok())
-        .map(|beef| {
-            beef.txs()
-                .iter()
-                .filter(|t| t.tx().is_some())
-                .map(|t| t.txid().to_string())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// The header service's error a coin is held on.
 fn service_error(coin: &HeldCoin) -> Option<String> {
     coin.headers_fault.clone()
@@ -2359,8 +2323,7 @@ fn headers_error(reading: &CreatorReading) -> Option<String> {
 }
 
 /// Why a named outpoint is refused when it is not an output of this wallet:
-/// the one word for "not held", the scoped word's ([`check_scope`]) and a
-/// named input's ([`assess_named`]) alike (#166).
+/// the scoped word's ([`check_scope`]) and `--from`'s.
 pub const NOT_HELD: &str = "not a coin of this wallet";
 
 /// The caller's error for a coin it names (the 400 of [`GateError::Scope`]):

@@ -29,7 +29,8 @@
 //!   `guard_depth` where the reason names the depth).
 //! - the wallet library's own create step ([`librarys`]), where the gate
 //!   leaves a received coin not proven yet to it (#746): its refusal is the
-//!   door's answer.
+//!   door's answer. So is its refusal of a named coin the wallet does not
+//!   hold ([`not_held`]).
 //! - `assess_named` (a named input) and `assess` (the allocation's offer):
 //!   `offerable`, and `offerable_clause` from the hold's reason. A row with
 //!   `allow_received` true is asked under the plain word and under the
@@ -49,8 +50,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bsv_sdk::primitives::hash::sha256;
 use bsv_wallet_cli::spend_gate::{
-    assess, assess_named, hold_reason, lineage_candidates, AllowPending, GateError, GateOptions,
-    Origin, UserCoins, TOOLBOX_RECEIVED_LABEL,
+    assess, assess_named, hold_reason, lineage_candidates, AllowPending, GateOptions, Origin,
+    UserCoins, TOOLBOX_RECEIVED_LABEL,
 };
 use bsv_wallet_cli::tracker_host::{read_creators, TickOptions};
 use bsv_wallet_toolbox::storage::{AuthId, CreateActionDoor, WalletStorageWriter};
@@ -265,7 +266,6 @@ async fn a_named_inputs_status_hold_maps_to_its_record_or_creator_clause() {
             &built.services,
             &gate,
             &[(built.txid.clone(), built.vout).into()],
-            &[],
             false,
         )
         .await
@@ -392,6 +392,27 @@ async fn librarys(built: &Built, id: i64, opts: &GateOptions, named: bool) -> Op
     }
 }
 
+/// THE LIBRARY'S ANSWER for the row's coin named in `inputs`, where the
+/// wallet does not hold it: the Lean's clause.
+async fn not_held(built: &Built) -> &'static str {
+    let outpoint = format!("{}.{}", built.txid, built.vout);
+    let args = serde_json::json!({"description": "gate vectors",
+        "inputs": [{"outpoint": outpoint, "inputDescription": "no coin", "unlockingScriptLength": 1}],
+        "outputs": [{"lockingScript": "51", "satoshis": 1, "outputDescription": "one satoshi"}]});
+    let args = serde_json::from_value(args).unwrap();
+    let auth = AuthId::with_user_id(format!("02{}", "ab".repeat(32)), built.user);
+    let door = CreateActionDoor::default();
+    let answer = built.storage.create_action_at_door(&auth, args, door).await;
+    match answer.map_err(bsv_wallet_toolbox::storage::DoorRefusal::into_error) {
+        Err(bsv_wallet_toolbox::Error::ValidationError(why))
+            if why.contains("not found in storage") =>
+        {
+            "no coin"
+        }
+        other => panic!("{outpoint}: the library answered {other:?}"),
+    }
+}
+
 /// Whether the row's creator is a received payment the gate leaves to the
 /// library where it does not hold it.
 fn left_to_the_library(row: &Value) -> bool {
@@ -452,34 +473,26 @@ async fn creator_checks(checks: &mut Checks<'_>, built: &Built, origin: Origin) 
 async fn coin_checks(checks: &mut Checks<'_>, built: &Built) {
     let coin = [(built.txid.clone(), built.vout).into()];
     for (tag, opts) in &words(checks.row, built) {
-        // A coin the wallet does not hold is refused at the gate, the
-        // caller's error (#166): the Lean's 'no coin', not offerable.
-        let held = match assess_named(
+        let held = assess_named(
             UserCoins::new(&built.storage, built.user),
             &built.services,
             opts,
             &coin,
-            &[],
             false,
         )
         .await
-        {
-            Ok(held) => Some(held),
-            Err(GateError::Scope(_)) if built.output_id.is_none() => None,
-            Err(e) => panic!("{}: assess_named: {e}", checks.key),
-        };
+        .unwrap();
         let door = format!("assess_named{tag}");
         let left = left_to_the_library(checks.row);
-        let refused = match (built.output_id, held.as_deref()) {
-            (Some(id), Some([])) if left => librarys(built, id, opts, true).await,
+        let refused = match (built.output_id, held.as_slice()) {
+            (Some(id), []) if left => librarys(built, id, opts, true).await,
+            // A coin the wallet does not hold is the library's to refuse
+            // (#746): the Lean's 'no coin', not offerable.
+            (None, _) => Some(not_held(built).await),
             _ => None,
         };
-        checks.field(
-            &door,
-            "offerable",
-            &(refused.is_none() && held.as_ref().is_some_and(Vec::is_empty)),
-        );
-        let held = held.unwrap_or_default();
+        let offerable = refused.is_none() && held.is_empty();
+        checks.field(&door, "offerable", &offerable);
         if built.output_id.is_some() {
             let reason = held.first().map(|c| c.reason.as_str());
             let clause = refused.map_or_else(|| clause_of(reason), str::to_string);

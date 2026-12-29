@@ -181,7 +181,7 @@ async fn one_gate_read_costs_the_same_with_no_one_and_a_hundred_beaten_payments(
     read().await;
     let named = [(format!("{:064x}", 7), 0).into()];
     let (coins, opts) = (UserCoins::new(&storage, user), GateOptions::default());
-    let held = assess_named(coins, &services, &opts, &named, &[], false).await;
+    let held = assess_named(coins, &services, &opts, &named, false).await;
     assert!(held.is_ok(), "a coin of this wallet: {held:?}");
     tokio::time::sleep(Duration::from_millis(200)).await;
     let texts = std::mem::take(&mut *TEXTS.lock().unwrap());
