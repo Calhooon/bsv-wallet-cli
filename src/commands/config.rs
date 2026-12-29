@@ -8,14 +8,19 @@
 //! row too, the first, and no other row holds anything of it. A row that says more than its value carries it
 //! after its source (`note` in the JSON): what
 //! `REFUSED_PAYMENT_COINS=release` trades, and who asks afterwards; what a
-//! timer's setting leaves to a person (`monitor_host::setting_note`).
+//! timer's setting leaves to a person (`monitor_host::setting_note`); on
+//! `RECEIVED_TAKE`, the value the store keeps, which stands whatever this
+//! process was given ([`what_the_store_keeps`]).
 
 use anyhow::Result;
 
-use crate::config::{Config, Knob};
+use crate::config::{received_take, Config, Knob};
 
-pub fn run(config: &Config, json: bool) -> Result<()> {
-    let knobs = config.knobs();
+pub async fn run(config: &Config, json: bool) -> Result<()> {
+    let mut knobs = config.knobs();
+    if let Some(row) = knobs.iter_mut().find(|k| k.name == received_take::VARIABLE) {
+        row.note = Some(what_the_store_keeps(config).await.into());
+    }
     if json {
         println!("{}", serde_json::to_string(&knobs)?);
     } else {
@@ -23,6 +28,17 @@ pub fn run(config: &Config, json: bool) -> Result<()> {
     }
     config.clone().checked()?;
     Ok(())
+}
+
+/// The value of `RECEIVED_TAKE` the store keeps, in words: read by the
+/// library's own read, or why there is none to show.
+async fn what_the_store_keeps(config: &Config) -> String {
+    let wallet = &config.wallet;
+    match crate::store::received::kept_take(&wallet.db, wallet.storage_options()).await {
+        Ok(Some(take)) => format!("the store keeps {}", received_take::word(take)),
+        Ok(None) => "no store yet".to_string(),
+        Err(e) => format!("the store's value could not be read: {e}"),
+    }
 }
 
 /// The knobs as three aligned columns under a header.
@@ -45,7 +61,7 @@ fn table(knobs: &[Knob]) -> String {
         );
         // After the row: why it was refused, or what its value means.
         out.push_str(&line);
-        match (&k.refused, k.note) {
+        match (&k.refused, &k.note) {
             (Some(expected), _) => {
                 out.push_str("  REFUSED: not ");
                 out.push_str(expected);
@@ -98,8 +114,8 @@ mod tests {
         assert!(out.lines().all(|l| source_column(l) == header), "{out}");
     }
 
-    #[test]
-    fn a_refused_setting_is_marked_and_the_command_exits_non_zero() {
+    #[tokio::test]
+    async fn a_refused_setting_is_marked_and_the_command_exits_non_zero() {
         let refused =
             Config::from_pairs(&[("MIN_UTXOS", "x"), ("RELAY_POLL_SECS", "0")]).unwrap_err();
         let out = table(&refused.config.knobs());
@@ -141,18 +157,18 @@ mod tests {
                 "1"
             ]
         );
-        let e = run(&refused.config, true).unwrap_err().to_string();
+        let e = run(&refused.config, true).await.unwrap_err().to_string();
         assert!(
             e.contains("MIN_UTXOS") && e.contains("RELAY_POLL_SECS"),
             "{e}"
         );
-        assert!(run(&Config::default(), true).is_ok());
+        assert!(run(&Config::default(), true).await.is_ok());
     }
 
     /// #800: the shapes of an unusable `AUTH_TOKEN` are marked as any
     /// refused row is, the token's characters never printed.
-    #[test]
-    fn a_refused_auth_token_is_marked_and_never_printed() {
+    #[tokio::test]
+    async fn a_refused_auth_token_is_marked_and_never_printed() {
         for (value, shown, which) in [
             ("", "empty", "it is empty"),
             ("  ", "<set>", "it is whitespace only"),
@@ -170,7 +186,7 @@ mod tests {
             assert!(row.contains(&format!(" {shown} ")), "{row}");
             let mark = format!("env  REFUSED: not a bearer token ({which})");
             assert!(row.ends_with(&mark), "{row}");
-            let e = run(&refused.config, true).unwrap_err().to_string();
+            let e = run(&refused.config, true).await.unwrap_err().to_string();
             assert!(!format!("{out}{e}").contains("tok-auth"), "{out}{e}");
         }
     }

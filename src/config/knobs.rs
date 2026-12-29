@@ -76,9 +76,11 @@ pub struct Knob {
     pub refused: Option<std::borrow::Cow<'static, str>>,
     /// What the value in effect means, where a row says more than its
     /// value: what `REFUSED_PAYMENT_COINS=release` trades, what a timer's
-    /// setting leaves to a person, and who does not read `SPEND_DEPTH` ([`crate::monitor_host::setting_note`]).
+    /// setting leaves to a person, who does not read `SPEND_DEPTH`
+    /// ([`crate::monitor_host::setting_note`]), and what the store keeps of
+    /// `RECEIVED_TAKE` (`bsv-wallet config` alone).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<&'static str>,
+    pub note: Option<std::borrow::Cow<'static, str>>,
 }
 
 /// A secret as the knob list shows it, from its variable as set and the
@@ -137,7 +139,7 @@ impl Config {
                 }),
                 source: self.source(name),
                 refused: refused.map(|e| e.expected.clone()),
-                note,
+                note: note.map(Into::into),
             }
         });
         env_file.into_iter().chain(settings).collect()

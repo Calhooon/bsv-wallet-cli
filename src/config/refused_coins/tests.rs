@@ -38,7 +38,7 @@ fn the_setting_reads_its_default_and_each_value_in_any_case() {
     };
     assert_eq!(note(&Config::default()), None);
     assert_eq!(
-        note(&config(&[(VARIABLE, "release")])),
+        note(&config(&[(VARIABLE, "release")])).as_deref(),
         Some(
             "coins come free on an absence, with no person acting, and a payment mined later \
              is taken back; afterwards its proof is asked for only while `bsv-wallet daemon` \
