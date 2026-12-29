@@ -94,14 +94,19 @@ impl Served {
     /// The pass due `secs` after the loop began; the tracker's clock reads
     /// `clock` seconds on, so that its asks are due when the test needs them.
     async fn pass(&mut self, wallet: &Mocked, secs: u64, clock: u64) {
+        self.long_pass(wallet, secs, secs, clock).await;
+    }
+
+    /// The same, each task of it ending `ended` seconds after the loop began.
+    async fn long_pass(&mut self, wallet: &Mocked, secs: u64, ended: u64, clock: u64) {
         let now = chrono::Utc::now().timestamp().cast_unsigned();
         let (storage, services) = (wallet.storage(), wallet.services());
         let clock = FixedClock(now + clock);
         let opts = tick_opts();
         let report = run_served_pass(storage, services, &clock, &opts, None, None);
         let tip = report.await.unwrap().tracker.tip.expect("a tip");
-        let at = self.began + Duration::from_secs(secs);
-        self.tasks.run(Some((tip.0, &tip.1)), at).await;
+        let [at, ended] = [secs, ended].map(|secs| self.began + Duration::from_secs(secs));
+        self.tasks.run(Some((tip.0, &tip.1)), at, || ended).await;
     }
 
     /// The requests the tasks made of the header service, by the method.
@@ -181,4 +186,25 @@ async fn what_the_tasks_ask_of_the_header_service() {
     assert_eq!(served.asked("get_header_for_height"), 2, "the review");
     assert_eq!(served.asked("get_chain_tip_header"), 0, "never a second");
     assert_eq!(served.asked("post_beef"), 0);
+}
+
+/// A review's pace runs from the end of the last too: one that ran long is not
+/// made again ten minutes after it began.
+#[tokio::test]
+async fn a_review_waits_its_pace_from_the_end_of_the_last() {
+    let (wallet, txid) = one_received_and_mined().await;
+    let mut served = Served::over(&wallet, &txid);
+    for secs in [0, 60] {
+        served.pass(&wallet, secs, 0).await;
+    }
+    let reviews = |served: &Served| served.asked("get_header_for_height");
+    assert_eq!(reviews(&served), 0, "no proof was stored at the first");
+    served.long_pass(&wallet, 600, 900, 0).await;
+    assert_eq!(reviews(&served), 1);
+    for secs in [1_200, 1_499] {
+        served.pass(&wallet, secs, 0).await;
+        assert_eq!(reviews(&served), 1, "{secs} s");
+    }
+    served.pass(&wallet, 1_500, 0).await;
+    assert_eq!(reviews(&served), 2);
 }
