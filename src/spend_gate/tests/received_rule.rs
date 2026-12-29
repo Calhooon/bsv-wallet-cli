@@ -230,6 +230,47 @@ pub(super) async fn tracker_proves_received(
     assert_eq!((status.as_str(), proven), ("unproven", None));
 }
 
+/// The wallet library completes the transaction of the received payment
+/// `txid`: its proof gate raised to the block one under the tip and the proof
+/// stored, as its own tasks do under `serve` and `daemon`.
+pub(super) async fn the_library_completes(
+    wallet: &Wallet<StorageSqlx, MockWalletServices>,
+    txid: &str,
+) {
+    use bsv_wallet_toolbox::MonitorStorage;
+    let mut tracker = crate::test_support::TestChainTracker::new(TIP);
+    tracker.add_root(TIP - 1, txid.to_string());
+    let storage = wallet.storage();
+    storage
+        .set_chain_tracker(std::sync::Arc::new(tracker))
+        .await;
+    storage
+        .set_max_acceptable_proof_height(TIP - 1)
+        .await
+        .unwrap();
+    let path = MerklePath::from_coinbase_txid(txid.parse().unwrap(), TIP - 1);
+    let outcome = storage
+        .ingest_merkle_proof(
+            txid,
+            &path.to_binary().unwrap(),
+            TIP - 1,
+            &crate::test_support::fixture_txid(0xbb),
+            Some(txid),
+        )
+        .await
+        .unwrap();
+    assert!(
+        format!("{outcome:?}").starts_with("Ingested"),
+        "{outcome:?}"
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM transactions WHERE txid = ?")
+        .bind(txid)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "completed");
+}
+
 /// The labels stored on the action `txid`, sorted.
 async fn labels_of_txid(storage: &StorageSqlx, txid: &str) -> Vec<String> {
     let reference: String = sqlx::query_scalar("SELECT reference FROM transactions WHERE txid = ?")
@@ -521,39 +562,8 @@ async fn a_callers_own_received_rule_label_does_not_get_the_coin() {
 /// its label, and the action carries the caller's label alone.
 #[tokio::test]
 async fn a_received_coin_the_toolbox_completed_is_spent_with_no_label() {
-    use bsv_wallet_toolbox::MonitorStorage;
     let (wallet, received) = one_read_as_mined().await;
-    let mut tracker = crate::test_support::TestChainTracker::new(TIP);
-    tracker.add_root(TIP - 1, received.clone());
-    let storage = wallet.storage();
-    storage
-        .set_chain_tracker(std::sync::Arc::new(tracker))
-        .await;
-    storage
-        .set_max_acceptable_proof_height(TIP - 1)
-        .await
-        .unwrap();
-    let path = MerklePath::from_coinbase_txid(received.parse().unwrap(), TIP - 1);
-    let outcome = storage
-        .ingest_merkle_proof(
-            &received,
-            &path.to_binary().unwrap(),
-            TIP - 1,
-            &crate::test_support::fixture_txid(0xbb),
-            Some(&received),
-        )
-        .await
-        .unwrap();
-    assert!(
-        format!("{outcome:?}").starts_with("Ingested"),
-        "{outcome:?}"
-    );
-    let status: String = sqlx::query_scalar("SELECT status FROM transactions WHERE txid = ?")
-        .bind(&received)
-        .fetch_one(storage.pool())
-        .await
-        .unwrap();
-    assert_eq!(status, "completed");
+    the_library_completes(&wallet, &received).await;
 
     let txid = spend(&wallet, &["mine"], &no_word())
         .await
