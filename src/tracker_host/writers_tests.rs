@@ -6,7 +6,8 @@
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 
 use super::tests::{
-    event_header, header, header_with_hash, mined_at_900, opts, path_of, proof_answer, FixedClock,
+    event_header, header, header_with_hash, mined_at_900, opts, path_of, proof_answer, proven_coin,
+    wallet_storage, FixedClock,
 };
 use super::*;
 use crate::test_support::first_headers::{During, FirstHeaders};
@@ -93,4 +94,61 @@ async fn a_delivered_event_is_kept_beside_a_path_a_pass_stored_meanwhile() {
         let guard = spend_guard(&storage, &services, &clock, &opts(), &payment).await;
         assert_eq!(guard.unwrap(), Ok(true), "until a tip rechecks it");
     }
+}
+
+/// What the row of `payment` says: its path, word, height and pace.
+async fn proved_row(storage: &StorageSqlx, payment: &str) -> (TrackedRow, Option<Height>) {
+    let row = load_row(storage, payment).await.unwrap().unwrap();
+    let height = stored_word(storage, payment).await.unwrap().unwrap().1;
+    (row, height)
+}
+
+/// The row stands as the pass that proved the payment at 901 stored it.
+async fn assert_proved_again(storage: &StorageSqlx, payment: &str) {
+    let (row, height) = proved_row(storage, payment).await;
+    assert_eq!(row.bump, Some(path_of(payment, NEW)));
+    assert_eq!(row.stored_word.as_deref(), Some("mined"));
+    let hash = header_of(&header(NEW, payment, 0).to_binary())
+        .unwrap()
+        .hash;
+    assert_eq!((height, row.header_hash), (Some(NEW), Some(hash)));
+    assert_eq!((row.asks, row.next_ask_at), (0, None), "nothing is owed");
+}
+
+/// Two passes load a row whose block was replaced and drop its path. One is
+/// told of no other path; the other proves the payment at 901 and stores it
+/// first. The first one's store leaves that proof as it is.
+#[tokio::test]
+async fn a_pass_that_dropped_the_old_path_keeps_the_one_another_pass_checked() {
+    let payment = fixture_txid(0xe9);
+    let (storage, _, clock) = mined_at_900(&payment).await;
+    let services = MockWalletServices::builder()
+        .get_merkle_path_response(proof_answer(None))
+        .build();
+    moved_headers(&services, &payment);
+    let pass = proves_again(storage.clone(), payment.clone(), clock.now(), 1);
+    let services = FirstHeaders::meanwhile(services, During::Path, pass);
+    let report = tick(&storage, &services, &clock, &opts()).await.unwrap();
+    assert!(services.other_ran());
+    assert_eq!(report.moved, [payment.clone()], "it dropped the old path");
+    assert_proved_again(&storage, &payment).await;
+}
+
+/// A pass adopts a creator by the toolbox's stored path, which fails its
+/// root check, and keeps it on the row. Another process's passes adopted it
+/// the same way meanwhile and proved it at 901: that proof stands.
+#[tokio::test]
+async fn an_adoption_whose_path_failed_keeps_the_one_another_pass_checked() {
+    let payment = fixture_txid(0xea);
+    let (storage, user) = wallet_storage().await;
+    proven_coin(&storage, user, &payment, OLD, 1_000).await;
+    let services = MockWalletServices::new();
+    moved_headers(&services, &payment);
+    let clock = FixedClock(1_800_000_000);
+    let pass = proves_again(storage.clone(), payment.clone(), clock.now(), 2);
+    let services = FirstHeaders::meanwhile(services, During::Header(OLD), pass);
+    let report = tick(&storage, &services, &clock, &opts()).await.unwrap();
+    assert!(services.other_ran());
+    assert_eq!(report.adopted_proof_failed, [payment.clone()]);
+    assert_proved_again(&storage, &payment).await;
 }
