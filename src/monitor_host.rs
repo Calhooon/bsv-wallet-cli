@@ -155,6 +155,9 @@ pub fn monitor<V: WalletServices + 'static>(
 }
 
 #[cfg(test)]
+mod passes_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use bsv_wallet_toolbox::monitor::tasks::PurgeConfig;
