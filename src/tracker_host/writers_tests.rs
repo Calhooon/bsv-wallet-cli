@@ -8,7 +8,7 @@ use bsv_wallet_toolbox::BROADCAST_STATUS_MINED;
 
 use super::tests::{
     event_header, header, header_with_hash, insert_tx, mined_at_900, opts, path_of, proof_answer,
-    proven_coin, wallet_storage, FixedClock,
+    proven_coin, proven_coin_under, wallet_storage, FixedClock,
 };
 use super::*;
 use crate::test_support::first_headers::{During, FirstHeaders};
@@ -252,6 +252,17 @@ async fn stands_at(storage: &StorageSqlx, payment: &str) -> (String, Option<Heig
     (word, height, row)
 }
 
+/// Services whose block at [`OLD`] has the merkle root `root`, and that know
+/// of no path.
+fn at_old(root: &str, tip: &str) -> MockWalletServices {
+    let services = MockWalletServices::builder()
+        .get_merkle_path_response(proof_answer(None))
+        .build();
+    services.set_header_for_height(header(OLD, root, 0));
+    services.set_tip_header(header_with_hash(905, &tip.repeat(32), 0));
+    services
+}
+
 /// A dead payment the toolbox proved in the block that is at [`OLD`] by now,
 /// the services that answer that block, and those that answer the one before
 /// it at the same height.
@@ -259,12 +270,6 @@ async fn dead_and_proved(payment: &str) -> (StorageSqlx, MockWalletServices, Moc
     let (storage, user) = wallet_storage().await;
     proven_coin(&storage, user, payment, OLD, 1_000).await;
     super::dead_proof_tests::dead_row(&storage, payment, "abandoned").await;
-    let at_old = |root: &str, tip: &str| {
-        let services = MockWalletServices::new();
-        services.set_header_for_height(header(OLD, root, 0));
-        services.set_tip_header(header_with_hash(905, &tip.repeat(32), 0));
-        services
-    };
     let (new, before) = (at_old(payment, "0c"), at_old(&"0d".repeat(32), "0a"));
     (storage, new, before)
 }
@@ -389,4 +394,134 @@ async fn an_invalidation_keeps_the_proof_of_the_new_block_at_the_same_height() {
     }
     let guard = spend_guard(&storage, &new(), &clock, &opts(), &payment).await;
     assert_eq!(guard.unwrap(), Ok(true), "the event named another block");
+}
+
+/// A payment adopted by the toolbox's stored path at [`OLD`] while the block
+/// there was one of root `before`: the row holds the path and no block.
+async fn adopted_unchecked(storage: &StorageSqlx, payment: &str, before: &str, now: Timestamp) {
+    let services = at_old(before, "0a");
+    let report = tick(storage, &services, &FixedClock(now), &opts()).await;
+    assert_eq!(report.unwrap().adopted_proof_failed, [payment.to_string()]);
+    let (word, height, row) = stands_at(storage, payment).await;
+    assert_eq!((word.as_str(), height), ("unknown", None));
+    assert_eq!(row.bump, Some(path_of(payment, OLD)));
+    assert_eq!(row.header_hash, None);
+}
+
+/// Another process's pass, whose header service holds the payment's block at
+/// [`OLD`]: it checks the very path the row holds and stores `mined`.
+async fn checks_the_same_path(storage: StorageSqlx, payment: TxId, now: Timestamp) {
+    let services = at_old(&payment, "0c");
+    let pass = tick(&storage, &services, &FixedClock(now), &opts()).await;
+    pass.unwrap();
+    assert_checked_at_old(&storage, &payment).await;
+}
+
+/// The row stands as the pass that checked its path at [`OLD`] stored it.
+async fn assert_checked_at_old(storage: &StorageSqlx, payment: &str) {
+    let hash = hash_at_old(&at_old(payment, "0c")).await;
+    let (word, height, row) = stands_at(storage, payment).await;
+    assert_eq!((word.as_str(), height), ("mined", Some(OLD)));
+    assert_eq!(row.bump, Some(path_of(payment, OLD)));
+    assert_eq!(row.header_hash, Some(hash));
+    assert_eq!((row.asks, row.next_ask_at), (0, None), "nothing is owed");
+}
+
+/// Two passes load a row whose path no block was found for. One holds the old
+/// block, and drops the path; the other holds the new one, and stores the
+/// same path checked. A path checked is a write though its bytes are the ones
+/// both loaded: the first one's store leaves it.
+#[tokio::test]
+async fn a_pass_that_dropped_a_path_keeps_the_same_path_another_pass_checked() {
+    let (payment, before) = (fixture_txid(0xf0), "0d".repeat(32));
+    let (storage, user) = wallet_storage().await;
+    proven_coin(&storage, user, &payment, OLD, 1_000).await;
+    let now = 1_800_000_000;
+    adopted_unchecked(&storage, &payment, &before, now).await;
+
+    let pass = checks_the_same_path(storage.clone(), payment.clone(), now + 1);
+    let services = FirstHeaders::meanwhile(at_old(&before, "0a"), During::Path, pass);
+    let report = tick(&storage, &services, &FixedClock(now + 2), &opts()).await;
+    assert!(services.other_ran());
+    let moved = report.unwrap().moved;
+    assert_eq!(moved, std::slice::from_ref(&payment), "it dropped the path");
+    assert_checked_at_old(&storage, &payment).await;
+}
+
+/// The write that keeps a competitor's proof holds the old block, which is
+/// the competitor's; a pass of another process checks the payment's own path,
+/// the one the row held all along, in the new block at the same height.
+/// Nothing is kept over that proof, and the answer says so.
+#[tokio::test]
+async fn a_competitor_kept_on_the_old_block_leaves_the_same_path_checked_on_the_new_one() {
+    let coin = fixture_txid(0x32);
+    let ours = raw_tx(&[(&coin, 0)], &[(900, p2pkh([0x41; 20]))]);
+    let theirs = raw_tx(&[(&coin, 0)], &[(700, p2pkh([0x42; 20]))]);
+    let (payment, competitor) = (txid_of(&ours), txid_of(&theirs));
+    let (storage, user) = wallet_storage().await;
+    let path = hex::decode(path_of(&payment, OLD)).unwrap();
+    let proof = (payment.as_str(), path, ours);
+    proven_coin_under(&storage, user, &payment, OLD, 1_000, proof).await;
+    let now = 1_800_000_000;
+    adopted_unchecked(&storage, &payment, &competitor, now).await;
+
+    let services = at_old(&competitor, "0a");
+    let none = beaten::Beaten::default();
+    let kept = beaten::Beaten {
+        proof: Some(beaten::CompetitorProof {
+            txid: competitor.clone(),
+            raw: hex::encode(&theirs),
+            path: path_of(&competitor, OLD),
+            height: OLD,
+            header_hash: hash_at_old(&services).await,
+        }),
+        ..Default::default()
+    };
+    let pass = checks_the_same_path(storage.clone(), payment.clone(), now + 1);
+    let services = FirstHeaders::meanwhile(services, During::Header(OLD), pass);
+    let (opts, rows) = (opts(), (&none, &kept));
+    let mut headers = HeaderSnapshot::take(&services, []).await;
+    let answer = beaten::keep(
+        &storage,
+        &services,
+        &mut headers,
+        &opts,
+        &payment,
+        rows,
+        now + 2,
+    )
+    .await;
+    assert!(services.other_ran());
+    assert_checked_at_old(&storage, &payment).await;
+    assert!(!answer.unwrap(), "it kept nothing, and says so");
+    assert_eq!(beaten::read(&storage, &payment).await.unwrap(), none);
+}
+
+/// Two passes load a `stale` row, whose block a reorg took. One still holds
+/// the block that replaced it, and is told of no path; to the other the
+/// payment's block is back, and it proves the payment by the same path. The
+/// first one's store leaves that proof.
+#[tokio::test]
+async fn a_pass_over_a_stale_row_keeps_the_same_path_another_pass_proved_again() {
+    let (payment, now) = (fixture_txid(0xf1), 1_800_000_000);
+    let (storage, _) = wallet_storage().await;
+    super::tests::stale_row(&storage, &payment, OLD).await;
+    let (store, txid) = (storage.clone(), payment.clone());
+    let pass = async move {
+        let services = MockWalletServices::builder()
+            .get_merkle_path_response(proof_answer(Some(path_of(&txid, OLD))))
+            .build();
+        services.set_header_for_height(header(OLD, &txid, 0));
+        services.set_tip_header(header_with_hash(905, &"0c".repeat(32), 0));
+        let report = tick(&store, &services, &FixedClock(now + 1), &opts()).await;
+        assert_eq!(report.unwrap().mined, std::slice::from_ref(&txid));
+        assert_checked_at_old(&store, &txid).await;
+    };
+    let replaced = at_old(&"0d".repeat(32), "0a");
+    let services = FirstHeaders::meanwhile(replaced, During::Path, pass);
+    let report = tick(&storage, &services, &FixedClock(now + 2), &opts()).await;
+    assert!(services.other_ran());
+    let told = report.unwrap().no_proof;
+    assert_eq!(told, std::slice::from_ref(&payment), "it held it `stale`");
+    assert_checked_at_old(&storage, &payment).await;
 }
