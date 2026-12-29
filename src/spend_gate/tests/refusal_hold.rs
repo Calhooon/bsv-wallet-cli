@@ -5,7 +5,10 @@
 //! `MockWalletServices` (a mock header service, a mock broadcaster), so
 //! nothing reaches the network.
 
-use super::{assess, create_action, headers_with, opts, pay, GateError, UserCoins};
+use super::{
+    assess, create_action, headers_with, named_input, opts, pay, wallet_with_signable_funding,
+    GateError, UserCoins,
+};
 use crate::test_support::coins::{mined_coin, storage_for};
 use crate::test_support::fixture_txid;
 use bsv_sdk::primitives::PrivateKey;
@@ -55,6 +58,114 @@ async fn refused_at_the_gate(
         Ok(_) => panic!("built over a held input"),
         Err(other) => panic!("not the gate's refusal: {other}"),
     }
+}
+
+/// A wallet whose one coin, mined, a payment of ours spends: refused, failed,
+/// and its hold ended by the operator while the coin was still locked.
+/// (wallet, the coin's outpoint txid, the payment.)
+async fn a_released_failed_payment() -> (Wallet<StorageSqlx, MockWalletServices>, String, String) {
+    let wallet = wallet_with_signable_funding().await;
+    let storage = wallet.storage();
+    let (user, id, coin): (i64, i64, String) =
+        sqlx::query_as("SELECT user_id, output_id, txid FROM outputs")
+            .fetch_one(storage.pool())
+            .await
+            .unwrap();
+    // Its own bytes: a take of a payment the wallet cannot read is not applied.
+    let raw = crate::test_support::raw_tx(&[(&coin, 0)], &[(900, vec![0x51])]);
+    let refused = crate::test_support::txid_of(&raw);
+    let row = crate::test_support::holds::refused_payment(storage, user, &refused, "ref-e2").await;
+    for sql in [
+        "UPDATE outputs SET spendable = 0, spent_by = ?1 WHERE output_id = ?2 AND ?3 <> ''",
+        "UPDATE transactions SET status = 'failed', raw_tx = ?3 WHERE transaction_id = ?1 AND ?2 > 0",
+        "UPDATE proven_tx_reqs SET status = 'invalid', raw_tx = ?3 \
+         WHERE status = 'unsent' AND ?1 + ?2 > 0",
+    ] {
+        let write = sqlx::query(sql).bind(row).bind(id).bind(&raw);
+        let written = write.write_on(storage).await.unwrap();
+        assert_eq!(written.rows_affected(), 1, "{sql}");
+    }
+    crate::test_support::holds::hold_open(storage, &refused).await;
+    let now = chrono::Utc::now().timestamp();
+    let by_hand = crate::store::refusal_hold::end_by_operator(storage, &refused, now, true).await;
+    assert!(by_hand.unwrap(), "released");
+    (wallet, coin, refused)
+}
+
+/// The library's re-check of locked inputs: the one coin's column is free.
+async fn the_recheck_frees_the_coin(storage: &StorageSqlx) {
+    let unspent = MockWalletServices::new();
+    let recheck = storage.recheck_locked_inputs(&unspent, 20, true).await;
+    assert_eq!(recheck.unwrap().restored, 1);
+    let free: (i64, Option<i64>) = sqlx::query_as("SELECT spendable, spent_by FROM outputs")
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    assert_eq!(free, (1, None), "free in the library's row");
+}
+
+/// [`a_released_failed_payment`], a take of it heard, then its coin freed.
+async fn a_coin_freed_after_the_take() -> (Wallet<StorageSqlx, MockWalletServices>, String, String)
+{
+    let (wallet, coin, refused) = a_released_failed_payment().await;
+    crate::test_support::holds::take_lands(wallet.storage(), &refused).await;
+    the_recheck_frees_the_coin(wallet.storage()).await;
+    (wallet, coin, refused)
+}
+
+/// The gate's refusal of `args` for `coin` alone, held by `payment`.
+async fn refused_for_the_hold(
+    wallet: &Wallet<StorageSqlx, MockWalletServices>,
+    args: bsv_sdk::wallet::CreateActionArgs,
+    (coin, payment): (&str, &str),
+) {
+    let answer = create_action(wallet, args, "gate.local", &opts(1, true)).await;
+    let Err(GateError::Refused(refusal)) = answer else {
+        let answer = answer.map(|made| (made.txid, made.send_with_results));
+        panic!("not refused for the coin of a payment a broadcaster took: {answer:?}");
+    };
+    let held: Vec<_> = refusal
+        .held
+        .iter()
+        .map(|c| (&c.outpoint, &c.reason))
+        .collect();
+    let (outpoint, reason) = (format!("{coin}.0"), place_4_reason(payment));
+    assert_eq!(held, [(&outpoint, &reason)]);
+}
+
+/// #732: a failed payment is released, a broadcaster's take of it lands, and
+/// the re-check of locked inputs frees its coin. With no close step run, the
+/// next spend is refused as a held payment's coin is: here by the pick.
+#[tokio::test]
+async fn a_pick_before_any_close_step_is_refused_the_coin_of_a_released_payment_taken_since() {
+    let (wallet, coin, refused) = a_coin_freed_after_the_take().await;
+    refused_for_the_hold(&wallet, pay(1_000), (&coin, &refused)).await;
+}
+
+/// #732, by a named input.
+#[tokio::test]
+async fn a_named_input_before_any_close_step_is_refused_the_coin_of_a_payment_taken_since() {
+    let (wallet, coin, refused) = a_coin_freed_after_the_take().await;
+    let mut args = pay(1_000);
+    args.inputs = Some(vec![named_input(&coin)]);
+    refused_for_the_hold(&wallet, args, (&coin, &refused)).await;
+}
+
+/// #732, by `sendWith`: a payment prepared with the freed coin before the take
+/// lands is not sent once it has.
+#[tokio::test]
+async fn a_send_before_any_close_step_is_refused_the_coin_of_a_released_payment_taken_since() {
+    let (wallet, coin, refused) = a_released_failed_payment().await;
+    the_recheck_frees_the_coin(wallet.storage()).await;
+    let mut args = pay(1_000);
+    args.options.as_mut().unwrap().no_send = Some(true);
+    let made = create_action(&wallet, args, "gate.local", &opts(1, true)).await;
+    let prepared = made.expect("nobody took the payment yet").txid.unwrap();
+    crate::test_support::holds::take_lands(wallet.storage(), &refused).await;
+    let mut send = pay(0);
+    send.outputs = None;
+    send.options.as_mut().unwrap().send_with = Some(vec![prepared]);
+    refused_for_the_hold(&wallet, send, (&coin, &refused)).await;
 }
 
 /// Place 4's reason for an input of the open hold of `refused`.

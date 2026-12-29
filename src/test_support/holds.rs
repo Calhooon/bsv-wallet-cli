@@ -3,7 +3,7 @@
 //! nothing reaches the network.
 
 use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
-use bsv_wallet_toolbox::services::GetRawTxResult;
+use bsv_wallet_toolbox::services::{GetRawTxResult, GetStatusForTxidsResult, TxStatusDetail};
 use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{GetMerklePathResult, StorageSqlx};
 
@@ -46,6 +46,28 @@ pub(crate) async fn hold_open(storage: &StorageSqlx, txid: &str) {
     let reason = crate::refusal_hold::ABSENCE_REASON;
     let opened = crate::refusal_hold::open(storage, txid, road, reason, now).await;
     assert!(opened.unwrap().is_some(), "the hold of {txid} opened");
+}
+
+/// A broadcaster's take of `txid` lands, heard as the wallet library hears one:
+/// a status source answers that it knows the payment, unmined.
+pub(crate) async fn take_lands(storage: &StorageSqlx, txid: &str) {
+    let known = GetStatusForTxidsResult {
+        name: "mock".to_string(),
+        status: "success".to_string(),
+        error: None,
+        results: vec![TxStatusDetail {
+            txid: txid.to_string(),
+            status: "known".to_string(),
+            depth: Some(0),
+            block_hash: None,
+            block_height: None,
+            merkle_path: None,
+        }],
+    };
+    let services = MockWalletServices::builder()
+        .get_status_for_txids_response(MockResponse::Success(known))
+        .build();
+    assert!(storage.raise_if_held(&services, txid).await.unwrap());
 }
 
 /// Another connection holding the write lock of the file `db` (`BEGIN
