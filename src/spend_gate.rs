@@ -35,7 +35,7 @@
 //!    (#746): below a node's word no action reaches it, named or not
 //!    (`PaymentHeld`), and from that word on a pick takes it under the
 //!    action's word alone. The gate hands the library the coin, and the
-//!    caller's word as the library's own label ([`for_the_library`]), and the
+//!    caller's word as the library's own label (`action_rule_labels`), and the
 //!    door carries its answer back. The action names the word at the door:
 //!    `allowPending: "received"` on the served `/createAction`,
 //!    `--allow-pending received` on `send`, `drain`, `split` and `gift-send`
@@ -55,11 +55,9 @@
 //!    by `actions` and `/listActions` as `underRule`. The word also passes
 //!    the toolbox's [`TOOLBOX_RECEIVED_LABEL`], without which its selection
 //!    passes over a received coin whose transaction it does not hold as
-//!    `completed`. Without the word the action carries neither, with one
-//!    case: an offer holding such a coin (offered by 1. above, the
-//!    tracker's checked proof at depth, while the toolbox has not yet
-//!    completed its transaction) carries the toolbox's label alone
-//!    ([`for_the_library`], #627). A 0.15 store's
+//!    `completed`. Without the word the gate hands over neither, and a coin
+//!    offered by 1. above whose transaction the toolbox has not completed
+//!    yet waits until it has (#746). A 0.15 store's
 //!    records (`spend_gate_actions`, by txid or by reference) keep
 //!    answering; nothing writes them from 0.16.
 //!
@@ -2186,49 +2184,17 @@ pub async fn heal_before_spend<V: WalletServices + ?Sized>(
     crate::refusal_hold::beaten::close_before_spend(storage, services, tick).await;
 }
 
-/// What the library is handed for one offer: the action's labels and the
-/// output ids. With the caller's word the labels carry it already
-/// ([`action_rule_labels`]).
-///
-/// With none, the received coins not proven yet are in the offer and no label
-/// is: the library passes them over. The library's label is added alone for a
-/// received coin the gate read as mined at depth while the library has not
-/// completed its transaction (#627), with no [`RECEIVED_PENDING_LABEL`] and so
-/// no `underRule`. That label would reach every received coin of the offer,
-/// so such an offer holds no other: `offer` alone when each of its received
-/// coins is one of `mined`, the coins the gate offers itself.
-async fn for_the_library(
-    storage: &StorageSqlx,
-    mut args: CreateActionArgs,
-    mut offer: Vec<i64>,
-    mined: &HashSet<i64>,
-    unproven: &[HeldCoin],
-) -> std::result::Result<(CreateActionArgs, Vec<i64>), GateError> {
-    let named = args
-        .labels
-        .iter()
-        .flatten()
-        .any(|l| normalize_label(l) == TOOLBOX_RECEIVED_LABEL.to_lowercase());
-    if named {
-        return Ok((args, offer));
-    }
-    let received = |offer| crate::store::offer_holds_received_unproven(storage.pool(), offer);
-    let others: Vec<i64> = offer
-        .iter()
-        .copied()
-        .filter(|id| !mined.contains(id))
-        .collect();
-    let (any, other) = (received(&offer).await, received(&others).await);
-    if any.map_err(GateError::Gate)? && !other.map_err(GateError::Gate)? {
-        args.labels
-            .get_or_insert_with(Vec::new)
-            .push(TOOLBOX_RECEIVED_LABEL.to_string());
-        return Ok((args, offer));
-    }
+/// The offer the library is handed: the coins the gate offers, then, up to the
+/// offer's cap, the received coins not proven yet of a call that gives no word,
+/// which the library judges by its own rule. The library's label is the
+/// caller's word and never added here: a received coin the gate reads as mined
+/// while the library has not completed its transaction is the library's to
+/// judge as any other (#746).
+fn for_the_library(assessment: &Assessment) -> Vec<i64> {
+    let mut offer = assessment.offer();
     let room = OFFER_CAP.saturating_sub(offer.len());
-    let more = unproven.iter().map(|c| c.output_id);
-    offer.extend(more.take(room));
-    Ok((args, offer))
+    offer.extend(assessment.unproven.iter().map(|c| c.output_id).take(room));
+    offer
 }
 
 /// One toolbox call, offered the coins the assessment offers: the door.
@@ -2238,10 +2204,7 @@ async fn run_offered<V: WalletServices + Send + Sync + 'static>(
     originator: &str,
     assessment: &Assessment,
 ) -> std::result::Result<CreateActionResult, GateError> {
-    let offer = assessment.offer();
-    let mined = offer.iter().copied().collect();
-    let (args, offer) =
-        for_the_library(wallet.storage(), args, offer, &mined, &assessment.unproven).await?;
+    let offer = for_the_library(assessment);
     let answer = wallet
         .create_action_offering(args, Some(originator), &offer, &[])
         .await;
@@ -2302,10 +2265,7 @@ async fn build<V: WalletServices + Send + Sync + 'static>(
     // label: the toolbox writes it inside the action's one transaction, and
     // nothing is written after the door.
     // A caller's own copy of the label is stripped first (F4 of the #44 CLI
-    // review): only the door's word writes it. Without the word, an offer
-    // holding a received coin the gate read as mined while the toolbox has
-    // not yet completed its transaction carries the toolbox's label alone
-    // (`for_the_library`, in `run_offered`; #627).
+    // review): only the door's word writes it.
     action_rule_labels(&mut args, &opts.allow_pending);
     let made = run_gated(coins, wallet, args, originator, opts).await?;
     signed(wallet.storage(), &made).await;
@@ -2362,9 +2322,7 @@ async fn check_action_scope(
 /// The labels the door's word adds: R1 (d)'s record and the toolbox's
 /// received-coin rule, with one label for each coin a scoped word named,
 /// after a caller's own copies are stripped. Without
-/// the word the action carries neither, whatever the caller sent; the
-/// toolbox's label alone may still be added for the offer
-/// ([`for_the_library`]).
+/// the word the gate hands over neither, whatever the caller sent.
 fn action_rule_labels(args: &mut CreateActionArgs, rule: &AllowPending) {
     strip_rule_label(&mut args.labels);
     if rule.is_on() {
