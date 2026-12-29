@@ -151,7 +151,7 @@
     },
     "json": {
       "code": "VALIDATION_ERROR",
-      "message": "Invalid argument: inputs names f31a07b1a51bfc4979324f9953a008bcd33cf8f470d3232d57c2e5c0f17123b3.0, which is not a valid caller input: names no signer: The unlockingScript, unlockingScriptLength parameter must be at least one valid value."
+      "message": "Validation error: inputs[0]: unlockingScript or unlockingScriptLength required"
     }
   }
 }
