@@ -404,7 +404,9 @@ async fn the_monitor_does_not_run_the_purge_and_every_old_record_stays() {
     MonitorStorage::purge_data(&scene.storage, params)
         .await
         .unwrap();
-    for paid in old {
-        assert_eq!(scene.request(paid).await, None, "the library's takes it");
+    // The library's takes them, but the one its unfail task may still ask
+    // about.
+    for (paid, left) in [(&mined, None), (&source, None), (&failed, Some("invalid"))] {
+        assert_eq!(scene.request(paid).await.as_deref(), left);
     }
 }
