@@ -4,6 +4,7 @@
 
 use super::user_scope::{another_program_writes, one_wallet, TwoUsers};
 use super::*;
+use axum::response::IntoResponse;
 use bsv_sdk::transaction::Beef;
 
 /// What the caller's `inputBEEF` holds of the outpoint it names: never its
@@ -194,4 +195,69 @@ async fn the_library_takes_this_wallets_own_named_coin() {
     );
     assert!(made.signable_transaction.is_some() && made.txid.is_none());
     assert!(wrote, "a write is seen where one is made");
+}
+
+/// THE DOOR'S ANSWER: the library's own refusal, the caller's 400, the same
+/// for an outpoint no row knows and another user's coin.
+#[tokio::test]
+async fn the_door_answers_for_a_named_input_the_wallet_does_not_hold() {
+    let absent = fixture_txid(0xcd);
+    let w = world().await;
+    let wallet = &w.two.wallet;
+    let before = all_of(wallet).await;
+    for (brings, said) in [
+        (
+            Brings::NoBeef,
+            "output <txid>:0 not found in storage. Provide input_beef for external inputs.",
+        ),
+        (
+            Brings::AnotherTransaction,
+            "output <txid>:0 not found in storage or input_beef",
+        ),
+        (
+            Brings::ItsIdAlone,
+            "transaction <txid> found in BEEF but has no parsed data",
+        ),
+        (Brings::NotABeef, "Invalid BEEF at byte 0: Truncated"),
+    ] {
+        for named in [absent.as_str(), &w.two.txid] {
+            for names in [vec![named], vec![w.kept.as_str(), named]] {
+                let last = names.len() - 1;
+                let args = naming(&names, brings, false);
+                let gate = opts(1, true);
+                let error = create_action(wallet, args, "gate.local", &gate)
+                    .await
+                    .unwrap_err();
+                let error = crate::server::error::AppError::from_gate_error(error);
+                let (status, body) = served_response(error.into_response()).await;
+                println!("{brings:?}: {status} {body}");
+                let message = match brings {
+                    Brings::NotABeef => said.to_string(),
+                    _ => format!(
+                        "Validation error: inputs[{last}]: {}",
+                        said.replace("<txid>", named)
+                    ),
+                };
+                let answer = serde_json::json!({"code": "VALIDATION_ERROR", "message": message});
+                assert_eq!((status, body), (400, answer), "{brings:?}");
+                assert_eq!(all_of(wallet).await, before, "{brings:?}: nothing written");
+            }
+        }
+    }
+}
+
+/// A coin of this wallet the gate holds, named beside one it does not hold,
+/// answers first: the gate's 403 lists it and says nothing of the other.
+#[tokio::test]
+async fn a_held_coin_answers_before_one_the_wallet_does_not_hold() {
+    let (alone, kept) = alone().await;
+    set_status(alone.wallet.storage(), &kept, "nosend").await;
+    let args = naming(&[&fixture_txid(0xcd), &kept], Brings::NoBeef, false);
+    let answer = create_action(&alone.wallet, args, "gate.local", &opts(1, true)).await;
+    let Err(GateError::Refused(refusal)) = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(refusal.code(), "INPUT_NOT_OFFERED");
+    assert_eq!(refusal.held.len(), 1);
+    assert_eq!(refusal.held[0].outpoint, format!("{kept}.0"));
 }
