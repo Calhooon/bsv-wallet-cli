@@ -135,11 +135,9 @@ async fn arcade_400(body: &'static str) -> (String, PostBeefResult) {
     (txid, result)
 }
 
-/// As measured at the library's `c57411e5` and `43b6cb13` alike: a 400 of
-/// Arcade's with no reason is read as its refusal, as one with a reason is,
-/// so beside a refusal of each of the two others the payment ends at once, with
-/// no hold; its coin stays reserved in that write (the library keeps it for
-/// its own later check).
+/// A 400 of Arcade's counts as its refusal whatever its body: beside a refusal
+/// of each of the two others the payment ends at once, with no hold, and its
+/// coin stays reserved in that write.
 #[tokio::test]
 async fn a_400_with_no_reason_beside_two_refusals_ends_the_payment_with_no_hold() {
     crate::test_support::seal_network();

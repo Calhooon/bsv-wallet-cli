@@ -434,3 +434,64 @@ async fn the_door_carries_the_librarys_answer_for_a_named_held_payment() {
         assert_eq!(spender_of(&wallet, &txid).await, None);
     }
 }
+
+/// What every reader of a request's history in this wallet says of `txid`.
+async fn read_of_the_history(wallet: &Mocked, txid: &str) -> Vec<String> {
+    use crate::server::post_word::{self, answers};
+    use crate::store::{competitors, refusal_hold::beaten, request_history};
+    let storage = wallet.storage();
+    let pool = storage.pool();
+    let (history, _) = request_history(pool, txid).await.unwrap().unwrap();
+    let identity = wallet.identity_key();
+    vec![
+        format!("{:?}", post_word::last_note(&history, "doorPost")),
+        format!(
+            "{:?}",
+            post_word::last_note(&history, post_word::IMMEDIATE_HINT)
+        ),
+        format!("{:?}", post_word::post_word(storage, identity, txid).await),
+        format!("{:?}", answers::posts(&history, txid)),
+        format!("{:?}", answers::unanswered(&history, txid)),
+        format!("{:?}", answers::unanswered_since_held(&history, txid, 1)),
+        format!("{:?}", answers::every_broadcaster_refused(&history, txid)),
+        format!("{:?}", competitors::queued(&history)),
+        format!("{:?}", beaten::subject(pool, txid).await.unwrap()),
+        format!(
+            "{:?}",
+            crate::retire_guard::broadcaster_took(pool, txid).await
+        ),
+    ]
+}
+
+/// The library keeps what each service said of a posted payment under `heard`
+/// in its request's history. No reader of a history in this wallet answers by
+/// it: each says the same with the key and without it, of a payment held, of
+/// one a node holds and of one of ours nobody took.
+#[tokio::test]
+async fn no_reader_of_a_history_answers_by_what_the_library_keeps_under_heard() {
+    let (held, held_txid) = received(Heard::Nobody).await;
+    let (taken, taken_txid) = received(Heard::Node).await;
+    let mut ours = handed(&AllowPending::Received);
+    ours.options.get_or_insert_default().no_send = None;
+    let sent =
+        bsv_sdk::wallet::WalletInterface::create_action(&taken, ours, Some("gate.local")).await;
+    let ours = sent.unwrap().txid.unwrap().to_string();
+    for (wallet, txid) in [(&held, &held_txid), (&taken, &taken_txid), (&taken, &ours)] {
+        let storage = wallet.storage();
+        let key = "SELECT json_type(history, '$.heard') FROM proven_tx_reqs WHERE txid = ?";
+        let kept = || sqlx::query_scalar::<_, Option<String>>(key).bind(txid);
+        let kept_now = kept().fetch_one(storage.pool()).await.unwrap();
+        assert_eq!(kept_now.as_deref(), Some("object"), "{txid}");
+        let with = read_of_the_history(wallet, txid).await;
+        sqlx::query(
+            "UPDATE proven_tx_reqs SET history = json_remove(history, '$.heard') WHERE txid = ?",
+        )
+        .bind(txid)
+        .write_on(storage)
+        .await
+        .unwrap();
+        assert_eq!(kept().fetch_one(storage.pool()).await.unwrap(), None);
+        assert_eq!(read_of_the_history(wallet, txid).await, with, "{txid}");
+        println!("{with:#?}");
+    }
+}

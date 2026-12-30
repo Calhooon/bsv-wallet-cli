@@ -167,13 +167,17 @@ async fn scene(name: &str, body: &'static str) {
     );
     let word = http.get(format!("{base}/tx/{txid}")).send().await.unwrap();
     println!("GET /tx {}", word.text().await.unwrap());
-    println!("402 {:?}", pay(COIN - 500).await);
+    // A second payment has no coin: the 402 names the one that is held.
+    let (status, short) = pay(COIN - 500).await;
+    println!("402 {short:#}");
+    assert_eq!(status, 402, "{name}");
+    assert_eq!(short["held"][0]["outpoint"], format!("{coin}.0"), "{name}");
     println!("held {}", run(&["actions", "--held"]));
     println!("release-held {}", run(&["release-held", &txid]));
-    println!(
-        "release-held --execute {}",
-        run(&["release-held", &txid, "--execute"])
-    );
+    let refused = run(&["release-held", &txid, "--execute"]);
+    println!("release-held --execute {refused}");
+    assert!(refused.starts_with("Some(1) "), "{name}: {refused}");
+    assert!(refused.contains("never answered"), "{name}: {refused}");
     for _ in 0..2 {
         use bsv_wallet_toolbox::WriteOne;
         sqlx::query(
@@ -192,25 +196,16 @@ async fn scene(name: &str, body: &'static str) {
             state().await
         );
     }
-    println!(
-        "release-held --execute, later {}",
-        run(&["release-held", &txid, "--execute"])
-    );
+    let refused = run(&["release-held", &txid, "--execute"]);
+    println!("release-held --execute, later {refused}");
+    assert!(refused.starts_with("Some(1) "), "{name}: {refused}");
+    assert!(refused.contains("Its hold stays"), "{name}: {refused}");
     assert_eq!(
         posts.load(Ordering::SeqCst),
         3,
         "{name}: offered again twice"
     );
     assert_eq!(state().await, kept, "{name}");
-    let history: String = sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")
-        .bind(&txid)
-        .fetch_one(storage.pool())
-        .await
-        .unwrap();
-    println!(
-        "history {:#}",
-        serde_json::from_str::<Value>(&history).unwrap()
-    );
 }
 
 #[test]
