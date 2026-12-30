@@ -10,6 +10,12 @@
 # a deadline, a stress loop) keeps its wait and starts first instead.
 # Re-tier from the next timings.
 
+# A measure, run by hand under `cargo test` (#746): its command is at the head
+# of `tests/many_received_coins.rs`. CI runs the ignored tests too
+# (`--run-ignored all`), so `#[ignore]` alone would leave it in `Test`.
+[profile.default]
+default-filter = "not binary_id(bsv-wallet-cli::many_received_coins)"
+
 # 8 s and more.
 [[profile.default.overrides]]
 filter = """
