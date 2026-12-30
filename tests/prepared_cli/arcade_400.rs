@@ -152,6 +152,19 @@ async fn scene(name: &str, body: &'static str) {
     let first = state().await;
     println!("state {first:?}");
     let txid = first.0.clone();
+    // The payment lives, waits to be offered again and is held with its coin.
+    let kept = (
+        txid.clone(),
+        "sending".into(),
+        "unsent".into(),
+        0,
+        Some(txid.clone()),
+    );
+    assert_eq!(first, kept, "{name}");
+    assert_eq!(
+        answer["broadcast"]["held"]["road"], "createAction",
+        "{name}"
+    );
     let word = http.get(format!("{base}/tx/{txid}")).send().await.unwrap();
     println!("GET /tx {}", word.text().await.unwrap());
     println!("402 {:?}", pay(COIN - 500).await);
@@ -183,7 +196,12 @@ async fn scene(name: &str, body: &'static str) {
         "release-held --execute, later {}",
         run(&["release-held", &txid, "--execute"])
     );
-    println!("state {:?}", state().await);
+    assert_eq!(
+        posts.load(Ordering::SeqCst),
+        3,
+        "{name}: offered again twice"
+    );
+    assert_eq!(state().await, kept, "{name}");
     let history: String = sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")
         .bind(&txid)
         .fetch_one(storage.pool())
