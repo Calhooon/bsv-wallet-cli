@@ -105,6 +105,7 @@ pub(crate) async fn world_named(
         "internalize-held" => {
             super::held_world::seed_internalize_held(storage, identity, key).await
         }
+        "internalize-beside" => super::cases_received_held::beside(storage).await,
         _ => world(storage, identity, key).await,
     }
 }

@@ -151,7 +151,7 @@ impl Payment {
 /// The wallet's BRC-29 key for the stranger's payment, as the payer
 /// derives it: the stranger's key, the wallet the counterparty,
 /// [`PAYMENT_PREFIX`] and [`PAYMENT_SUFFIX`].
-fn derived_key(wallet: &PrivateKey) -> bsv_sdk::primitives::PublicKey {
+pub(crate) fn derived_key(wallet: &PrivateKey) -> bsv_sdk::primitives::PublicKey {
     use bsv_sdk::wallet::{Counterparty, KeyDeriver, Protocol, SecurityLevel};
     KeyDeriver::new(Some(stranger_key()))
         .derive_public_key(
