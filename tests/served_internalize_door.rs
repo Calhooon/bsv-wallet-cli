@@ -52,6 +52,10 @@ mod door_word;
 #[path = "served_internalize_door/door_take.rs"]
 mod door_take;
 
+/// The answer for a payment the store does not count (#746).
+#[path = "served_internalize_door/door_answer.rs"]
+mod door_answer;
+
 /// The create door's word: an action this wallet signs (#659, L1).
 #[path = "served_internalize_door/create_door.rs"]
 mod create_door;

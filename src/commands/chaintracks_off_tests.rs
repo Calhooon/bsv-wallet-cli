@@ -19,7 +19,7 @@ use crate::services_env::NoChainTracker;
 use crate::spend_gate::AllowPending;
 use crate::test_support::{raw_tx, txid_of, NoTracker};
 
-async fn storage(root: &PrivateKey) -> StorageSqlx {
+pub(super) async fn storage(root: &PrivateKey) -> StorageSqlx {
     let storage = crate::test_support::file_store().await;
     storage
         .migrate("chaintracks-off", &root.public_key().to_hex())
@@ -29,7 +29,7 @@ async fn storage(root: &PrivateKey) -> StorageSqlx {
     storage
 }
 
-async fn context<S: WalletServices + Send + Sync + 'static>(
+pub(super) async fn context<S: WalletServices + Send + Sync + 'static>(
     root: &PrivateKey,
     storage: StorageSqlx,
     services: S,
