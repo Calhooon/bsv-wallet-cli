@@ -153,20 +153,20 @@ async fn heard_by(arc: bool, http: u16, body: &str) -> (String, PostBeefResult) 
 /// ends at once, with no hold, its coin reserved in that write. One that does
 /// not end is held, and no coin of it is offered.
 const ANSWERS: [(bool, u16, &str, bool); 16] = [
-    (false, 400, "", true),
-    (false, 400, "upstream said PLAINWORDS", true),
-    (false, 400, r#"{"status":400}"#, true),
+    (false, 400, "", false),
+    (false, 400, "upstream said PLAINWORDS", false),
+    (false, 400, r#"{"status":400}"#, false),
     (
         false,
         400,
         r#"{"status":465,"detail":"validation timed out"}"#,
-        true,
+        false,
     ),
     (
         false,
         400,
         r#"{"status":469,"detail":"validation timed out"}"#,
-        true,
+        false,
     ),
     (
         false,
@@ -178,13 +178,13 @@ const ANSWERS: [(bool, u16, &str, bool); 16] = [
         false,
         422,
         r#"{"status":465,"detail":"STATEDREASON"}"#,
-        true,
+        false,
     ),
     (
         false,
         465,
         r#"{"status":465,"detail":"STATEDREASON"}"#,
-        true,
+        false,
     ),
     (false, 200, OF_ANOTHER, false),
     (
@@ -203,7 +203,7 @@ const ANSWERS: [(bool, u16, &str, bool); 16] = [
         true,
         465,
         r#"{"status":465,"detail":"validation timed out"}"#,
-        true,
+        false,
     ),
     (
         true,
@@ -215,7 +215,7 @@ const ANSWERS: [(bool, u16, &str, bool); 16] = [
         true,
         469,
         r#"{"status":469,"detail":"lock time out of range"}"#,
-        false,
+        true,
     ),
     (true, 200, OF_ANOTHER, false),
     (true, 465, r#"{"status":465,"detail":"STATEDREASON"}"#, true),
