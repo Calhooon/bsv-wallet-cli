@@ -34,7 +34,10 @@ pub(crate) async fn record(r: &mut Recorder) {
         .await;
     assert_eq!(word.value("/word"), "built", "the tracker's row is written");
     assert_eq!(word.value("/received/state"), "held");
-    assert_eq!(word.value("/received/message"), held.value("/message"));
+    assert_eq!(
+        word.value("/received/message"),
+        bsv_wallet_cli::receive_door::HELD
+    );
     let listed = r
         .case(
             "listActions.receivedHeld",
@@ -107,7 +110,7 @@ pub(crate) async fn record_named(r: &mut Recorder) {
 /// The `internalize-beside` world: two transactions that spend one coin, each
 /// in a block of its own, and a store that takes a proof up to the first's
 /// height alone.
-const BESIDE: &str = "internalize-beside";
+pub(crate) const BESIDE: &str = "internalize-beside";
 const OTHER_AT: u32 = 899_870;
 const PAID_AT: u32 = 899_871;
 
@@ -129,12 +132,14 @@ pub(crate) async fn beside(
         bsv_wallet_toolbox::MonitorStorage::set_max_acceptable_proof_height(storage, OTHER_AT);
     gate.await.unwrap();
     let [other, paid] = two_spends();
-    [(OTHER_AT, other.id()), (PAID_AT, paid.id())].into()
+    let two = [(OTHER_AT, other.id()), (PAID_AT, paid.id())];
+    two.into_iter()
+        .chain(super::cases_bundles::roots())
+        .collect()
 }
 
 /// A payment the store does not count though its own proof was checked: the
-/// other transaction's proof stands. Recorded last of all, so no file before
-/// it moves.
+/// other transaction's proof stands.
 pub(crate) async fn record_beside(r: &mut Recorder) {
     let [other, paid] = two_spends();
     let insertion = json!({"outputIndex": 0, "protocol": "basket insertion",
