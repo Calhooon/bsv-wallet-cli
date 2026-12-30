@@ -4,13 +4,17 @@
 //! came in through the wallet's own receive door; real SQLite and the
 //! toolbox's mock services, so nothing reaches the network.
 
+use bsv_sdk::primitives::PrivateKey;
 use bsv_sdk::transaction::{MerklePath, Transaction};
 use bsv_wallet_toolbox::storage::{ReceivedPayment, ReceivedWait};
 use bsv_wallet_toolbox::{AuthId, MonitorStorage, WalletStorageReader, WriteOne};
 
+use super::super::waiting::reads;
 use super::library_received::{received, Heard, Mocked};
-use super::received_rule::{pay_signed, spender_of, TIP};
-use super::{create_action, opts, served_gate_error, take_at, ReceivedTake};
+use super::received_rule::{pay_signed, spender_of, wallet_with_received, TIP};
+use super::{
+    assess, create_action, opts, served_gate_error, take_at, AllowPending, ReceivedTake, UserCoins,
+};
 use crate::test_support::{p2pkh, raw_tx, txid_of, TestChainTracker};
 
 /// The received payment a plain spend is refused beside.
@@ -106,60 +110,61 @@ async fn library(wallet: &Mocked) -> ReceivedPayment {
     payments.remove(0)
 }
 
-/// A plain spend the wallet cannot pay, as the route answers it.
-async fn refused(wallet: &Mocked) -> serde_json::Value {
-    let made = create_action(
-        wallet,
-        pay_signed(1_000, None),
-        "gate.local",
-        &opts(1, true),
-    )
-    .await;
+/// A spend under `word` the wallet cannot pay, as the route answers it.
+async fn refused(wallet: &Mocked, word: AllowPending) -> serde_json::Value {
+    let gate = opts(1, true).with_allow_pending(word);
+    let made = create_action(wallet, pay_signed(1_000, None), "gate.local", &gate).await;
     let (status, body) = served_gate_error(made.unwrap_err()).await;
     assert_eq!((status, &body["code"]), (402, &"INSUFFICIENT_FUNDS".into()));
     body
 }
 
-const PROOF: &str = "depth 1: 0 blocks; received, no proof; offered under allowPending: received";
+const UNPROVEN: &str = "it arrived over a transaction with no proof, so it waits for its own \
+                        proof; offered under allowPending: received";
+pub(super) const SETTING: &str =
+    "this wallet is set to spend a payment once its proof is checked; \
+                       offered under allowPending: received";
+const NO_NODE: &str = "no node is known to hold it";
+const BEATEN: &str = "the proof of another transaction that spends the same coin has beaten it";
 
 /// The library's read of each case, `(plain, named)`, and the `(word, reason)`
-/// the door's `held` gives the coin; `None`: it is not listed.
+/// the door's `held` gives the coin, listed once.
 type Row = (
     Case,
     (Option<ReceivedWait>, Option<ReceivedWait>),
-    Option<(&'static str, &'static str)>,
+    (&'static str, &'static str),
 );
 
 const RUN: [Row; 6] = [
     (
         Case::OverUnproven,
         (Some(ReceivedWait::OverUnproven), None),
-        Some(("seen", PROOF)),
+        ("seen", UNPROVEN),
     ),
     (
         Case::NodeCounted,
         (Some(ReceivedWait::Setting), None),
-        Some(("seen", PROOF)),
+        ("seen", SETTING),
     ),
     (
         Case::CheckedProof,
         (Some(ReceivedWait::Setting), None),
-        Some(("seen", PROOF)),
+        ("seen", SETTING),
     ),
     (
         Case::Nobody,
         (Some(ReceivedWait::NoNode), Some(ReceivedWait::NoNode)),
-        None,
+        ("sending", NO_NODE),
     ),
     (
         Case::Broadcaster,
         (Some(ReceivedWait::NoNode), Some(ReceivedWait::NoNode)),
-        None,
+        ("sending", NO_NODE),
     ),
     (
         Case::Beaten,
         (Some(ReceivedWait::Beaten), Some(ReceivedWait::Beaten)),
-        None,
+        ("sending", BEATEN),
     ),
 ];
 
@@ -172,14 +177,100 @@ async fn a_refused_plain_spend_says_of_a_received_coin_that_waits() {
         let (plain, named) = (read.standing.plain, read.standing.named);
         assert_eq!((plain.waits, named.waits), waits, "{case:?}");
 
-        let body = refused(&wallet).await;
+        let body = refused(&wallet, AllowPending::Off).await;
         println!("{case:?}: {}", body["message"]);
-        let held = listed.map(|(word, reason)| {
-            serde_json::json!({"outpoint": format!("{txid}.0"), "satoshis": 9_000,
-                "word": word, "origin": "received", "ageMinutes": 0, "reason": reason})
-        });
-        let held: Vec<_> = held.into_iter().collect();
-        assert_eq!(body["held"], serde_json::json!(held), "{case:?}");
+        let (word, reason) = listed;
+        let coin = serde_json::json!({"outpoint": format!("{txid}.0"), "satoshis": 9_000,
+            "word": word, "origin": "received", "ageMinutes": 0, "reason": reason});
+        assert_eq!(body["held"], serde_json::json!([coin]), "{case:?}");
+        let line = format!("{word}, received, 0 min old: {reason}");
+        assert!(body["message"].as_str().unwrap().ends_with(&line));
+        assert_eq!(reads::taken(), 1, "one refusal, one read");
         assert_eq!(spender_of(&wallet, &txid).await, None);
     }
+}
+
+/// Under the caller's word: a coin no word can reach is listed with the
+/// library's sentence; one the word reaches is spent, and nothing is read for a
+/// listing. A plain spend that is covered reads nothing either.
+#[tokio::test]
+async fn under_the_word_only_what_no_word_reaches_is_listed() {
+    for (case, (_, named), _) in RUN {
+        let (wallet, txid) = beside(case).await;
+        if let Some(wait) = named {
+            let body = refused(&wallet, AllowPending::Received).await;
+            assert_eq!(body["held"].as_array().unwrap().len(), 1, "{case:?}");
+            assert_eq!(body["held"][0]["reason"], wait.said(), "{case:?}");
+            assert_eq!(reads::taken(), 1);
+        } else {
+            let gate = opts(1, true).with_allow_received(true);
+            let args = pay_signed(1_000, None);
+            let made = create_action(&wallet, args, "gate.local", &gate).await;
+            made.expect("the word reaches it");
+            assert!(spender_of(&wallet, &txid).await.is_some(), "{case:?}");
+            assert_eq!(reads::taken(), 0, "a success reads no listing");
+        }
+    }
+    let (wallet, _) = received(Heard::Node).await;
+    let args = pay_signed(1_000, None);
+    let made = create_action(&wallet, args, "gate.local", &opts(1, true)).await;
+    made.expect("the default spends it");
+    assert_eq!(reads::taken(), 0, "a success reads no listing");
+}
+
+/// Under a word that names other coins: a coin the word would reach keeps the
+/// scope's reason, and one no word reaches is told the library's.
+#[tokio::test]
+async fn beyond_a_scoped_word_the_reason_is_the_scopes_only_where_the_word_would_reach() {
+    let amounts = [500, 9_000];
+    let (wallet, txids) = wallet_with_received(&PrivateKey::random(), &amounts).await;
+    let word = AllowPending::ReceivedOnly(vec![(txids[0].clone(), 0)]);
+    let outside = format!("{}.0", txids[1]);
+    let scoped = "depth 1: 0 blocks; received, no proof; not named under allowPending: received";
+    let body = refused(&wallet, word.clone()).await;
+    assert_eq!(body["held"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body["held"][0]["outpoint"], outside);
+    assert_eq!(body["held"][0]["reason"], scoped);
+
+    let unheard = sqlx::query("DELETE FROM broadcast_seen WHERE txid = ?").bind(&txids[1]);
+    unheard.write_on(wallet.storage()).await.unwrap();
+    let body = refused(&wallet, word).await;
+    assert_eq!(body["held"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body["held"][0]["reason"], NO_NODE);
+}
+
+/// A coin a record of this wallet holds keeps that word, listed once.
+#[tokio::test]
+async fn a_frozen_coin_that_waits_is_listed_once_as_frozen() {
+    let (wallet, txid) = beside(Case::NodeCounted).await;
+    super::freeze(wallet.storage(), &txid, 7).await;
+    let body = refused(&wallet, AllowPending::Off).await;
+    assert_eq!(body["held"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body["held"][0]["reason"], super::FROZEN);
+}
+
+/// The read fails: the 402 stands as the gate's own reads give it.
+#[tokio::test]
+async fn a_failed_read_leaves_the_refusal_as_it_was() {
+    let (wallet, txid) = beside(Case::NodeCounted).await;
+    let user = wallet.storage().find_user(wallet.identity_key()).await;
+    let coins = UserCoins::new(wallet.storage(), user.unwrap().unwrap().user_id);
+    let assessment = assess(coins, wallet.services(), &opts(1, true), None).await;
+    let short = bsv_sdk::Error::WalletRefusal {
+        class: bsv_sdk::WalletRefusalClass::InsufficientFunds,
+        message: "Insufficient funds: need 1005, have 0".to_string(),
+    };
+    // Another identity's number is refused by the library's read alone.
+    let whose = (coins, "02nobody");
+    let gate = opts(1, true);
+    let err = super::super::refusal(whose, &gate, &assessment.unwrap(), &short, 1_000).await;
+    let (status, body) = served_gate_error(err).await;
+    assert_eq!((status, &body["code"]), (402, &"INSUFFICIENT_FUNDS".into()));
+    assert_eq!(body["held"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body["held"][0]["outpoint"], format!("{txid}.0"));
+    let reason = body["held"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("depth 1: 0 blocks; received"),
+        "{reason}"
+    );
 }

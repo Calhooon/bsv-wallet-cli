@@ -314,8 +314,7 @@ async fn the_refusal_lists_every_coin_held_back_with_its_reason() {
         ),
         (
             received[..4].to_string(),
-            "depth 2: 0 blocks; received, no proof; offered under allowPending: received"
-                .to_string(),
+            "how it arrived is not known, so it waits for its own proof".to_string(),
             Origin::Received,
         ),
         (
@@ -1473,13 +1472,15 @@ async fn a_refusal_names_the_coins_past_the_offers_cap() {
         })
     );
 
-    let (storage, user, _) = storage_for(&PrivateKey::random().public_key().to_hex()).await;
+    let identity = PrivateKey::random().public_key().to_hex();
+    let (storage, user, _) = storage_for(&identity).await;
+    let whose = (UserCoins::new(&storage, user), identity.as_str());
     let toolbox = bsv_sdk::Error::WalletRefusal {
         class: WalletRefusalClass::InsufficientFunds,
         message: "Insufficient funds: need 5000, have 1600".to_string(),
     };
     let GateError::Refused(refused) =
-        refusal(UserCoins::new(&storage, user), &assessment, &toolbox, 5_000).await
+        refusal(whose, &opts(1, true), &assessment, &toolbox, 5_000).await
     else {
         panic!("a shortfall is the refusal");
     };
@@ -1499,8 +1500,7 @@ async fn a_refusal_names_the_coins_past_the_offers_cap() {
     };
     cap_offer(&mut under, 2);
     assert_eq!(under.capped, None);
-    let GateError::Refused(plain) =
-        refusal(UserCoins::new(&storage, user), &under, &toolbox, 5_000).await
+    let GateError::Refused(plain) = refusal(whose, &opts(1, true), &under, &toolbox, 5_000).await
     else {
         panic!("a shortfall is the refusal");
     };

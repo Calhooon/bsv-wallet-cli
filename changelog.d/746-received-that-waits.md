@@ -1,0 +1,4 @@
+- **When a payment is refused for lack of funds, you are told which received payments are waiting, and why (#746).** The 402 `INSUFFICIENT_FUNDS` and the commands that spend list each one with its amount and one sentence, such as `no node is known to hold it`, `it arrived over a transaction with no proof, so it waits for its own proof` or `the proof of another transaction that spends the same coin has beaten it`.
+  - **New in the list:** a received payment no node holds yet, and one another transaction has beaten. They were left out before, so the money looked missing.
+  - **`offered under allowPending: received` now ends the sentence only where saying so would spend the coin now.** Before, it could stand beside a coin that no word reaches.
+  - Nothing about what may be spent has changed. A program that reads the old words `received, no proof` in a `held` entry's `reason` should read the entry's `origin` instead.

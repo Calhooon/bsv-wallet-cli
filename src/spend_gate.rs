@@ -89,7 +89,9 @@
 //! the relinquished record `reconcile-outputs` writes, the charter's
 //! `lost(c)`) is the library's to pass over or refuse (#746), but in a payment
 //! already made that a `sendWith` names: there it is held `lost`. A refusal for
-//! funds still lists it ([`marked`]), once the library has answered.
+//! funds still lists it ([`marked`]), once the library has answered, and each
+//! received coin the library passes over, with the library's own sentence
+//! ([`waiting`]).
 //!
 //! The gate itself still holds a received coin not proven yet, without the
 //! word, in the places the library does not judge it ([`beyond_the_word`]):
@@ -280,6 +282,7 @@ impl<'a> UserCoins<'a> {
 }
 
 mod from;
+mod waiting;
 pub use from::{create_action_from, from_satoshis};
 mod pre_genesis;
 pub mod send_with;
@@ -691,13 +694,17 @@ pub struct HeldCoin {
     /// `unsigned`, `sending`, ...). A failed named coin reads `failed`
     /// whatever its flag; a live coin reads its creator only with flag 1.
     /// `locked` names a coin an action of ours consumed as an input;
-    /// `frozen` and `lost` name the coin's own record.
+    /// `frozen` and `lost` name the coin's own record. A received coin the gate
+    /// did not hold itself and the library passes over has its transaction's
+    /// status (`sending`, `unproven`).
     pub word: String,
     pub origin: Origin,
     /// Minutes since the wallet learned of the coin.
     pub age_minutes: i64,
-    /// The setting or record that holds it: `depth 1: 0 blocks`, `received,
-    /// no proof; offered under allowPending: received`, `own change,
+    /// The setting or record that holds it: `depth 1: 0 blocks`, for a received
+    /// coin that waits the wallet library's own sentence (and `; offered under
+    /// allowPending: received` where that word would reach it;
+    /// [`waiting::list`]), `own change,
     /// SPEND_OWN_CHANGE=0`, `stale: its block left the chain; own change,
     /// SPEND_OWN_CHANGE=0`, `stale: its block left the chain; received,
     /// confirming again; offered under allowPending: received` (or
@@ -1092,6 +1099,10 @@ pub struct Assessment {
     /// call that gives no word: the library is handed them and judges them ([`for_the_library`]). Counted
     /// in no sum here; a shortfall lists them as the coins it passed over.
     pub unproven: Vec<HeldCoin>,
+    /// The coins of `held` and `unproven` listed because the action's word does
+    /// not reach them ([`beyond_the_word`]): whether it could is the library's
+    /// to say, and a refusal says it ([`waiting::list`]).
+    beyond: HashSet<i64>,
     /// Coins not read (enough was offered before them), and the coins past
     /// the offer's cap; not offered.
     pub unread: Vec<i64>,
@@ -1866,6 +1877,7 @@ async fn assess_inner<V: WalletServices + ?Sized>(
             // The library's label names no coin: a scoped word's scope is
             // the offer.
             let coin = listed((reason, None, None));
+            out.beyond.insert(c.output_id);
             if c.librarys && !opts.allow_pending.is_on() {
                 out.unproven.push(coin);
             } else {
@@ -2486,7 +2498,9 @@ async fn run_gated<V: WalletServices + Send + Sync + 'static>(
         Err(GateError::CouldNotLook(_)) if lazy => {}
         Err(GateError::Wallet(e)) if is_shortfall(&e) => {
             if !lazy {
-                return Err(refusal(coins, &first, &e, outputs).await);
+                return Err(
+                    refusal((coins, wallet.identity_key()), opts, &first, &e, outputs).await,
+                );
             }
         }
         Err(e) => return Err(e),
@@ -2498,7 +2512,7 @@ async fn run_gated<V: WalletServices + Send + Sync + 'static>(
         .map_err(GateError::Gate)?;
     match run_offered(wallet, args, originator, &full).await {
         Err(GateError::Wallet(e)) if is_shortfall(&e) => {
-            Err(refusal(coins, &full, &e, outputs).await)
+            Err(refusal((coins, wallet.identity_key()), opts, &full, &e, outputs).await)
         }
         answer => answer,
     }
@@ -2520,7 +2534,8 @@ fn is_shortfall(e: &bsv_sdk::Error) -> bool {
 /// (the outputs' sum, the floor of what the action needs: a shortfall they
 /// could not have covered is the funds' refusal whatever the service said).
 async fn refusal(
-    coins: UserCoins<'_>,
+    (coins, identity_key): (UserCoins<'_>, &str),
+    opts: &GateOptions,
     assessment: &Assessment,
     e: &bsv_sdk::Error,
     outputs: u64,
@@ -2553,6 +2568,13 @@ async fn refusal(
         Err(fault) => {
             tracing::warn!(error = %fault, "the coins marked not spendable were not read; the 402 names none");
         }
+    }
+    // For the text alone too: the library's own word on each received coin
+    // that waits.
+    let word = &opts.allow_pending;
+    let whose = (coins, identity_key);
+    if let Err(fault) = waiting::list(whose, word, &assessment.beyond, &mut held).await {
+        tracing::warn!(error = %fault, "why received coins wait was not read; the 402 lists what the gate read");
     }
     // The toolbox's own line: a typed refusal's message without bsv-rs's
     // `wallet error: ` Display, any other error as it displays.

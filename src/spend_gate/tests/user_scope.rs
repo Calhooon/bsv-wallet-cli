@@ -294,7 +294,14 @@ async fn another_users_lost_and_spent_coins_never_enter_a_refusal() {
         class: bsv_sdk::WalletRefusalClass::InsufficientFunds,
         message: "Insufficient funds".into(),
     };
-    let GateError::Refused(refused) = refusal(caller, &Assessment::default(), &error, 1_000).await
+    let GateError::Refused(refused) = refusal(
+        (caller, w.wallet.identity_key()),
+        &gate,
+        &Assessment::default(),
+        &error,
+        1_000,
+    )
+    .await
     else {
         panic!("expected a funds refusal");
     };

@@ -73,7 +73,14 @@ pub async fn create_action_from<V: WalletServices + Send + Sync + 'static>(
             super::signed(wallet.storage(), &result).await;
             Ok(result)
         }
-        Err(e) if is_shortfall(&e) => Err(refusal(coins, &assessment, &e, outputs).await),
+        Err(e) if is_shortfall(&e) => Err(refusal(
+            (coins, wallet.identity_key()),
+            opts,
+            &assessment,
+            &e,
+            outputs,
+        )
+        .await),
         Err(e) => Err(GateError::of_build(e)),
     }
 }
