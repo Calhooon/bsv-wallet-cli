@@ -1,0 +1,1 @@
+- **The wallet is built on the key library's 0.12.2, a security patch of that library (#746).** `bsv-rs` 0.12.1 to 0.12.2 in both locks. The library's own advisories say what it fixes. No answer of the wallet changes. What you do: nothing.
