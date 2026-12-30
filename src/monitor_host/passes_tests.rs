@@ -18,6 +18,8 @@ use bsv_wallet_toolbox::{MonitorOptions, MonitorStorage, StorageSqlx, WriteOne};
 use chrono::{DateTime, Duration, Utc};
 use std::sync::Arc;
 
+mod kept;
+
 const HEIGHT: u32 = 900;
 
 /// A header service that does not answer.
