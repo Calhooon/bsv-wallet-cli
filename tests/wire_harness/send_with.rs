@@ -217,6 +217,45 @@ fn a_delayed_send_with_alone_is_queued() {
     });
 }
 
+/// Two payments sent together, and a broadcaster whose double spend names the
+/// first of them whatever it was posted (#746): neither is ended, no coin of
+/// either is free, and what is said of the second is no word about it.
+#[test]
+fn a_double_spend_that_names_another_member_ends_neither() {
+    on_runtime(|| async {
+        let world = World::build("funded").await;
+        let (first, _) = prepared(&world).await;
+        let (_, body) = call(&world, "/createAction", prepare()).await;
+        let second = body["txid"].as_str().unwrap().to_string();
+        let coins = |s: &Store| [spent_by(s, &first), spent_by(s, &second)];
+        let before = coins(&store(&world).await);
+        let naming = (super::arc_stub::DOUBLE_SPEND_OF.into(), vec![first.clone()]);
+        world.arc_posts.lock().unwrap().push(naming);
+        let send = json!({"description": "send both",
+            "options": {"sendWith": [first, second], "acceptDelayedBroadcast": false}});
+        let (code, served) = call(&world, "/createAction", send).await;
+        println!("BATCH {code} {served}; posts {:?}", posts(&world));
+        assert_eq!(code, 200, "{served}");
+        let after = store(&world).await;
+        assert_eq!(coins(&after), before, "no coin freed");
+        let mut said = Vec::new();
+        for txid in [&first, &second] {
+            assert_eq!(status_of(&after, txid).as_deref(), Some("sending"));
+            let hint: Option<String> = sqlx::query_scalar(
+                "SELECT group_concat(json_extract(n.value, '$.outcome')) FROM proven_tx_reqs r, \
+                 json_each(r.history, '$.notes') n WHERE r.txid = ?",
+            )
+            .bind(txid)
+            .fetch_one(world.wallet.storage().pool())
+            .await
+            .unwrap();
+            said.push(hint.unwrap_or_default());
+        }
+        println!("BATCH said {said:?}");
+        assert_eq!(said, ["doubleSpend", "serviceError"]);
+    });
+}
+
 /// Her abort frees the coins, and a `sendWith` naming the aborted payment,
 /// or one that is not this wallet's, answers `failed` with nothing posted.
 #[test]
