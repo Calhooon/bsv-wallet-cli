@@ -2646,7 +2646,8 @@ fn refusal_hint(results: &[PostBeefResult], txid: &str) -> Option<(String, HintS
 
 /// The BEEF of one of the wallet's own transactions, from its stored
 /// request (or its transaction row): its input BEEF with the transaction
-/// merged as bytes, no path of its own.
+/// merged as bytes, no path of its own. Once the wallet library's purge has
+/// cleared both, from its proof's copy ([`purged_beef`]).
 async fn stored_beef(storage: &StorageSqlx, txid: &str) -> Result<Option<Vec<u8>>> {
     let row: Option<(Vec<u8>, Option<Vec<u8>>)> = sqlx::query_as(
         "SELECT raw_tx, input_beef FROM proven_tx_reqs WHERE lower(txid) = ? AND raw_tx IS NOT NULL \
@@ -2659,7 +2660,7 @@ async fn stored_beef(storage: &StorageSqlx, txid: &str) -> Result<Option<Vec<u8>
     .fetch_optional(storage.pool())
     .await?;
     let Some((raw_tx, input_beef)) = row else {
-        return Ok(None);
+        return purged_beef(storage.pool(), txid).await;
     };
     let mut beef = match input_beef.filter(|b| !b.is_empty()) {
         Some(bytes) => Beef::from_binary(&bytes)
@@ -2667,6 +2668,35 @@ async fn stored_beef(storage: &StorageSqlx, txid: &str) -> Result<Option<Vec<u8>
         None => Beef::new(),
     };
     beef.merge_raw_tx(raw_tx, None)?;
+    Ok(Some(beef.to_binary()?))
+}
+
+/// The BEEF of a transaction only its proof's row still holds: that copy, no
+/// path of its own, with each parent the store holds a proof of. `None` where
+/// the copy is not the transaction's own.
+async fn purged_beef(reader: &sqlx::SqlitePool, txid: &str) -> Result<Option<Vec<u8>>> {
+    use crate::{respend::own_transaction, store::refusal_hold::beaten::proven};
+    let Some((raw, _)) = proven(reader, &txid.to_ascii_lowercase()).await? else {
+        return Ok(None);
+    };
+    let Some(tx) = own_transaction(&raw, txid) else {
+        return Ok(None);
+    };
+    let mut beef = Beef::new();
+    for (source, _) in crate::respend::outpoints(&tx)? {
+        let Some((parent, path)) = proven(reader, &source).await? else {
+            continue;
+        };
+        let Ok(path) = MerklePath::from_binary(&path) else {
+            continue;
+        };
+        if beef.find_txid(source.parse()?).is_none() && own_transaction(&parent, &source).is_some()
+        {
+            let index = beef.merge_bump(path);
+            beef.merge_raw_tx(parent, Some(index))?;
+        }
+    }
+    beef.merge_raw_tx(raw, None)?;
     Ok(Some(beef.to_binary()?))
 }
 

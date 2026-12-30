@@ -326,7 +326,9 @@ async fn judge_the_beaten(
 }
 
 /// The locking script of one of our own outpoints, from our own rows: the
-/// output's stored script, else the script at `vout` of the stored parent.
+/// output's stored script, else the script at `vout` of the stored parent,
+/// whose bytes are its own row's or, once the library's purge cleared those,
+/// its proof's.
 /// `None` when the store holds neither (the unspent question then cannot be
 /// asked, and the probe answers `Unknown`).
 pub(crate) async fn stored_locking_script(
@@ -335,8 +337,9 @@ pub(crate) async fn stored_locking_script(
     vout: u32,
 ) -> Option<Vec<u8>> {
     let row = sqlx::query(
-        "SELECT o.locking_script AS script, t.raw_tx AS raw \
+        "SELECT o.locking_script AS script, COALESCE(t.raw_tx, p.raw_tx) AS raw \
          FROM outputs o JOIN transactions t ON t.transaction_id = o.transaction_id \
+         LEFT JOIN proven_txs p ON p.txid = t.txid \
          WHERE lower(t.txid) = ? AND o.vout = ? LIMIT 1",
     )
     .bind(src.to_ascii_lowercase())
@@ -350,7 +353,7 @@ pub(crate) async fn stored_locking_script(
         }
     }
     let raw = row.try_get::<Option<Vec<u8>>, _>("raw").ok()??;
-    let tx = bsv_sdk::transaction::Transaction::from_binary(&raw).ok()?;
+    let tx = crate::respend::own_transaction(&raw, src)?;
     tx.outputs()
         .get(vout as usize)
         .map(|o| o.locking_script.to_binary())
@@ -2771,6 +2774,10 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+        sqlx::query("CREATE TABLE proven_txs (txid TEXT, raw_tx BLOB)")
+            .execute(&pool)
+            .await
+            .unwrap();
         let first = p2pkh([0x01; 20]);
         let second = p2pkh([0x02; 20]);
         let raw = raw_tx(
