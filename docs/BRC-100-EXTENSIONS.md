@@ -24,7 +24,7 @@ constraints add no JSON key and no extension-table row. Negative
 `listOutputs.offset` values pass unchanged for BRC-100's newest-first paging
 (`wallet/0100.md:911,926`): `-1` starts at the newest output.
 
-## Extensions: 42 rows
+## Extensions: 43 rows
 
 | endpoint | side | field | reason | added |
 |---|---|---|---|---|
@@ -58,6 +58,7 @@ constraints add no JSON key and no extension-table row. Negative
 | `internalizeAction` | refusal | `reviewActionResults` | The same review's result. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `reviewActionResults.txid` | The held payment. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `reviewActionResults.status` | `serviceError`, `invalidTx` or `doubleSpend`: what the broadcasters said; none of them ends the payment while its send result is `sending`. | 0.19.0 (#744) |
+| `internalizeAction` | refusal | `reviewActionResults.competingTxs` | The transactions that spend a coin the held payment spends too; it stays held, and nothing is asked of the payer. | 0.19.0 (#746) |
 | `internalizeAction` | refusal | `broadcast` | The host's word on the post, as on a 200, beside the review-actions error. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `broadcast.word` | `built`. | 0.19.0 (#744) |
 | `internalizeAction` | refusal | `broadcast.request` | The proof request's status. | 0.19.0 (#744) |

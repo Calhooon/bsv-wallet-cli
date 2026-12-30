@@ -1,7 +1,7 @@
 //! The worlds' names: a fixture names one, and the replay refuses any other.
 
 /// The names of the worlds (see [`super::worlds::World::build`]).
-pub(crate) const WORLDS: [&str; 31] = [
+pub(crate) const WORLDS: [&str; 32] = [
     "fresh",
     "certificate-privacy",
     "auth",
@@ -27,6 +27,7 @@ pub(crate) const WORLDS: [&str; 31] = [
     "internalize",
     "internalize-held",
     "internalize-untaken",
+    "internalize-beside",
     "received-rule",
     "received-default",
     "not-spendable",

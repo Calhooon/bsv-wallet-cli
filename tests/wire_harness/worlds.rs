@@ -645,7 +645,7 @@ impl World {
                 return seed_internalize(storage, &identity, key).await
             }
             "received-rule" | "received-default" | "not-spendable" | "failed-creator"
-            | "refusal-held" | "internalize-held" => {
+            | "refusal-held" | "internalize-held" | "internalize-beside" => {
                 return world_named(name, storage, &identity, key).await
             }
             "pin-spend" | "review-race" => {
