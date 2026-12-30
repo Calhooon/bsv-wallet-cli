@@ -200,27 +200,61 @@ async fn cleared(scene: &Scene, road: Road, rival: Option<&str>) {
     }
 }
 
+/// `told` is the held answer: 400, code 5, `sending`, the held sentence, and
+/// none of it in the balance. Who is named as spending its coin too.
+fn held(told: &Told) -> Value {
+    assert_eq!((told.status, &told.body["code"]), (400, &json!(5)));
+    let sent = &told.body["sendWithResults"][0]["status"];
+    assert_eq!(sent, "sending", "{told:?}");
+    let message = told.body["message"].as_str().unwrap();
+    assert!(message.contains("do not ask the payer for a new payment"));
+    assert_eq!(told.balance, 0, "{told:?}");
+    told.body["reviewActionResults"][0]["competingTxs"].clone()
+}
+
+/// `told` is the plain `accepted`, and the payment is in the balance.
+fn accepted(told: &Told) {
+    assert_eq!((told.status, &told.body), (200, &json!({"accepted": true})));
+    assert_eq!(told.balance, 4_500, "{told:?}");
+}
+
+/// Held, and held when it is presented again, until nothing stands in its way:
+/// the same payment is then accepted.
 #[tokio::test]
-async fn a_payment_the_store_does_not_count_and_its_next_presentation() {
+async fn a_payment_the_store_does_not_count_is_held_until_its_next_presentation_takes_it() {
     for road in ROADS {
         let (scene, tx, rival) = ahead_of(road).await;
-        scene.told(&format!("{road:?}"), &tx).await;
-        scene.told(&format!("{road:?}, again"), &tx).await;
+        let told = scene.told(&format!("{road:?}"), &tx).await;
+        let named = rival.as_ref().map_or(Value::Null, |rival| json!([rival]));
+        assert_eq!(held(&told), named, "{road:?}");
+        // The tracker reads the words on record: a node's is `seen`.
+        let word = if rival.is_some() { "seen" } else { "built" };
+        assert_eq!(told.tx["word"], word, "{road:?}");
+        assert_eq!(told.row.as_ref().unwrap().2, word, "{road:?}");
+
+        held(&scene.told(&format!("{road:?}, again"), &tx).await);
         cleared(&scene, road, rival.as_deref()).await;
-        scene.told(&format!("{road:?}, cleared"), &tx).await;
+        accepted(&scene.told(&format!("{road:?}, cleared"), &tx).await);
     }
 }
 
+/// The controls: a node takes the payment; and another transaction's checked
+/// proof stands against it, which is `failed`, naming that transaction, with
+/// nothing written.
 #[tokio::test]
-async fn a_plain_take_and_a_payment_beaten_by_a_proof() {
+async fn a_plain_take_is_accepted_and_a_payment_beaten_by_a_proof_is_refused() {
     let scene = Scene::new().await;
     let tx = scene.paid.tx.clone();
-    let told = scene.told("a plain take", &tx).await;
-    assert_eq!((told.status, &told.body), (200, &json!({"accepted": true})));
+    accepted(&scene.told("a plain take", &tx).await);
 
     let scene = Scene::new().await;
     let rival = scene.beside_a_rival().await;
     let tx = scene.paid.tx.clone();
-    scene.told("beaten by a proof", &tx).await;
-    println!("the rival {rival}");
+    let told = scene.told("beaten by a proof", &tx).await;
+    assert_eq!((told.status, &told.body["code"]), (400, &json!(5)));
+    let sent = &told.body["sendWithResults"][0]["status"];
+    assert_eq!(sent, "failed", "{told:?}");
+    let named = &told.body["reviewActionResults"][0]["competingTxs"];
+    assert_eq!(named, &json!([rival]));
+    assert_eq!((told.balance, &told.row), (0, &None));
 }
