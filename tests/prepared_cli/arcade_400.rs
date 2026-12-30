@@ -1,8 +1,9 @@
-//! A broadcaster's 400 at this wallet's door, whatever its body (#746): the
+//! A broadcaster's answer that is no take, at this wallet's door (#746): the
 //! binary serves a wallet of one mined coin; a local server stands for Arcade
-//! and answers every post 400; it and both chain indexes answer 404 to every
-//! question about the payment (absent everywhere), and the two explorers a
-//! post also goes to are behind a closed proxy, so they never answer.
+//! and gives every post the row's answer; it and both chain indexes answer 404
+//! to every question about the payment (absent everywhere), and the two
+//! explorers a post also goes to are behind a closed proxy, so they never
+//! answer.
 
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,14 +16,42 @@ use serde_json::{json, Value};
 use super::wire_support::{header_stub, serve_local};
 use super::{on_runtime, one_coin, COIN, ENVIRONMENT};
 
-/// The bodies a 400 carries: none, plain text, a document that states no
-/// reason, and one that does (the control).
-const BODIES: [(&str, &str); 4] = [
-    ("empty", ""),
-    ("plain text", "upstream said PLAINWORDS"),
-    ("no reason", r#"{"status":400}"#),
+/// The answers: a 400 whose body is empty, plain text or a document with no
+/// reason, or that tells of a timeout, or of a payment not final yet; a stated
+/// reason under two other statuses; a refusing word for another transaction;
+/// and the control, a 400 that states its reason.
+const ANSWERS: [(&str, u16, &str); 9] = [
+    ("empty", 400, ""),
+    ("plain text", 400, "upstream said PLAINWORDS"),
+    ("no reason", 400, r#"{"status":400}"#),
+    (
+        "a timeout beside 465",
+        400,
+        r#"{"status":465,"title":"Fee too low","detail":"validation timed out"}"#,
+    ),
+    (
+        "not final",
+        400,
+        r#"{"status":476,"title":"Not final","detail":"STATEDREASON"}"#,
+    ),
+    (
+        "a reason under 422",
+        422,
+        r#"{"status":465,"title":"Fee too low","detail":"STATEDREASON"}"#,
+    ),
+    (
+        "a reason under 465",
+        465,
+        r#"{"status":465,"title":"Fee too low","detail":"STATEDREASON"}"#,
+    ),
+    (
+        "a word for another payment",
+        200,
+        r#"{"txid":"bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22","txStatus":"REJECTED"}"#,
+    ),
     (
         "a reason",
+        400,
         r#"{"status":465,"title":"Fee too low","detail":"STATEDREASON"}"#,
     ),
 ];
@@ -76,14 +105,15 @@ fn said(out: &std::process::Output) -> String {
     )
 }
 
-async fn scene(name: &str, body: &'static str) {
+async fn scene(name: &str, code: u16, body: &'static str) {
     let (dir, root, storage, coin) = one_coin().await;
     let headers = header_stub(false, [(870_800, coin.clone())].into(), ROOT).await;
     let posts = Arc::new(AtomicUsize::new(0));
     let counted = posts.clone();
     let refuse = move || async move {
         counted.fetch_add(1, Ordering::SeqCst);
-        (StatusCode::BAD_REQUEST, body)
+        let json = [(axum::http::header::CONTENT_TYPE, "application/json")];
+        (StatusCode::from_u16(code).unwrap(), json, body)
     };
     let absent = Router::new()
         .route("/tx", axum::routing::post(refuse))
@@ -134,7 +164,7 @@ async fn scene(name: &str, body: &'static str) {
             (status, body)
         }
     };
-    println!("==== {name}");
+    println!("==== {name}: {code} {body}");
     let (status, answer) = pay(1_000).await;
     println!("createAction {status} {answer:#}");
     let state = || async {
@@ -182,9 +212,17 @@ async fn scene(name: &str, body: &'static str) {
         use bsv_wallet_toolbox::WriteOne;
         sqlx::query(
             "UPDATE proven_tx_reqs SET created_at = datetime(created_at, '-1 hour'), \
-             history = json_set(history, '$.offers.lastAt', '2026-01-01T00:00:00Z') WHERE txid = ?",
+             updated_at = datetime(updated_at, '-1 hour'), history = json_set(history, '$.offers.lastAt', '2026-01-01T00:00:00Z') WHERE txid = ?",
         )
         .bind(&txid)
+        .write_on(&storage)
+        .await
+        .unwrap();
+        // A post nobody answered leaves every broadcaster alone for a while.
+        sqlx::query(
+            "UPDATE monitor_state SET updated_at = datetime(updated_at, '-2 hours') \
+             WHERE key = 'broadcasters_silent'",
+        )
         .write_on(&storage)
         .await
         .unwrap();
@@ -209,10 +247,10 @@ async fn scene(name: &str, body: &'static str) {
 }
 
 #[test]
-fn a_400_frees_no_coin_and_ends_no_payment_whatever_its_body() {
+fn no_answer_of_arcades_alone_frees_a_coin_or_ends_a_payment() {
     on_runtime(|| async {
-        for (name, body) in BODIES {
-            scene(name, body).await;
+        for (name, code, body) in ANSWERS {
+            scene(name, code, body).await;
         }
     });
 }
