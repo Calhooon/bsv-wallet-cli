@@ -13,6 +13,7 @@ use crate::tracker_host::tests::{
     header, header_with_hash, insert_tx, mined_at_900, opts, wallet_storage,
 };
 
+mod purged;
 mod received;
 mod released;
 mod timed;

@@ -5,6 +5,7 @@
 
 use bsv_sdk::wallet::AbortActionArgs;
 use bsv_wallet_cli::broadcast_reconcile::run_served_pass;
+use bsv_wallet_cli::respend::settle_proven;
 use bsv_wallet_cli::tracker_host::{SystemClock, TickOptions};
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
 use bsv_wallet_toolbox::WriteOne;
@@ -158,4 +159,36 @@ async fn a_posted_replacement_stays_and_unreadable_bytes_end_nothing() {
         .unwrap();
     bsv_wallet_cli::spend_guard::run(s).await.unwrap();
     assert_eq!(coin_state(&f, f.coin).await, (false, Some(f.phantom_row)));
+}
+
+/// A replacement that was handed over and ended is still read as handed over
+/// once the library's purge has run over records older than its age (#877):
+/// its link stays open, and the coin stays with the payment it replaces.
+#[tokio::test]
+async fn after_a_purge_an_ended_replacement_that_was_posted_keeps_its_link() {
+    for word in ["invalid", "failed", "doubleSpend"] {
+        let f = fixture().await;
+        let s = f.wallet.storage();
+        let old = plant_replacement(&f, POSTED).await;
+        for (sql, word) in [
+            (
+                "UPDATE transactions SET status = ? WHERE txid = ?",
+                "failed",
+            ),
+            ("UPDATE proven_tx_reqs SET status = ? WHERE txid = ?", word),
+        ] {
+            let end = sqlx::query(sql).bind(word).bind(old.txid.clone());
+            end.write_on(s).await.unwrap();
+        }
+        let read = || async {
+            settle_proven(s).await.unwrap();
+            bsv_wallet_cli::spend_guard::run(s).await.unwrap();
+            (state(&f, &old).await, coin_state(&f, f.coin).await)
+        };
+        let before = read().await;
+        let held = (false, Some(f.phantom_row));
+        assert_eq!(before, (("failed".to_string(), 0), held), "{word}");
+        assert!(crate::purge::purged(s).await > 0, "the funding is purged");
+        assert_eq!(read().await, before, "{word}");
+    }
 }

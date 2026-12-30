@@ -214,3 +214,23 @@ async fn settle_the_replacements_own_bytes_and_root_move_its_input() {
     assert_eq!(coin_state(&w.f, w.f.change).await, free_before);
     assert_eq!(settled(&w).await, 1);
 }
+
+/// The same after the library's purge has run over records older than its age
+/// (#877): the replacement's request is gone, its proof and the payment's
+/// `doubleSpend` are not, and its input moves as it did before.
+#[tokio::test]
+async fn after_a_purge_a_proven_replacement_still_settles() {
+    let w = settling().await;
+    let s = w.f.wallet.storage();
+    assert!(crate::purge::purged(s).await > 0);
+    let asked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proven_tx_reqs WHERE txid = ?")
+        .bind(&w.replacement)
+        .fetch_one(s.pool())
+        .await
+        .unwrap();
+    assert_eq!(asked, 0, "its request was purged");
+    settle_proven(s).await.unwrap();
+    let moved = (false, Some(w.replacement_row));
+    assert_eq!(coin_state(&w.f, w.f.coin).await, moved);
+    assert_eq!(settled(&w).await, 1);
+}
