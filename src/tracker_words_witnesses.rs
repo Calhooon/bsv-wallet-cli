@@ -1010,6 +1010,7 @@ async fn refused_coin() -> (StorageSqlx, PrivateKey, String, i64) {
 /// shape, `tests/immediate_broadcast_hint_tests.rs` at 0.7.4).
 fn refused_465() -> bsv_wallet_toolbox::PostBeefResult {
     bsv_wallet_toolbox::PostBeefResult {
+        answers: Default::default(),
         name: "arc".to_string(),
         status: "error".to_string(),
         txid_results: vec![bsv_wallet_toolbox::PostTxResultForTxid {
@@ -1096,6 +1097,7 @@ async fn the_same_coin_is_selected_once_a_status_source_holds_its_transaction() 
         MockWalletServices::builder()
             .post_beef_response(MockResponse::Success(vec![refused_465()]))
             .get_status_for_txids_response(MockResponse::Success(GetStatusForTxidsResult {
+                heard: Vec::new(),
                 name: "mock".to_string(),
                 status: "success".to_string(),
                 error: None,

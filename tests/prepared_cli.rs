@@ -738,6 +738,7 @@ fn abort_action_refuses_a_payment_a_broadcaster_took() {
 async fn posted(storage: &StorageSqlx, txid: &str) {
     use bsv_wallet_toolbox::services::{Holding, PostBeefResult, PostTxResultForTxid, TakenBy};
     let refusal = PostBeefResult {
+        answers: Default::default(),
         name: "ArcadeV2".to_string(),
         status: "error".to_string(),
         txid_results: vec![PostTxResultForTxid {

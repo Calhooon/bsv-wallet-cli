@@ -2303,6 +2303,7 @@ mod tests {
             .get_status_for_txids_response(MockResponse::Sequence(vec![
                 MockResponse::Error(MockErrorKind::NetworkError, "no answer".to_string()),
                 MockResponse::Success(bsv_wallet_toolbox::services::GetStatusForTxidsResult {
+                    heard: Vec::new(),
                     name: "MockProvider".to_string(),
                     status: "success".to_string(),
                     error: None,

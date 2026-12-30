@@ -1152,7 +1152,7 @@ fn presence_of_body(src: &StatusSource, body: &str) -> Presence {
             match status {
                 BroadcastStatus::Seen => Presence::Present(NetworkEvidence::Seen),
                 BroadcastStatus::Mined => Presence::Present(NetworkEvidence::Mined),
-                BroadcastStatus::Rejected => {
+                BroadcastStatus::Rejected | BroadcastStatus::DoubleSpend => {
                     if src.absence == AbsenceAuthority::Broadcaster {
                         Presence::Fatal
                     } else {
@@ -1554,6 +1554,13 @@ mod tests {
         );
         assert_eq!(
             presence_of_body(&arcade, r#"{"txid":"x","txStatus":"REJECTED"}"#),
+            Presence::Fatal
+        );
+        assert_eq!(
+            presence_of_body(
+                &arcade,
+                r#"{"txid":"x","txStatus":"DOUBLE_SPEND_ATTEMPTED"}"#
+            ),
             Presence::Fatal
         );
         assert_eq!(

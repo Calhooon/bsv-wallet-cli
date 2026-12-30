@@ -17,6 +17,7 @@ use chrono::Utc;
 /// `error`, the node's text `data`, and the flags the broadcaster set.
 fn refused(txid: &str, data: &str, service_error: bool, orphan_mempool: bool) -> PostBeefResult {
     PostBeefResult {
+        answers: Default::default(),
         name: "Arcade".to_string(),
         status: "error".to_string(),
         txid_results: vec![PostTxResultForTxid {

@@ -46,6 +46,7 @@ fn broadcaster(txid: &str, takes: bool) -> Arc<Remembering> {
         crate::test_support::posts::result("arc", txid, Said::Refused)
     };
     let absent = GetStatusForTxidsResult {
+        heard: Vec::new(),
         name: "mock".to_string(),
         status: "success".to_string(),
         error: None,

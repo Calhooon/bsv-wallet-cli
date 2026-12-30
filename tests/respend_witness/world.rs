@@ -37,6 +37,7 @@ pub(crate) fn status_source(
 ) -> MockWalletServices {
     status_answer(
         GetStatusForTxidsResult {
+            heard: Vec::new(),
             name: "mock".into(),
             status: "success".into(),
             error: None,

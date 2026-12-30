@@ -249,6 +249,7 @@ fn services(mined: Option<&str>) -> Arc<MockWalletServices> {
                 "no proof yet".into(),
             ))
             .get_status_for_txids_response(MockResponse::Success(GetStatusForTxidsResult {
+                heard: Vec::new(),
                 name: "status".into(),
                 status: "success".into(),
                 error: None,

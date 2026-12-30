@@ -31,6 +31,7 @@ fn one_mined(txid: &str) -> MockWalletServices {
             &[],
         )]))
         .get_status_for_txids_response(MockResponse::Success(GetStatusForTxidsResult {
+            heard: Vec::new(),
             name: "status".to_string(),
             status: "success".to_string(),
             error: None,

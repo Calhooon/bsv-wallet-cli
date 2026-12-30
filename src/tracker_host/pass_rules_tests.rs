@@ -316,6 +316,37 @@ async fn a_transaction_asked_sixteen_times_without_a_proof_is_not_asked_again() 
     );
 }
 
+/// The library's memory keeps a broadcaster's double-spend word under a name of
+/// its own (`doubleSpend`) where it kept `rejected`: this wallet's stored hint
+/// and word are the same bytes for both.
+#[tokio::test]
+async fn the_memorys_double_spend_word_is_the_hint_a_refusal_is() {
+    let (storage, user) = wallet_storage().await;
+    let services = MockWalletServices::new();
+    let mut told = Vec::new();
+    for (seed, word) in [(0xe5, "rejected"), (0xe6, "doubleSpend")] {
+        let txid = fixture_txid(seed);
+        insert_tx(&storage, user, &txid, "unproven").await;
+        let kept = storage.record_broadcast_status(&txid, "arcade", word).await;
+        kept.unwrap();
+        tick(&storage, &services, &FixedClock(1_800_000_000), &opts())
+            .await
+            .unwrap();
+        let row = load_row(&storage, &txid).await.unwrap().unwrap();
+        let hints: Vec<_> = row
+            .hints
+            .iter()
+            .map(|h| (h.source.clone(), h.status.clone()))
+            .collect();
+        told.push((hints, row.stored_word));
+    }
+    let refused = HintStatus::Rejected {
+        reason: "rejected".to_string(),
+    };
+    assert_eq!(told[0].0, [("arcade|rejected".to_string(), refused)]);
+    assert_eq!(told[0], told[1]);
+}
+
 /// The host's row is its replay's input (R6: the tracker's state is the
 /// replay of what the host stored): each broadcaster word a hint carries
 /// reads back from the stored row as the word heard, a `mined` claim with
