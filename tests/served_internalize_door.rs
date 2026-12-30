@@ -64,6 +64,10 @@ mod coin_once;
 #[path = "served_internalize_door/create_door.rs"]
 mod create_door;
 
+/// What a broadcaster pushes of an action it refused (#746).
+#[path = "served_internalize_door/pushed_words.rs"]
+mod pushed_words;
+
 /// An ancestor carried by txid alone beside a BUMP that proves it: the
 /// stable line's 0.18.8 row, decided on this line (#650).
 #[path = "served_internalize_door/txid_alone.rs"]

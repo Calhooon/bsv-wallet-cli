@@ -608,4 +608,49 @@ mod tests {
         assert!(posts(&history(&notes), T).is_empty());
         assert!(unanswered(&history(&notes), T).is_empty());
     }
+
+    /// What is heard outside a post is on the library's own record
+    /// (`heard`), and a pushed refusal leaves a note beside the posts. This
+    /// reader reads the posts alone: whatever joined them since, the last
+    /// post's answers are what they were.
+    #[test]
+    fn a_word_heard_outside_a_post_changes_no_posts_answer() {
+        let word = |kind: &str| json!({"kind": kind, "at": when(9)});
+        let hint = |double: bool| {
+            json!({"what": "broadcasterRefusalHint", "when": when(9),
+                "provider": "arcade", "doubleSpend": double})
+        };
+        let heard = [
+            (
+                json!({"last": word("seenByANode"), "lastTake": word("seenByANode")}),
+                None,
+            ),
+            (json!({"last": word("refused")}), Some(hint(false))),
+            (json!({"last": word("doubleSpend")}), Some(hint(true))),
+            (json!({"last": word("unclear"), "moreCame": true}), None),
+            (
+                json!({"last": word("notHere"), "lastTake": word("taken")}),
+                None,
+            ),
+        ];
+        let answers = [
+            [refused("ArcadeV2"), refused("Bitails")],
+            [faulted("ArcadeV2"), refused("Bitails")],
+        ];
+        for words in answers {
+            let post = process_post(0, &words);
+            let alone = history(std::slice::from_ref(&post));
+            for (service, note) in &heard {
+                let notes: Vec<Value> = std::iter::once(post.clone()).chain(note.clone()).collect();
+                let joined = json!({"notes": notes, "heard": {"Arcade": service}}).to_string();
+                assert_eq!(posts(&joined, T), posts(&alone, T), "{joined}");
+                assert_eq!(unanswered(&joined, T), unanswered(&alone, T), "{joined}");
+                assert_eq!(
+                    every_broadcaster_refused(&joined, T),
+                    every_broadcaster_refused(&alone, T),
+                    "{joined}"
+                );
+            }
+        }
+    }
 }
