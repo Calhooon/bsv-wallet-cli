@@ -431,11 +431,10 @@ async fn a_payment_with_no_broadcaster_reads_built() {
     untaken_reads_built(posting(MockResponse::Success(vec![])), false).await;
 }
 
-/// A held payment presented again while it is held is held still: the wallet
-/// library merges it into its row and says `accepted`, but no broadcaster has
-/// taken it, so the door answers as it did the first time (a payer's retry
-/// never reads as paid) and nothing is posted twice. Once a broadcaster has
-/// taken it, the same presentation is accepted.
+/// A held payment presented again while it is held is held still: no
+/// broadcaster has taken it, so the door answers as it did the first time (a
+/// payer's retry never reads as paid) and nothing is posted twice. Once a
+/// broadcaster has taken it, the same presentation is accepted.
 #[tokio::test]
 async fn a_held_payment_presented_again_is_held_until_a_broadcaster_takes_it() {
     let paid = Paid::new();

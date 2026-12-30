@@ -4,7 +4,7 @@
 //! From the toolbox 0.7.4 (bsv-stack-lean #66) a broadcaster's refusal on
 //! the immediate post of `createAction`, `signAction` or
 //! `internalizeAction` is a hint, never an error: the caller receives the
-//! txid with BRC-100's `sending` (or `accepted` from `internalizeAction`),
+//! txid with BRC-100's `sending` (`internalizeAction` answers the payment held),
 //! the refusal goes on the proof request's history (`immediateBroadcastHint`:
 //! the outcome, the broadcasters' words, the next re-ask), the request is
 //! left `unsent` for the re-ask on the cadence, and the transaction's inputs
@@ -17,7 +17,6 @@
 //! broadcaster took carries no `broadcast` field: `sendWithResults` already
 //! says `unproven`.
 
-use bsv_sdk::wallet::ReviewActionResultStatus;
 use bsv_wallet_toolbox::StorageSqlx;
 use serde::Serialize;
 
@@ -142,18 +141,6 @@ pub async fn post_word(storage: &StorageSqlx, identity: &str, txid: &str) -> Opt
             reason,
         }),
     })
-}
-
-/// What the broadcasters said to the last post of the payment `txid`, as its
-/// request's history keeps it for the user whose payment it is.
-/// `ServiceError`, no word about the payment, when no note says otherwise.
-pub(crate) async fn door_status(storage: &StorageSqlx, txid: &str) -> ReviewActionResultStatus {
-    let kept = crate::store::request_history(storage.pool(), txid).await;
-    kept.ok()
-        .flatten()
-        .and_then(|(history, user)| last_post_note(&history, Some(user)))
-        .and_then(|note| serde_json::from_value(note.get("outcome")?.clone()).ok())
-        .unwrap_or(ReviewActionResultStatus::ServiceError)
 }
 
 /// The subject txid of an Atomic BEEF (BRC-95: the prefix `0x01010101`,

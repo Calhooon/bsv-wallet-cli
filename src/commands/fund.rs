@@ -136,13 +136,12 @@ mod tests {
         let paid = mined(&root, 1_000, 900_001);
         let before = balance().await;
         let held = run(&ctx, &paid, 0).await;
-        println!(
-            "fund: {held:?}, the balance {before} then {}",
-            balance().await
-        );
+        let words = held.unwrap_err().to_string();
+        assert!(words.contains("recorded and held"), "{words}");
+        assert_eq!(balance().await, before);
 
         gate(900_001).await.unwrap();
-        let taken = run(&ctx, &paid, 0).await;
-        println!("again: {taken:?}, the balance {}", balance().await);
+        run(&ctx, &paid, 0).await.expect("taken");
+        assert_eq!(balance().await, before + 1_000);
     }
 }

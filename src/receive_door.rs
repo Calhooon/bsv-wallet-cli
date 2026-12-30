@@ -2,15 +2,16 @@
 //! `internalizeAction`, `fund`, `receive`, `sync`, a `send` or a `split` to
 //! ourselves, a `gift-claim` and the pass's owed records.
 //!
-//! The wallet library records a payment no broadcaster has taken, goes on
-//! sending it, and answers with a review instead of `accepted`. That answer
-//! is a payment held, not a payment refused, and the two are told apart by
-//! type alone ([`reads_held`]), never by a word. Held or accepted, the
-//! payment is on the store, so its tracker row is written either way.
+//! The wallet library answers `accepted` for a payment its store counts, and
+//! for no other: any other it records is answered with a review, each time it
+//! is presented, until something takes it. That answer is a payment held, not
+//! a payment refused, and the two are told apart by type alone
+//! ([`reads_held`]), never by a word. Held or accepted, the payment is on the
+//! store, so its tracker row is written either way.
 
 use bsv_sdk::wallet::{
-    InternalizeActionArgs, ReviewActionResult, ReviewActionResultStatus, ReviewActionsRefusal,
-    SendWithResult, SendWithResultStatus, Txid, WalletInterface,
+    InternalizeActionArgs, ReviewActionResultStatus, ReviewActionsRefusal, SendWithResultStatus,
+    WalletInterface,
 };
 use bsv_wallet_toolbox::StorageSqlx;
 
@@ -80,7 +81,7 @@ impl Standing {
 /// What the wallet did with a payment handed to it.
 #[derive(Debug)]
 pub enum TakenIn {
-    /// Recorded, and a broadcaster took it (or its proof stands).
+    /// Recorded, and the wallet library's store counts it.
     Accepted,
     /// The wallet answered `accepted: false`.
     Declined,
@@ -175,48 +176,6 @@ pub fn reads_held(review: &ReviewActionsRefusal) -> bool {
     !(failed && refuting)
 }
 
-/// The answer for a payment the library's door accepted. Presented a second
-/// time while it is held, a payment merges into the row on the store and the
-/// library says `accepted`, though no broadcaster has taken it since: it is
-/// held still, and a payer's retry must not read as paid. The review says
-/// what the store holds of the post ([`crate::server::post_word::door_status`]),
-/// as the first answer did. A store that could not be read leaves the
-/// library's answer.
-async fn still_held(storage: &StorageSqlx, subject: Option<&str>) -> TakenIn {
-    let Some(txid) = subject else {
-        return TakenIn::Accepted;
-    };
-    match standing(storage, txid).await {
-        Ok(Some(Standing::Held)) => {}
-        Ok(_) => return TakenIn::Accepted,
-        Err(e) => {
-            tracing::warn!(txid, error = %e, "whether an accepted payment is held could not be read");
-            return TakenIn::Accepted;
-        }
-    }
-    let status = crate::server::post_word::door_status(storage, txid).await;
-    let Ok(txid) = txid.parse::<Txid>() else {
-        return TakenIn::Accepted;
-    };
-    let mut review = ReviewActionsRefusal::with_members(
-        vec![ReviewActionResult {
-            txid: Some(txid),
-            status,
-            competing_txs: None,
-            competing_beef: None,
-        }],
-        vec![SendWithResult {
-            txid,
-            status: SendWithResultStatus::Sending,
-        }],
-        Some(txid),
-        None,
-        None,
-    );
-    review.message = HELD.to_string();
-    TakenIn::Held(Box::new(review))
-}
-
 /// Hand `args` to the wallet's door and write the tracker's row for what it
 /// recorded (#645), held or accepted.
 ///
@@ -231,7 +190,7 @@ pub async fn take_in<W: WalletInterface + ?Sized>(
 ) -> Result<TakenIn, bsv_sdk::Error> {
     let subject = atomic_subject(&args.tx);
     let taken = match wallet.internalize_action(args, Some(originator)).await {
-        Ok(result) if result.accepted => still_held(storage, subject.as_deref()).await,
+        Ok(result) if result.accepted => TakenIn::Accepted,
         Ok(_) => TakenIn::Declined,
         Err(bsv_sdk::Error::WalletReviewActions(review)) if reads_held(&review) => {
             tracing::warn!(
@@ -253,6 +212,7 @@ pub async fn take_in<W: WalletInterface + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bsv_sdk::wallet::{ReviewActionResult, SendWithResult};
 
     fn review(
         sends: &[SendWithResultStatus],
