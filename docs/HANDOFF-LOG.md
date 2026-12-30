@@ -1,4 +1,4 @@
-> The captain's log through 2026-11-29, kept as written; the current state is `HANDOFF.md` at the repository's root.
+> The captain's log through 2026-11-29, kept as written, with later entries added at its end; the current state is `HANDOFF.md` at the repository's root.
 # HANDOFF
 
 The captain's record of the wave in flight. Re-orient from this file and
@@ -5970,3 +5970,12 @@ The owner's word of 2026-11-28: a refused payment's inputs stay held until a pro
 #### The move to bsv-rs 0.11 and the libraries' new lines
 
 One row of the corpus moves. Row 147 (`createAction` naming an input that another action of this wallet already spent, 400 with code 5) answers `"txid": ""` in its `reviewActionResults` entry where it answered 64 zeros. The refusal comes before a transaction is built, so there is no txid to name; the reference's wallet answers the empty text there (ts-stack `edf6e03`, `packages/wallet/wallet-toolbox/src/storage/methods/createAction.ts:507`). The reference's `HTTPWalletJSON.ts` at `edf6e03` accepts neither text: it takes an entry's txid only when it is 64 hex digits and names the action's own txid or a `sendWith` one, so its caller reads `Invalid wallet error reviewActionResults[0].txid` before the move and after it.
+
+## 2026-12-28: pull request 787 closed unmerged after fifteen fix rounds
+
+Pull request 787 was closed unmerged on 2026-12-28 after fifteen fix rounds: it had begun as a pin and grown into a
+guard, inside this wallet, for a rule that belongs to the wallet library (what ends a payment, and when a coin of it is
+free). The stack's captain ruled it and an audit on another vendor's model said the same; the rules that would have
+stopped it at round three are in `CLAUDE.md` now (three fix rounds or 1,500 lines, then split or move the rule down a
+layer; a fix round patches the review's listed fixes alone; an ending rule lives in the library). Its branch
+`lane/pin-3` is kept for reference and never merged.
