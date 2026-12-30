@@ -1,0 +1,1 @@
+- **A payment that uses many received coins not yet in a block is built much faster (#746).** On one busy Mac, the time of one `createAction` over 50 such coins went from 0.055 to 0.041 seconds, over 250 from 0.97 to 0.17, and over 500 from 6.2 to 0.32. Nothing about what is spent or sent changes: the same coins, and the same bytes. What you do: nothing.
