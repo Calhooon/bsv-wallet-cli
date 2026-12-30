@@ -200,14 +200,17 @@ async fn cleared(scene: &Scene, road: Road, rival: Option<&str>) {
     }
 }
 
-/// `told` is the held answer: 400, code 5, `sending`, the held sentence, and
-/// none of it in the balance. Who is named as spending its coin too.
-fn held(told: &Told) -> Value {
+/// `told` is the held answer: 400, code 5, `sending`, the library's held
+/// sentence on the word it stands on (`on`), and none of it in the balance.
+/// Who is named as spending its coin too.
+fn held(told: &Told, on: &str) -> Value {
     assert_eq!((told.status, &told.body["code"]), (400, &json!(5)));
     let sent = &told.body["sendWithResults"][0]["status"];
     assert_eq!(sent, "sending", "{told:?}");
     let message = told.body["message"].as_str().unwrap();
-    assert!(message.contains("do not ask the payer for a new payment"));
+    let says = format!("The payment is valid and held: {on}. It ");
+    assert!(message.starts_with(&says), "{message}");
+    assert!(message.ends_with("the payer has nothing more to do."));
     assert_eq!(told.balance, 0, "{told:?}");
     told.body["reviewActionResults"][0]["competingTxs"].clone()
 }
@@ -226,13 +229,18 @@ async fn a_payment_the_store_does_not_count_is_held_until_its_next_presentation_
         let (scene, tx, rival) = ahead_of(road).await;
         let told = scene.told(&format!("{road:?}"), &tx).await;
         let named = rival.as_ref().map_or(Value::Null, |rival| json!([rival]));
-        assert_eq!(held(&told), named, "{road:?}");
+        // What the store holds the payment on, in the library's words.
+        let on = match road {
+            Road::TheTakeIsNotWritten => "no broadcaster has answered for it yet",
+            Road::ANodesWordFirst | Road::ItsOwnProofDeferred => "a node holds it",
+        };
+        assert_eq!(held(&told, on), named, "{road:?}");
         // The tracker reads the words on record: a node's is `seen`.
         let word = if rival.is_some() { "seen" } else { "built" };
         assert_eq!(told.tx["word"], word, "{road:?}");
         assert_eq!(told.row.as_ref().unwrap().2, word, "{road:?}");
 
-        held(&scene.told(&format!("{road:?}, again"), &tx).await);
+        held(&scene.told(&format!("{road:?}, again"), &tx).await, on);
         cleared(&scene, road, rival.as_deref()).await;
         accepted(&scene.told(&format!("{road:?}, cleared"), &tx).await);
     }

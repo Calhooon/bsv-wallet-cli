@@ -277,7 +277,7 @@ fn refusing() -> Arc<Remembering> {
 
 /// `POST /internalizeAction` of `paid`'s own body where no broadcaster takes
 /// it: the reference's review-actions error (400, `isError`, the number 5),
-/// its message the ruled sentence, `sending`, and the `broadcast` word
+/// its message the wallet library's own words on it, `sending`, and the `broadcast` word
 /// `built`. The answer.
 async fn held(app: &axum::Router, paid: &Paid) -> Value {
     let (status, body) = internalize(app, &paid.tx, paid.payment()).await;
@@ -291,9 +291,10 @@ async fn held(app: &axum::Router, paid: &Paid) -> Value {
     body
 }
 
-/// The ruled sentence, as a caller reads it.
-const HELD: &str = "held: this payment is valid and no broadcaster has taken it yet; the wallet \
-     goes on sending it; do not ask the payer for a new payment";
+/// The library's sentence of a payment no broadcaster took, as a caller reads
+/// it.
+const HELD: &str = "The payment is valid and held: no broadcaster has answered for it yet. It is \
+     still being sent and will be counted once a node holds it; the payer has nothing more to do.";
 
 /// The reader every Rust caller of the wallet interface has, bsv-rs's
 /// `HttpWalletJson`, over the served door on a loopback port: a held payment
@@ -402,7 +403,8 @@ async fn untaken_reads_built(posts: Arc<Remembering>, asked: bool) {
     assert_eq!(memory(&wallet, &paid.txid).await, vec![]);
     let (_, word) = served_word(&app, &paid.txid).await;
     assert_eq!(word["received"]["state"], "held", "{word}");
-    assert_eq!(word["received"]["message"], body["message"], "{word}");
+    let told = &word["received"]["message"];
+    assert_eq!(told, bsv_wallet_cli::receive_door::HELD, "{word}");
 }
 
 /// Every broadcaster refuses the door's post: `built`.
