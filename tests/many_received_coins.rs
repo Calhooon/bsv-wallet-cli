@@ -10,7 +10,8 @@
 //! Nothing leaves the process: the broadcaster is a mock, the network is
 //! sealed, and the action is signed and not sent.
 //!
-//! No required check runs it. It is run by hand, as a person's build:
+//! No required check runs it (`.config/nextest.toml` leaves this binary out).
+//! It is run by hand, as a person's build:
 //!
 //! ```bash
 //! cargo test --release --locked --test many_received_coins -- --ignored --nocapture
