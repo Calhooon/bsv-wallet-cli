@@ -180,7 +180,9 @@ use bsv_tracker::{
     ProofFetcher, Reask, State, Timestamp, Tracker, TxId, Word,
 };
 use bsv_wallet_toolbox::services::PostBeefResult;
-use bsv_wallet_toolbox::{BroadcastStatus, StorageSqlx, WalletServices, WriteOne};
+use bsv_wallet_toolbox::{
+    BroadcastStatus, StorageSqlx, WalletServices, WriteOne, BROADCAST_STATUS_REJECTED,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::Row as _;
 
@@ -413,10 +415,12 @@ impl MemoryHints {
                 BroadcastStatus::Accepted => ("accepted", HintStatus::Accepted),
                 BroadcastStatus::Seen => ("seen", HintStatus::Seen),
                 BroadcastStatus::Mined => ("mined", HintStatus::Unknown),
-                BroadcastStatus::Rejected => (
+                // The library's memory keeps a double-spend word under its own
+                // name; the hint it gives here is a refusal's, as before.
+                BroadcastStatus::Rejected | BroadcastStatus::DoubleSpend => (
                     "rejected",
                     HintStatus::Rejected {
-                        reason: record.status.clone(),
+                        reason: BROADCAST_STATUS_REJECTED.to_string(),
                     },
                 ),
                 BroadcastStatus::Unknown => ("unknown", HintStatus::Unknown),
@@ -2500,7 +2504,7 @@ async fn follow_up_stale<V: WalletServices + ?Sized, H: Headers>(
                     BroadcastStatus::Accepted => ("accepted", HintStatus::Accepted),
                     BroadcastStatus::Seen => ("seen", HintStatus::Seen),
                     BroadcastStatus::Mined => ("mined", HintStatus::Unknown),
-                    BroadcastStatus::Rejected => (
+                    BroadcastStatus::Rejected | BroadcastStatus::DoubleSpend => (
                         "rejected",
                         HintStatus::Rejected {
                             reason: "rejected".to_string(),

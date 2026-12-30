@@ -28,6 +28,7 @@ pub(crate) fn result(name: &str, txid: &str, said: Said) -> PostBeefResult {
         Said::Silent => ("0e".repeat(32), "465", false),
     };
     PostBeefResult {
+        answers: Default::default(),
         name: name.to_string(),
         status: "error".to_string(),
         txid_results: vec![PostTxResultForTxid {

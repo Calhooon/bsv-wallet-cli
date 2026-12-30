@@ -52,6 +52,7 @@ pub(crate) async fn hold_open(storage: &StorageSqlx, txid: &str) {
 /// a status source answers that it knows the payment, unmined.
 pub(crate) async fn take_lands(storage: &StorageSqlx, txid: &str) {
     let known = GetStatusForTxidsResult {
+        heard: Vec::new(),
         name: "mock".to_string(),
         status: "success".to_string(),
         error: None,
