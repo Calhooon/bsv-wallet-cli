@@ -340,9 +340,9 @@ dependencies = [
 
 [[package]]
 name = "bsv-rs"
-version = "0.12.1"
+version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a999af5292cb94b5890508302593dfabac2d43f21620f4555c0f7c842168ccf4"
+checksum = "337ac46a5f4f437d87c170841ccf1c524643a22ab11b78f2928e2d4924bbee0c"
 dependencies = [
  "aes",
  "aes-gcm",
