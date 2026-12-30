@@ -518,7 +518,7 @@ mod tests {
         set_read_lock(&mut fixture.holder, true).await;
         let (cursor, busy) = ingest_relay_items(fixture.wallet.storage(), &fixture.items, 39).await;
         assert_eq!(
-            cursor, 40,
+            cursor, 39,
             "the busy item and later items must stay unacked"
         );
         assert!(busy);
@@ -747,10 +747,11 @@ mod tests {
         assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
         set_read_lock(&mut fixture.holder, true).await;
         let (cursor, busy) = ingest_relay_items(fixture.wallet.storage(), items, 0).await;
-        assert_eq!((cursor, busy), (ids[0], true));
+        // Every word is kept on the payment's record, the first one's too.
+        assert_eq!((cursor, busy), (0, true));
         let ack = format!("/pull?token=relay-test-token&after={cursor}&ack={cursor}");
         let again = relay_response(&app, &ack, None).await;
-        assert_eq!(again, json!(items[1..]));
+        assert_eq!(again, json!(items));
         assert_eq!(relay_response(&app, pull, None).await, again);
         set_read_lock(&mut fixture.holder, false).await;
         fixture.assert_statuses(ProvenTxReqStatus::Unsent).await;
