@@ -15,8 +15,10 @@
 //! an entry is read as the payment's only when it names the payment's
 //! `txid`; one that names none is silence about it.
 //!
-//! A broadcaster's answer is one of three ([`Answer`]). Only a definitive
-//! refusal says it keeps nothing. A fault, a timeout, a word about another
+//! A broadcaster's answer is one of three ([`Answer`]). A definitive refusal
+//! is read as one only where the library's own record of the posts, `posts`
+//! beside the notes, says that service keeps nothing (`keepsNothing`); a
+//! record without that word does not say it. A fault, a timeout, a word about another
 //! transaction, an orphan word (it holds the bytes and waits for a parent)
 //! and a note that does not read are all [`Answer::Silent`]: the bytes went
 //! to it and no written answer says it let them go, so it may still hold the
@@ -40,10 +42,10 @@ pub const NOBODY: &str = "no broadcaster";
 pub enum Answer {
     /// It took the payment.
     Took,
-    /// It refused the payment by a definitive word and keeps nothing (the
-    /// library's `is_definitive_rejection`).
+    /// It refused the payment by a definitive word (the library's
+    /// `is_definitive_rejection`) and keeps nothing (the library's record).
     Refused,
-    /// The bytes went to it and it gave no written answer about the payment.
+    /// The bytes went to it and no answer on record says it let them go.
     Silent,
 }
 
@@ -65,11 +67,37 @@ pub fn posts(history: &str, txid: &str) -> Vec<Post> {
         return Vec::new();
     };
     let notes = history.get("notes").and_then(Value::as_array);
-    notes
+    let mut posts: Vec<Post> = notes
         .into_iter()
         .flatten()
         .filter_map(|note| post_of(note, txid))
-        .collect()
+        .collect();
+    heed_the_record(&mut posts, &history["posts"]);
+    posts
+}
+
+/// Whether `record`, what the library keeps of the posts, says that `name`
+/// keeps nothing after the last of them. Not while a post has not reported,
+/// nor where an earlier version wrote no such word.
+fn keeps_nothing(record: &Value, name: &str) -> bool {
+    record["dirty"] == false && record["words"][name]["keepsNothing"] == true
+}
+
+/// A refusal of a service that `record` does not say keeps nothing is
+/// [`Answer::Silent`]. The record holds each service's last word alone, so
+/// the refusals right before that word are read as it is; what stands before
+/// another answer is left as its note reads.
+fn heed_the_record(posts: &mut [Post], record: &Value) {
+    let named = posts.iter().flat_map(|post| &post.answers);
+    let names: std::collections::BTreeSet<String> = named.map(|(name, _)| name.clone()).collect();
+    for name in names.iter().filter(|name| !keeps_nothing(record, name)) {
+        let answers = posts.iter_mut().rev().flat_map(|post| &mut post.answers);
+        answers
+            .filter(|(whose, _)| whose == name)
+            .map(|(_, answer)| answer)
+            .take_while(|answer| **answer == Answer::Refused)
+            .for_each(|answer| *answer = Answer::Silent);
+    }
 }
 
 /// The post `note` records, if it records one that handed the bytes over.
@@ -170,12 +198,19 @@ fn answer(result: &PostBeefResult, txid: &str) -> Answer {
 }
 
 /// Whether every broadcaster that received `txid`'s bytes at its last post
-/// answered a definitive refusal: the one state in which nobody holds a
-/// payment no broadcaster took. False for a post nobody answered, for one
-/// with a fault or a silence beside a refusal, and when the history records
-/// no post.
+/// answered a definitive refusal, and every one on the library's record keeps
+/// nothing, one an earlier post alone went to among them: the one state in
+/// which nobody holds a payment no broadcaster took. False for a post nobody
+/// answered, for one with a fault or a silence beside a refusal, and when the
+/// history records no post.
 #[must_use]
 pub fn every_broadcaster_refused(history: &str, txid: &str) -> bool {
+    let read = serde_json::from_str::<Value>(history).unwrap_or_default();
+    let record = &read["posts"];
+    let mut on_record = record["words"].as_object().into_iter().flatten();
+    if !on_record.all(|(name, _)| keeps_nothing(record, name)) {
+        return false;
+    }
     posts(history, txid).last().is_some_and(|post| {
         !post.answers.is_empty()
             && post
@@ -365,8 +400,86 @@ mod tests {
             "nextReaskMinutes": 2})
     }
 
+    /// The notes beside the library's record, every service keeping nothing.
     fn history(notes: &[Value]) -> String {
-        json!({ "notes": notes }).to_string()
+        let every = ["arcade", "bitails", "woc", "taal", "orphan"];
+        recorded(notes, &every.map(|name| (name, "465", true)))
+    }
+
+    /// The notes beside the library's record of each service's last word:
+    /// what it answered and whether it keeps nothing.
+    fn recorded(notes: &[Value], words: &[(&str, &str, bool)]) -> String {
+        let words: serde_json::Map<String, Value> = words
+            .iter()
+            .map(|(name, answer, nothing)| {
+                let word = json!({"answer": answer, "keepsNothing": nothing});
+                ((*name).to_string(), word)
+            })
+            .collect();
+        json!({"notes": notes, "posts": {"dirty": false, "words": words}}).to_string()
+    }
+
+    /// The second half of the library's rule, from its own record: a
+    /// definitive word ends nothing where the service may keep the payment.
+    #[test]
+    fn a_refusal_counts_only_where_the_record_says_the_service_keeps_nothing() {
+        let both = [process_post(0, &[refused("arcade"), refused("taal")])];
+        let nothing = ("arcade", "465", true);
+        for (taal, all) in [
+            (("taal", "465", true), true),
+            (("taal", "469", false), false),
+        ] {
+            let read = recorded(&both, &[nothing, taal]);
+            assert_eq!(every_broadcaster_refused(&read, T), all, "{read}");
+            let answers = &posts(&read, T)[0].answers;
+            assert_eq!(answers[0].1, Answer::Refused, "{read}");
+            assert_eq!(answers[1].1 == Answer::Refused, all, "{read}");
+        }
+        // Not known of either.
+        let neither = [("arcade", "469", false), ("taal", "469", false)];
+        assert!(!every_broadcaster_refused(&recorded(&both, &neither), T));
+        // A service only an earlier post went to may hold it still.
+        let earlier = recorded(
+            &both,
+            &[nothing, ("taal", "465", true), ("woc", "503", false)],
+        );
+        assert!(!every_broadcaster_refused(&earlier, T));
+        // A post that left and has not reported.
+        let out = recorded(&both, &[nothing, ("taal", "465", true)]);
+        assert!(!every_broadcaster_refused(&out.replace("false", "true"), T));
+    }
+
+    /// A record of an earlier version: the notes and no `posts`, or words
+    /// with no `keepsNothing`. Nobody is known to have let the payment go.
+    #[test]
+    fn a_record_that_does_not_say_who_keeps_nothing_ends_nothing() {
+        let notes = [process_post(0, &[refused("arcade")])];
+        let word = json!({"dirty": false, "words": {"arcade": {"answer": "465"}}});
+        for old in [
+            json!({"notes": notes}),
+            json!({"notes": notes, "posts": word}),
+        ] {
+            let old = old.to_string();
+            assert!(!every_broadcaster_refused(&old, T), "{old}");
+            let silent = unanswered(&old, T);
+            assert_eq!((silent.len(), silent[0].since), (1, at(0)), "{old}");
+        }
+    }
+
+    /// The same word again and again is one silence, from the first of them;
+    /// a fault after a refusal that kept nothing starts at the fault.
+    #[test]
+    fn a_refusal_that_may_be_kept_is_silent_from_the_first_of_its_run() {
+        let twice = |last: &str, fault| {
+            [
+                process_post(0, &[refused("arcade")]),
+                offer_naming(11, &[("arcade", last, fault)]),
+            ]
+        };
+        let kept = recorded(&twice("465", false), &[("arcade", "465", false)]);
+        assert_eq!(unanswered(&kept, T)[0].since, at(0));
+        let fault = recorded(&twice("error", true), &[("arcade", "serviceError", false)]);
+        assert_eq!(unanswered(&fault, T)[0].since, at(11));
     }
 
     #[test]
@@ -642,7 +755,9 @@ mod tests {
             let alone = history(std::slice::from_ref(&post));
             for (service, note) in &heard {
                 let notes: Vec<Value> = std::iter::once(post.clone()).chain(note.clone()).collect();
-                let joined = json!({"notes": notes, "heard": {"Arcade": service}}).to_string();
+                let mut joined: Value = serde_json::from_str(&history(&notes)).unwrap();
+                joined["heard"] = json!({"Arcade": service});
+                let joined = joined.to_string();
                 assert_eq!(posts(&joined, T), posts(&alone, T), "{joined}");
                 assert_eq!(unanswered(&joined, T), unanswered(&alone, T), "{joined}");
                 assert_eq!(
