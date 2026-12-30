@@ -16,3 +16,5 @@ mod world;
 mod always_interested;
 #[path = "../../src/test_support/chain_tracker.rs"]
 mod chain_tracker;
+#[path = "../../src/test_support/purge.rs"]
+mod purge;
