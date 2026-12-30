@@ -165,8 +165,8 @@ async fn scene(name: &str, code: u16, body: &'static str) {
         }
     };
     println!("==== {name}: {code} {body}");
-    let (status, answer) = pay(1_000).await;
-    println!("createAction {status} {answer:#}");
+    let (created, answer) = pay(1_000).await;
+    println!("createAction {created} {answer:#}");
     let state = || async {
         let row: (String, String, String, i64, Option<String>) = sqlx::query_as(
             "SELECT t.txid, t.status, r.status, o.spendable, s.txid FROM transactions t \
@@ -195,11 +195,29 @@ async fn scene(name: &str, code: u16, body: &'static str) {
         answer["broadcast"]["held"]["road"], "createAction",
         "{name}"
     );
+    // A stated reason waits the hour of an answered post, every other answer
+    // the minute after which silent broadcasters are asked again.
+    let hint = &answer["broadcast"]["hint"];
+    let stated = name == "a reason";
+    let paced = [json!("serviceError"), json!(1)];
+    let paced = if stated {
+        [json!("invalidTx"), json!(60)]
+    } else {
+        paced
+    };
+    let said = [hint["outcome"].clone(), hint["nextReaskMinutes"].clone()];
+    assert_eq!(said, paced, "{name}");
     let word = http.get(format!("{base}/tx/{txid}")).send().await.unwrap();
-    println!("GET /tx {}", word.text().await.unwrap());
+    let word: Value = word.json().await.unwrap();
+    println!("GET /tx {word}");
     // A second payment has no coin: the 402 names the one that is held.
     let (status, short) = pay(COIN - 500).await;
     println!("402 {short:#}");
+    println!(
+        "ROW {name} | createAction {created} | payment {} | held {} | next createAction {status}, {} sats offered | GET /tx {}, held {} | hint {} {}",
+        first.1, answer["broadcast"]["held"]["road"], short["offeredSatoshis"], word["word"],
+        !word["held"].is_null(), said[0], said[1],
+    );
     assert_eq!(status, 402, "{name}");
     assert_eq!(short["held"][0]["outpoint"], format!("{coin}.0"), "{name}");
     println!("held {}", run(&["actions", "--held"]));
