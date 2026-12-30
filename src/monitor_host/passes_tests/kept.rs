@@ -5,35 +5,10 @@
 //! days. `--nocapture` prints the table.
 
 use super::*;
+use crate::test_support::purge::purge;
 use bsv_sdk::wallet::AbortActionArgs;
+use bsv_wallet_toolbox::monitor::tasks::PurgeConfig;
 use bsv_wallet_toolbox::{AuthId, WalletStorageWriter};
-
-/// The purge over what is more than `days` old, as the monitor's task calls it.
-pub(super) async fn purge(scene: &Scene, days: u32) -> u32 {
-    // Over 0 days old is not what was written this moment.
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    let library = PurgeConfig::default();
-    let params = PurgeParams {
-        max_age_days: days,
-        purge_completed: library.purge_completed_data,
-        purge_failed: library.purge_failed,
-    };
-    let purged = MonitorStorage::purge_data(&scene.storage, params).await;
-    purged.unwrap().count
-}
-
-/// Every record of `scene` last written 400 days ago.
-pub(super) async fn long_ago(scene: &Scene) {
-    let when = Utc::now() - Duration::days(400);
-    for sql in [
-        "UPDATE transactions SET updated_at = ?",
-        "UPDATE proven_tx_reqs SET updated_at = ?",
-        "UPDATE proven_txs SET updated_at = ?",
-    ] {
-        let aged = sqlx::query(sql).bind(when);
-        aged.write_on(&scene.storage).await.unwrap();
-    }
-}
 
 /// Where the store holds bytes that hash to `txid`.
 pub(super) async fn copies(scene: &Scene, txid: &str) -> Vec<&'static str> {
@@ -274,14 +249,14 @@ async fn after_a_purge_every_payment_has_its_bytes_and_every_ended_one_its_end()
             assert!(lost.is_empty(), "the seed: {lost:?}");
             let mut purged = 0;
             for round in 1..=2 {
-                long_ago(&scene).await;
+                long_ago(&scene.storage).await;
                 for step in order {
                     match step {
                         Step::Asks => {
                             let asked = nobody_knows();
                             scene.run(&asked, |o| &mut o.tasks.unfail).await;
                         }
-                        Step::Purges => purged += purge(&scene, days).await,
+                        Step::Purges => purged += purge(&scene.storage, days).await,
                     }
                     let first = order[0];
                     let step = format!("{days} days, {first:?} first, round {round}, {step:?}");
@@ -295,5 +270,21 @@ async fn after_a_purge_every_payment_has_its_bytes_and_every_ended_one_its_end()
             assert_eq!(scene.request(proven).await, None);
         }
     }
+    assert!(lost.is_empty(), "lost:\n{}", lost.join("\n"));
+}
+
+/// The same store under two whole runs of the monitor, as `tick` makes them.
+#[tokio::test]
+async fn after_a_tick_every_payment_has_its_bytes_and_every_ended_one_its_end() {
+    let scene = Scene::new().await;
+    let kinds = old_store(&scene).await;
+    let mut lost = Vec::new();
+    for round in 1..=2 {
+        long_ago(&scene.storage).await;
+        let ran = scene.tick().await;
+        assert!(ran.contains_key(&TaskType::Purge));
+        look(&scene, &kinds, &format!("tick {round}"), &mut lost).await;
+    }
+    assert_eq!(copies(&scene, &kinds[3].paid.txid).await, ["proof"]);
     assert!(lost.is_empty(), "lost:\n{}", lost.join("\n"));
 }
