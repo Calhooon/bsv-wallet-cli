@@ -81,6 +81,16 @@ pub(crate) async fn posted(storage: &StorageSqlx, txid: &str, at: i64, said: &[(
         .iter()
         .map(|(name, said)| result(name, txid, *said))
         .collect();
+    posted_as(storage, txid, at, &words).await;
+}
+
+/// [`posted`] with each broadcaster's result as `words` gives it.
+pub(crate) async fn posted_as(
+    storage: &StorageSqlx,
+    txid: &str,
+    at: i64,
+    words: &[PostBeefResult],
+) {
     let note = json!({"what": "processActionPost", "when": when(at), "reqStatus": "sending",
         "attempts": 0, "words": words});
     append(storage, txid, note).await;

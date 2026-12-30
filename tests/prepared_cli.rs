@@ -31,10 +31,13 @@ use bsv_wallet_toolbox::{StorageSqlx, Wallet, WalletStorageWriter};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
+#[path = "prepared_cli/arcade_400.rs"]
+mod arcade_400;
 #[path = "prepared_cli/from.rs"]
 mod from;
 #[path = "prepared_cli/reads.rs"]
 mod reads;
+mod wire_support;
 
 /// Each of the wallet's coins.
 const COIN: i64 = 100_000;
@@ -105,8 +108,9 @@ impl Prepared {
     }
 }
 
-/// The wallet of one coin with one prepared, unsent payment holding it.
-async fn prepared() -> Prepared {
+/// The wallet of one coin: its directory, its root key, its open store and
+/// the coin's txid.
+async fn one_coin() -> (TempDir, PrivateKey, StorageSqlx, String) {
     let dir = TempDir::new().unwrap();
     let root = PrivateKey::random();
     let storage = StorageSqlx::open(&dir.path().join("wallet.db").to_string_lossy())
@@ -118,6 +122,12 @@ async fn prepared() -> Prepared {
         .unwrap();
     storage.make_available().await.unwrap();
     let coin = seed_coin(&storage, &root, 0).await;
+    (dir, root, storage, coin)
+}
+
+/// The wallet of one coin with one prepared, unsent payment holding it.
+async fn prepared() -> Prepared {
+    let (dir, root, storage, coin) = one_coin().await;
     let (txid, reference, change) = pay(storage, &root, DESCRIPTION, PAYMENT).await;
     Prepared {
         dir,

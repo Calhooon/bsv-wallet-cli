@@ -8,6 +8,7 @@
 //! the network.
 
 use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::services::{providers::Arcade, PostBeefResult};
 use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{StorageSqlx, BROADCAST_STATUS_ACCEPTED, PROVIDER_ARCADE_V2};
 
@@ -20,7 +21,10 @@ use crate::commands::release_held::Target;
 use crate::refusal_hold::release::{Refusal, Verdict, RELEASE_ASKING};
 use crate::refusal_hold::{Road, UNANSWERED_REASON};
 use crate::server::post_word::answers::NOBODY;
-use crate::test_support::posts::{offered_again, offered_again_naming, posted, Said};
+use crate::test_support::posts::{
+    offered_again, offered_again_naming, posted, posted_as, result, Said,
+};
+use crate::test_support::{p2pkh, raw_tx, txid_of};
 use crate::tracker_host::TickOptions;
 
 /// The three broadcasters a post goes to in the default mode.
@@ -104,6 +108,60 @@ async fn a_fault_or_a_silence_beside_a_refusal_is_held_and_frees_no_coin() {
         follow_up(&storage, &t, &release).await;
         assert_eq!(tx_status(&storage, &t).await, "failed", "{beside:?}");
         assert!(holds(&storage).await.is_empty(), "{beside:?}: release");
+    }
+}
+
+/// What Arcade's client in the wallet library makes of a 400 with `body`, its
+/// answer to the post of a payment: the payment's txid and the result.
+async fn arcade_400(body: &'static str) -> (String, PostBeefResult) {
+    let refuse = move || async move { (axum::http::StatusCode::BAD_REQUEST, body) };
+    let app = axum::Router::new().route("/tx", axum::routing::post(refuse));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.ok() });
+    let parent = raw_tx(&[(&"0f".repeat(32), 0)], &[(2_000, p2pkh([1; 20]))]);
+    let coin = txid_of(&parent);
+    let payment = raw_tx(&[(&coin, 0)], &[(1_000, p2pkh([2; 20]))]);
+    let txid = txid_of(&payment);
+    let mut beef = bsv_sdk::transaction::Beef::new();
+    let path = bsv_sdk::transaction::MerklePath::from_coinbase_txid(coin.parse().unwrap(), 870_800);
+    let bump = beef.merge_bump(path);
+    beef.merge_raw_tx(parent, Some(bump)).unwrap();
+    beef.merge_raw_tx(payment, None).unwrap();
+    let arcade = Arcade::new(base, None, Some(ARCADE)).unwrap();
+    let beef = beef.to_binary().unwrap();
+    let posted = arcade.post_beef(&beef, std::slice::from_ref(&txid)).await;
+    let result = posted.unwrap();
+    (txid, result)
+}
+
+/// A 400 of Arcade's beside a refusal of each of the two others.
+#[tokio::test]
+async fn a_400_beside_two_refusals() {
+    crate::test_support::seal_network();
+    for body in [
+        "",
+        "upstream said PLAINWORDS",
+        r#"{"status":400}"#,
+        r#"{"status":465,"title":"Fee too low","detail":"STATEDREASON"}"#,
+        r#"{"status":469,"title":"Merkle roots","detail":"validation timed out"}"#,
+    ] {
+        let (t, arcade) = arcade_400(body).await;
+        println!(
+            "BODY {body:?} arcade {}",
+            serde_json::to_string(&arcade).unwrap()
+        );
+        let others = [BITAILS, WOC].map(|name| result(name, &t, Said::Refused));
+        let words: Vec<_> = std::iter::once(arcade).chain(others).collect();
+        let (storage, coin, _) = spent_coin_fixture(&t, "sending", "unsent").await;
+        posted_as(&storage, &t, NOW - 2 * AGE, &words).await;
+        follow_up(&storage, &t, &TickOptions::default()).await;
+        println!(
+            "BODY {body:?} payment {} coin {:?} holds {:?}",
+            tx_status(&storage, &t).await,
+            output_state(&storage, coin).await,
+            holds(&storage).await
+        );
     }
 }
 
