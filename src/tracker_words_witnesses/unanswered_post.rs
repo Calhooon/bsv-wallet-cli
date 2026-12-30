@@ -7,7 +7,7 @@
 //! on `127.0.0.1:0` for the broadcaster and the chain index; nothing reaches
 //! the network.
 
-use bsv_wallet_toolbox::services::mock::MockWalletServices;
+use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::services::{providers::Arcade, PostBeefResult};
 use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{StorageSqlx, BROADCAST_STATUS_ACCEPTED, PROVIDER_ARCADE_V2};
@@ -135,9 +135,13 @@ async fn arcade_400(body: &'static str) -> (String, PostBeefResult) {
     (txid, result)
 }
 
-/// A 400 of Arcade's beside a refusal of each of the two others.
+/// As measured at the library's `c57411e5` and `43b6cb13` alike: a 400 of
+/// Arcade's with no reason is read as its refusal, as one with a reason is,
+/// so beside a refusal of each of the two others the payment ends at once, with
+/// no hold; its coin stays reserved in that write (the library keeps it for
+/// its own later check).
 #[tokio::test]
-async fn a_400_beside_two_refusals() {
+async fn a_400_with_no_reason_beside_two_refusals_ends_the_payment_with_no_hold() {
     crate::test_support::seal_network();
     for body in [
         "",
@@ -147,21 +151,32 @@ async fn a_400_beside_two_refusals() {
         r#"{"status":469,"title":"Merkle roots","detail":"validation timed out"}"#,
     ] {
         let (t, arcade) = arcade_400(body).await;
-        println!(
-            "BODY {body:?} arcade {}",
-            serde_json::to_string(&arcade).unwrap()
-        );
         let others = [BITAILS, WOC].map(|name| result(name, &t, Said::Refused));
         let words: Vec<_> = std::iter::once(arcade).chain(others).collect();
-        let (storage, coin, _) = spent_coin_fixture(&t, "sending", "unsent").await;
+        let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
         posted_as(&storage, &t, NOW - 2 * AGE, &words).await;
-        follow_up(&storage, &t, &TickOptions::default()).await;
-        println!(
-            "BODY {body:?} payment {} coin {:?} holds {:?}",
-            tx_status(&storage, &t).await,
-            output_state(&storage, coin).await,
-            holds(&storage).await
+        let vouching = MockWalletServices::builder()
+            .is_utxo_response(MockResponse::Success(true))
+            .build();
+        let opts = TickOptions::default();
+        crate::server::broadcast_follow_up::apply_presence_report(
+            &storage,
+            &vouching,
+            &opts,
+            &t,
+            &[],
+            &absent_everywhere(),
+        )
+        .await;
+        let status = tx_status(&storage, &t).await;
+        let coin = output_state(&storage, coin).await;
+        println!("BODY {body:?}: payment {status}, coin {coin:?}");
+        assert_eq!(
+            (status.as_str(), coin),
+            ("failed", (0, Some(t_row))),
+            "{body:?}"
         );
+        assert!(holds(&storage).await.is_empty(), "{body:?}");
     }
 }
 
