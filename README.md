@@ -634,7 +634,9 @@ the block.
   posts a waiting payment there), `fail_abandoned` (an action never signed or
   sent keeps its coins until `bsv-wallet tick` or a `daemon` ends it), or
   `unfail` and `review_status` (a payment wrongly read as failed waits for a
-  `tick` or a `daemon`). `purge` is off under `daemon` and `tick` too.
+  `tick` or a `daemon`), or `purge` (old finished records are cleared by a
+  `tick` or a `daemon`, never the last copy of a payment's signed bytes nor why
+  one ended).
 - `daemon` and `serve-fleet --daemon` start none of this: their monitor runs
   the same four. `tracker-tick` starts none either; `tick` is one run of the
   monitor.
