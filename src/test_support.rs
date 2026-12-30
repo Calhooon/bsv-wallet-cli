@@ -21,6 +21,7 @@ pub(crate) mod genesis_coins;
 pub(crate) mod holds;
 pub(crate) mod lost_bound;
 pub(crate) mod posts;
+pub(crate) mod purge;
 pub use busy::{no_busy_wait, no_busy_wait_on_writer};
 pub use file_store::{file_store, file_store_on};
 

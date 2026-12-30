@@ -462,9 +462,12 @@ async fn phase_a(
     let pool = store.pool();
     let mut linked_rows = HashSet::new();
     // ── (a) DB consistency: a live tx's inputs are spent, whatever a sweep did ──
+    // Of a mined one the library's purge clears the bytes its proof holds.
     let live = sqlx::query(
-        "SELECT transaction_id, txid, raw_tx FROM transactions \
-         WHERE status IN ('completed', 'unproven', 'sending') AND raw_tx IS NOT NULL",
+        "SELECT t.transaction_id, t.txid, COALESCE(t.raw_tx, p.raw_tx) AS raw_tx \
+         FROM transactions t LEFT JOIN proven_txs p ON p.txid = t.txid \
+         WHERE t.status IN ('completed', 'unproven', 'sending') \
+           AND COALESCE(t.raw_tx, p.raw_tx) IS NOT NULL",
     )
     .fetch_all(pool)
     .await?;
@@ -774,6 +777,8 @@ fn back_on_lines(report: &OutputsReport, execute: bool) -> Vec<String> {
 mod back_on_tests;
 #[cfg(test)]
 mod place_tests;
+#[cfg(test)]
+mod purged_tests;
 
 /// Phases (a) and (b) alone on a store, as [`reconcile`] runs them: the
 /// store's own consistency, then the chain check of what reads spendable.
@@ -819,6 +824,10 @@ mod tests {
         .write_on(&store)
         .await
         .unwrap();
+        sqlx::query("CREATE TABLE proven_txs (txid TEXT NOT NULL, raw_tx BLOB)")
+            .write_on(&store)
+            .await
+            .unwrap();
         sqlx::query(
             "CREATE TABLE outputs (
                 output_id INTEGER PRIMARY KEY AUTOINCREMENT,

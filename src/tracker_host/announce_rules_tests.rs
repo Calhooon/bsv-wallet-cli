@@ -150,3 +150,51 @@ async fn the_announced_beef_is_the_stored_transaction_with_its_inputs() {
 
     assert_eq!(stored_beef(&storage, &"33".repeat(32)).await.unwrap(), None);
 }
+
+/// Mined and purged, a payment has no bytes and no bundle of its own left:
+/// what is announced is its proof's copy with the parents the store holds
+/// proven. A proof's copy that is not its own is never announced.
+#[tokio::test]
+async fn a_purged_payment_is_announced_from_its_proof_with_its_proven_parents() {
+    let parent = raw_tx(&[(&"11".repeat(32), 0)], &[(2_000, p2pkh([1; 20]))]);
+    let child = raw_tx(&[(&txid_of(&parent), 0)], &[(1_500, p2pkh([2; 20]))]);
+    let other = raw_tx(&[(&"22".repeat(32), 0)], &[(1_500, p2pkh([3; 20]))]);
+    let mut inputs = Beef::new();
+    inputs.merge_raw_tx(parent.clone(), None).unwrap();
+    let whole = vec![txid_of(&parent), txid_of(&child)];
+    for (proof, announced) in [(&child, Some(whole.clone())), (&other, None)] {
+        let (storage, user) = wallet_storage().await;
+        own_tx(&storage, user, &child, &inputs.to_binary().unwrap()).await;
+        for (raw, bytes) in [(&parent, &parent), (&child, proof)] {
+            let txid = txid_of(raw);
+            let path = MerklePath::from_coinbase_txid(txid.parse().unwrap(), 900);
+            sqlx::query(
+                "INSERT INTO proven_txs (txid, height, idx, block_hash, merkle_root, merkle_path, raw_tx, created_at, updated_at) \
+                 VALUES (?1, 900, 0, ?2, ?1, ?3, ?4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+            )
+            .bind(txid)
+            .bind("bb".repeat(32))
+            .bind(path.to_binary().unwrap())
+            .bind(bytes)
+            .write_on(&storage)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "UPDATE transactions SET status = 'completed', \
+             proven_tx_id = (SELECT proven_tx_id FROM proven_txs p WHERE p.txid = transactions.txid)",
+        )
+        .write_on(&storage)
+        .await
+        .unwrap();
+        let cleared = crate::test_support::purge::purged(&storage).await;
+        assert_eq!(cleared, u32::from(announced.is_some()));
+        if announced.is_none() {
+            // The purge keeps the payment's own; another program cleared it.
+            let clear = "UPDATE transactions SET raw_tx = NULL, input_beef = NULL";
+            sqlx::query(clear).write_on(&storage).await.unwrap();
+        }
+        let beef = stored_beef(&storage, &txid_of(&child)).await.unwrap();
+        assert_eq!(beef.as_deref().map(txids_of), announced);
+    }
+}

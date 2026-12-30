@@ -753,6 +753,36 @@ async fn step_4_ii_a_stale_transaction_no_broadcaster_knows_is_announced_once() 
     assert_eq!(follow_up_of(&storage, &txid).await, None);
 }
 
+/// The same once the wallet library's purge has cleared T's bytes and its
+/// request: the one announce is made from its proof's copy (#877).
+#[tokio::test]
+async fn step_4_ii_a_purged_stale_transaction_is_announced_from_its_proof() {
+    let (storage, txid) = stale_at_900().await;
+    with_whole_bytes(&storage, &txid).await;
+    for sql in [
+        "INSERT INTO proven_txs (txid, height, idx, block_hash, merkle_root, merkle_path, raw_tx, created_at, updated_at) \
+         SELECT txid, 900, 0, '', txid, ?, raw_tx, created_at, updated_at FROM transactions WHERE txid = ?",
+        "UPDATE transactions SET status = 'completed', \
+         proven_tx_id = (SELECT proven_tx_id FROM proven_txs) WHERE ? <> '' AND txid = ?",
+    ] {
+        let write = sqlx::query(sql).bind(path_of(&txid, 900)).bind(&txid);
+        write.write_on(&storage).await.unwrap();
+    }
+    assert!(crate::test_support::purge::purged(&storage).await > 0);
+    let services = MockWalletServices::builder()
+        .get_merkle_path_response(proof_answer(None))
+        .broadcaster_statuses(vec![(
+            "arcade".to_string(),
+            bsv_wallet_toolbox::BroadcastStatus::Unknown,
+        )])
+        .build();
+    services.set_header_for_height(header(900, &"ee".repeat(32), 7));
+    services.set_tip_header(header_with_hash(905, &"0a".repeat(32), 0));
+    let report = tick(&storage, &services, &clock(), &opts()).await.unwrap();
+    assert_eq!(report.stale_announced, [txid], "{:?}", report.faults);
+    assert_eq!(services.call_count("post_beef"), 1);
+}
+
 /// One rule, not two (ruling 7d (c) with toolbox 0.10.0's
 /// `reask_lost_proof`): in the daemon the toolbox's monitor runs its reorg
 /// and review tasks, which demote the stored proof and re-ask the courier
