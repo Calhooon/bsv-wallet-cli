@@ -864,6 +864,7 @@ minutes since the wallet learned of it, and why (`depth 1: 0 blocks`,
 for a received coin that waits the wallet library's own sentence, as
 `no node is known to hold it` or `the proof of another transaction that spends the same coin has beaten it`,
 ending in `; offered under allowPending: received` only where that word would spend it now,
+`received, no proof; offered under allowPending: received` where the library would not make the received coin wait,
 `own change, SPEND_OWN_CHANGE=0`,
 `stale: its block left the chain; received, confirming again; offered under allowPending: received`, `dead lineage: ancestor <txid> conflicted`, `spent by <txid> (unproven)`, `frozen: never offered`,
 `lost: the store marks it not spendable` (with `; the spend guard holds it: no status source holds its transaction yet` where the guard marked it), `its transaction is failed: never offered`,
