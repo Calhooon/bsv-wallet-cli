@@ -13,6 +13,11 @@ use crate::wire_support::serve_local;
 /// transaction's own), read by the cases that count posts (#147).
 pub(crate) type ArcPosts = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<String>)>>>;
 
+/// The path of an entry a scene puts in [`ArcPosts`] itself: every later post
+/// is answered `DOUBLE_SPEND_ATTEMPTED` naming that entry's transaction,
+/// whichever one the post carried, and logged under `refused`.
+pub(crate) const DOUBLE_SPEND_OF: &str = "double spend of";
+
 /// A local ARC that takes every post (the mock services'
 /// `post_beef_success`, over the wire: the server's state holds the real
 /// `Services`): `POST /v1/tx` answers `SEEN_ON_NETWORK` for the posted
@@ -75,6 +80,18 @@ async fn take(
     body: axum::body::Bytes,
 ) -> axum::Json<serde_json::Value> {
     let txid = answered(&bytes_of(&body));
+    let refused = posts.lock().unwrap().iter().find_map(|(path, named)| {
+        let named = named.first().filter(|_| path == DOUBLE_SPEND_OF)?;
+        Some(named.clone())
+    });
+    if let Some(named) = refused {
+        let refusing = ("refused".to_string(), txids(&body));
+        posts.lock().unwrap().push(refusing);
+        return axum::Json(
+            serde_json::json!({"txid": named, "txStatus": "DOUBLE_SPEND_ATTEMPTED",
+                "competingTxs": ["dd".repeat(32)]}),
+        );
+    }
     posts
         .lock()
         .unwrap()

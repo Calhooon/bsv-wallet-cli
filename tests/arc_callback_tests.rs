@@ -263,6 +263,44 @@ async fn a_pushed_double_spend_word_is_a_hint_that_writes_no_word() {
     );
 }
 
+/// A refusal and a double spend pushed after a take (#746): the door answers
+/// that nothing changed, the payment stays taken, and the broadcast memory
+/// keeps each word under its own name.
+#[tokio::test]
+async fn a_word_pushed_after_a_take_ends_nothing_and_keeps_its_own_name() {
+    for (word, remembered) in [
+        ("REJECTED", "rejected"),
+        ("DOUBLE_SPEND_ATTEMPTED", "doubleSpend"),
+    ] {
+        let txid = "c".repeat(64);
+        let (base, client, pool, _tmp) =
+            setup_with_callback(None, Some((&txid, PLACEHOLDER, "unsent", "sending"))).await;
+        for status in ["SEEN_ON_NETWORK", word] {
+            let door = client
+                .post(format!("{base}/arc-callback"))
+                .header("Authorization", format!("Bearer {CB_TOKEN}"))
+                .json(&json!({"txid": txid, "txStatus": status}));
+            let answer = door.send().await.unwrap();
+            assert_eq!(answer.status(), 200);
+            let body: Value = answer.json().await.unwrap();
+            let memory: Vec<(String, String)> =
+                sqlx::query_as("SELECT provider, status FROM broadcast_seen WHERE txid = ?")
+                    .bind(&txid)
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            let (tx, req) = (
+                tx_status(&pool, &txid).await,
+                req_status(&pool, &txid).await,
+            );
+            println!("CALLBACK {status}: {body}; payment {tx}, request {req}; memory {memory:?}");
+            assert_eq!((tx.as_str(), req.as_str()), ("unproven", "unmined"));
+            let last = if status == word { remembered } else { "seen" };
+            assert_eq!(memory, [("ArcadeV2".to_string(), last.to_string())]);
+        }
+    }
+}
+
 /// A one-transaction block's path for `txid` at `height` (its root is the
 /// txid) and its bytes in hex, as the webhook carries them.
 fn coinbase_bump(txid: &str, height: u32) -> (MerklePath, String) {
