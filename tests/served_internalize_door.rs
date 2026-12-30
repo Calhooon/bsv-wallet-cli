@@ -56,6 +56,10 @@ mod door_take;
 #[path = "served_internalize_door/door_answer.rs"]
 mod door_answer;
 
+/// A confiscation transaction, and one coin spent twice, in a bundle (#746).
+#[path = "served_internalize_door/coin_once.rs"]
+mod coin_once;
+
 /// The create door's word: an action this wallet signs (#659, L1).
 #[path = "served_internalize_door/create_door.rs"]
 mod create_door;
