@@ -8,7 +8,7 @@
 //! the network.
 
 use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
-use bsv_wallet_toolbox::services::{providers::Arcade, PostBeefResult};
+use bsv_wallet_toolbox::services::{providers::Arcade, Arc, PostBeefResult};
 use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{StorageSqlx, BROADCAST_STATUS_ACCEPTED, PROVIDER_ARCADE_V2};
 
@@ -111,71 +111,153 @@ async fn a_fault_or_a_silence_beside_a_refusal_is_held_and_frees_no_coin() {
     }
 }
 
-/// What Arcade's client in the wallet library makes of a 400 with `body`, its
-/// answer to the post of a payment: the payment's txid and the result.
-async fn arcade_400(body: &'static str) -> (String, PostBeefResult) {
-    let refuse = move || async move { (axum::http::StatusCode::BAD_REQUEST, body) };
-    let app = axum::Router::new().route("/tx", axum::routing::post(refuse));
-    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", socket.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(socket, app).await.ok() });
+/// What the wallet library's client makes of the answer `http` `body` to the
+/// post of a payment, `{txid}` in it the payment's: the payment's txid and
+/// the result.
+async fn heard_by(arc: bool, http: u16, body: &str) -> (String, PostBeefResult) {
     let parent = raw_tx(&[(&"0f".repeat(32), 0)], &[(2_000, p2pkh([1; 20]))]);
     let coin = txid_of(&parent);
     let payment = raw_tx(&[(&coin, 0)], &[(1_000, p2pkh([2; 20]))]);
     let txid = txid_of(&payment);
+    let http = axum::http::StatusCode::from_u16(http).unwrap();
+    let body = body.replace("{txid}", &txid);
+    let refuse = move || async move {
+        let json = [(axum::http::header::CONTENT_TYPE, "application/json")];
+        (http, json, body)
+    };
+    let path = if arc { "/v1/tx" } else { "/tx" };
+    let app = axum::Router::new().route(path, axum::routing::post(refuse));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.ok() });
     let mut beef = bsv_sdk::transaction::Beef::new();
     let path = bsv_sdk::transaction::MerklePath::from_coinbase_txid(coin.parse().unwrap(), 870_800);
     let bump = beef.merge_bump(path);
     beef.merge_raw_tx(parent, Some(bump)).unwrap();
     beef.merge_raw_tx(payment, None).unwrap();
-    let arcade = Arcade::new(base, None, Some(ARCADE)).unwrap();
     let beef = beef.to_binary().unwrap();
-    let posted = arcade.post_beef(&beef, std::slice::from_ref(&txid)).await;
+    let sent = std::slice::from_ref(&txid);
+    let posted = if arc {
+        let client = Arc::new(base, None, Some("TaalArcBeef")).unwrap();
+        client.post_beef(&beef, sent).await
+    } else {
+        let client = Arcade::new(base, None, Some(ARCADE)).unwrap();
+        client.post_beef(&beef, sent).await
+    };
     let result = posted.unwrap();
     (txid, result)
 }
 
-/// A 400 of Arcade's counts as its refusal whatever its body: beside a refusal
-/// of each of the two others the payment ends at once, with no hold, and its
-/// coin stays reserved in that write.
+/// A broadcaster's answers beside a refusal of each of the two others: of
+/// ARC (`true`) or Arcade, its HTTP status and body, and whether the payment
+/// ends at once, with no hold, its coin reserved in that write. One that does
+/// not end is held, and no coin of it is offered.
+const ANSWERS: [(bool, u16, &str, bool); 16] = [
+    (false, 400, "", true),
+    (false, 400, "upstream said PLAINWORDS", true),
+    (false, 400, r#"{"status":400}"#, true),
+    (
+        false,
+        400,
+        r#"{"status":465,"detail":"validation timed out"}"#,
+        true,
+    ),
+    (
+        false,
+        400,
+        r#"{"status":469,"detail":"validation timed out"}"#,
+        true,
+    ),
+    (
+        false,
+        400,
+        r#"{"status":476,"detail":"STATEDREASON"}"#,
+        false,
+    ),
+    (
+        false,
+        422,
+        r#"{"status":465,"detail":"STATEDREASON"}"#,
+        true,
+    ),
+    (
+        false,
+        465,
+        r#"{"status":465,"detail":"STATEDREASON"}"#,
+        true,
+    ),
+    (false, 200, OF_ANOTHER, false),
+    (
+        false,
+        400,
+        r#"{"status":465,"detail":"STATEDREASON"}"#,
+        true,
+    ),
+    (
+        false,
+        200,
+        r#"{"txid":"{txid}","txStatus":"REJECTED"}"#,
+        true,
+    ),
+    (
+        true,
+        465,
+        r#"{"status":465,"detail":"validation timed out"}"#,
+        true,
+    ),
+    (
+        true,
+        469,
+        r#"{"status":469,"detail":"validation timed out"}"#,
+        false,
+    ),
+    (
+        true,
+        469,
+        r#"{"status":469,"detail":"lock time out of range"}"#,
+        false,
+    ),
+    (true, 200, OF_ANOTHER, false),
+    (true, 465, r#"{"status":465,"detail":"STATEDREASON"}"#, true),
+];
+/// A refusing word that names another transaction.
+const OF_ANOTHER: &str = r#"{"txid":"bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22","txStatus":"REJECTED"}"#;
+
 #[tokio::test]
-async fn a_400_with_no_reason_beside_two_refusals_ends_the_payment_with_no_hold() {
+async fn only_a_stated_refusal_beside_two_refusals_ends_the_payment_at_once() {
     crate::test_support::seal_network();
-    for body in [
-        "",
-        "upstream said PLAINWORDS",
-        r#"{"status":400}"#,
-        r#"{"status":465,"title":"Fee too low","detail":"STATEDREASON"}"#,
-        r#"{"status":469,"title":"Merkle roots","detail":"validation timed out"}"#,
-    ] {
-        let (t, arcade) = arcade_400(body).await;
+    let mut wrong = Vec::new();
+    for (arc, http, body, ends) in ANSWERS {
+        let (t, heard) = heard_by(arc, http, body).await;
         let others = [BITAILS, WOC].map(|name| result(name, &t, Said::Refused));
-        let words: Vec<_> = std::iter::once(arcade).chain(others).collect();
+        let words: Vec<_> = std::iter::once(heard).chain(others).collect();
         let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
         posted_as(&storage, &t, NOW - 2 * AGE, &words).await;
         let vouching = MockWalletServices::builder()
             .is_utxo_response(MockResponse::Success(true))
             .build();
-        let opts = TickOptions::default();
         crate::server::broadcast_follow_up::apply_presence_report(
             &storage,
             &vouching,
-            &opts,
+            &TickOptions::default(),
             &t,
             &[],
             &absent_everywhere(),
         )
         .await;
         let status = tx_status(&storage, &t).await;
+        let held = holds(&storage).await.len();
         let coin = output_state(&storage, coin).await;
-        println!("BODY {body:?}: payment {status}, coin {coin:?}");
-        assert_eq!(
-            (status.as_str(), coin),
-            ("failed", (0, Some(t_row))),
-            "{body:?}"
-        );
-        assert!(holds(&storage).await.is_empty(), "{body:?}");
+        let name = if arc { "ARC" } else { "Arcade" };
+        println!("ROW {name} {http} {body:?}: payment {status}, holds {held}, coin {coin:?}");
+        let (word, open) = if ends { ("failed", 0) } else { ("sending", 1) };
+        if (status.as_str(), held, coin) != (word, open, (0, Some(t_row))) {
+            wrong.push(format!(
+                "{name} {http} {body}: ends {ends}, read {status} {held}"
+            ));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Nothing is retired on a guess: a payment whose request records no post
