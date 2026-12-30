@@ -54,8 +54,10 @@ pub(crate) fn result(name: &str, txid: &str, said: Said) -> PostBeefResult {
     }
 }
 
-/// Append `note` to `txid`'s request history, as the library appends one.
-async fn append(storage: &StorageSqlx, txid: &str, note: Value) {
+/// Append `note` to `txid`'s request history, as the library appends one, and
+/// keep each service's word about it on the record of its posts (`posts`), as
+/// the library does in the report of a post that was out alone.
+async fn append(storage: &StorageSqlx, txid: &str, note: Value, words: &[PostBeefResult]) {
     let history: String = sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")
         .bind(txid)
         .fetch_one(storage.pool())
@@ -65,6 +67,14 @@ async fn append(storage: &StorageSqlx, txid: &str, note: Value) {
     match history.get_mut("notes").and_then(Value::as_array_mut) {
         Some(notes) => notes.push(note),
         None => history["notes"] = json!([note]),
+    }
+    history["posts"]["dirty"] = json!(false);
+    for word in words {
+        let about = word.txid_results.iter().find(|one| one.txid == txid);
+        history["posts"]["words"][&word.name] = json!({
+            "answer": about.map(|one| &one.status),
+            "keepsNothing": about.is_some_and(|one| one.holding == Holding::DoesNotHold),
+        });
     }
     sqlx::query("UPDATE proven_tx_reqs SET history = ? WHERE txid = ?")
         .bind(history.to_string())
@@ -93,7 +103,7 @@ pub(crate) async fn posted_as(
 ) {
     let note = json!({"what": "processActionPost", "when": when(at), "reqStatus": "sending",
         "attempts": 0, "words": words});
-    append(storage, txid, note).await;
+    append(storage, txid, note, words).await;
 }
 
 /// A later offer of `txid` at `at`, each broadcaster's answer in `said`:
@@ -107,7 +117,7 @@ pub(crate) async fn offered_again(
     at: i64,
     said: &[(&str, Said)],
 ) {
-    append(storage, txid, offer(txid, at, said, false)).await;
+    offered(storage, txid, at, said, false).await;
 }
 
 /// [`offered_again`] with the txid each result is about kept on its entry
@@ -118,16 +128,24 @@ pub(crate) async fn offered_again_naming(
     at: i64,
     said: &[(&str, Said)],
 ) {
-    append(storage, txid, offer(txid, at, said, true)).await;
+    offered(storage, txid, at, said, true).await;
+}
+
+/// An offer's note and its words on the record.
+async fn offered(storage: &StorageSqlx, txid: &str, at: i64, said: &[(&str, Said)], naming: bool) {
+    let words: Vec<PostBeefResult> = said
+        .iter()
+        .map(|(name, said)| result(name, txid, *said))
+        .collect();
+    append(storage, txid, offer(&words, at, naming), &words).await;
 }
 
 /// The `sendWaitingHint` note of an offer, its entries with the txid they
 /// are about when `naming`.
-fn offer(txid: &str, at: i64, said: &[(&str, Said)], naming: bool) -> Value {
-    let words: Vec<Value> = said
+fn offer(words: &[PostBeefResult], at: i64, naming: bool) -> Value {
+    let words: Vec<Value> = words
         .iter()
-        .map(|(name, said)| {
-            let result = result(name, txid, *said);
+        .map(|result| {
             let txids: Vec<Value> = result
                 .txid_results
                 .iter()
