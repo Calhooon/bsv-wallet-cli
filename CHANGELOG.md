@@ -592,6 +592,14 @@ removal of toolbox_words wait for beta.2, with the old stored JSON read then.
 
 - **Wire gate text reporting (#290).** The toolbox's dependents gate can set `WIRE_TEXT_DIFF=report` to report a refusal's changed message on one JSON-quoted `TEXT-DIFF:` line while status, class, headers, field order, offset, reason and stored state remain strict. Our CI and the consumers' recordings keep byte-for-byte comparison; reported rows await re-recording at the next pin. Unit tests check toolbox refusal classes and print toolbox-owned sentences instead of pinning their wording.
 
+## [0.18.18] - 2026-12-30
+
+This release builds the wallet on the wallet library's 0.13.11 (`bsv-wallet-toolbox-rs`). What to do: install 0.18.18, with `cargo install bsv-wallet-cli --version 0.18.18 --locked`. A wallet that receives ordinary payments sees no answer change.
+
+### Security
+
+- **This wallet refuses a payment whose bundle has two transactions spending one coin**, and records nothing of it. Nothing else of the wallet changes.
+
 ## [0.18.17] - 2026-12-27
 
 This release changes how `bsv-wallet` and `bsv-wallet-relay` hold their connections. It carries the fix of advisory GHSA-9fg2-9rmm-42jc. Who should act: whoever runs a proxy in front of the wallet, and whoever starts the wallet under a small open-file limit with many callers. Upgrade: `cargo install bsv-wallet-cli --version 0.18.17 --locked`; it installs both programs. The binaries on this release's page hold `bsv-wallet` and `bsv-wallet-mcp` and not the relay, so a relay is upgraded by that line. No dependency's version moves in the lock, and nothing a wallet stores changes.
