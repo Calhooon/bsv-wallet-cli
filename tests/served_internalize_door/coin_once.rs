@@ -24,6 +24,10 @@ use crate::support::*;
 const FORM: &str = "006a04636674780101";
 /// The refusal of a coin another transaction of the bundle spends.
 const TWICE: &str = "the parent has no unspent output at vout 0";
+/// The refusal of a confiscation transaction with no proof, and of its coin
+/// spent within 1,000 blocks.
+const NOT_JUDGED: &str = "input 0 not judged: this is a confiscation transaction, valid only on \
+                          the node's confiscation whitelist.";
 /// The tip of the wallet's headers (`rooted`).
 const TIP: u32 = 900_000;
 /// A block deep enough for any coin.
@@ -137,6 +141,17 @@ impl Told {
         let mut names: Vec<_> = coins.iter().map(|tx| format!("{}.0", tx.id())).collect();
         names.sort();
         assert_eq!(self.took, names);
+    }
+}
+
+impl Told {
+    /// Refused where the two spend one coin, else the action that took `coins`.
+    fn answers(&self, one_coin: bool, coins: &[&Transaction]) {
+        if one_coin {
+            self.refused(TWICE);
+        } else {
+            self.taken(coins);
+        }
     }
 }
 
@@ -307,10 +322,11 @@ async fn a_payment_in_a_confiscation_transaction() {
     let told = scene
         .brought("(a) without its proof", &unproven, scene.payment(1))
         .await;
-    scene.word(&paid.id()).await;
-    assert_eq!((told.status, balance(&scene.wallet).await), (200, 4_500));
+    told.refused(NOT_JUDGED);
+    assert_eq!(scene.word(&paid.id()).await["code"], "NOT_FOUND");
+    assert_eq!(balance(&scene.wallet).await, 0);
 
-    let scene = Scene::of(&keys, &[(&maker, DEEP), (&paid, at)]).await;
+    // The same transaction, presented again with its proof.
     let proven = atomic(&[(&paid, Some(at))]);
     let told = scene
         .brought("(a) with its proof", &proven, scene.payment(1))
@@ -328,7 +344,11 @@ async fn a_payment_in_a_confiscation_transaction() {
         let tx = atomic(&[(&taken, Some(at)), (&paid, None)]);
         let what = format!("(a) over its coin, {blocks} blocks on");
         let told = scene.brought(&what, &tx, scene.payment(0)).await;
-        assert_eq!(told.status, 200);
+        if blocks < 1_000 {
+            told.refused(NOT_JUDGED);
+        } else {
+            assert_eq!(told.status, 200);
+        }
     }
 }
 
@@ -341,10 +361,10 @@ async fn an_action_over_a_confiscation_transaction() {
     let form = hex::decode(FORM).unwrap();
     let taken = made(&[(&maker, 0)], &[(0, form), (5_000, anyone())]);
     let child = made(&[(&taken, 1)], &[(4_500, anyone())]);
-    for (what, at) in [
-        ("(b) without its proof", None),
-        ("(b) with it, 6 blocks on", Some(TIP - 5)),
-        ("(b) with it, 1,000 blocks on", Some(TIP - 999)),
+    for (what, at, judged) in [
+        ("(b) without its proof", None, false),
+        ("(b) with it, 6 blocks on", Some(TIP - 5), false),
+        ("(b) with it, 1,000 blocks on", Some(TIP - 999), true),
     ] {
         let mut blocks = vec![(&maker, DEEP)];
         blocks.extend(at.map(|at| (&taken, at)));
@@ -353,7 +373,11 @@ async fn an_action_over_a_confiscation_transaction() {
         // A proven transaction brings no ancestor.
         let beef = bundle(&rows[usize::from(at.is_some())..]);
         let told = scene.action(what, 500, &[&child], Some(beef), None).await;
-        assert_eq!(told.status, 200, "{what}");
+        if judged {
+            assert_eq!(told.status, 200, "{what}");
+        } else {
+            told.refused(NOT_JUDGED);
+        }
     }
 }
 
@@ -476,8 +500,9 @@ impl Pair {
 }
 
 /// (d) Two spenders of one coin at `createAction`: the call brings one, names
-/// one, or neither. (e) Without the caller's word this wallet's gate answers
-/// first for a named coin no block holds.
+/// one, or neither: refused where it brings or names one, and an action of the
+/// store's own two as if they shared nothing. (e) Without the caller's word
+/// this wallet's gate answers first for a named coin no block holds.
 #[tokio::test]
 async fn a_pair_of_spenders_at_create_action() {
     let word = Some("received");
@@ -492,7 +517,7 @@ async fn a_pair_of_spenders_at_create_action() {
         let told = scene
             .action(&what, 6_000, &[&pair.apart], Some(beef), word)
             .await;
-        told.taken(&[&pair.ours]);
+        told.answers(one_coin, &[&pair.ours]);
 
         // Its bytes alone come, and the store holds both.
         let pair = Pair::stored(one_coin).await;
@@ -500,7 +525,7 @@ async fn a_pair_of_spenders_at_create_action() {
         let what = format!("(d) {of}, its bytes brought, both stored");
         let scene = &pair.scene;
         let told = scene.action(&what, 1_000, &[], Some(beef), word).await;
-        told.taken(&[&pair.ours]);
+        told.answers(one_coin, &[&pair.ours]);
 
         // Its coin is named, and the store holds both.
         let pair = Pair::stored(one_coin).await;
@@ -512,7 +537,7 @@ async fn a_pair_of_spenders_at_create_action() {
         told.left_nothing();
         let what = format!("(d) {of}, named, the pick adds ours");
         let told = pair.scene.action(&what, 6_000, &named, None, word).await;
-        told.taken(&[&pair.apart, &pair.ours]);
+        told.answers(one_coin, &[&pair.apart, &pair.ours]);
 
         // A coin of each is named, the store holding one and the call
         // bringing both.
@@ -525,11 +550,7 @@ async fn a_pair_of_spenders_at_create_action() {
         let told = scene
             .action(&what, 6_000, &named, Some(bundle(&rows)), word)
             .await;
-        if one_coin {
-            told.refused(TWICE);
-        } else {
-            told.taken(&[&pair.apart]);
-        }
+        told.answers(one_coin, &[&pair.apart]);
         // The same, the store holding both and the call bringing nothing.
         let pair = Pair::untaken(one_coin).await;
         for tx in [&pair.apart, &pair.ours] {
@@ -538,7 +559,7 @@ async fn a_pair_of_spenders_at_create_action() {
         let what = format!("(d) {of}, a coin of each named, both stored");
         let (scene, named) = (&pair.scene, [&pair.apart, &pair.ours]);
         let told = scene.action(&what, 6_000, &named, None, word).await;
-        told.taken(&named);
+        told.answers(one_coin, &named);
 
         // Neither: both are the store's, and the call names nothing of them.
         for satoshis in [1_000, 6_000] {
