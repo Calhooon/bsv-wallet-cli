@@ -20,8 +20,6 @@ use bsv_wallet_toolbox::{Services, StorageSqlx, Wallet, WalletStorageWriter};
 
 use super::*;
 
-/// What the first spend leaves recorded.
-const RECORDED: &[&str] = &[];
 /// The coins, by their `output_id`: C's 7,831 and 10,000, and the good one.
 const OF_C: [i64; 2] = [6, 7];
 const OF_G: i64 = 8;
@@ -31,11 +29,14 @@ const LINEAGE: &str =
 /// What the library, handed C's change, comes to ([`came_to`]).
 type Came = (bool, i64, bool, usize);
 const REFUSED: Came = (false, 0, false, 0);
-const PICKED: Came = REFUSED;
-const PICKED_NO_SEND: Came = (true, 2, true, 0);
+const PICKED: Came = (true, 0, true, 1);
+const PICKED_NO_SEND: Came = (true, 0, true, 0);
 /// `signAction` in the process that made the action: answered, and the posts.
-const SIGNED: (bool, usize) = (false, 0);
-const FROM_NO_SEND: Came = PICKED_NO_SEND;
+const SIGNED: (bool, usize) = (true, 1);
+/// No record can be written.
+const A_FAULT_OF_THE_RECORDS: &str = "\
+    CREATE TRIGGER planted BEFORE INSERT ON monitor_events \
+    WHEN NEW.event = 'inputHeldByAnother' BEGIN SELECT RAISE(ABORT, 'planted'); END";
 const APP: &str = "listed.example";
 
 /// The store's write lock, held by another program.
@@ -160,7 +161,7 @@ async fn a_served_wallet_reads_spends_and_reads_again() {
     println!("(ii) 3000: {status}, from {from:?}; records 0, then {records:?}");
     assert_eq!(status, 200, "{body}");
     assert_eq!(from, [G]);
-    assert_eq!(records, RECORDED);
+    assert_eq!(records, OWED);
 
     let (status, body) = served.pay(5_000).await;
     println!("(iii) 5000: {status} {body}");
@@ -172,13 +173,12 @@ async fn a_served_wallet_reads_spends_and_reads_again() {
     let balance = old.balance_beside_a_write().await;
     println!("(iv) balance: {balance}; listOutputs: {listed:?}");
     assert_eq!(balance, format!("{} satoshis", total(&listed)));
-    let counted = if RECORDED.is_empty() { 2 } else { 0 };
-    assert_eq!(of_c(&listed), counted);
+    assert_eq!((listed.len(), of_c(&listed)), (1, 0));
     assert_eq!(served.said(NOT_WRITTEN), 1);
 }
 
-/// (iii) as the first call of its process: refused, in the same words, and
-/// what is recorded is recorded by a refused call too.
+/// (iii) as the first call of its process: refused, in the same words. It
+/// picks no coin, so it records nothing; the next spend, which does, records.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_first_spend_only_that_change_could_cover_is_refused() {
     let old = Old::owing().await;
@@ -188,8 +188,11 @@ async fn a_first_spend_only_that_change_could_cover_is_refused() {
     println!("(iii) 5000 first: {status} {body}; records {records:?}");
     assert_eq!((status, &body["code"]), (402, &json!("INSUFFICIENT_FUNDS")));
     assert_eq!(held_of_c(&body), [LINEAGE; 2]);
-    assert_eq!(records, RECORDED);
-    assert_eq!(old.posted(), 0);
+    assert!(records.is_empty());
+    let (status, body) = served.pay(3_000).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(old.records().await, OWED);
+    assert_eq!(old.posted(), 1);
 }
 
 /// (v) Two payments at one moment, the first calls of the process.
@@ -201,7 +204,7 @@ async fn two_first_spends_at_one_moment_are_both_answered() {
     let records = old.records().await;
     println!("(v) {} and {}; records {records:?}", one.0, two.0);
     assert_eq!((one.0, two.0), (200, 200), "{one:?} {two:?}");
-    assert_eq!(records, RECORDED);
+    assert_eq!(records, OWED);
     assert_eq!(old.posted(), 2);
     assert_eq!(spent_of_c(&old).await, 0);
 }
@@ -234,7 +237,7 @@ async fn a_send_that_opened_beside_a_write_takes_the_good_coin() {
     println!("(vi) send 3000: {sent}, from {from:?}; records {records:?}");
     assert!(warned && sent, "{rest:?}");
     assert_eq!(from, [G]);
-    assert_eq!(records, RECORDED);
+    assert_eq!(records, OWED);
 }
 
 /// A payment of 1,000 at once.
@@ -335,7 +338,7 @@ async fn the_roads_to_a_spend_without_the_gate() {
         ("the pick, noSend", no_send(), &all, &[], PICKED_NO_SEND),
         ("the pick, unsigned", unsigned(), &all, &[], PICKED_NO_SEND),
         ("--from", plain(), &all, &OF_C[..1], REFUSED),
-        ("--from, noSend", no_send(), &all, &OF_C[..1], FROM_NO_SEND),
+        ("--from, noSend", no_send(), &all, &OF_C[..1], REFUSED),
         ("inputs", naming_c(), &[OF_G], &[], REFUSED),
         (
             "inputs, noSend",
@@ -353,13 +356,10 @@ async fn the_roads_to_a_spend_without_the_gate() {
         assert_eq!(came_to(road, &old, &made).await, comes, "{road}");
     }
 
-    // Where the records cannot be written at the spend either.
+    // Where the records cannot be written at the spend either, that change is
+    // taken: nothing but the gate keeps it out of such an action.
     let old = Old::owing().await;
-    old.sql(
-        "CREATE TRIGGER planted BEFORE INSERT ON monitor_events \
-         WHEN NEW.event = 'inputHeldByAnother' BEGIN SELECT RAISE(ABORT, 'planted'); END",
-    )
-    .await;
+    old.sql(A_FAULT_OF_THE_RECORDS).await;
     let wallet = old.library_beside_a_write().await;
     let made = wallet.create_action_offering(no_send(), Some(APP), &all, &[]);
     let made = made.await;
@@ -377,16 +377,14 @@ async fn the_roads_to_a_spend_without_the_gate() {
         let made = wallet.create_action_offering(args, Some(APP), &[OF_G], &[]);
         let made = made.await;
         let came = came_to("sendWith", &old, &made).await;
-        assert_eq!((came.1, came.3), (1, usize::from(beside && came.0)));
-        let sent = |t: &(String, Vec<String>)| t.1.contains(&prepared);
-        assert!(!old.posts.lock().unwrap().iter().any(sent));
+        assert_eq!(came, (false, 1, false, 0));
     }
 }
 
 /// `signAction` and `relinquishOutput`, without the gate. An action left
-/// unsigned over C's change is signed by no later process, and by the one that
-/// made it only where the pick gave it that change; giving a coin up spends
-/// nothing and records nothing.
+/// unsigned is signed by no later process, and by the one that made it: the
+/// pick gave it the good coin. Giving a coin of C's up spends nothing and
+/// records nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_signature_and_a_coin_given_up_without_the_gate() {
     let all = [OF_C[0], OF_C[1], OF_G];
@@ -400,14 +398,14 @@ async fn a_signature_and_a_coin_given_up_without_the_gate() {
     let first = old.library_beside_a_write().await;
     let made = first.create_action_offering(unsigned(), Some(APP), &all, &[]);
     let made = made.await.unwrap();
-    println!("unsigned: of C {}", spent_of_c(&old).await);
+    assert_eq!(spent_of_c(&old).await, 0);
     let later = old.library(old.handle().await).await;
     let signed = later.sign_action(sign(&made), Some(APP)).await;
     println!("signAction, a later process: {:?}", signed.as_ref().err());
     assert!(signed.is_err());
     drop(later);
     let signed = first.sign_action(sign(&made), Some(APP)).await;
-    println!("signAction, the same process: {signed:?}");
+    println!("signAction, the same process: {:?}", signed.as_ref().err());
     assert_eq!((signed.is_ok(), old.posted()), SIGNED);
     drop(first);
 
@@ -435,12 +433,18 @@ async fn the_roads_to_a_spend_through_the_gate() {
     let came = came_to("a plain spend", &old, &made).await;
     assert_eq!(came, (true, 1, true, 1));
 
-    let old = Old::owing().await;
-    let wallet = old.library_beside_a_write().await;
-    let no_send = with(plain(), |o| o.no_send = Some(true));
-    let made = create_action(&wallet, no_send, APP, &gate).await;
-    let came = came_to("a first spend, noSend", &old, &made).await;
-    assert_eq!(came, (true, 0, true, 0));
+    for fault in [false, true] {
+        let old = Old::owing().await;
+        if fault {
+            old.sql(A_FAULT_OF_THE_RECORDS).await;
+        }
+        let wallet = old.library_beside_a_write().await;
+        let no_send = with(plain(), |o| o.no_send = Some(true));
+        let made = create_action(&wallet, no_send, APP, &gate).await;
+        let came = came_to("a first spend, noSend", &old, &made).await;
+        assert_eq!(came, (true, 0, true, 0));
+        assert_eq!(old.records().await.is_empty(), fault);
+    }
 }
 
 impl Old {

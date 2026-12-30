@@ -357,7 +357,8 @@ async fn the_first_opening_withholds_and_the_first_payment_takes_the_good_coin()
 /// serves the same file. It opens at once, with no record and one warning, and
 /// counts and lists the change of C. A payment asked of it once the write has
 /// ended takes the good coin: the spend gate offers no change of C's either
-/// way. The next opening writes the records.
+/// way, and that payment writes the records (`older_store/first_spend.rs`). The
+/// next opening has nothing left to write.
 ///
 /// `serve` writes for itself as it starts, so it waits for the write to end;
 /// `balance` writes nothing and is through while it is still in flight.
@@ -390,6 +391,7 @@ async fn beside_a_write_in_flight_it_opens_at_once_and_the_next_opening_records(
     let (status, body) = second.pay(1_000).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(old.paid_from().await, [G]);
+    assert_eq!(old.records().await, OWED);
     drop(second);
 
     let next = old.serve().await;
