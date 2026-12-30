@@ -8,7 +8,7 @@
 //! the network.
 
 use bsv_wallet_toolbox::services::mock::{MockResponse, MockWalletServices};
-use bsv_wallet_toolbox::services::{providers::Arcade, Arc, PostBeefResult};
+use bsv_wallet_toolbox::services::{providers::Arcade, Arc, Holding, PostBeefResult};
 use bsv_wallet_toolbox::WriteOne;
 use bsv_wallet_toolbox::{StorageSqlx, BROADCAST_STATUS_ACCEPTED, PROVIDER_ARCADE_V2};
 
@@ -82,7 +82,8 @@ async fn what_every_broadcaster_refused_is_retired_at_once_and_not_held() {
 /// Box 3: one broadcaster refuses and another faults, or says nothing of the
 /// payment. That one may still hold it: under the default the payment is
 /// held by the road `createAction`, it keeps its word and no coin is freed.
-/// Under `release` the same store is retired as before.
+/// Under `release` no hold is opened, and the wallet library ends nothing
+/// that a service may still have: the payment and its coin stay as they are.
 #[tokio::test]
 async fn a_fault_or_a_silence_beside_a_refusal_is_held_and_frees_no_coin() {
     for beside in [Said::Faulted, Said::Silent] {
@@ -99,14 +100,14 @@ async fn a_fault_or_a_silence_beside_a_refusal_is_held_and_frees_no_coin() {
             "{beside:?}"
         );
 
-        let (storage, _, _) = spent_coin_fixture(&t, "sending", "unsent").await;
+        let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
         posted(&storage, &t, NOW - 2 * AGE, &said).await;
         let release = TickOptions {
             refused_coins: RELEASE_COINS,
             ..Default::default()
         };
         follow_up(&storage, &t, &release).await;
-        assert_eq!(tx_status(&storage, &t).await, "failed", "{beside:?}");
+        assert_kept(&storage, &t, "sending", coin, t_row).await;
         assert!(holds(&storage).await.is_empty(), "{beside:?}: release");
     }
 }
@@ -151,7 +152,8 @@ async fn heard_by(arc: bool, http: u16, body: &str) -> (String, PostBeefResult) 
 /// A broadcaster's answers beside a refusal of each of the two others: of
 /// ARC (`true`) or Arcade, its HTTP status and body, and whether the payment
 /// ends at once, with no hold, its coin reserved in that write. One that does
-/// not end is held, and no coin of it is offered.
+/// not end is held, and no coin of it is offered; `release-held --execute`
+/// ends it, once a later offer drew the same answer, where nobody keeps it.
 const ANSWERS: [(bool, u16, &str, bool); 16] = [
     (false, 400, "", false),
     (false, 400, "upstream said PLAINWORDS", false),
@@ -215,7 +217,7 @@ const ANSWERS: [(bool, u16, &str, bool); 16] = [
         true,
         469,
         r#"{"status":469,"detail":"lock time out of range"}"#,
-        true,
+        false,
     ),
     (true, 200, OF_ANOTHER, false),
     (true, 465, r#"{"status":465,"detail":"STATEDREASON"}"#, true),
@@ -227,12 +229,14 @@ const OF_ANOTHER: &str = r#"{"txid":"bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb2
 async fn only_a_stated_refusal_beside_two_refusals_ends_the_payment_at_once() {
     crate::test_support::seal_network();
     let mut wrong = Vec::new();
+    // The hold opens at the clock's own time, so the posts are made by it.
+    let now = chrono::Utc::now().timestamp();
     for (arc, http, body, ends) in ANSWERS {
         let (t, heard) = heard_by(arc, http, body).await;
         let others = [BITAILS, WOC].map(|name| result(name, &t, Said::Refused));
         let words: Vec<_> = std::iter::once(heard).chain(others).collect();
         let (storage, coin, t_row) = spent_coin_fixture(&t, "sending", "unsent").await;
-        posted_as(&storage, &t, NOW - 2 * AGE, &words).await;
+        posted_as(&storage, &t, now - 2 * AGE, &words).await;
         let vouching = MockWalletServices::builder()
             .is_utxo_response(MockResponse::Success(true))
             .build();
@@ -255,6 +259,27 @@ async fn only_a_stated_refusal_beside_two_refusals_ends_the_payment_at_once() {
             wrong.push(format!(
                 "{name} {http} {body}: ends {ends}, read {status} {held}"
             ));
+        }
+        if !ends {
+            // A person's door: it waits for an offer an age threshold later,
+            // then lets go only where the record says that nobody keeps it.
+            let first = release(&storage, &t).await;
+            posted_as(&storage, &t, now - AGE, &words).await;
+            let later = release(&storage, &t).await;
+            let nobody = words.iter().all(|word| {
+                let mut about = word.txid_results.iter();
+                about.all(|one| one.txid == t && one.holding == Holding::DoesNotHold)
+            });
+            println!("ROW {name} {http} {body:?}: release-held, one age later: {later:?}");
+            let waits = matches!(first, Verdict::Refused(Refusal::PostUnanswered(..)));
+            let as_recorded = match &later {
+                Verdict::Released(_) => nobody,
+                Verdict::Refused(Refusal::Taken(why)) => !nobody && why == LIBRARY_HOLDS,
+                _ => false,
+            };
+            if !waits || !as_recorded {
+                wrong.push(format!("{name} {http} {body}: {first:?}, later {later:?}"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -301,6 +326,15 @@ async fn assert_lets_go(storage: &StorageSqlx, t: &str) {
     assert!(matches!(verdict, Verdict::Released(_)), "{verdict:?}");
 }
 
+/// `release-held --execute <t>` is refused by the wallet library: a service's
+/// last word leaves it open that it has the payment. The hold stays.
+async fn assert_the_library_holds(storage: &StorageSqlx, t: &str) {
+    let refusal = Refusal::Taken(LIBRARY_HOLDS.to_string());
+    refused_and_untouched(storage, t, &refusal).await;
+}
+/// The library's refusal in the words of `release-held`.
+const LIBRARY_HOLDS: &str = "the wallet library holds it: a broadcaster may hold it";
+
 /// The dry run of `release-held <t>`: its one answer.
 async fn dry_run(storage: &StorageSqlx, t: &str) -> crate::commands::release_held::Answer {
     let absent = verifier(REJECTED_WORD, NO_RECORD).await;
@@ -312,7 +346,9 @@ async fn dry_run(storage: &StorageSqlx, t: &str) -> crate::commands::release_hel
 /// never answered is refused `post_unanswered`, the hold and every coin as
 /// they were: with no later offer on record, and with one made a second
 /// short of the age threshold after that post. An offer made a full
-/// threshold after it, unanswered too, lets the release through.
+/// threshold after it, unanswered too, ends that wait, and the wallet library
+/// refuses while that broadcaster may have the payment: the release runs once
+/// it has answered that it keeps nothing.
 #[tokio::test]
 async fn release_held_waits_for_an_unanswered_offer_one_age_after_the_unanswered_post() {
     let t = "a4".repeat(32);
@@ -329,6 +365,9 @@ async fn release_held_waits_for_an_unanswered_offer_one_age_after_the_unanswered
     assert_kept(&storage, &t, "sending", coin, t_row).await;
 
     offered_again_naming(&storage, &t, NOW - AGE, &still).await;
+    assert_the_library_holds(&storage, &t).await;
+    let now_refused = [(ARCADE, Said::Refused), (BITAILS, Said::Refused)];
+    offered_again_naming(&storage, &t, NOW - 1, &now_refused).await;
     assert_lets_go(&storage, &t).await;
     assert_eq!(ended_by(&storage, &t).await.as_deref(), Some("operator"));
     assert_eq!(tx_status(&storage, &t).await, "failed");
@@ -419,6 +458,7 @@ async fn assert_kept_coin(storage: &StorageSqlx, coin: i64, t_row: i64) {
 
 /// That wait is lifted like any other: by an offer made one age threshold
 /// after the hold opened, left unanswered or refused, and by none before.
+/// One left unanswered leaves the wallet library's refusal.
 #[tokio::test]
 async fn an_offer_one_age_after_the_hold_opened_lifts_the_wait_of_an_unrecorded_post() {
     let t = "b2".repeat(32);
@@ -435,8 +475,10 @@ async fn an_offer_one_age_after_the_hold_opened_lifts_the_wait_of_an_unrecorded_
                 };
                 let refusal = Refusal::PostUnanswered(name.to_string(), Some(opened), 600);
                 refused_and_untouched(&storage, &t, &refusal).await;
-            } else {
+            } else if said == Said::Refused {
                 assert_lets_go(&storage, &t).await;
+            } else {
+                assert_the_library_holds(&storage, &t).await;
             }
         }
     }
