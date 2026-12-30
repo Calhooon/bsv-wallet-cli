@@ -24,6 +24,8 @@ mod arc_stub;
 #[path = "support/cli.rs"]
 #[allow(dead_code)]
 mod cli;
+#[path = "older_store/first_spend.rs"]
+mod first_spend;
 #[path = "../src/test_support/seal.rs"]
 #[allow(dead_code)]
 mod seal;
