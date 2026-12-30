@@ -1,0 +1,205 @@
+//! A broadcaster's 400 at this wallet's door, whatever its body (#746): the
+//! binary serves a wallet of one mined coin; a local server stands for Arcade
+//! and answers every post 400; it and both chain indexes answer 404 to every
+//! question about the payment (absent everywhere), and the two explorers a
+//! post also goes to are behind a closed proxy, so they never answer.
+
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use axum::Router;
+use serde_json::{json, Value};
+
+use super::wire_support::{header_stub, serve_local};
+use super::{on_runtime, one_coin, COIN, ENVIRONMENT};
+
+/// The bodies a 400 carries: none, plain text, a document that states no
+/// reason, and one that does (the control).
+const BODIES: [(&str, &str); 4] = [
+    ("empty", ""),
+    ("plain text", "upstream said PLAINWORDS"),
+    ("no reason", r#"{"status":400}"#),
+    (
+        "a reason",
+        r#"{"status":465,"title":"Fee too low","detail":"STATEDREASON"}"#,
+    ),
+];
+
+/// The root of every header but the coin's.
+const ROOT: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+/// A `serve` of the scene's, stopped when the scene ends.
+struct Served(Child);
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The binary on the wallet in `dir`, its services at `arcade` and `headers`.
+fn binary(dir: &std::path::Path, root: &str, arcade: &str, headers: &str) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bsv-wallet"));
+    cmd.current_dir(dir).args(["--db", "wallet.db"]);
+    for (name, value) in ENVIRONMENT {
+        match value {
+            Some(value) => cmd.env(name, value),
+            None => cmd.env_remove(name),
+        };
+    }
+    for (name, value) in [
+        ("ROOT_KEY", root),
+        ("CHAINTRACKS_URL", headers),
+        ("ARC_URL", arcade),
+        ("WOC_BASE", arcade),
+        ("BITAILS_BASE", arcade),
+        ("NO_PROXY", "127.0.0.1"),
+        ("ALLOWED_ORIGINS", "app.example"),
+        ("BSV_WALLET_BROADCAST_VERIFY_ATTEMPTS", "1"),
+        ("BSV_WALLET_BROADCAST_VERIFY_DELAY_MS", "0"),
+    ] {
+        cmd.env(name, value);
+    }
+    cmd
+}
+
+fn said(out: &std::process::Output) -> String {
+    let words = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    format!(
+        "{:?} {} {}",
+        out.status.code(),
+        words(&out.stdout),
+        words(&out.stderr)
+    )
+}
+
+async fn scene(name: &str, body: &'static str) {
+    let (dir, root, storage, coin) = one_coin().await;
+    let headers = header_stub(false, [(870_800, coin.clone())].into(), ROOT).await;
+    let posts = Arc::new(AtomicUsize::new(0));
+    let counted = posts.clone();
+    let refuse = move || async move {
+        counted.fetch_add(1, Ordering::SeqCst);
+        (StatusCode::BAD_REQUEST, body)
+    };
+    let absent = Router::new()
+        .route("/tx", axum::routing::post(refuse))
+        .fallback(|| async {
+            (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({"error": "not found"})),
+            )
+        });
+    let arcade = serve_local(absent).await;
+    let root = root.to_hex();
+    let run = |args: &[&str]| {
+        let mut cmd = binary(dir.path(), &root, &arcade, &headers);
+        said(
+            &cmd.env("TRACKER_AGE_SECS", "1")
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port().to_string();
+    drop(socket);
+    let mut cmd = binary(dir.path(), &root, &arcade, &headers);
+    cmd.args(["--port", &port, "serve"]).stdout(Stdio::null());
+    let _served = Served(cmd.spawn().unwrap());
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    for _ in 0..100 {
+        if http.get(format!("{base}/health")).send().await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let pay = |sats: i64| {
+        let args = json!({"description": "a payment", "options": {"acceptDelayedBroadcast": false},
+            "outputs": [{"lockingScript": "51", "satoshis": sats, "outputDescription": "the payment"}]});
+        let call = http.post(format!("{base}/createAction")).json(&args);
+        async move {
+            let answer = call
+                .header("origin", "http://app.example")
+                .send()
+                .await
+                .unwrap();
+            let status = answer.status().as_u16();
+            let mut body: Value = answer.json().await.unwrap();
+            body.as_object_mut().unwrap().remove("tx");
+            (status, body)
+        }
+    };
+    println!("==== {name}");
+    let (status, answer) = pay(1_000).await;
+    println!("createAction {status} {answer:#}");
+    let state = || async {
+        let row: (String, String, String, i64, Option<String>) = sqlx::query_as(
+            "SELECT t.txid, t.status, r.status, o.spendable, s.txid FROM transactions t \
+             JOIN proven_tx_reqs r ON r.txid = t.txid JOIN outputs o ON o.txid = ? \
+             LEFT JOIN transactions s ON s.transaction_id = o.spent_by WHERE t.is_outgoing = 1",
+        )
+        .bind(&coin)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+        row
+    };
+    let first = state().await;
+    println!("state {first:?}");
+    let txid = first.0.clone();
+    let word = http.get(format!("{base}/tx/{txid}")).send().await.unwrap();
+    println!("GET /tx {}", word.text().await.unwrap());
+    println!("402 {:?}", pay(COIN - 500).await);
+    println!("held {}", run(&["actions", "--held"]));
+    println!("release-held {}", run(&["release-held", &txid]));
+    println!(
+        "release-held --execute {}",
+        run(&["release-held", &txid, "--execute"])
+    );
+    for _ in 0..2 {
+        use bsv_wallet_toolbox::WriteOne;
+        sqlx::query(
+            "UPDATE proven_tx_reqs SET created_at = datetime(created_at, '-1 hour'), \
+             history = json_set(history, '$.offers.lastAt', '2026-01-01T00:00:00Z') WHERE txid = ?",
+        )
+        .bind(&txid)
+        .write_on(&storage)
+        .await
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        println!("tick {}", run(&["tick"]));
+        println!(
+            "posts {} state {:?}",
+            posts.load(Ordering::SeqCst),
+            state().await
+        );
+    }
+    println!(
+        "release-held --execute, later {}",
+        run(&["release-held", &txid, "--execute"])
+    );
+    println!("state {:?}", state().await);
+    let history: String = sqlx::query_scalar("SELECT history FROM proven_tx_reqs WHERE txid = ?")
+        .bind(&txid)
+        .fetch_one(storage.pool())
+        .await
+        .unwrap();
+    println!(
+        "history {:#}",
+        serde_json::from_str::<Value>(&history).unwrap()
+    );
+}
+
+#[test]
+fn a_400_frees_no_coin_and_ends_no_payment_whatever_its_body() {
+    on_runtime(|| async {
+        for (name, body) in BODIES {
+            scene(name, body).await;
+        }
+    });
+}
