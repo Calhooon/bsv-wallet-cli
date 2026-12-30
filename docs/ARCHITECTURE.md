@@ -762,7 +762,7 @@ files of this pinned map.
 | `src/commands/daemon_tenant.rs` | 403 | The daemon composition: one store, the monitor, the feed, the wallet, the served pass, the coin-count ticker, the relay poller, the server | wallet host, tracker host, repair |
 | `src/commands/serve.rs` | 51 | The server and the served pass, no monitor | wallet host |
 | `src/commands/serve_fleet.rs` | 383 | Many wallets in one process, each its own port and `.env` | wallet host |
-| `src/commands/tick.rs` | 95 | One run of the monitor as `src/monitor_host.rs` builds it: `purge` off, every other task on; refused with no header service | tracker host |
+| `src/commands/tick.rs` | 95 | One run of the monitor as `src/monitor_host.rs` builds it, every task on; refused with no header service | tracker host |
 | `src/commands/tracker_tick.rs` | 51 | One pass of the tracker host | tracker host |
 | `src/commands/reconcile_broadcasts.rs` | 271 | The by-hand broadcast reconcile (`run_pass`), dry by default | repair |
 | `src/commands/reconcile_outputs.rs` | 710 | Inputs of live transactions the store shows unspent: re-link, then the spend probe per outpoint: a coin that reads off with nothing keeping it off is offered again on two clean "unspent" answers (#755), a spendable one a mined stranger spent is turned off | repair, explorers (C7) |
@@ -918,8 +918,9 @@ it for development. Its pass starts four of the monitor's tasks itself (the
 review of the stored proofs, the header task, the reorg task, the proof pass:
 `src/served_tasks.rs`; README, "The wallet library's tasks under `serve`"), so
 a proof is stored, and a received coin and its change are spent with no word, as under `daemon`. Two of the monitor's passes, `unfail` and
-`review_status`, run without the part that gives coins back, one, `purge`, is
-off, and it never ends a received payment by the count of its offers:
+`review_status`, run without the part that gives coins back; one, `purge`,
+clears records finished more than 30 days ago, never the last copy of a
+payment's signed bytes nor the record of its end; and it never ends a received payment by the count of its offers:
 `src/monitor_host.rs` says so, once, for `daemon` and `tick`. The header service publishes a feed of chain events (a
 new tip, a reorganisation). This is how the wallet reads it.
 
