@@ -21,6 +21,28 @@ use crate::server::post_word::atomic_subject;
 pub const HELD: &str = "held: this payment is valid and no broadcaster has taken it yet; \
      the wallet goes on sending it; do not ask the payer for a new payment";
 
+/// How the library's own words on a held payment begin and end, in the message
+/// of its refusal.
+const LIBRARY_HELD: (&str, &str) = (
+    "The payment is valid and held",
+    "the payer has nothing more to do.",
+);
+
+/// What a caller is told of the held payment `review` answers: the library's
+/// own words, which say on which word the payment is held, and [`HELD`] where
+/// its message has none. What each broadcaster said comes after them there, in
+/// quotes, and is not this sentence: the answer's `broadcast` carries it.
+/// Whether the payment is held is [`reads_held`]'s to tell, never a text's.
+#[must_use]
+pub fn held_message(review: &ReviewActionsRefusal) -> &str {
+    let (begins, ends) = LIBRARY_HELD;
+    let own = review.message.split('"').next().unwrap_or_default();
+    own.find(begins)
+        .and_then(|from| own[from..].split_inclusive(ends).next())
+        .filter(|told| told.ends_with(ends))
+        .unwrap_or(HELD)
+}
+
 /// What a person is told once the wallet has stopped sending a held payment.
 pub const ENDED: &str = "ended: no broadcaster took it; ask the payer to send this same payment \
      again, which is taken up anew; a different payment in its place could pay you twice";
@@ -242,6 +264,30 @@ mod tests {
             None,
             None,
         )
+    }
+
+    /// The library's own words are told where its message has them, without
+    /// the reference's sentence ahead of them and a broadcaster's after;
+    /// [`HELD`] where it has none, whatever a broadcaster said.
+    #[test]
+    fn the_librarys_held_words_are_told_where_there_are_some() {
+        let mut held = review(
+            &[SendWithResultStatus::Sending],
+            &[ReviewActionResultStatus::ServiceError],
+        );
+        let ahead = held.message.clone();
+        let own = "The payment is valid and held: a node holds it. It will be counted once its \
+                   proof is checked; the payer has nothing more to do.";
+        for (message, told) in [
+            (ahead.clone(), HELD),
+            (format!("{ahead} {own}"), own),
+            (format!("{ahead} {own} arc: \"error [{own}]\""), own),
+            (format!("{ahead} arc: \"error [{own}]\""), HELD),
+            (format!("{ahead} The payment is valid and held."), HELD),
+        ] {
+            held.message = message;
+            assert_eq!(held_message(&held), told, "{}", held.message);
+        }
     }
 
     /// The type tells held from refuted: a payment still being sent is held

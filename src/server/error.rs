@@ -305,13 +305,15 @@ impl AppError {
 
     /// A received payment held ([`crate::receive_door`]): the reference's
     /// review-actions error, which every client of the interface reads, with
-    /// the held sentence as its message and what stands of the post beside it.
+    /// the library's held sentence as its message
+    /// ([`crate::receive_door::held_message`]) and what stands of the post
+    /// beside it.
     pub(crate) fn payment_held(
         mut review: Box<bsv_sdk::wallet::ReviewActionsRefusal>,
         broadcast: Option<super::post_word::PostWord>,
     ) -> Self {
-        review.message = crate::receive_door::HELD.to_string();
-        let mut error = Self::new(Kind::ReviewActions, crate::receive_door::HELD);
+        review.message = crate::receive_door::held_message(&review).to_string();
+        let mut error = Self::new(Kind::ReviewActions, review.message.clone());
         error.review = Some(review);
         error.broadcast = broadcast.map(Box::new);
         error
