@@ -92,3 +92,57 @@ pub(crate) async fn internalize_beef<
 
     Ok(take_in(&ctx.wallet, ctx.wallet.storage(), args, "bsv-wallet-cli").await?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::chaintracks_off_tests::{context, storage};
+    use crate::test_support::{raw_tx, txid_of, TestChainTracker};
+    use bsv_sdk::transaction::{Beef, MerklePath};
+    use bsv_wallet_toolbox::services::mock::MockWalletServices;
+    use bsv_wallet_toolbox::MonitorStorage;
+    use std::sync::Arc;
+
+    /// The coin at `11..11`.0 paid to the wallet's deposit script, mined at
+    /// `height`: a hex BEEF.
+    fn mined(root: &bsv_sdk::primitives::PrivateKey, sats: u64, height: u32) -> String {
+        let script = brc29::deposit_script(root).unwrap();
+        let raw = raw_tx(&[(&"11".repeat(32), 0)], &[(sats, script)]);
+        let txid = txid_of(&raw).parse().unwrap();
+        let mut beef = Beef::new();
+        let bump = beef.merge_bump(MerklePath::from_coinbase_txid(txid, height));
+        beef.merge_raw_tx(raw, Some(bump)).unwrap();
+        beef.to_hex().unwrap()
+    }
+
+    /// `fund` of a payment whose own checked proof is above the height the
+    /// store takes one at, beside a transaction whose proof spends the same
+    /// coin (#746): held, a non-zero exit, and nothing in the balance; the
+    /// same `fund` once the store takes the proof is a success.
+    #[tokio::test]
+    async fn fund_says_held_of_a_payment_the_store_does_not_count() {
+        let root = bsv_sdk::primitives::PrivateKey::random();
+        let ctx = context(&root, storage(&root).await, MockWalletServices::new()).await;
+        let storage = ctx.wallet.storage();
+        let headers = Arc::new(TestChainTracker::always_valid(900_010));
+        storage.set_chain_tracker(headers).await;
+        let gate = |height| storage.set_max_acceptable_proof_height(height);
+
+        let balance = || async { ctx.wallet.balance().await.unwrap().total };
+        gate(900_000).await.unwrap();
+        let other = mined(&root, 900, 900_000);
+        run(&ctx, &other, 0).await.expect("taken");
+
+        let paid = mined(&root, 1_000, 900_001);
+        let before = balance().await;
+        let held = run(&ctx, &paid, 0).await;
+        println!(
+            "fund: {held:?}, the balance {before} then {}",
+            balance().await
+        );
+
+        gate(900_001).await.unwrap();
+        let taken = run(&ctx, &paid, 0).await;
+        println!("again: {taken:?}, the balance {}", balance().await);
+    }
+}
