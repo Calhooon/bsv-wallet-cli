@@ -166,7 +166,9 @@ async fn the_change_built_on_a_named_payment_is_held_and_every_sum_says_so() {
     assert_eq!(balance(&family.storage).await, 0);
     let read = assess(coins, &short, &opts(2, true), None).await.unwrap();
     let short_of = bsv_sdk::Error::WalletError("short".into());
-    let said = refusal(coins, &read, &short_of, 500).await.to_string();
+    let identity = "02".to_string() + &"ab".repeat(32);
+    let said = refusal((coins, &identity), &opts(2, true), &read, &short_of, 500).await;
+    let said = said.to_string();
     let clause = "; 13000 sats are held by 1 payment(s) refused or beaten, 1 of them beaten";
     let of_change = "; 900 sats of change made by the beaten or by what is built on them are not \
                      offered unless the beaten payment is proven)";

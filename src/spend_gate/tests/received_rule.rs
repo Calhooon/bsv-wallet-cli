@@ -3,6 +3,7 @@
 //! offer and the label `underReceivedRule` (#627, the port of the stable
 //! line's 0.18.8).
 
+use super::waiting::SETTING;
 use super::{
     action_rules, assess, create_action, create_action_from, reference_string, AllowPending,
     CreateActionArgs, GateError, StorageSqlx, UserCoins, Wallet, RECEIVED_COIN_LABEL,
@@ -347,10 +348,7 @@ fn assert_no_word_refusal(err: GateError, txid: &str) {
     assert_eq!(refusal.offered_satoshis, 0);
     assert_eq!(refusal.held.len(), 1);
     assert!(refusal.held[0].outpoint.starts_with(txid));
-    assert_eq!(
-        refusal.held[0].reason,
-        "depth 1: 0 blocks; received, no proof; offered under allowPending: received"
-    );
+    assert_eq!(refusal.held[0].reason, SETTING);
 }
 
 /// The listing a caller of the served `/listActions` sees of the actions
@@ -669,8 +667,13 @@ async fn a_coin_read_as_mined_waits_for_the_library_and_reaches_no_other() {
     let Err(GateError::Refused(refusal)) = err else {
         panic!("not a shortfall: {err:?}");
     };
-    assert_eq!(refusal.held.len(), 1);
-    assert!(refusal.held[0].outpoint.starts_with(unproven.as_str()));
+    // The one the gate offered is told too: the library passed it over.
+    let told = |word: &str, txid: &str| (word.to_string(), format!("{txid}.0"), SETTING);
+    let held = refusal.held.iter();
+    let held: Vec<_> = held
+        .map(|c| (c.word.clone(), c.outpoint.clone(), c.reason.as_str()))
+        .collect();
+    assert_eq!(held, [told("seen", unproven), told("unproven", mined)]);
 
     the_library_completes(&wallet, mined).await;
     let txid = spend(&wallet, &[], &no_word()).await.expect("covered");

@@ -560,9 +560,11 @@ caller's, and labels the action itself, but for a payment that arrived over a
 parent with no proof, which waits for its proof or the caller's word. Below a
 node's word the library refuses a coin named (`PaymentHeld`, served 409
 `CONFLICT`); where its table says wait it passes the coin over, and the refusal
-lists it `received, no proof; ...` with the word that would let the action
-spend it (`ALLOW_PENDING_HINT`), whatever `SPEND_OWN_CHANGE`
-says. A scoped word's scope is the offer: a received coin it does not name
+lists it with the library's own sentence (`src/spend_gate/waiting.rs`: one call
+of `received_payments`, made for the text once the library has said that funds
+are short, deciding nothing), and with the caller's word (`ALLOW_PENDING_HINT`)
+only where that word would let the action spend it now, whatever
+`SPEND_OWN_CHANGE` says. A scoped word's scope is the offer: a received coin it does not name
 stays out. The action that spends it carries the
 label `spend-gate:received-pending`, shown as `underRule` by `/listActions`
 (`with_rules`, `src/server/handlers.rs:1134`).
