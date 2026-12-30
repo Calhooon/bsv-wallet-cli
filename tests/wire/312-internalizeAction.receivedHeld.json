@@ -412,7 +412,7 @@
       },
       "code": 5,
       "isError": true,
-      "message": "held: this payment is valid and no broadcaster has taken it yet; the wallet goes on sending it; do not ask the payer for a new payment",
+      "message": "The payment is valid and held: no broadcaster has answered for it yet. It is still being sent and will be counted once a node holds it; the payer has nothing more to do.",
       "reviewActionResults": [
         {
           "status": "serviceError",

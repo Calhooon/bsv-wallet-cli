@@ -205,7 +205,7 @@
     "json": {
       "code": 5,
       "isError": true,
-      "message": "held: this payment is valid and no broadcaster has taken it yet; the wallet goes on sending it; do not ask the payer for a new payment",
+      "message": "The payment is valid and held: a node holds it. It will be counted once its proof is checked; the payer has nothing more to do.",
       "reviewActionResults": [
         {
           "competingTxs": [
