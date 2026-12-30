@@ -5,6 +5,14 @@ Releases before 0.7.0 carry their notes in the release commit's message
 
 ## [Unreleased]
 
+## [0.18.18] - 2026-12-30
+
+This release builds the wallet on the wallet library's 0.13.11 (`bsv-wallet-toolbox-rs`). What to do: install 0.18.18, with `cargo install bsv-wallet-cli --version 0.18.18 --locked`. A wallet that receives ordinary payments sees no answer change.
+
+### Security
+
+- **This wallet refuses a payment whose bundle has two transactions spending one coin**, and records nothing of it. Nothing else of the wallet changes.
+
 ## [0.18.17] - 2026-12-27
 
 This release changes how `bsv-wallet` and `bsv-wallet-relay` hold their connections. It carries the fix of advisory GHSA-9fg2-9rmm-42jc. Who should act: whoever runs a proxy in front of the wallet, and whoever starts the wallet under a small open-file limit with many callers. Upgrade: `cargo install bsv-wallet-cli --version 0.18.17 --locked`; it installs both programs. The binaries on this release's page hold `bsv-wallet` and `bsv-wallet-mcp` and not the relay, so a relay is upgraded by that line. No dependency's version moves in the lock, and nothing a wallet stores changes.

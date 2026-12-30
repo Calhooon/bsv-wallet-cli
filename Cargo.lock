@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "bsv-wallet-cli"
-version = "0.18.17"
+version = "0.18.18"
 dependencies = [
  "anyhow",
  "async-trait",
