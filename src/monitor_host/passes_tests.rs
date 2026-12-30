@@ -1,24 +1,25 @@
 //! This host's monitor on a real store (#746): `unfail` and `review_status`,
-//! each alone, and the purge, which it does not run. Nothing reaches the
-//! network. Each scene ends by running the library's whole pass: the coin was
-//! there to give, the record there to take.
+//! each alone, and the purge in one whole run. Nothing reaches the network.
+//! The first two end by running the library's whole pass: the coin was there
+//! to give.
 
 use super::monitor;
 use crate::test_support::coins::{coin, storage_for};
+use crate::test_support::purge::long_ago;
 use crate::test_support::{fixture_txid, p2pkh, raw_tx, txid_of, TestChainTracker};
 use async_trait::async_trait;
 use bsv_sdk::transaction::{ChainTracker, ChainTrackerError};
-use bsv_wallet_toolbox::monitor::tasks::{PurgeConfig, TaskType};
+use bsv_wallet_toolbox::monitor::tasks::{TaskResult, TaskType};
 use bsv_wallet_toolbox::monitor::TaskConfig;
 use bsv_wallet_toolbox::services::mock::{MockErrorKind, MockResponse, MockWalletServices};
 use bsv_wallet_toolbox::services::{GetStatusForTxidsResult, TxStatusDetail};
-use bsv_wallet_toolbox::storage::PurgeParams;
 use bsv_wallet_toolbox::WalletStorageProvider;
 use bsv_wallet_toolbox::{MonitorOptions, MonitorStorage, StorageSqlx, WriteOne};
 use chrono::{DateTime, Duration, Utc};
 use std::sync::Arc;
 
 mod kept;
+use kept::copies;
 
 const HEIGHT: u32 = 900;
 
@@ -238,6 +239,16 @@ impl Scene {
             assert!(result.errors.is_empty(), "{:?}", result.errors);
         }
     }
+
+    /// One run of this host's whole monitor, as `tick` makes it.
+    async fn tick(&self) -> std::collections::HashMap<TaskType, TaskResult> {
+        self.storage.index_inputs_again().await.unwrap();
+        let services = services(None);
+        self.storage.set_services(services.clone());
+        let storage = Arc::new(self.storage.clone());
+        let host = monitor(storage, services, MonitorOptions::default()).unwrap();
+        host.run_once().await.unwrap()
+    }
 }
 
 /// Explorers that list every coin unspent, and know `mined` as mined.
@@ -364,10 +375,11 @@ async fn the_review_ends_a_received_payment_on_a_checked_root_and_frees_no_coin(
     }
 }
 
-/// A mined payment and an ended one, both finished 400 days ago, keep their
-/// requests and bytes after one run of the monitor as `tick` starts it.
+/// One run of the monitor as `tick` starts it, over payments finished 400 days
+/// ago: the purge clears a mined one's bytes and its request, which its proof
+/// holds, and leaves an ended one its bytes and its request.
 #[tokio::test]
-async fn the_monitor_does_not_run_the_purge_and_every_old_record_stays() {
+async fn the_monitor_purges_what_a_proof_holds_and_leaves_an_ended_payment_whole() {
     let scene = Scene::new().await;
     let (mined, source) = (scene.coin(1).await, scene.coin(2).await);
     let ended = ("failed", "invalid");
@@ -375,41 +387,23 @@ async fn the_monitor_does_not_run_the_purge_and_every_old_record_stays() {
         .pays(&[&source.txid], 4_000, (true, false), ended)
         .await;
     scene.spent(&source, &failed).await;
-    let old = [&mined, &source, &failed];
-    let long_ago = Utc::now() - Duration::days(400);
-    for paid in old {
-        scene.written_at(&paid.txid, long_ago).await;
-    }
-    scene.storage.index_inputs_again().await.unwrap();
+    // But the ended payment's own output, which the review closes.
+    let coins = scene.coins_but(&[&failed]).await;
+    long_ago(&scene.storage).await;
 
-    let storage = Arc::new(scene.storage.clone());
-    let host = monitor(storage, services(None), MonitorOptions::default()).unwrap();
-    let ran = host.run_once().await.unwrap();
-
-    assert!(ran.contains_key(&TaskType::UnFail));
-    assert!(ran.contains_key(&TaskType::ReviewStatus));
-    assert!(!ran.contains_key(&TaskType::Purge));
-    for paid in old {
-        assert!(scene.request(paid).await.is_some());
-        assert_eq!(scene.bytes(paid).await.as_ref(), Some(&paid.raw));
+    let ran = scene.tick().await;
+    for pass in [TaskType::UnFail, TaskType::ReviewStatus, TaskType::Purge] {
+        let result = &ran[&pass];
+        assert!(result.errors.is_empty(), "{pass}: {:?}", result.errors);
     }
-
-    // The run asked about the ended one, which wrote its request again.
-    for paid in old {
-        scene.written_at(&paid.txid, long_ago).await;
+    // Of each mined one its request, and its own bytes.
+    assert_eq!(ran[&TaskType::Purge].items_processed, 4);
+    for paid in [&mined, &source] {
+        assert_eq!(scene.request(paid).await, None);
+        assert_eq!(scene.bytes(paid).await, None);
+        assert_eq!(copies(&scene, &paid.txid).await, ["proof"]);
     }
-    let library = PurgeConfig::default();
-    let params = PurgeParams {
-        max_age_days: library.max_age_days,
-        purge_completed: library.purge_completed_data,
-        purge_failed: library.purge_failed,
-    };
-    MonitorStorage::purge_data(&scene.storage, params)
-        .await
-        .unwrap();
-    // The library's takes them, but the one its unfail task may still ask
-    // about.
-    for (paid, left) in [(&mined, None), (&source, None), (&failed, Some("invalid"))] {
-        assert_eq!(scene.request(paid).await.as_deref(), left);
-    }
+    assert_eq!(scene.request(&failed).await.as_deref(), Some("invalid"));
+    assert_eq!(scene.bytes(&failed).await.as_ref(), Some(&failed.raw));
+    assert_eq!(scene.coins_but(&[&failed]).await, coins, "no coin moves");
 }
