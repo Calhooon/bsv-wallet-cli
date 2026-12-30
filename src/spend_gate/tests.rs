@@ -37,6 +37,7 @@ mod retaken;
 mod send_with;
 mod served_change;
 mod user_scope;
+mod waiting;
 
 /// `RECEIVED_TAKE`'s table for a received coin a node holds, no block yet,
 /// its parents proven: may a plain spend take it? One under the caller's
