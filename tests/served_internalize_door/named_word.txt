@@ -1,0 +1,127 @@
+== a caller's label at Node
+paid: 200 {"accepted":true}
+no label: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":0,"origin":"received","outpoint":"paid.0","reason":"it arrived over a transaction with no proof, so it waits for its own proof; offered under allowPending: received","satoshis":4000,"word":"seen"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 1005, have 0; 0 sats offered, 1 coin(s) held back)\n  paid.0 4000 sats: seen, received, 0 min old: it arrived over a transaction with no proof, so it waits for its own proof; offered under allowPending: received","offeredSatoshis":0}
+"underReceivedRule:paid": the same
+" UNDERRECEIVEDRULE:PAID\t": the same
+"underReceivedRule": the same
+"underReceivedRule:xyz": the same
+prepared: 200 signed, takes [paid.0]
+sendWith, "underReceivedRule:xyz": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
+sendWith, "underReceivedRule": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
+sendWith, " UNDERRECEIVEDRULE:PAID\t": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
+sendWith, "underReceivedRule:paid": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
+labels of "paid": ["underreceivedrule:paid","underreceivedrule:xyz"]
+labels of "made": ["spend-gate:received-pending","underreceivedrule"]
+
+== a caller's label at NodeCounted
+paid: 200 {"accepted":true}
+no label: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":0,"origin":"received","outpoint":"paid.0","reason":"it arrived over a transaction with no proof, so it waits for its own proof; offered under allowPending: received","satoshis":4000,"word":"seen"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 1005, have 0; 0 sats offered, 1 coin(s) held back)\n  paid.0 4000 sats: seen, received, 0 min old: it arrived over a transaction with no proof, so it waits for its own proof; offered under allowPending: received","offeredSatoshis":0}
+"underReceivedRule:paid": the same
+" UNDERRECEIVEDRULE:PAID\t": the same
+"underReceivedRule": the same
+"underReceivedRule:xyz": the same
+prepared: 200 signed, takes [paid.0]
+sendWith, "underReceivedRule:xyz": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
+sendWith, "underReceivedRule": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
+sendWith, " UNDERRECEIVEDRULE:PAID\t": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
+sendWith, "underReceivedRule:paid": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
+labels of "paid": ["underreceivedrule:paid","underreceivedrule:xyz"]
+labels of "made": ["spend-gate:received-pending","underreceivedrule"]
+
+== a caller's label at CheckedProof
+paid: 200 {"accepted":true}
+no label: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":0,"origin":"received","outpoint":"paid.0","reason":"it arrived over a transaction with no proof, so it waits for its own proof; offered under allowPending: received","satoshis":4000,"word":"seen"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 1005, have 0; 0 sats offered, 1 coin(s) held back)\n  paid.0 4000 sats: seen, received, 0 min old: it arrived over a transaction with no proof, so it waits for its own proof; offered under allowPending: received","offeredSatoshis":0}
+"underReceivedRule:paid": the same
+" UNDERRECEIVEDRULE:PAID\t": the same
+"underReceivedRule": the same
+"underReceivedRule:xyz": the same
+prepared: 200 signed, takes [paid.0]
+sendWith, "underReceivedRule:xyz": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
+sendWith, "underReceivedRule": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
+sendWith, " UNDERRECEIVEDRULE:PAID\t": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
+sendWith, "underReceivedRule:paid": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
+labels of "paid": ["underreceivedrule:paid","underreceivedrule:xyz"]
+labels of "made": ["spend-gate:received-pending","underreceivedrule"]
+
+
+== the word at Node
+(i) 1000, P1 named: 200 signed, takes [C.1]
+(ii) 6000, P1 named: 200 signed, takes [C.1]
+(iii) 6000, both named: 200 signed, takes [C.1]
+(iv) 6000, the whole word: 200 signed, takes [C.1]
+(v) 6000, no word: 200 signed, takes [C.1]
+--from C, P1 named: Ok(true)
+--from C, both named: Ok(true)
+first: 200 {"accepted":true}
+1000, it named: 200 signed, takes [first.0]
+
+== the word at NodeCounted
+(i) 1000, P1 named: 200 signed, takes [C.1 P1.0]
+(ii) 6000, P1 named: 200 signed, takes [C.1 P1.0]
+(iii) 6000, both named: 200 signed, takes [C.1 P1.0 P2.1]
+(iv) 6000, the whole word: 200 signed, takes [C.1 P1.0 P2.1]
+(v) 6000, no word: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":0,"origin":"received","outpoint":"P1.0","reason":"this wallet is set to spend a payment once its proof is checked; offered under allowPending: received","satoshis":4000,"word":"seen"},{"ageMinutes":0,"origin":"received","outpoint":"P2.1","reason":"this wallet is set to spend a payment once its proof is checked; offered under allowPending: received","satoshis":900,"word":"seen"},{"ageMinutes":0,"origin":"received","outpoint":"P2.0","reason":"spent by C (unproven)","satoshis":9000,"word":"locked"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 6005, have 0; 8477 sats offered, 3 coin(s) held back)\n  P1.0 4000 sats: seen, received, 0 min old: this wallet is set to spend a payment once its proof is checked; offered under allowPending: received\n  P2.1 900 sats: seen, received, 0 min old: this wallet is set to spend a payment once its proof is checked; offered under allowPending: received\n  P2.0 9000 sats: locked, received, 0 min old: spent by C (unproven)","offeredSatoshis":8477}
+--from C, P1 named: Ok(true)
+--from C, both named: Ok(true)
+first: 200 {"accepted":true}
+1000, it named: 200 signed, takes [first.0]
+
+== the word at CheckedProof
+(i) 1000, P1 named: 200 signed, takes [C.1 P1.0]
+(ii) 6000, P1 named: 200 signed, takes [C.1 P1.0]
+(iii) 6000, both named: 200 signed, takes [C.1 P1.0 P2.1]
+(iv) 6000, the whole word: 200 signed, takes [C.1 P1.0 P2.1]
+(v) 6000, no word: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":0,"origin":"received","outpoint":"P1.0","reason":"this wallet is set to spend a payment once its proof is checked; offered under allowPending: received","satoshis":4000,"word":"seen"},{"ageMinutes":0,"origin":"received","outpoint":"P2.1","reason":"this wallet is set to spend a payment once its proof is checked; offered under allowPending: received","satoshis":900,"word":"seen"},{"ageMinutes":0,"origin":"received","outpoint":"P2.0","reason":"spent by C (unproven)","satoshis":9000,"word":"locked"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 6005, have 0; 8477 sats offered, 3 coin(s) held back)\n  P1.0 4000 sats: seen, received, 0 min old: this wallet is set to spend a payment once its proof is checked; offered under allowPending: received\n  P2.1 900 sats: seen, received, 0 min old: this wallet is set to spend a payment once its proof is checked; offered under allowPending: received\n  P2.0 9000 sats: locked, received, 0 min old: spent by C (unproven)","offeredSatoshis":8477}
+--from C, P1 named: Ok(true)
+--from C, both named: Ok(true)
+first: 400 {"code":5,"isError":true,"message":"The payment is valid and held: a node holds it. It will be counted once its proof is checked; the payer has nothing more to do.","reviewActionResults":[{"status":"serviceError","txid":"first"}],"sendWithResults":[{"status":"sending","txid":"first"}],"txid":"first"}
+1000, it named: 400 {"code":"VALIDATION_ERROR","message":"Invalid argument: allowPending: received names first:0, which is not a received coin this wallet could spend under it: its transaction is sending"}
+
+
+== a named coin
+(i) a coin of the one that waits, noSend: 200 signed, 11 rows, coins [second.1]
+(i) a coin of the one that waits, unsigned: 200 unsigned, 8 rows, coins [second.1]
+(i) a coin of the one that waits, delayed: 200 signed, 10 rows, coins [second.1]
+(i) a coin of the one that waits, by default: 200 signed, 11 rows, coins [second.1]
+(i) a coin of it the store has no row of, noSend: 200 signed, 11 rows, coins []
+(i) a coin of it the store has no row of, unsigned: 200 unsigned, 9 rows, coins []
+(i) a coin of it the store has no row of, delayed: 200 signed, 10 rows, coins []
+(i) a coin of it the store has no row of, by default: 200 signed, 11 rows, coins []
+(i) a coin built on it, brought, noSend: 200 signed, 11 rows, coins []
+(i) a coin built on it, brought, unsigned: 200 unsigned, 9 rows, coins []
+(i) a coin built on it, brought, delayed: 200 signed, 10 rows, coins []
+(i) a coin built on it, brought, by default: 200 signed, 11 rows, coins []
+(ii) a coin of one that ended, noSend: 409 {"code":"CONFLICT","message":"Failed ancestor: first is failed in this wallet; nothing built on it is assembled or broadcast"}, 0 rows, coins []
+(ii) a coin of one that ended, unsigned: 409 {"code":"CONFLICT","message":"Failed ancestor: first is failed in this wallet; nothing built on it is assembled or broadcast"}, 0 rows, coins []
+(ii) a coin of one that ended, delayed: 409 {"code":"CONFLICT","message":"Failed ancestor: first is failed in this wallet; nothing built on it is assembled or broadcast"}, 0 rows, coins []
+(ii) a coin of one that ended, by default: 409 {"code":"CONFLICT","message":"Failed ancestor: first is failed in this wallet; nothing built on it is assembled or broadcast"}, 0 rows, coins []
+(ii) a coin built on it, brought, noSend: 200 signed, 11 rows, coins []
+(ii) a coin built on it, brought, unsigned: 200 unsigned, 9 rows, coins []
+(ii) a coin built on it, brought, delayed: 200 signed, 10 rows, coins []
+(ii) a coin built on it, brought, by default: 409 {"code":"CONFLICT","message":"Failed ancestor: first is failed in this wallet; nothing built on it is assembled or broadcast"}, 0 rows, coins []
+(ii) a coin built on it, stored, noSend: 409 {"code":"CONFLICT","message":"Failed ancestor: over first is failed in this wallet; nothing built on it is assembled or broadcast"}, 0 rows, coins []
+(ii) a coin built on it, stored, unsigned: 409 {"code":"CONFLICT","message":"Failed ancestor: over first is failed in this wallet; nothing built on it is assembled or broadcast"}, 0 rows, coins []
+(ii) a coin built on it, stored, delayed: 409 {"code":"CONFLICT","message":"Failed ancestor: over first is failed in this wallet; nothing built on it is assembled or broadcast"}, 0 rows, coins []
+(ii) a coin built on it, stored, by default: 409 {"code":"CONFLICT","message":"Failed ancestor: over first is failed in this wallet; nothing built on it is assembled or broadcast"}, 0 rows, coins []
+(ii) a coin brought beside a mined spender, noSend: 200 signed, 11 rows, coins [rival.0]
+(ii) a coin brought beside a mined spender, unsigned: 200 unsigned, 8 rows, coins [rival.0]
+(ii) a coin brought beside a mined spender, delayed: 200 signed, 10 rows, coins [rival.0]
+(ii) a coin brought beside a mined spender, by default: 200 signed, 11 rows, coins [rival.0]
+(iii) a coin of one with a checked proof, noSend: 200 signed, 11 rows, coins [second.1]
+(iii) a coin of one with a checked proof, unsigned: 200 unsigned, 8 rows, coins [second.0 second.1]
+(iii) a coin of one with a checked proof, delayed: 200 signed, 10 rows, coins [second.1]
+(iii) a coin of one with a checked proof, by default: 200 signed, 11 rows, coins [second.1]
+(iv) the word names the one that waits, noSend: 400 {"code":"VALIDATION_ERROR","message":"Validation error: The inputs[0] parameter must be an unmanaged input. Change outputs are managed by your wallet."}, 0 rows, coins []
+(iv) the word names the one that waits, unsigned: 400 {"code":"VALIDATION_ERROR","message":"Validation error: The inputs[0] parameter must be an unmanaged input. Change outputs are managed by your wallet."}, 0 rows, coins []
+(iv) the word names the one that waits, delayed: 400 {"code":"VALIDATION_ERROR","message":"Validation error: The inputs[0] parameter must be an unmanaged input. Change outputs are managed by your wallet."}, 0 rows, coins []
+(iv) the word names the one that waits, by default: 400 {"code":"VALIDATION_ERROR","message":"Validation error: The inputs[0] parameter must be an unmanaged input. Change outputs are managed by your wallet."}, 0 rows, coins []
+(v) it waits, and no node holds it, noSend: 409 {"code":"CONFLICT","message":"Payment held: second is valid and held: no broadcaster has answered for it yet. Its coin can be spent once a node holds it"}, 0 rows, coins []
+(v) it waits, and no node holds it, unsigned: 409 {"code":"CONFLICT","message":"Payment held: second is valid and held: no broadcaster has answered for it yet. Its coin can be spent once a node holds it"}, 0 rows, coins []
+(v) it waits, and no node holds it, delayed: 409 {"code":"CONFLICT","message":"Payment held: second is valid and held: no broadcaster has answered for it yet. Its coin can be spent once a node holds it"}, 0 rows, coins []
+(v) it waits, and no node holds it, by default: 409 {"code":"CONFLICT","message":"Payment held: second is valid and held: no broadcaster has answered for it yet. Its coin can be spent once a node holds it"}, 0 rows, coins []
+(v) it waits, and the word names another, noSend: 403 {"code":"INPUT_NOT_OFFERED","held":[{"ageMinutes":0,"origin":"received","outpoint":"second.1","reason":"depth 1: 0 blocks; received, no proof; not named under allowPending: received","satoshis":3000,"word":"seen"}],"message":"Access denied: an input the spend guard does not offer (1 coin(s) held back)\n  second.1 3000 sats: seen, received, 0 min old: depth 1: 0 blocks; received, no proof; not named under allowPending: received","offeredSatoshis":0}, 0 rows, coins []
+(v) it waits, and the word names another, unsigned: 403 {"code":"INPUT_NOT_OFFERED","held":[{"ageMinutes":0,"origin":"received","outpoint":"second.1","reason":"depth 1: 0 blocks; received, no proof; not named under allowPending: received","satoshis":3000,"word":"seen"}],"message":"Access denied: an input the spend guard does not offer (1 coin(s) held back)\n  second.1 3000 sats: seen, received, 0 min old: depth 1: 0 blocks; received, no proof; not named under allowPending: received","offeredSatoshis":0}, 0 rows, coins []
+(v) it waits, and the word names another, delayed: 403 {"code":"INPUT_NOT_OFFERED","held":[{"ageMinutes":0,"origin":"received","outpoint":"second.1","reason":"depth 1: 0 blocks; received, no proof; not named under allowPending: received","satoshis":3000,"word":"seen"}],"message":"Access denied: an input the spend guard does not offer (1 coin(s) held back)\n  second.1 3000 sats: seen, received, 0 min old: depth 1: 0 blocks; received, no proof; not named under allowPending: received","offeredSatoshis":0}, 0 rows, coins []
+(v) it waits, and the word names another, by default: 403 {"code":"INPUT_NOT_OFFERED","held":[{"ageMinutes":0,"origin":"received","outpoint":"second.1","reason":"depth 1: 0 blocks; received, no proof; not named under allowPending: received","satoshis":3000,"word":"seen"}],"message":"Access denied: an input the spend guard does not offer (1 coin(s) held back)\n  second.1 3000 sats: seen, received, 0 min old: depth 1: 0 blocks; received, no proof; not named under allowPending: received","offeredSatoshis":0}, 0 rows, coins []
+(iv) the pick, for what only its coin covers: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":0,"origin":"received","outpoint":"first.0","reason":"depth 1: 0 blocks; received, no proof; not named under allowPending: received","satoshis":4000,"word":"seen"},{"ageMinutes":0,"origin":"received","outpoint":"second.0","reason":"another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined","satoshis":4500,"word":"unproven"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 4205, have 0; 4500 sats offered, 2 coin(s) held back)\n  first.0 4000 sats: seen, received, 0 min old: depth 1: 0 blocks; received, no proof; not named under allowPending: received\n  second.0 4500 sats: unproven, received, 0 min old: another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined","offeredSatoshis":4500}
+(iv) --from its coin: Err(Wallet(WalletRefusal { class: InvalidParameter, message: "Validation error: mustSpend[0]: output second.0 is not spendable: its transaction, or one it is built on, spends an input that another transaction of the wallet spends, or is built on one that ended" }))

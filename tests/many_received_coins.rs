@@ -2,9 +2,9 @@
 //! wallet paid N times, each payment taken in by its own `POST
 //! /internalizeAction` with its own bundle, held by a node and in no block;
 //! then one `POST /createAction` under `allowPending: "received"` whose
-//! amount needs all N. Its wall time is printed beside the count of its
-//! inputs and the length and sha256 of its bundle, which are the same from
-//! one run to the next: every key is fixed, and the amount leaves no change,
+//! amount needs all N, or under a word that names each of them. Its wall time
+//! is printed beside the count of its inputs and the length and sha256 of its
+//! bundle, which are the same from one run to the next: every key is fixed, and the amount leaves no change,
 //! whose keys would be random. The inputs are asserted, the time is not.
 //!
 //! Nothing leaves the process: the broadcaster is a mock, the network is
@@ -98,9 +98,10 @@ fn payment(root: &PrivateKey, n: usize) -> Payment {
     }
 }
 
-/// A fresh wallet paid `n` times, then the one spend of all it holds: the
-/// time of that call, and its bundle.
-async fn spend_of(n: usize) -> (Duration, Vec<u8>) {
+/// A fresh wallet paid `n` times, then the one spend of all it holds, under a
+/// word that names each coin or under the whole word: the time of that call,
+/// and its bundle.
+async fn spend_of(n: usize, named: bool) -> (Duration, Vec<u8>) {
     let root = key(1);
     let payments: Vec<Payment> = (1..=n).map(|i| payment(&root, i)).collect();
     let roots: Vec<_> = payments
@@ -127,6 +128,12 @@ async fn spend_of(n: usize) -> (Duration, Vec<u8>) {
     assert_eq!(balance(&wallet).await, held);
 
     let fee = fee_for_size(calculate_transaction_size(&vec![107; n], &[25]));
+    let coins: Vec<_> = payments.iter().map(|p| format!("{}:0", p.txid)).collect();
+    let word = if named {
+        json!({ "received": coins })
+    } else {
+        json!("received")
+    };
     let body = json!({
         "description": "a spend of every coin",
         "outputs": [{
@@ -135,7 +142,7 @@ async fn spend_of(n: usize) -> (Duration, Vec<u8>) {
             "outputDescription": "a payment",
         }],
         "options": { "noSend": true },
-        "allowPending": "received",
+        "allowPending": word,
     });
     let began = Instant::now();
     let (status, answer) = post_to(&app, "/createAction", body).await;
@@ -148,11 +155,22 @@ async fn spend_of(n: usize) -> (Duration, Vec<u8>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "a measure, run by hand: its command is at the head of the file"]
 async fn a_spend_of_many_received_coins() {
+    measured(&[50, 250, 500], false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "a measure, run by hand: its command is at the head of the file"]
+async fn a_spend_under_a_word_that_names_each_coin() {
+    measured(&[1, 10, 50], true).await;
+}
+
+/// The spend of each of `counts` coins, [`RUNS`] times, said.
+async fn measured(counts: &[usize], named: bool) {
     seal::seal_network();
-    for n in [50, 250, 500] {
+    for &n in counts {
         let mut runs = Vec::new();
         for _ in 0..RUNS {
-            runs.push(spend_of(n).await);
+            runs.push(spend_of(n, named).await);
         }
         runs.sort();
         let (took, bundle) = &runs[RUNS / 2];
