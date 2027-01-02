@@ -716,6 +716,11 @@ async fn release_held_execute_is_refused_when_a_broadcaster_took_it() {
     );
     assert_eq!(output_state(&storage, coin).await, (0, Some(t_row)));
     assert!(print(&got, true, false).is_err(), "exits non-zero");
+    // The same service refuses it after: its take still holds, by its name.
+    let told = storage.record_broadcast_status(&t, "arc", "rejected").await;
+    told.unwrap();
+    let again = refused_unasked(&storage, &t, "taken").await;
+    assert_eq!(again[0].text, got[0].text);
 }
 
 /// The dry run of a refused payment's hold whose payment's row keeps the proof

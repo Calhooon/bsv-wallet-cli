@@ -805,8 +805,12 @@ fn with_note(history: &str, now: i64, retire_already_made: bool) -> String {
     value.to_string()
 }
 
+/// Ahead of a service's name in the broadcast memory: its word that it has the
+/// payment, which the wallet library keeps beside a later one of its own.
+const KEPT_WORD: &str = "kept:";
+
 /// The broadcast memory's row that says a broadcaster took `txid`, `(the
-/// provider, its word)`: an accepting word (`accepted`, `seen`, `mined`), or `handed`,
+/// service, its word)`, a kept word as the service's own: an accepting word (`accepted`, `seen`, `mined`), or `handed`,
 /// which an older version's `accepted` row is renamed to
 /// ([`crate::retire_guard`]).
 /// `None` without one, or without the memory's table.
@@ -818,13 +822,17 @@ pub async fn memory_taker(reader: &SqlitePool, txid: &str) -> Result<Option<(Str
     if tables_present(reader, &["broadcast_seen"]).await? == 0 {
         return Ok(None);
     }
-    Ok(sqlx::query_as(
+    let row: Option<(String, String)> = sqlx::query_as(
         "SELECT provider, status FROM broadcast_seen \
          WHERE txid = ? AND status IN ('accepted', 'handed', 'seen', 'mined') ORDER BY provider LIMIT 1",
     )
     .bind(txid)
     .fetch_optional(reader)
-    .await?)
+    .await?;
+    Ok(row.map(|(provider, word)| {
+        let service = provider.strip_prefix(KEPT_WORD).unwrap_or(&provider);
+        (service.to_string(), word)
+    }))
 }
 
 /// What [`claim_request`] found of a held payment's request just before the
