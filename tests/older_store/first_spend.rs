@@ -20,6 +20,10 @@ use bsv_wallet_toolbox::{Services, StorageSqlx, Wallet, WalletStorageWriter};
 
 use super::*;
 
+/// Nothing is built on a payment that failed, road by road (#746).
+#[path = "on_a_failed.rs"]
+mod on_a_failed;
+
 /// The coins, by their `output_id`: C's 7,831 and 10,000, and the good one.
 const OF_C: [i64; 2] = [6, 7];
 const OF_G: i64 = 8;
