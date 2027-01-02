@@ -2685,7 +2685,7 @@ async fn a_scoped_word_writes_the_label_and_a_mined_named_coin_passes() {
         vec![
             RECEIVED_PENDING_LABEL.to_string(),
             format!("{RECEIVED_COIN_LABEL}:{mined}.0"),
-            STORED_RECEIVED_LABEL.to_string()
+            format!("{STORED_RECEIVED_LABEL}:{mined}")
         ]
     );
 }

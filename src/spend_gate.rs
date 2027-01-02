@@ -53,7 +53,8 @@
 //!    the toolbox writes it inside the action's one transaction (a
 //!    deferred-signing template keeps it when `signAction` signs it); shown
 //!    by `actions` and `/listActions` as `underRule`. The word also passes
-//!    the toolbox's [`TOOLBOX_RECEIVED_LABEL`], without which its selection
+//!    the toolbox's [`TOOLBOX_RECEIVED_LABEL`], alone or, for a scoped word,
+//!    once for each payment it names a coin of, without which its selection
 //!    passes over a received coin whose transaction it does not hold as
 //!    `completed`. Without the word the gate hands over neither, and a coin
 //!    offered by 1. above whose transaction the toolbox has not completed
@@ -187,7 +188,7 @@
 // wrapped (#751).
 #![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -331,7 +332,8 @@ fn coin_of_label(label: &str) -> Option<&str> {
     let (rule, coin) = label.rsplit_once(':')?;
     (rule == RECEIVED_COIN_LABEL).then_some(coin)
 }
-/// Toolbox 0.14's allocation permission for an unproven received coin (#169).
+/// The wallet library's word for its received rule (#169): alone, for the
+/// whole action; followed by a colon and a txid, for that one payment.
 pub const TOOLBOX_RECEIVED_LABEL: &str = "underReceivedRule";
 /// The door's one value for `allowPending`.
 pub const ALLOW_PENDING_RECEIVED: &str = "received";
@@ -1344,7 +1346,8 @@ fn unproven_word(reading: &CreatorReading, opts: &GateOptions) -> String {
 /// What a caller is told of a received coin not proven yet that the action's
 /// word does not reach. Whether it may be spent is the wallet library's
 /// answer, and this is no hold, but in the four places the library does not
-/// judge it: under a scoped word, whose scope it is not told; for a payment
+/// judge it: under a scoped word, whose payments it is told and whose coins
+/// it is not; for a payment
 /// already made, whose coins it does not read again (`sendWith`); where its
 /// own record holds the payment as proven while our headers do not; and for a
 /// coin named in `inputs` that is no change of ours, which keeps this line's
@@ -1874,8 +1877,8 @@ async fn assess_inner<V: WalletServices + ?Sized>(
         if let Some(hold) = hold {
             out.held.push(listed(hold));
         } else if let Some(reason) = beyond() {
-            // The library's label names no coin: a scoped word's scope is
-            // the offer.
+            // The library's label names a payment, not a coin of it: a scoped
+            // word's coins are the offer.
             let coin = listed((reason, None, None));
             out.beyond.insert(c.output_id);
             if c.librarys && !opts.allow_pending.is_on() {
@@ -2057,7 +2060,7 @@ pub async fn assess_named<V: WalletServices + ?Sized>(
                 Some(reading) => {
                     let judged = coin_hold(reading, &dead, origin, &txid, opts);
                     // The library judges a received coin it does not hold as
-                    // proven, but it is not told a word's scope, and it
+                    // proven, but it is not told a word's coins, and it
                     // judges no coin of a payment already made. A coin that is
                     // no change of ours, named in `inputs`, keeps this wallet's
                     // hold as on every other road of this line: the library's
@@ -2363,21 +2366,29 @@ async fn check_action_scope(
     )))
 }
 
-/// The labels the door's word adds: R1 (d)'s record and the toolbox's
-/// received-coin rule, with one label for each coin a scoped word named,
-/// after a caller's own copies are stripped. Without
-/// the word the gate hands over neither, whatever the caller sent.
+/// The labels the door's word adds, after a caller's own copies are stripped:
+/// R1 (d)'s record, with one label for each coin a scoped word named, and the
+/// library's own word, one to one: [`TOOLBOX_RECEIVED_LABEL`] for the whole
+/// word, `underReceivedRule:<txid>` for each payment a scoped word names a
+/// coin of. Without the word the gate hands over none, whatever the caller
+/// sent.
 fn action_rule_labels(args: &mut CreateActionArgs, rule: &AllowPending) {
     strip_rule_label(&mut args.labels);
-    if rule.is_on() {
-        args.labels.get_or_insert_with(Vec::new).extend([
-            RECEIVED_PENDING_LABEL.to_string(),
-            TOOLBOX_RECEIVED_LABEL.to_string(),
-        ]);
-        let coins = rule.named().iter();
-        let coins = coins.map(|(txid, vout)| format!("{RECEIVED_COIN_LABEL}:{txid}.{vout}"));
-        args.labels.get_or_insert_with(Vec::new).extend(coins);
-    }
+    let labels = match rule {
+        AllowPending::Off => return,
+        AllowPending::Received => vec![TOOLBOX_RECEIVED_LABEL.to_string()],
+        AllowPending::ReceivedOnly(coins) => {
+            let payments: BTreeSet<&str> = coins.iter().map(|(txid, _)| txid.as_str()).collect();
+            let payments = payments.into_iter();
+            let payments = payments.map(|txid| format!("{TOOLBOX_RECEIVED_LABEL}:{txid}"));
+            let coins = coins.iter();
+            let coins = coins.map(|(txid, vout)| format!("{RECEIVED_COIN_LABEL}:{txid}.{vout}"));
+            payments.chain(coins).collect()
+        }
+    };
+    let record = [RECEIVED_PENDING_LABEL.to_string()];
+    let its = args.labels.get_or_insert_with(Vec::new);
+    its.extend(record.into_iter().chain(labels));
 }
 
 /// The header service's error a coin is held on.
