@@ -330,7 +330,12 @@
     "328-internalizeAction.heldBeside.json",
     "329-internalizeAction.confiscationUnproven.json",
     "330-internalizeAction.firstSpender.json",
-    "331-createAction.oneCoinTwice.json"
+    "331-createAction.oneCoinTwice.json",
+    "332-internalizeAction.pairFirst.json",
+    "333-internalizeAction.pairSecond.json",
+    "334-createAction.secondToFirst.json",
+    "335-createAction.secondToMined.json",
+    "336-createAction.secondToItsOwn.json"
   ],
   "notes": {
     "001-isAuthenticated.get.json": "#411 (the browser gate, step (b)): every served door but /arc-callback requires an Origin ALLOWED_ORIGINS names, as the MetaNet Client asks one of every path (bsv-desktop bcb6003 src/onWalletReady.ts:80-88). The recorder's GET now carries the harness's Origin, http://wire.test, which the worlds list; the answer is the one before with the CORS layer's echo of the listed origin (access-control-allow-origin), the body and status unmoved.",
@@ -533,6 +538,11 @@
     "328-internalizeAction.heldBeside.json": "#746: a payment whose own checked proof is above the height this world's store takes one at, beside 327, whose proof stands on the same coin: held, 400, numeric code 5, `sending`, where it answered 200 accepted while its coins were in no balance; `reviewActionResults` is `doubleSpend` and `competingTxs` names 327's. The same payment presented once the store takes its proof is accepted (`tests/served_internalize_door/door_answer.rs`). New.",
     "329-internalizeAction.confiscationUnproven.json": "#746: a payment in a confiscation transaction (its first output script says so) with no proof: the wallet library does not judge it, 400 VALIDATION_ERROR in its words, nothing stored, where it was recorded and held before. The same transaction with its proof is taken (`tests/served_internalize_door/coin_once.rs`). New; recorded last, so no file before it moves.",
     "330-internalizeAction.firstSpender.json": "#746: a mined transaction taken in by its proof, 200: the one that spends 331's coin first. New.",
-    "331-createAction.oneCoinTwice.json": "#746: an action that names a coin of 330's transaction and one of a transaction it brings, with no proof, that spends the coin 330's spends: refused in the wallet library's words, 400 VALIDATION_ERROR, nothing reserved. New."
+    "331-createAction.oneCoinTwice.json": "#746: an action that names a coin of 330's transaction and one of a transaction it brings, with no proof, that spends the coin 330's spends: refused in the wallet library's words, 400 VALIDATION_ERROR, nothing reserved. New.",
+    "332-internalizeAction.pairFirst.json": "#746: a received payment a node takes, 200: the first of two that spend one coin. New; recorded last, so no file before it moves.",
+    "333-internalizeAction.pairSecond.json": "#746: the second payment that spends 332's coin, valid and taken by the same node: held, 400, numeric code 5, `sending`, `reviewActionResults` `doubleSpend` and `competingTxs` naming 332's, where it answered 200 accepted and a balance counted the coin twice. It is kept, and taken once 332's ends or its own proof is checked (`tests/served_internalize_door/one_offered.rs`). New.",
+    "334-createAction.secondToFirst.json": "#746: an action that names the coin 332's spends and that 332's own coin would pay for: 400 VALIDATION_ERROR, the coin is spent in the bundle, nothing reserved. New.",
+    "335-createAction.secondToMined.json": "#746: an action that names a coin a mined transaction of the wallet spends: 400 VALIDATION_ERROR naming that one, `which is mined`, nothing reserved. New.",
+    "336-createAction.secondToItsOwn.json": "#746: an action that names a coin spent by a payment that what pays for it is built on, whose child's block was replaced since: 400 VALIDATION_ERROR naming that payment, `which it is built on`, nothing reserved. New."
   }
 }

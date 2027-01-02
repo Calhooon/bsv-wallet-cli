@@ -58,8 +58,8 @@ pub(crate) async fn record_all(r: &mut Recorder) {
 /// certificate calls' privileged ask (#194), a received payment no
 /// broadcaster took (held), a prepared payment sent (#147), and the named
 /// inputs the wallet library refuses, a received coin spent at the default, and
-/// a payment held beside another transaction's proof, and what a bundle brought
-/// to the wallet may do (#746).
+/// a payment held beside another transaction's proof, what a bundle brought to
+/// the wallet may do, and the one offered of two payments (#746).
 async fn record_after_the_scripts(r: &mut Recorder) {
     super::cases_not_spendable::record(r).await;
     super::cases_send_with::record(r).await;
@@ -74,6 +74,7 @@ async fn record_after_the_scripts(r: &mut Recorder) {
     super::cases_received_rule::record_default(r).await;
     super::cases_received_held::record_beside(r).await;
     super::cases_bundles::record(r).await;
+    super::cases_one_offered::record(r).await;
 }
 
 /// The browser gate's rows, in their recorded order: the gate, the owner's

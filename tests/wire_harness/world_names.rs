@@ -1,7 +1,7 @@
 //! The worlds' names: a fixture names one, and the replay refuses any other.
 
 /// The names of the worlds (see [`super::worlds::World::build`]).
-pub(crate) const WORLDS: [&str; 32] = [
+pub(crate) const WORLDS: [&str; 34] = [
     "fresh",
     "certificate-privacy",
     "auth",
@@ -34,6 +34,8 @@ pub(crate) const WORLDS: [&str; 32] = [
     "failed-creator",
     "refusal-held",
     "broken-holds",
+    "one-offered",
+    "one-offered-proof-gone",
 ];
 
 /// A world's name is one of [`WORLDS`]; any other is a panic naming it.
