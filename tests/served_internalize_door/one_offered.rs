@@ -11,6 +11,10 @@ use std::sync::Arc;
 use super::*;
 use crate::wire_support::header_stub;
 
+/// The word that names coins, and a coin a caller names (#746).
+#[path = "named_word.rs"]
+mod named_word;
+
 /// The root of every block no transaction of a scene is in.
 const OTHER_ROOT: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
@@ -101,7 +105,10 @@ impl Story {
     fn by_name(&self, line: String) -> String {
         let names = self.named.iter().map(|(name, tx)| (*name, tx.id()));
         let all = names.chain([("maker", self.maker.id())]);
-        all.fold(line, |line, (name, txid)| line.replace(&txid, name))
+        all.fold(line, |line, (name, txid)| {
+            let line = line.replace(&txid, name);
+            line.replace(&txid.to_uppercase(), &name.to_uppercase())
+        })
     }
 
     fn say(&mut self, line: String) {
@@ -211,6 +218,8 @@ impl Story {
         }
         let mut took = self.spent().await;
         took.retain(|coin| !spent.contains(coin));
+        let mut took: Vec<_> = took.into_iter().map(|coin| self.by_name(coin)).collect();
+        took.sort();
         if let Ok(tx) = serde_json::from_value::<Vec<u8>>(body["tx"].clone()) {
             self.named
                 .push((name, Transaction::from_atomic_beef(&tx).unwrap()));
@@ -275,9 +284,14 @@ impl Story {
 
     /// The transcript is the one `one_offered.txt` keeps under `name`.
     fn is(&self, name: &str) {
+        self.kept(include_str!("one_offered.txt"), name);
+    }
+
+    /// The transcript is the one the text `kept` has under `name`.
+    fn kept(&self, kept: &str, name: &str) {
         let told = self.told.join("\n").replace(HELD_BESIDE, "{waits}");
         println!("== {name}\n{told}\n== end");
-        let kept = include_str!("one_offered.txt").split("== ");
+        let kept = kept.split("== ");
         let kept = kept.filter_map(|scene| scene.split_once('\n'));
         let kept: BTreeMap<_, _> = kept.collect();
         let kept = kept.get(name).map(|lines| lines.trim_end());
