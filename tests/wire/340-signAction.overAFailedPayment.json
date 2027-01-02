@@ -1,0 +1,37 @@
+{
+  "world": "payment-fails",
+  "request": {
+    "method": "POST",
+    "path": "/signAction",
+    "headers": {
+      "origin": "http://wire.test"
+    },
+    "json": {
+      "options": {
+        "noSend": true
+      },
+      "reference": "<bound>",
+      "spends": {}
+    },
+    "bind": {
+      "/reference": {
+        "file": "339-createAction.beforeItFails.json",
+        "pointer": "/signableTransaction/reference"
+      }
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "access-control-allow-credentials": "true",
+      "access-control-allow-origin": "http://wire.test",
+      "access-control-expose-headers": "retry-after",
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers"
+    },
+    "json": {
+      "code": "CONFLICT",
+      "message": "Failed ancestor: 37133947fa890c3c78f10a8326b0e362c92fd7d179bada55b574b72e6b2f85e4 is failed in this wallet; nothing built on it is assembled or broadcast"
+    }
+  }
+}

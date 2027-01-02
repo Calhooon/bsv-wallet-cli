@@ -337,7 +337,9 @@
     "335-createAction.secondToMined.json",
     "336-createAction.secondToItsOwn.json",
     "337-createAction.namedWaits.json",
-    "338-createAction.namedBesideMined.json"
+    "338-createAction.namedBesideMined.json",
+    "339-createAction.beforeItFails.json",
+    "340-signAction.overAFailedPayment.json"
   ],
   "notes": {
     "001-isAuthenticated.get.json": "#411 (the browser gate, step (b)): every served door but /arc-callback requires an Origin ALLOWED_ORIGINS names, as the MetaNet Client asks one of every path (bsv-desktop bcb6003 src/onWalletReady.ts:80-88). The recorder's GET now carries the harness's Origin, http://wire.test, which the worlds list; the answer is the one before with the CORS layer's echo of the listed origin (access-control-allow-origin), the body and status unmoved.",
@@ -547,6 +549,8 @@
     "335-createAction.secondToMined.json": "#746: an action that names a coin a mined transaction of the wallet spends: 400 VALIDATION_ERROR naming that one, `which is mined`, nothing reserved. New.",
     "336-createAction.secondToItsOwn.json": "#746: an action that names a coin spent by a payment that what pays for it is built on, whose child's block was replaced since: 400 VALIDATION_ERROR naming that payment, `which it is built on`, nothing reserved. New.",
     "337-createAction.namedWaits.json": "#746: an action that names a coin of a transaction it brings, in no block, that spends the coin 332's payment spends: 400 VALIDATION_ERROR naming the input and the coin, whose transaction would wait beside 332's; nothing written. New; recorded last, so no file before it moves.",
-    "338-createAction.namedBesideMined.json": "#746: the same where a mined transaction of the wallet spends that coin: 400 VALIDATION_ERROR naming the coin spent and the mined one, `which is mined`; nothing written. New."
+    "338-createAction.namedBesideMined.json": "#746: the same where a mined transaction of the wallet spends that coin: 400 VALIDATION_ERROR naming the coin spent and the mined one, `which is mined`; nothing written. New.",
+    "339-createAction.beforeItFails.json": "#746: an unsigned action over a received payment, which fails as the action is written. New; recorded last, so no file before it moves.",
+    "340-signAction.overAFailedPayment.json": "#746: 339's action signed with `noSend`: 409 CONFLICT naming the failed payment, no signed bytes handed out, the action left as it was; it answered 200 with them. New."
   }
 }

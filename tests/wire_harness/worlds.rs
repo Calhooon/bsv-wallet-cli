@@ -674,7 +674,9 @@ impl World {
                     })
                     .await;
             }
-            "one-offered" | "one-offered-proof-gone" => return super::cases_one_offered::roots(),
+            "one-offered" | "one-offered-proof-gone" | "payment-fails" => {
+                return super::cases_one_offered::roots()
+            }
             "broken" => {
                 sqlx::query("DROP TABLE outputs")
                     .write_on(storage)
@@ -726,6 +728,7 @@ impl World {
                 | "received-default"
                 | "one-offered"
                 | "one-offered-proof-gone"
+                | "payment-fails"
         ) {
             arc_stub(arc_posts).await
         } else {
