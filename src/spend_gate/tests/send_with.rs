@@ -193,6 +193,31 @@ fn an_actions_labels_keep_its_word() {
     }
 }
 
+/// The library's word is the door's, one to one: none, the whole action's, or
+/// one for each payment a scoped word names a coin of, and not the plain one.
+#[test]
+fn the_librarys_word_is_the_doors() {
+    let [a, b] = ["ab".repeat(32), "cd".repeat(32)];
+    let scoped = vec![(a.clone(), 0), (a.clone(), 3), (b.clone(), 7)];
+    for (word, librarys) in [
+        (AllowPending::Off, vec![]),
+        (AllowPending::Received, vec!["underReceivedRule".into()]),
+        (
+            AllowPending::ReceivedOnly(scoped),
+            vec![
+                format!("underReceivedRule:{a}"),
+                format!("underReceivedRule:{b}"),
+            ],
+        ),
+    ] {
+        let mut args = pay_signed(1, None);
+        super::action_rule_labels(&mut args, &word);
+        let mut labels = args.labels.unwrap_or_default();
+        labels.retain(|label| label.starts_with("underReceivedRule"));
+        assert_eq!(labels, librarys);
+    }
+}
+
 /// The library's review-actions error names each payment as the caller did.
 #[tokio::test]
 async fn a_review_error_names_the_payments_as_the_caller_did() {

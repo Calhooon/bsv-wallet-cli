@@ -517,7 +517,12 @@ async fn under_the_scoped_word_only_the_named_received_coin_is_selected() {
         &wallet,
         named,
         &txid,
-        &[RECEIVED_PENDING_LABEL, &coin, STORED_RECEIVED_LABEL],
+        &[
+            RECEIVED_PENDING_LABEL,
+            &coin,
+            STORED_RECEIVED_LABEL,
+            &format!("{STORED_RECEIVED_LABEL}:{named}"),
+        ],
     )
     .await;
 }
