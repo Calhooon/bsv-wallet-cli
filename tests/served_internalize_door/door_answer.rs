@@ -26,6 +26,10 @@ const RIVAL_HEIGHT: u32 = PARENT_HEIGHT + 1;
 /// The block of the payment's own proof.
 const OWN_HEIGHT: u32 = PARENT_HEIGHT + 2;
 
+/// What a payment is held on beside another one that is counted.
+const BESIDE: &str = "another transaction is counted in its place, which spends a coin that it, \
+                      or a payment it is built on, spends";
+
 /// The payment's one answer, and what stands of it right after.
 #[derive(Debug)]
 struct Told {
@@ -242,7 +246,20 @@ async fn a_payment_the_store_does_not_count_is_held_until_its_next_presentation_
 
         held(&scene.told(&format!("{road:?}, again"), &tx).await, on);
         cleared(&scene, road, rival.as_deref()).await;
-        accepted(&scene.told(&format!("{road:?}, cleared"), &tx).await);
+        let told = scene.told(&format!("{road:?}, cleared"), &tx).await;
+        if road != Road::ANodesWordFirst {
+            accepted(&told);
+            continue;
+        }
+        // The rival stands with no proof now: of two payments that spend one
+        // coin, the one a node was heard to have first is counted, and this one
+        // is held, naming it, until that one ends or its own proof is checked.
+        assert_eq!(held(&told, BESIDE), named, "{road:?}");
+        let (at, txid) = (OWN_HEIGHT, scene.paid.txid.as_str());
+        scene.headers(&[(at, txid)]).await;
+        let proven = scene.paid.carried_proven(at);
+        let what = format!("{road:?}, its own proof");
+        accepted(&scene.told(&what, &proven).await);
     }
 }
 
