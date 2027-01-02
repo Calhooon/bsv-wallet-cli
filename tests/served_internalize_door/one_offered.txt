@@ -1,0 +1,155 @@
+== rival
+first: 200 {"accepted":true}
+  balance 4000; listed first.0=4000
+  first: action "unproven", GET /tx 200 "seen"
+  402 under None: "first.0" "depth 1: 0 blocks; received, no proof; offered under allowPending: received"
+second: 400 {"code":5,"isError":true,"message":"{waits}","reviewActionResults":[{"competingTxs":["first"],"status":"doubleSpend","txid":"second"}],"sendWithResults":[{"status":"sending","txid":"second"}],"txid":"second"}
+  balance 4000; listed first.0=4000
+  first: action "unproven", GET /tx 200 "seen"
+  second: action "unproven", GET /tx 200 "seen"
+  402 under None: "second.0" "another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined"
+  402 under None: "first.0" "depth 1: 0 blocks; received, no proof; offered under allowPending: received"
+  402 under Some("received"): "second.0" "another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined"
+second: 400 {"code":5,"isError":true,"message":"{waits}","reviewActionResults":[{"competingTxs":["first"],"status":"doubleSpend","txid":"second"}],"sendWithResults":[{"status":"sending","txid":"second"}],"txid":"second"}
+rival, proven: 200 {"accepted":true}
+  balance 4500; listed second.0=4500
+  first: action "sending", GET /tx 200 "seen"
+  second: action "unproven", GET /tx 200 "seen"
+  rival: action "completed", GET /tx 404 null
+  402 under None: "second.0" "depth 1: 0 blocks; received, no proof; offered under allowPending: received"
+  402 under None: "first.0" "the proof of another transaction that spends the same coin has beaten it"
+  402 under Some("received"): "first.0" "the proof of another transaction that spends the same coin has beaten it"
+second: 200 {"accepted":true}
+first: 400 {"code":5,"isError":true,"message":"Undelayed createAction or signAction results require review.","reviewActionResults":[{"competingTxs":["rival"],"status":"doubleSpend","txid":"first"}],"sendWithResults":[{"status":"failed","txid":"first"}],"txid":"first"}
+the proof pass
+  balance 4500; listed second.0=4500
+  first: action , GET /tx 200 "seen"
+  second: action "unproven", GET /tx 200 "seen"
+  rival: action "completed", GET /tx 404 null
+  402 under None: "second.0" "depth 1: 0 blocks; received, no proof; offered under allowPending: received"
+
+== second
+first: 200 {"accepted":true}
+  balance 4000; listed first.0=4000
+  first: action "unproven", GET /tx 200 "seen"
+  402 under None: "first.0" "depth 1: 0 blocks; received, no proof; offered under allowPending: received"
+second: 400 {"code":5,"isError":true,"message":"{waits}","reviewActionResults":[{"competingTxs":["first"],"status":"doubleSpend","txid":"second"}],"sendWithResults":[{"status":"sending","txid":"second"}],"txid":"second"}
+  balance 4000; listed first.0=4000
+  first: action "unproven", GET /tx 200 "seen"
+  second: action "unproven", GET /tx 200 "seen"
+  402 under None: "second.0" "another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined"
+  402 under None: "first.0" "depth 1: 0 blocks; received, no proof; offered under allowPending: received"
+  402 under Some("received"): "second.0" "another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined"
+second: 400 {"code":5,"isError":true,"message":"{waits}","reviewActionResults":[{"competingTxs":["first"],"status":"doubleSpend","txid":"second"}],"sendWithResults":[{"status":"sending","txid":"second"}],"txid":"second"}
+second, proven: 200 {"accepted":true}
+  balance 4500; listed second.0=4500
+  first: action "sending", GET /tx 200 "seen"
+  second: action "completed", GET /tx 200 "seen"
+  402 under None: "first.0" "the proof of another transaction that spends the same coin has beaten it"
+  402 under Some("received"): "first.0" "the proof of another transaction that spends the same coin has beaten it"
+second: 200 {"accepted":true}
+first: 400 {"code":5,"isError":true,"message":"Undelayed createAction or signAction results require review.","reviewActionResults":[{"competingTxs":["second"],"status":"doubleSpend","txid":"first"}],"sendWithResults":[{"status":"failed","txid":"first"}],"txid":"first"}
+the proof pass
+  balance 4500; listed second.0=4500
+  first: action , GET /tx 200 "seen"
+  second: action "completed", GET /tx 200 "seen"
+
+== own first
+an own action of 500 names the shared coin: 200 unsigned, takes []
+second: 400 {"code":5,"isError":true,"message":"{waits}","reviewActionResults":[{"status":"doubleSpend","txid":"second"}],"sendWithResults":[{"status":"sending","txid":"second"}],"txid":"second"}
+  balance 0; listed 
+  second: action "unproven", GET /tx 200 "seen"
+  402 under None: "second.0" "another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined"
+  402 under Some("received"): "second.0" "another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined"
+  signed: 200 signed, takes []
+second: 400 {"code":5,"isError":true,"message":"{waits}","reviewActionResults":[{"competingTxs":["own"],"status":"doubleSpend","txid":"second"}],"sendWithResults":[{"status":"sending","txid":"second"}],"txid":"second"}
+  balance 9477; listed own.1=9477
+  second: action "unproven", GET /tx 200 "seen"
+  own: action "sending", GET /tx 200 "built"
+  402 under None: "second.0" "another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined"
+  402 under Some("received"): "second.0" "another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined"
+
+== own late
+second: 200 {"accepted":true}
+a spend of 1000: 200 unsigned, takes [second.0]
+  signed: 200 signed, takes []
+an own action of 500 names the shared coin: 200 unsigned, takes []
+  signed: 200 signed, takes []
+  balance 0; listed 
+  second: action "unproven", GET /tx 200 "seen"
+  over: action "sending", GET /tx 200 "built"
+  own: action "sending", GET /tx 200 "built"
+  402 under None: "second.0" "spent by over (unproven)"
+  402 under Some("received"): "second.0" "spent by over (unproven)"
+
+== beside an unproven one
+second: 200 {"accepted":true}
+an own action of 12000 names the shared coin: 400 {"code":"VALIDATION_ERROR","message":"spend refused at offset 173, input 0 of second: the parent has no unspent output at vout 0"}
+an own action of 9000 names the shared coin: 200 unsigned, takes []
+
+== beside a mined one
+second, proven: 200 {"accepted":true}
+an own action of 12000 names the shared coin: 400 {"code":"VALIDATION_ERROR","message":"spend refused at offset 215, input 0 of second: the parent has no unspent output at vout 0"}
+an own action of 9000 names the shared coin: 400 {"code":"VALIDATION_ERROR","message":"spend refused at offset 215, input 0 of second: the parent has no unspent output at vout 0"}
+
+== below a proof taken back
+below: 200 {"accepted":true}
+child, proven: 200 {"accepted":true}
+a spend of 1000: 200 signed, takes [child.0]
+sendWith: 200 {"sendWithResults":[{"status":"unproven","txid":"over"}]}
+the child's proof is taken back
+an own action of 11000 names the shared coin: 400 {"code":"VALIDATION_ERROR","message":"Validation error: the input maker.0 is spent by below, which it is built on"}
+
+== roads under None
+unsigned: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":0,"origin":"received","outpoint":"second.0","reason":"another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined","satoshis":4500,"word":"seen"},{"ageMinutes":0,"origin":"received","outpoint":"first.0","reason":"depth 1: 0 blocks; received, no proof; offered under allowPending: received","satoshis":4000,"word":"seen"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 4220, have 4000; 0 sats offered, 2 coin(s) held back)\n  second.0 4500 sats: seen, received, 0 min old: another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined\n  first.0 4000 sats: seen, received, 0 min old: depth 1: 0 blocks; received, no proof; offered under allowPending: received","offeredSatoshis":0}
+noSend: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":0,"origin":"received","outpoint":"second.0","reason":"another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined","satoshis":4500,"word":"seen"},{"ageMinutes":0,"origin":"received","outpoint":"first.0","reason":"depth 1: 0 blocks; received, no proof; offered under allowPending: received","satoshis":4000,"word":"seen"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 4220, have 4000; 0 sats offered, 2 coin(s) held back)\n  second.0 4500 sats: seen, received, 0 min old: another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined\n  first.0 4000 sats: seen, received, 0 min old: depth 1: 0 blocks; received, no proof; offered under allowPending: received","offeredSatoshis":0}
+sent: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":0,"origin":"received","outpoint":"second.0","reason":"another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined","satoshis":4500,"word":"seen"},{"ageMinutes":0,"origin":"received","outpoint":"first.0","reason":"depth 1: 0 blocks; received, no proof; offered under allowPending: received","satoshis":4000,"word":"seen"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 4220, have 4000; 0 sats offered, 2 coin(s) held back)\n  second.0 4500 sats: seen, received, 0 min old: another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined\n  first.0 4000 sats: seen, received, 0 min old: depth 1: 0 blocks; received, no proof; offered under allowPending: received","offeredSatoshis":0}
+--from: Err(Wallet(WalletRefusal { class: InvalidParameter, message: "Validation error: mustSpend[0]: output second.0 is not spendable: its transaction, or one it is built on, spends an input that another transaction of the wallet spends, or is built on one that ended" }))
+
+== roads under Some("received")
+unsigned: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":0,"origin":"received","outpoint":"second.0","reason":"another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined","satoshis":4500,"word":"unproven"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 4220, have 4000; 8500 sats offered, 1 coin(s) held back)\n  second.0 4500 sats: unproven, received, 0 min old: another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined","offeredSatoshis":8500}
+noSend: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":0,"origin":"received","outpoint":"second.0","reason":"another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined","satoshis":4500,"word":"unproven"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 4220, have 4000; 8500 sats offered, 1 coin(s) held back)\n  second.0 4500 sats: unproven, received, 0 min old: another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined","offeredSatoshis":8500}
+sent: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":0,"origin":"received","outpoint":"second.0","reason":"another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined","satoshis":4500,"word":"unproven"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 4220, have 4000; 8500 sats offered, 1 coin(s) held back)\n  second.0 4500 sats: unproven, received, 0 min old: another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined","offeredSatoshis":8500}
+--from: Err(Wallet(WalletRefusal { class: InvalidParameter, message: "Validation error: mustSpend[0]: output second.0 is not spendable: its transaction, or one it is built on, spends an input that another transaction of the wallet spends, or is built on one that ended" }))
+
+== named in inputs
+first: 200 {"accepted":true}
+second, in a basket: 400 {"code":5,"isError":true,"message":"{waits}","reviewActionResults":[{"competingTxs":["first"],"status":"doubleSpend","txid":"second"}],"sendWithResults":[{"status":"sending","txid":"second"}],"txid":"second"}
+the basket: 200 {"outputs":[],"totalOutputs":0}
+named in inputs under None: 403 {"code":"INPUT_NOT_OFFERED","held":[{"ageMinutes":0,"origin":"received","outpoint":"second.0","reason":"depth 1: 0 blocks; received, no proof; offered under allowPending: received","satoshis":4500,"word":"seen"}],"message":"Access denied: an input the spend guard does not offer (1 coin(s) held back)\n  second.0 4500 sats: seen, received, 0 min old: depth 1: 0 blocks; received, no proof; offered under allowPending: received","offeredSatoshis":0}
+named in inputs under Some("received"): 200 unsigned, takes [second.0]
+
+== sendWith
+second: 200 {"accepted":true}
+over the second alone: 200 signed, takes [second.0]
+first: 400 {"code":5,"isError":true,"message":"{waits}","reviewActionResults":[{"competingTxs":["second"],"status":"doubleSpend","txid":"first"}],"sendWithResults":[{"status":"sending","txid":"first"}],"txid":"first"}
+sendWith: 200 {"sendWithResults":[{"status":"unproven","txid":"over"}]}
+  balance 277; listed over.1=277
+  first: action "unproven", GET /tx 200 "seen"
+  second: action "unproven", GET /tx 200 "seen"
+  over: action "unproven", GET /tx 200 "seen"
+  402 under None: "first.0" "another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined"
+  402 under None: "second.0" "spent by over (unproven)"
+  402 under Some("received"): "second.0" "spent by over (unproven)"
+  402 under Some("received"): "first.0" "another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined"
+
+== signed later
+second: 200 {"accepted":true}
+over the second alone: 200 unsigned, takes [second.0]
+first: 400 {"code":5,"isError":true,"message":"{waits}","reviewActionResults":[{"competingTxs":["second"],"status":"doubleSpend","txid":"first"}],"sendWithResults":[{"status":"sending","txid":"first"}],"txid":"first"}
+  signed: 200 signed, takes []
+  balance 277; listed over.1=277
+  first: action "unproven", GET /tx 200 "seen"
+  second: action "unproven", GET /tx 200 "seen"
+  over: action "sending", GET /tx 200 "built"
+  402 under None: "first.0" "another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined"
+  402 under None: "second.0" "spent by over (unproven)"
+  402 under Some("received"): "second.0" "spent by over (unproven)"
+  402 under Some("received"): "first.0" "another payment of this wallet spends the same coin, or a payment it is built on waits for that or is over, so it may never be mined"
+
+== relinquished
+relinquishOutput: 200 {"relinquished":true}
+  balance 4000; listed first.0=4000
+  first: action "unproven", GET /tx 200 "seen"
+  second: action "unproven", GET /tx 200 "seen"
+  402 under None: "first.0" "depth 1: 0 blocks; received, no proof; offered under allowPending: received"

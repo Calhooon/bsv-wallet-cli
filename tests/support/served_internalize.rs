@@ -147,6 +147,16 @@ pub(crate) async fn served_on(
     let services =
         Services::with_options(Chain::Main, ServicesOptions::mainnet()).expect("services");
     assert!(services.chaintracks.is_none(), "no header service");
+    served_over(root, storage, posts, services).await
+}
+
+/// [`served_on`] over the wallet's own `services`.
+pub(crate) async fn served_over(
+    root: &PrivateKey,
+    storage: StorageSqlx,
+    posts: Arc<dyn WalletServices>,
+    services: Services,
+) -> (WalletState, axum::Router) {
     let wallet = Wallet::new(Some(root.clone()), storage, services)
         .await
         .expect("wallet");

@@ -20,6 +20,10 @@ use serde_json::{json, Value};
 
 use crate::support::*;
 
+/// Two payments the wallet holds that spend one coin (#746).
+#[path = "one_offered.rs"]
+mod one_offered;
+
 /// A first output script of a confiscation transaction.
 const FORM: &str = "006a04636674780101";
 /// The refusal of a coin another transaction of the bundle spends.
