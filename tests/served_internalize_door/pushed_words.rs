@@ -118,7 +118,8 @@ async fn this_wallet_would_end_a_refused_action_where_the_library_would() {
         ("nothing", vec![], true),
         ("a take", vec!["SEEN_ON_NETWORK"], false),
         ("a refusal", vec!["REJECTED"], true),
-        ("a double spend", vec!["DOUBLE_SPEND_ATTEMPTED"], true),
+        // The service keeps both transactions: it may still have this one.
+        ("a double spend", vec!["DOUBLE_SPEND_ATTEMPTED"], false),
         (
             "a take, then a refusal",
             vec!["SEEN_ON_NETWORK", "REJECTED"],
