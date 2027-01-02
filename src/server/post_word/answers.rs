@@ -16,9 +16,10 @@
 //! `txid`; one that names none is silence about it.
 //!
 //! A broadcaster's answer is one of three ([`Answer`]). A definitive refusal
-//! is read as one only where the library's own record of the posts, `posts`
-//! beside the notes, says that service keeps nothing (`keepsNothing`); a
-//! record without that word does not say it. A fault, a timeout, a word about another
+//! of a service the library's own record of the posts (`posts`, beside the
+//! notes) holds a word of is read as one only where that word says it keeps
+//! nothing (`keepsNothing`); a service the record does not name is read by its
+//! notes alone. A fault, a timeout, a word about another
 //! transaction, an orphan word (it holds the bytes and waits for a parent)
 //! and a note that does not read are all [`Answer::Silent`]: the bytes went
 //! to it and no written answer says it let them go, so it may still hold the
@@ -88,14 +89,18 @@ fn keeps_nothing(record: &Value, name: &str) -> bool {
     record["dirty"] == false && word["answer"].is_string() && word["keepsNothing"] == true
 }
 
-/// A refusal of a service that `record` does not say keeps nothing is
-/// [`Answer::Silent`]. The record holds each service's last word alone, so
-/// the refusals right before that word are read as it is; what stands before
-/// another answer is left as its note reads.
+/// A refusal of a service whose word on `record` does not say it keeps
+/// nothing is [`Answer::Silent`]; one `record` holds no word of (only posts
+/// from before the record went to it) is left as its notes read. The record
+/// holds each service's last word alone, so the refusals right before that
+/// word are read as it is; what stands before another answer is left as its
+/// note reads.
 fn heed_the_record(posts: &mut [Post], record: &Value) {
     let named = posts.iter().flat_map(|post| &post.answers);
     let names: std::collections::BTreeSet<String> = named.map(|(name, _)| name.clone()).collect();
-    for name in names.iter().filter(|name| !keeps_nothing(record, name)) {
+    let has_a_word = |name: &str| record["words"].get(name).is_some();
+    let may_hold = |name: &&String| has_a_word(name) && !keeps_nothing(record, name);
+    for name in names.iter().filter(may_hold) {
         let answers = posts.iter_mut().rev().flat_map(|post| &mut post.answers);
         answers
             .filter(|(whose, _)| whose == name)
@@ -203,9 +208,9 @@ fn answer(result: &PostBeefResult, txid: &str) -> Answer {
 }
 
 /// Whether every broadcaster that received `txid`'s bytes at its last post
-/// answered a definitive refusal, and every one on the library's record keeps
-/// nothing, one an earlier post alone went to among them: the one state in
-/// which nobody holds a payment no broadcaster took. False for a post nobody
+/// answered a definitive refusal and has a word on the library's record, and
+/// every one on that record keeps nothing, one an earlier post alone went to
+/// among them: the one state in which nobody holds a payment no broadcaster took. False for a post nobody
 /// answered, for one with a fault or a silence beside a refusal, when the
 /// history records no post, and where the library's record is absent or a post
 /// on it has not reported.
@@ -222,7 +227,7 @@ pub fn every_broadcaster_refused(history: &str, txid: &str) -> bool {
             && post
                 .answers
                 .iter()
-                .all(|(_, answer)| *answer == Answer::Refused)
+                .all(|(name, answer)| *answer == Answer::Refused && keeps_nothing(record, name))
     })
 }
 
@@ -474,6 +479,45 @@ mod tests {
             assert!(!every_broadcaster_refused(&old, T), "{old}");
             let silent = unanswered(&old, T);
             assert_eq!((silent.len(), silent[0].since), (1, at(0)), "{old}");
+        }
+    }
+
+    /// A payment an earlier version posted to `taal`, posted again since the
+    /// record began: a service the record holds no word of is read by its
+    /// notes, and ends nothing at once where the last post went to it.
+    #[test]
+    fn a_service_the_record_does_not_name_is_read_by_its_notes() {
+        let old = process_post(0, &[refused("taal"), refused("woc")]);
+        let again = |names: &[&str]| {
+            let words: Vec<_> = names.iter().map(|name| (*name, "465", false)).collect();
+            [old.clone(), offer_naming(11, &words)]
+        };
+        let three = ["arcade", "woc", "bitails"];
+        let nothing = three.map(|name| (name, "465", true));
+        // Yes, as the library's own record says: clean, and every service on it
+        // keeps nothing (it never names `taal`, which the last post left out).
+        let mixed = recorded(&again(&three), &nothing);
+        assert_eq!(unanswered(&mixed, T), [], "{mixed}");
+        assert!(every_broadcaster_refused(&mixed, T), "{mixed}");
+        // The last post went to `taal` too, and the record has no word of it.
+        let beside = recorded(&again(&["arcade", "woc", "bitails", "taal"]), &nothing);
+        assert_eq!(unanswered(&beside, T), [], "{beside}");
+        assert!(!every_broadcaster_refused(&beside, T), "{beside}");
+        // A record with no word at all.
+        let empty = recorded(std::slice::from_ref(&old), &[]);
+        assert_eq!(unanswered(&empty, T), [], "{empty}");
+        assert!(!every_broadcaster_refused(&empty, T), "{empty}");
+        // A word that does not keep nothing, and a post that has not reported:
+        // `woc` alone is silent, from the first of its run.
+        let kept = recorded(&again(&["woc"]), &[("woc", "465", false)]);
+        let dirty = recorded(std::slice::from_ref(&old), &[("woc", "465", true)])
+            .replace(r#""dirty":false"#, r#""dirty":true"#);
+        for read in [kept, dirty] {
+            let silent = unanswered(&read, T);
+            assert_eq!(silent.len(), 1, "{read}");
+            assert_eq!(silent[0].broadcaster, "woc", "{read}");
+            assert_eq!(silent[0].since, at(0), "{read}");
+            assert!(!every_broadcaster_refused(&read, T), "{read}");
         }
     }
 
