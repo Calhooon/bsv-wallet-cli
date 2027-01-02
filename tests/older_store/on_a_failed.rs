@@ -30,9 +30,11 @@ use super::*;
 /// A block for C, and its height.
 const C_AT: u32 = 700_301;
 /// P, before it failed.
-const P_STANDS: &str = "UPDATE transactions SET status = 'unproven' WHERE transaction_id = 2";
+pub(super) const P_STANDS: &str =
+    "UPDATE transactions SET status = 'unproven' WHERE transaction_id = 2";
 /// P as the store holds it once it failed.
-const P_FAILS: &str = "UPDATE transactions SET status = 'failed' WHERE transaction_id = 2";
+pub(super) const P_FAILS: &str =
+    "UPDATE transactions SET status = 'failed' WHERE transaction_id = 2";
 /// C's coin of 7,831 as an output a caller keeps in a basket of its own, which
 /// it spends by naming it.
 const KEEP: &str = "\

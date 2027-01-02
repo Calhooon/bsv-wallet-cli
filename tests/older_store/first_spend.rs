@@ -360,15 +360,15 @@ async fn the_roads_to_a_spend_without_the_gate() {
         assert_eq!(came_to(road, &old, &made).await, comes, "{road}");
     }
 
-    // Where the records cannot be written at the spend either, that change is
-    // taken: nothing but the gate keeps it out of such an action.
+    // Where the records cannot be written at the spend either, the library
+    // still leaves that change out, and the good coin pays.
     let old = Old::owing().await;
     old.sql(A_FAULT_OF_THE_RECORDS).await;
     let wallet = old.library_beside_a_write().await;
     let made = wallet.create_action_offering(no_send(), Some(APP), &all, &[]);
     let made = made.await;
     let came = came_to("the pick, noSend, a fault of the records", &old, &made);
-    assert_eq!(came.await, (true, 2, true, 0));
+    assert_eq!(came.await, PICKED_NO_SEND);
 
     // A payment prepared over C's change before the opening.
     for beside in [false, true] {
@@ -452,10 +452,11 @@ async fn the_roads_to_a_spend_through_the_gate() {
 }
 
 impl Old {
-    /// [`Self::owing`], with a payment signed over C's change and kept
-    /// (`noSend`): its txid.
+    /// [`Self::owing`], with a payment signed over C's change while P stood and
+    /// kept (`noSend`): its txid.
     async fn prepared() -> (Self, String) {
         let old = Self::left().await;
+        old.sql(on_a_failed::P_STANDS).await;
         let store = old.handle().await;
         old.forget_records().await;
         let wallet = old.library(store).await;
@@ -464,6 +465,7 @@ impl Old {
         let txid = made.await.unwrap().txid.unwrap().to_string();
         assert_eq!(spent_of_c(&old).await, 1);
         drop(wallet);
+        old.sql(on_a_failed::P_FAILS).await;
         old.forget_records().await;
         (old, txid)
     }
