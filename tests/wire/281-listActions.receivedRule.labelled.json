@@ -30,8 +30,9 @@
           "labels": [
             "wire mine",
             "spend-gate:received-pending",
-            "underreceivedrule",
-            "spend-gate:received:25172f89b86cf830b3b77933b4684b9adce548ec319a8c6d20a403f5c3285db6.0"
+            "underreceivedrule:25172f89b86cf830b3b77933b4684b9adce548ec319a8c6d20a403f5c3285db6",
+            "spend-gate:received:25172f89b86cf830b3b77933b4684b9adce548ec319a8c6d20a403f5c3285db6.0",
+            "underreceivedrule"
           ],
           "lockTime": 0,
           "satoshis": -9000,
