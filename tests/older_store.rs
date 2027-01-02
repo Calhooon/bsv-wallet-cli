@@ -29,6 +29,8 @@ mod first_spend;
 #[path = "../src/test_support/seal.rs"]
 #[allow(dead_code)]
 mod seal;
+#[path = "older_store/shared_coin.rs"]
+mod shared_coin;
 mod wire_support;
 
 use std::collections::{BTreeMap, HashMap};
@@ -87,8 +89,14 @@ struct Old {
 
 impl Old {
     async fn left() -> Self {
+        Self::left_beside(None).await
+    }
+
+    /// [`Self::left`], its header service with one block more.
+    async fn left_beside(block: Option<(u32, String)>) -> Self {
         seal::seal_network();
-        let roots = HashMap::from([(700_101, FUND.to_string()), (700_201, G.to_string())]);
+        let roots = [(700_101, FUND.to_string()), (700_201, G.to_string())];
+        let roots: HashMap<_, _> = roots.into_iter().chain(block).collect();
         let posts = ArcPosts::default();
         let old = Self {
             dir: TempDir::new().unwrap(),
