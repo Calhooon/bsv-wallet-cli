@@ -41,7 +41,6 @@ mod seal;
 #[path = "support/served_internalize.rs"]
 #[allow(dead_code)]
 mod support;
-#[allow(dead_code)]
 mod wire_support;
 use bsv_wallet_toolbox::{WalletStorageProvider, WriteOne};
 use support::*;
