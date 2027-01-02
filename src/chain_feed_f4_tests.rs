@@ -68,7 +68,7 @@ async fn paused(at_use: bool) -> Paused {
 
 /// Both tenants' due pulls at `at`, run at once.
 async fn both(a: &mut Tenant, b: &mut Tenant, at: u64, steps: &Steps) {
-    tokio::join!(a.pull(at, steps), b.pull(at, steps));
+    tokio::join!(Box::pin(a.pull(at, steps)), Box::pin(b.pull(at, steps)));
 }
 
 /// (2) THE PAUSE ENDS AT A 200 (H5 AMENDED; the captain's row (2) after
