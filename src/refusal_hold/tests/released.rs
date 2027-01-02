@@ -200,6 +200,38 @@ async fn release_held_gives_the_claimed_request_back_when_the_retire_faults() {
     assert_eq!(column(&storage, &coin).await, (0, Some(row)));
 }
 
+/// A live payment whose history an earlier version wrote: the refusal's note
+/// and no record of the posts (`posts`). Its request reads `invalid`, so no
+/// later offer comes.
+async fn before_the_post_record(seed: u8) -> (StorageSqlx, String) {
+    let (storage, _) = wallet_storage().await;
+    let t = payment(&storage, seed, "sending", "invalid", 5_000).await;
+    let refused = [("ArcadeV2", crate::test_support::posts::Said::Refused)];
+    crate::test_support::posts::posted(&storage, &t, NOW - 1_200, &refused).await;
+    sqlx::query("UPDATE proven_tx_reqs SET history = json_remove(history, '$.posts')")
+        .write_on(&storage)
+        .await
+        .unwrap();
+    assert!(!request(&storage, &t).await.1.contains("posts"));
+    (storage, t)
+}
+
+/// The operator's release of its hold waits for no answer and ends it; found
+/// absent with no hold yet, it is held and not retired at once.
+#[tokio::test]
+async fn a_hold_from_before_the_post_record_is_released_and_never_retired_at_once() {
+    let (storage, t) = before_the_post_record(0x89).await;
+    held(&storage, &t).await;
+    released(&storage, &t).await;
+
+    let (storage, t) = before_the_post_record(0x89).await;
+    let services = MockWalletServices::new();
+    crate::server::broadcast_follow_up::absent_untaken(&storage, &services, &opts(), &t).await;
+    let words = crate::store::refusal_hold::payment_words(storage.pool(), &t).await;
+    assert_eq!(words.unwrap().0.as_deref(), Some("sending"), "not retired");
+    assert_eq!(ended(&storage, &t).await, (None, None), "held");
+}
+
 /// The definitive absence at the verifier, while one of the wallet library's
 /// own status sources does not answer: `not_answered`, naming what did not
 /// answer. The hold stands, and the payment, its request and its coin are as
