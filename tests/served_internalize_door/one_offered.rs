@@ -393,7 +393,7 @@ async fn an_action_that_is_the_second_spender_is_refused_by_name() {
 /// payment's 4,500 covers it, and the second waits. The gate hands that coin
 /// to the library on every one; who keeps it back is the library.
 #[tokio::test]
-async fn no_road_but_a_named_input_reaches_the_coin_that_waits() {
+async fn no_road_reaches_the_coin_that_waits() {
     for word in [None, Some("received")] {
         let mut story = Story::both().await;
         let plain = story.action(4_200, word);
@@ -421,7 +421,7 @@ async fn no_road_but_a_named_input_reaches_the_coin_that_waits() {
         story.is(&format!("roads under {word:?}"));
     }
 
-    // The library's known limit: a coin named in `inputs` is given to the call.
+    // Named in `inputs`, whose row the store holds though no basket lists it.
     let mut story = Story::pair().await;
     story.brings("first").await;
     let ([_, tx], output) = (story.unproven("second"), insertion(0, "apart"));

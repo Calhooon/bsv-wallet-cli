@@ -158,7 +158,7 @@ impl Story {
             ("first", first),
             ("second", second),
             ("rival", made(&[(&maker, 1)], &[(900, anyone())])),
-            ("stranger", made(&[(&maker, 1)], &[(900, anyone())])),
+            ("stranger", made(&[(&maker, 1)], &[(800, anyone())])),
         ];
         Self::new(named, maker, &keys).await
     }
