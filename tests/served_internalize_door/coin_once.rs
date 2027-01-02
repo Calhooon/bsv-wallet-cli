@@ -454,6 +454,7 @@ async fn one_coin_spent_by_a_proven_transaction_and_an_unproven_one() {
 
 /// Two payments to one wallet that spend one coin (or two), and the wallet.
 struct Pair {
+    one_coin: bool,
     scene: Scene,
     maker: Transaction,
     /// Its coin is held in a basket of the caller's, so no pick takes it.
@@ -471,6 +472,7 @@ impl Pair {
         let ours = made(&[(&maker, u32::from(!one_coin))], &[(4_500, keys.lock())]);
         let scene = Scene::of(&keys, &[(&maker, DEEP)]).await;
         Self {
+            one_coin,
             scene,
             maker,
             apart,
@@ -491,10 +493,30 @@ impl Pair {
         pair
     }
 
-    /// Both taken in, the other one in a basket of the caller's.
+    /// `tx` brought beside `first`, which is stored: taken too, or, where the
+    /// two spend one coin, kept and held, naming `first`. Of two payments that
+    /// spend one coin, one is counted, listed and offered to an action until a
+    /// checked proof decides; the other is kept and waits.
+    async fn beside(&self, tx: &Transaction, first: &Transaction, output: Value) {
+        let brought = atomic(&self.with_proof(tx));
+        let told = self.scene.brought("beside the first", &brought, output);
+        let told = told.await;
+        if self.one_coin {
+            let review = &told.body["reviewActionResults"][0];
+            let named = json!({ "txid": tx.id(), "status": "doubleSpend",
+                "competingTxs": [first.id()] });
+            assert_eq!((told.status, review), (400, &named), "{}", told.body);
+            assert_eq!(told.body["sendWithResults"][0]["status"], "sending");
+        } else {
+            assert_eq!(told.status, 200, "{}", told.body);
+        }
+    }
+
+    /// Both stored, the other one in a basket of the caller's.
     async fn stored(one_coin: bool) -> Self {
         let pair = Self::new(one_coin).await;
-        pair.take(&pair.apart, insertion(0, "apart")).await;
+        let apart = insertion(0, "apart");
+        pair.beside(&pair.apart, &pair.ours, apart).await;
         pair
     }
 
@@ -505,7 +527,7 @@ impl Pair {
 
 /// (d) Two spenders of one coin at `createAction`: the call brings one, names
 /// one, or neither: refused where it brings or names one, and an action of the
-/// store's own two as if they shared nothing. (e) Without the caller's word
+/// store's own two is given the coin of the one that is offered alone. (e) Without the caller's word
 /// this wallet's gate answers first for a named coin no block holds.
 #[tokio::test]
 async fn a_pair_of_spenders_at_create_action() {
@@ -557,9 +579,9 @@ async fn a_pair_of_spenders_at_create_action() {
         told.answers(one_coin, &[&pair.apart]);
         // The same, the store holding both and the call bringing nothing.
         let pair = Pair::untaken(one_coin).await;
-        for tx in [&pair.apart, &pair.ours] {
-            pair.take(tx, insertion(0, "apart")).await;
-        }
+        pair.take(&pair.apart, insertion(0, "apart")).await;
+        let output = insertion(0, "apart");
+        pair.beside(&pair.ours, &pair.apart, output).await;
         let what = format!("(d) {of}, a coin of each named, both stored");
         let (scene, named) = (&pair.scene, [&pair.apart, &pair.ours]);
         let told = scene.action(&what, 6_000, &named, None, word).await;
@@ -568,17 +590,24 @@ async fn a_pair_of_spenders_at_create_action() {
         // Neither: both are the store's, and the call names nothing of them.
         for satoshis in [1_000, 6_000] {
             let pair = Pair::new(one_coin).await;
-            pair.take(&pair.apart, pair.scene.payment(0)).await;
-            println!("     the balance {}", balance(&pair.scene.wallet).await);
+            let output = pair.scene.payment(0);
+            pair.beside(&pair.apart, &pair.ours, output).await;
+            // The coin two payments spend is counted once.
+            let counted = balance(&pair.scene.wallet).await;
+            assert_eq!(counted, if one_coin { 4_500 } else { 8_500 });
             let what = format!("(d) {of}, neither, an action of {satoshis}");
             let told = pair.scene.action(&what, satoshis, &[], None, word).await;
             println!("     apart {}, ours {}", pair.apart.id(), pair.ours.id());
-            let picks = [&pair.ours, &pair.apart];
-            told.taken(if satoshis < 4_500 {
-                &picks[..1]
+            if satoshis < 4_500 {
+                told.taken(&[&pair.ours]);
+            } else if one_coin {
+                // No action is built over two payments that spend one coin.
+                let code = &told.body["code"];
+                assert_eq!((told.status, code), (402, &json!("INSUFFICIENT_FUNDS")));
+                told.left_nothing();
             } else {
-                &picks
-            });
+                told.taken(&[&pair.ours, &pair.apart]);
+            }
         }
     }
 }
