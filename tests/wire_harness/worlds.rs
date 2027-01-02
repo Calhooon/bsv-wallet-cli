@@ -590,6 +590,7 @@ impl World {
         let wallet = server::make_wallet_state(wallet);
         let router = server::make_router(wallet.clone(), config);
         super::trust::hold_the_harness_certificate(name, &router).await;
+        super::cases_one_offered::prepare(name, &router, &wallet).await;
         World {
             router,
             wallet,
@@ -673,6 +674,7 @@ impl World {
                     })
                     .await;
             }
+            "one-offered" | "one-offered-proof-gone" => return super::cases_one_offered::roots(),
             "broken" => {
                 sqlx::query("DROP TABLE outputs")
                     .write_on(storage)
@@ -722,6 +724,8 @@ impl World {
                 | "internalize-held"
                 | "received-rule"
                 | "received-default"
+                | "one-offered"
+                | "one-offered-proof-gone"
         ) {
             arc_stub(arc_posts).await
         } else {
