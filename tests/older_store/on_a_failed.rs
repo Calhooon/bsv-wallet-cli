@@ -27,6 +27,10 @@ use tower::ServiceExt;
 
 use super::*;
 
+/// What holds a payment, what completes it, and which bytes are used (#746).
+#[path = "kept_and_mined.rs"]
+mod kept_and_mined;
+
 /// A block for C, and its height.
 const C_AT: u32 = 700_301;
 /// P, before it failed.
@@ -148,7 +152,7 @@ impl Over {
                 .unwrap();
         // A coin's age is the clock's.
         let mut text = text.replace('\n', "\\n");
-        for age in ["\"ageMinutes\":", ", made, "] {
+        for age in ["\"ageMinutes\":", ", made, ", ", received, "] {
             let said = text.split(age).map(str::to_string).enumerate();
             let said = said.map(|(at, rest)| match at {
                 0 => rest,
