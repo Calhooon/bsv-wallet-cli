@@ -11,6 +11,7 @@ use bsv_sdk::script::{LockingScript, UnlockingScript};
 use bsv_sdk::transaction::{Beef, MerklePath, Transaction, TransactionInput, TransactionOutput};
 use bsv_sdk::wallet::{Counterparty, KeyDeriver, Protocol, SecurityLevel};
 
+use super::first_spend::Held;
 use super::*;
 
 /// The stranger's block.
@@ -19,6 +20,12 @@ const AT: u32 = 700_301;
 const LOOKED: &str = "sharedCoinsRecorded";
 /// The library's warning where the records cannot be written.
 const NOT_RECORDED: &str = "shared_coin_records_not_written";
+/// What an opening writes of the pair.
+const OF_THE_PAIR: &str = "DELETE FROM monitor_events WHERE event = 'sharedCoinsRecorded' \
+    OR (event = 'inputHeldByAnother' AND details LIKE '%\"coin\"%')";
+/// The records of the pair and the marks, before that and after.
+const NOT_YET: (usize, usize) = (0, 0);
+const RECORDED: (usize, usize) = (2, 1);
 const TO: &str = "1BitcoinEaterAddressDontSendf59kuE";
 
 /// The derivation this wallet's deposit address is made with.
@@ -104,12 +111,24 @@ impl Paired {
         (sum, took, said.contains(NOT_RECORDED))
     }
 
-    /// The records of coins two want, and the marks.
+    /// The store as the version before this rule leaves it: its bytes indexed
+    /// and its other records written, and none of the pair.
+    async fn unrecorded() -> Self {
+        let paired = Self::left().await;
+        paired.balance();
+        paired.old.sql(OF_THE_PAIR).await;
+        assert_eq!(paired.records().await, NOT_YET);
+        paired
+    }
+
+    /// The records of the pair, and the marks.
     async fn records(&self) -> (usize, usize) {
+        let held = self.old.records().await;
         let marks = self.old.rows().await;
         let marks = marks["monitor_events"].iter();
         let marks = marks.filter(|row| row.contains(LOOKED)).count();
-        (self.old.records().await.len(), marks)
+        let of_the_pair = held.iter().filter(|row| row.contains("\"coin\""));
+        (of_the_pair.count(), marks)
     }
 
     /// The payments the last action made is built on.
@@ -126,63 +145,129 @@ impl Paired {
     }
 }
 
-/// The first opening, the second, and one beside another program's write.
+/// The first opening records the pair and changes no row that was there; the
+/// balance is the good coin's 4,000 and A's 5,000, and was B's 6,000 more. The
+/// second opening writes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_old_pair_is_recorded_once_and_counted_once() {
     let paired = Paired::left().await;
     let before = paired.old.rows().await;
-    println!("before: {} records", paired.old.records().await.len());
-    let (sum, took, _) = paired.balance();
-    println!(
-        "the first opening: {sum}, {took:?}, {:?}",
-        paired.records().await
-    );
+    assert_eq!(paired.records().await, NOT_YET);
+    let (sum, _, warned) = paired.balance();
+    assert_eq!((sum.as_str(), warned), ("9000", false));
+    assert_eq!(paired.records().await, RECORDED);
     let first = paired.old.rows().await;
     for (table, rows) in &before {
-        let kept = |row: &&String| !first[table].iter().any(|now| now.starts_with(*row));
-        println!(
-            "{table}: changed {:?}",
-            rows.iter().filter(kept).collect::<Vec<_>>()
-        );
+        // A later version's columns stand after the row's own.
+        let now = &first[table];
+        let kept = |row: &String| now.iter().any(|now| now.starts_with(row.as_str()));
+        assert!(rows.iter().all(kept), "{table}: {rows:#?}\n{now:#?}");
+        // The records, and how far the index of inputs was read.
+        if !["monitor_events", "monitor_state"].contains(&table.as_str()) {
+            assert_eq!(now.len(), rows.len(), "{table}");
+        }
     }
-    let (sum, took, _) = paired.balance();
-    println!(
-        "the second opening: {sum}, {took:?}, {:?}",
-        paired.records().await
-    );
-    println!(
-        "the second wrote nothing: {}",
-        paired.old.rows().await == first
-    );
-
-    // As an earlier version leaves it, beside another program's write.
-    paired.old.sql("DELETE FROM monitor_events").await;
-    let mut write = paired.old.raw().await;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut write)
-        .await
-        .unwrap();
-    let (sum, took, warned) = paired.balance();
-    println!("beside a write: {sum}, {took:?}, warned {warned}");
-    sqlx::query("ROLLBACK").execute(&mut write).await.unwrap();
-    println!("{:?}", paired.records().await);
-    let (sum, _, warned) = paired.balance();
-    println!(
-        "the next: {sum}, warned {warned}, {:?}",
-        paired.records().await
-    );
+    assert_eq!(paired.balance().0, "9000");
+    assert_eq!(paired.old.rows().await, first, "the second writes nothing");
 }
 
-/// The commands that spend: each on a store of its own.
+/// An opening beside another program's write is not stopped: it warns, and
+/// counts both. The next one records the pair, and writes nothing else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn beside_a_write_the_pair_is_left_to_the_next_opening() {
+    let paired = Paired::unrecorded().await;
+    let before = paired.old.rows().await;
+    let write = Held::on(&paired.old).await;
+    let (sum, took, warned) = paired.balance();
+    write.let_go().await;
+    assert_eq!((sum.as_str(), warned), ("15000", true));
+    assert!(took < AT_ONCE, "{took:?}");
+    assert_eq!(paired.old.rows().await, before);
+
+    let (sum, _, warned) = paired.balance();
+    assert_eq!((sum.as_str(), warned), ("9000", false));
+    assert_eq!(paired.records().await, RECORDED);
+    let mut after = paired.old.rows().await;
+    let events = "monitor_events".to_string();
+    after.insert(events.clone(), before[&events].clone());
+    assert_eq!(after, before, "the records alone");
+}
+
+/// THE WINDOW: a process that opened beside that write reads the store as the
+/// version before this rule did for as long as it runs, the write long ended.
+/// It counts and lists both; a payment only the two together cover is built
+/// over both, and posted; and making it records nothing of the pair. The next
+/// opening does, and what is built on B waits with it: nothing is counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wallet_that_opened_beside_a_write_counts_both_until_the_next_opening() {
+    let paired = Paired::unrecorded().await;
+    let write = Held::on(&paired.old).await;
+    let served = paired.old.start();
+    served.says(NOT_RECORDED).await;
+    write.let_go().await;
+    served.answers().await;
+
+    let coin = |txid: &str, satoshis| (format!("{txid}.0"), satoshis);
+    let (a, b) = (coin(&paired.a, 5_000), coin(&paired.b, 6_000));
+    let mut both = vec![a, b, coin(G, 4_000)];
+    both.sort();
+    assert_eq!(served.listed().await, both);
+    let counted = paired.old.balance_beside_a_write().await;
+    assert_eq!(counted, "15000 satoshis");
+    assert_eq!(paired.records().await, NOT_YET);
+
+    let (status, body) = served.pay(10_500).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["sendWithResults"][0]["status"], "unproven", "{body}");
+    assert_eq!(paired.paid_from().await, ["A", "B", "G"]);
+    assert_eq!(paired.old.posts.lock().unwrap().len(), 1);
+    assert_eq!(paired.records().await, NOT_YET);
+    assert_eq!(served.pay(1_000).await.0, 200, "from its change");
+    assert_eq!(paired.records().await, NOT_YET);
+    drop(served);
+
+    assert_eq!(paired.balance().0, "0");
+    assert_eq!(paired.records().await, RECORDED);
+}
+
+/// The same window in a command, which is the opening and the spend.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_that_opened_beside_a_write_spends_both() {
+    for args in [
+        vec!["drain", TO],
+        vec!["split", "--count", "2"],
+        vec!["send", TO, "10500"],
+    ] {
+        let paired = Paired::unrecorded().await;
+        let write = Held::on(&paired.old).await;
+        let mut run = paired.old.command(&args);
+        run.stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut child = run.spawn().unwrap();
+        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let warned = lines.any(|line| line.unwrap().contains(NOT_RECORDED));
+        write.let_go().await;
+        let rest: Vec<String> = lines.map_while(Result::ok).collect();
+        let done = child.wait().unwrap().success();
+        assert!(warned && done, "{args:?}: {rest:?}");
+        assert_eq!(paired.paid_from().await, ["A", "B", "G"], "{args:?}");
+        assert_eq!(paired.old.posts.lock().unwrap().len(), 1, "{args:?}");
+        assert_eq!(paired.records().await, NOT_YET, "{args:?}");
+    }
+}
+
+/// The commands that spend, each on a store of its own whose first opening it
+/// is: the good coin and A's, never B's, by pick or by name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_command_spends_the_payment_that_waits() {
-    for what in [
-        "send 8500",
-        "send 9500",
-        "send from B",
-        "split from B",
-        "split",
-        "drain",
+    const WAITS: &str = "another payment of this wallet spends the same coin";
+    const NAMED: &str = "spends an input that another transaction of the wallet spends";
+    for (what, refusal) in [
+        ("send 8500", None),
+        ("split", None),
+        ("drain", None),
+        ("send 9500", Some(WAITS)),
+        ("send from B", Some(NAMED)),
+        ("split from B", Some(NAMED)),
     ] {
         let paired = Paired::left().await;
         let b = format!("{}:0", paired.b);
@@ -195,10 +280,9 @@ async fn no_command_spends_the_payment_that_waits() {
             _ => vec!["drain", TO],
         };
         let (done, _, said) = paired.old.run(&args);
-        let said = said.replace(&paired.a, "A").replace(&paired.b, "B");
-        println!(
-            "{what}: {done}, from {:?}\n{said}",
-            paired.paid_from().await
-        );
+        assert_eq!(done, refusal.is_none(), "{what}: {said}");
+        assert!(said.contains(refusal.unwrap_or_default()), "{what}: {said}");
+        let from: &[&str] = if done { &["A", "G"] } else { &[] };
+        assert_eq!(paired.paid_from().await, from, "{what}");
     }
 }

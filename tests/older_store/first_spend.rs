@@ -40,10 +40,10 @@ const A_FAULT_OF_THE_RECORDS: &str = "\
 const APP: &str = "listed.example";
 
 /// The store's write lock, held by another program.
-struct Held(SqliteConnection);
+pub(super) struct Held(SqliteConnection);
 
 impl Held {
-    async fn on(old: &Old) -> Self {
+    pub(super) async fn on(old: &Old) -> Self {
         let mut raw = old.raw().await;
         sqlx::query("BEGIN IMMEDIATE")
             .execute(&mut raw)
@@ -52,7 +52,7 @@ impl Held {
         Self(raw)
     }
 
-    async fn let_go(mut self) {
+    pub(super) async fn let_go(mut self) {
         sqlx::query("ROLLBACK").execute(&mut self.0).await.unwrap();
         self.0.close().await.unwrap();
     }
@@ -114,7 +114,7 @@ impl Old {
     }
 
     /// What `balance` prints beside another program's write.
-    async fn balance_beside_a_write(&self) -> String {
+    pub(super) async fn balance_beside_a_write(&self) -> String {
         let write = Held::on(self).await;
         let (read, _, said) = self.run(&["balance"]);
         write.let_go().await;
