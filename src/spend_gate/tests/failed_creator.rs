@@ -6,7 +6,7 @@ use super::{
     create_action, create_action_from, in_other_basket, named_input, opts, pay, served_gate_error,
     set_status, CreateActionArgs, WriteOne,
 };
-use bsv_sdk::wallet::{CreateActionOptions, CreateActionResult, SendWithResultStatus};
+use bsv_sdk::wallet::{CreateActionOptions, CreateActionResult};
 use bsv_sdk::{Txid, WalletRefusalClass};
 
 pub(super) type Answer = bsv_sdk::Result<CreateActionResult>;
@@ -192,33 +192,21 @@ pub(super) fn send_of(txid: Txid, beside: bool, delayed: bool) -> CreateActionAr
     args
 }
 
-/// THE OPENING RUN, a `sendWith` that names a payment built on a failed one.
-/// Posted at once, this door's default, the library refuses it and writes
-/// nothing. Posted later (`acceptDelayedBroadcast: true`) it reads no ancestor:
-/// the payment is queued as `sending`, and a new action beside it is signed. So
-/// this road keeps the gate's own hold until the library refuses here too.
+/// A `sendWith` that names a payment built on a failed one: posted at once or
+/// later, alone or beside a new action, the library refuses it and writes
+/// nothing.
 #[tokio::test]
-async fn the_library_queues_a_send_with_over_a_failed_creator() {
+async fn the_library_refuses_a_send_with_over_a_failed_creator() {
     for up in [true, false] {
-        for beside in [false, true] {
-            let case = format!("sendWith, spendable {}, beside {beside}", u8::from(up));
+        for (beside, later) in [(false, false), (false, true), (true, false), (true, true)] {
             let (world, txid) = prepared_on_a_failed(up).await;
             let before = all_of(&world).await;
-            let answer = library(&world, send_of(txid, beside, false), &[world.other], &[]).await;
-            println!("{case}, at once: {answer:?}");
+            let answer = library(&world, send_of(txid, beside, later), &[world.other], &[]).await;
+            let case = format!("spendable {up}, beside {beside}, later {later}: {answer:?}");
             let (class, message) = refusal(answer);
-            assert_eq!(class, WalletRefusalClass::InvalidOperation);
-            assert!(message.starts_with("Failed ancestor: "), "{message}");
+            assert_eq!(class, WalletRefusalClass::InvalidOperation, "{case}");
+            assert!(message.starts_with("Failed ancestor: "), "{case}");
             assert_eq!(all_of(&world).await, before, "{case}");
-
-            let answer = library(&world, send_of(txid, beside, true), &[world.other], &[]).await;
-            println!("{case}, later: {answer:?}");
-            let made = answer.expect("queued");
-            assert_eq!(made.tx.is_some(), beside, "{case}: a new action's bytes");
-            let sent = made.send_with_results.unwrap();
-            let sent = sent.iter().find(|sent| sent.txid == txid).unwrap();
-            assert_eq!(sent.status, SendWithResultStatus::Sending, "{case}");
-            assert_ne!(all_of(&world).await, before, "{case}: written");
         }
     }
 }
