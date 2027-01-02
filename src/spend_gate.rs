@@ -1133,23 +1133,26 @@ pub fn reference_string(reference: &[u8]) -> String {
     bsv_sdk::primitives::to_base64(reference)
 }
 
-/// Strip R1 (d)'s labels from a caller's labels, in any case or padding.
-/// Each label is the gate's record of the door's word: a caller who could
-/// write it would read as `underRule` without ever naming `allowPending`. Every door a caller's labels
-/// pass (the gate's `createAction`, the served `internalizeAction`) strips
-/// it; `signAction` takes no labels. A label is compared as the toolbox
+/// Strip R1 (d)'s labels from a caller's labels, in any case or padding: the
+/// gate's record of the door's word, and the library's own word in either of
+/// its forms, whatever follows its colon. A caller who could write the first
+/// would read as `underRule` without ever naming `allowPending`, and one who
+/// could write the second would spend a received coin below its proof. Every
+/// door a caller's labels pass (the gate's `createAction`, one that only sends
+/// among them, the served `internalizeAction`) strips them; `signAction` takes
+/// no labels. A label is compared as the toolbox
 /// stores it, through the toolbox's own normalization
 /// ([`normalize_label`], toolbox 0.14.0-beta.5 `src/wallet/label.rs:62`,
 /// public since toolbox #505): a padding the toolbox trims and this strip
 /// kept would be stored as the gate's own label.
 pub fn strip_rule_label(labels: &mut Option<Vec<String>>) {
     if let Some(labels) = labels.as_mut() {
+        let library = normalize_label(TOOLBOX_RECEIVED_LABEL);
         labels.retain(|l| {
             let stored = normalize_label(l);
-            coin_of_label(&stored).is_none()
-                && ![RECEIVED_PENDING_LABEL, TOOLBOX_RECEIVED_LABEL]
-                    .iter()
-                    .any(|rule| stored == rule.to_lowercase())
+            let after = stored.strip_prefix(&library);
+            let librarys = after.is_some_and(|rest| rest.is_empty() || rest.starts_with(':'));
+            !librarys && stored != RECEIVED_PENDING_LABEL && coin_of_label(&stored).is_none()
         });
     }
 }
@@ -2285,6 +2288,7 @@ pub async fn create_action<V: WalletServices + Send + Sync + 'static>(
     let named = send_with::Named::admit(coins, wallet.services(), opts, &args).await?;
     named.give_to(&mut args);
     let made = if send_with::only_sends(&args) {
+        strip_rule_label(&mut args.labels);
         send_with::send(wallet, args, originator).await
     } else {
         build(coins, wallet, args, originator, opts).await

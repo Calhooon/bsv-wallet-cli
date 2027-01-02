@@ -394,7 +394,8 @@ fn internalize_strips_the_gate_rule_label() {
         "tx": [1, 2, 3],
         "outputs": [],
         "description": "a payment",
-        "labels": ["spend-gate:received-pending", "invoice", " Spend-Gate:received-pending"]
+        "labels": ["spend-gate:received-pending", "invoice", " Spend-Gate:received-pending",
+            "underReceivedRule:xyz", format!(" UNDERRECEIVEDRULE:{}", "AB".repeat(32))]
     }))
     .unwrap();
     let args = internalize_args(req);

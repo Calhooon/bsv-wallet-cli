@@ -536,7 +536,13 @@ async fn under_the_scoped_word_only_the_named_received_coin_is_selected() {
 async fn a_callers_own_received_rule_label_does_not_get_the_coin() {
     let (wallet, received) = one_received().await;
     take_at(wallet.storage(), ReceivedTake::NodeCounted).await;
+    let for_this_payment = format!("underReceivedRule:{received}");
+    let padded = format!(" UnderReceivedRule:{}\t", received.to_uppercase());
     let forged = [
+        &for_this_payment,
+        &padded,
+        "underReceivedRule:xyz",
+        "underReceivedRule:",
         TOOLBOX_RECEIVED_LABEL,
         "underreceivedrule",
         "UNDERRECEIVEDRULE",
