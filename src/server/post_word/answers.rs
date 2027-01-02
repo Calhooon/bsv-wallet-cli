@@ -72,15 +72,20 @@ pub fn posts(history: &str, txid: &str) -> Vec<Post> {
         .flatten()
         .filter_map(|note| post_of(note, txid))
         .collect();
-    heed_the_record(&mut posts, &history["posts"]);
+    // A history from before the record is read by its notes alone.
+    if history["posts"].is_object() {
+        heed_the_record(&mut posts, &history["posts"]);
+    }
     posts
 }
 
 /// Whether `record`, what the library keeps of the posts, says that `name`
 /// keeps nothing after the last of them. Not while a post has not reported,
-/// nor where an earlier version wrote no such word.
+/// nor where an earlier version wrote no such word, nor of a service whose
+/// answer is no text (the library's own reading).
 fn keeps_nothing(record: &Value, name: &str) -> bool {
-    record["dirty"] == false && record["words"][name]["keepsNothing"] == true
+    let word = &record["words"][name];
+    record["dirty"] == false && word["answer"].is_string() && word["keepsNothing"] == true
 }
 
 /// A refusal of a service that `record` does not say keeps nothing is
@@ -201,14 +206,15 @@ fn answer(result: &PostBeefResult, txid: &str) -> Answer {
 /// answered a definitive refusal, and every one on the library's record keeps
 /// nothing, one an earlier post alone went to among them: the one state in
 /// which nobody holds a payment no broadcaster took. False for a post nobody
-/// answered, for one with a fault or a silence beside a refusal, and when the
-/// history records no post.
+/// answered, for one with a fault or a silence beside a refusal, when the
+/// history records no post, and where the library's record is absent or a post
+/// on it has not reported.
 #[must_use]
 pub fn every_broadcaster_refused(history: &str, txid: &str) -> bool {
     let read = serde_json::from_str::<Value>(history).unwrap_or_default();
     let record = &read["posts"];
     let mut on_record = record["words"].as_object().into_iter().flatten();
-    if !on_record.all(|(name, _)| keeps_nothing(record, name)) {
+    if record["dirty"] != false || !on_record.all(|(name, _)| keeps_nothing(record, name)) {
         return false;
     }
     posts(history, txid).last().is_some_and(|post| {
@@ -449,17 +455,22 @@ mod tests {
         assert!(!every_broadcaster_refused(&out.replace("false", "true"), T));
     }
 
-    /// A record of an earlier version: the notes and no `posts`, or words
-    /// with no `keepsNothing`. Nobody is known to have let the payment go.
+    /// A record of an earlier version: the notes and no `posts` (read as they
+    /// stand: nobody is silent), or words with no `keepsNothing`, or with one
+    /// beside no answer. Nobody is known to have let the payment go.
     #[test]
     fn a_record_that_does_not_say_who_keeps_nothing_ends_nothing() {
         let notes = [process_post(0, &[refused("arcade")])];
-        let word = json!({"dirty": false, "words": {"arcade": {"answer": "465"}}});
-        for old in [
-            json!({"notes": notes}),
-            json!({"notes": notes, "posts": word}),
+        let none = json!({"notes": notes}).to_string();
+        assert!(!every_broadcaster_refused(&none, T), "{none}");
+        assert_eq!(unanswered(&none, T), [], "{none}");
+        for word in [
+            json!({"answer": "465"}),
+            json!({"answer": null, "keepsNothing": true}),
         ] {
-            let old = old.to_string();
+            let record = json!({"dirty": false, "words": {"arcade": word}});
+            assert!(!keeps_nothing(&record, "arcade"), "{record}");
+            let old = json!({"notes": notes, "posts": record}).to_string();
             assert!(!every_broadcaster_refused(&old, T), "{old}");
             let silent = unanswered(&old, T);
             assert_eq!((silent.len(), silent[0].since), (1, at(0)), "{old}");
