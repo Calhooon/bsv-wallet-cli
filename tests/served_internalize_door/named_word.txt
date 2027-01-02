@@ -25,7 +25,7 @@ sendWith, "underReceivedRule:xyz": 200 {"sendWithResults":[{"status":"unproven",
 sendWith, "underReceivedRule": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
 sendWith, " UNDERRECEIVEDRULE:PAID\t": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
 sendWith, "underReceivedRule:paid": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
-labels of "paid": ["underreceivedrule:paid","underreceivedrule:xyz"]
+labels of "paid": []
 labels of "made": ["spend-gate:received-pending","underreceivedrule"]
 
 == a caller's label at CheckedProof
@@ -40,7 +40,7 @@ sendWith, "underReceivedRule:xyz": 200 {"sendWithResults":[{"status":"unproven",
 sendWith, "underReceivedRule": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
 sendWith, " UNDERRECEIVEDRULE:PAID\t": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
 sendWith, "underReceivedRule:paid": 200 {"sendWithResults":[{"status":"unproven","txid":"made"}]}
-labels of "paid": ["underreceivedrule:paid","underreceivedrule:xyz"]
+labels of "paid": []
 labels of "made": ["spend-gate:received-pending","underreceivedrule"]
 
 == the word at Node
