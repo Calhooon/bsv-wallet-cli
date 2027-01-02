@@ -28,6 +28,9 @@ mod one_offered;
 const FORM: &str = "006a04636674780101";
 /// The refusal of a coin another transaction of the bundle spends.
 const TWICE: &str = "the parent has no unspent output at vout 0";
+/// The refusal of a coin named of a transaction that waits beside another.
+const WAITS: &str = "is not spendable: its transaction, or one it is built on, spends an input \
+                     that another transaction of the wallet spends, or is built on one that ended";
 /// The refusal of a confiscation transaction with no proof, and of its coin
 /// spent within 1,000 blocks.
 const NOT_JUDGED: &str = "input 0 not judged: this is a confiscation transaction, valid only on \
@@ -149,10 +152,11 @@ impl Told {
 }
 
 impl Told {
-    /// Refused where the two spend one coin, else the action that took `coins`.
-    fn answers(&self, one_coin: bool, coins: &[&Transaction]) {
+    /// Refused in `words` where the two spend one coin, else the action that
+    /// took `coins`.
+    fn answers(&self, one_coin: bool, words: &str, coins: &[&Transaction]) {
         if one_coin {
-            self.refused(TWICE);
+            self.refused(words);
         } else {
             self.taken(coins);
         }
@@ -526,7 +530,8 @@ impl Pair {
 }
 
 /// (d) Two spenders of one coin at `createAction`: the call brings one, names
-/// one, or neither: refused where it brings or names one, and an action of the
+/// one, or neither: refused where it brings or names one, a named one by name,
+/// and an action of the
 /// store's own two is given the coin of the one that is offered alone. (e) Without the caller's word
 /// this wallet's gate answers first for a named coin no block holds.
 #[tokio::test]
@@ -543,7 +548,7 @@ async fn a_pair_of_spenders_at_create_action() {
         let told = scene
             .action(&what, 6_000, &[&pair.apart], Some(beef), word)
             .await;
-        told.answers(one_coin, &[&pair.ours]);
+        told.answers(one_coin, WAITS, &[&pair.ours]);
 
         // Its bytes alone come, and the store holds both.
         let pair = Pair::stored(one_coin).await;
@@ -551,7 +556,7 @@ async fn a_pair_of_spenders_at_create_action() {
         let what = format!("(d) {of}, its bytes brought, both stored");
         let scene = &pair.scene;
         let told = scene.action(&what, 1_000, &[], Some(beef), word).await;
-        told.answers(one_coin, &[&pair.ours]);
+        told.answers(one_coin, TWICE, &[&pair.ours]);
 
         // Its coin is named, and the store holds both.
         let pair = Pair::stored(one_coin).await;
@@ -563,7 +568,7 @@ async fn a_pair_of_spenders_at_create_action() {
         told.left_nothing();
         let what = format!("(d) {of}, named, the pick adds ours");
         let told = pair.scene.action(&what, 6_000, &named, None, word).await;
-        told.answers(one_coin, &[&pair.apart, &pair.ours]);
+        told.answers(one_coin, WAITS, &[&pair.apart, &pair.ours]);
 
         // A coin of each is named, the store holding one and the call
         // bringing both.
@@ -576,7 +581,7 @@ async fn a_pair_of_spenders_at_create_action() {
         let told = scene
             .action(&what, 6_000, &named, Some(bundle(&rows)), word)
             .await;
-        told.answers(one_coin, &[&pair.apart]);
+        told.answers(one_coin, WAITS, &[&pair.apart]);
         // The same, the store holding both and the call bringing nothing.
         let pair = Pair::untaken(one_coin).await;
         pair.take(&pair.apart, insertion(0, "apart")).await;
@@ -585,7 +590,7 @@ async fn a_pair_of_spenders_at_create_action() {
         let what = format!("(d) {of}, a coin of each named, both stored");
         let (scene, named) = (&pair.scene, [&pair.apart, &pair.ours]);
         let told = scene.action(&what, 6_000, &named, None, word).await;
-        told.answers(one_coin, &named);
+        told.answers(one_coin, WAITS, &named);
 
         // Neither: both are the store's, and the call names nothing of them.
         for satoshis in [1_000, 6_000] {

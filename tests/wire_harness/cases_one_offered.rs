@@ -103,6 +103,19 @@ fn over_the_coin(seed: u8, at: u32, satoshis: u64) -> Req {
     post("/createAction", body)
 }
 
+/// An unsigned action that names the coin of `tx`, which no block holds, and
+/// brings it over its maker, in the block `at`.
+fn names_the_coin_of(tx: &Transaction, maker: &Transaction, at: u32) -> Req {
+    let coin = json!({"outpoint": format!("{}.0", tx.id()), "unlockingScriptLength": 107,
+        "inputDescription": "a coin it names"});
+    let body = json!({"description": "wire one offered", "inputs": [coin],
+        "inputBEEF": beef(maker, at, Some(tx)).to_binary().unwrap(),
+        "allowPending": "received",
+        "outputs": [{"lockingScript": P2PKH, "satoshis": 500,
+            "outputDescription": "an output"}]});
+    post("/createAction", body)
+}
+
 /// What a world holds before its first row: [`PAIR`] the mined spender, in a
 /// basket of the caller's; [`TAKEN_BACK`] the payment, its mined child and an
 /// action built on the child and posted, the child's block replaced after.
@@ -182,6 +195,19 @@ pub(crate) async fn record(r: &mut Recorder) {
         let message = refused.value("/message");
         assert!(message.as_str().unwrap().ends_with(&why), "{message}");
     }
+
+    // A coin named, asked of the transaction that made it.
+    let stranger = |seed| spend(&maker(seed), 0, &[(7_000, anyone())]);
+    for (name, seed, at, why) in [
+        ("namedWaits", 0xf9, AT[0], "or is built on one that ended"),
+        ("namedBesideMined", 0xfa, AT[1], "which is mined"),
+    ] {
+        let request = names_the_coin_of(&stranger(seed), &maker(seed), at);
+        let refused = r.case(&format!("createAction.{name}"), PAIR, request).await;
+        assert_eq!(refused.value("/code"), "VALIDATION_ERROR");
+        let message = refused.value("/message");
+        assert!(message.as_str().unwrap().ends_with(why), "{message}");
+    }
 }
 
 /// The manifest's notes of these rows.
@@ -192,6 +218,8 @@ pub(crate) fn notes() -> Vec<(String, String)> {
         ("334-createAction.secondToFirst.json", "#746: an action that names the coin 332's spends and that 332's own coin would pay for: 400 VALIDATION_ERROR, the coin is spent in the bundle, nothing reserved. New."),
         ("335-createAction.secondToMined.json", "#746: an action that names a coin a mined transaction of the wallet spends: 400 VALIDATION_ERROR naming that one, `which is mined`, nothing reserved. New."),
         ("336-createAction.secondToItsOwn.json", "#746: an action that names a coin spent by a payment that what pays for it is built on, whose child's block was replaced since: 400 VALIDATION_ERROR naming that payment, `which it is built on`, nothing reserved. New."),
+        ("337-createAction.namedWaits.json", "#746: an action that names a coin of a transaction it brings, in no block, that spends the coin 332's payment spends: 400 VALIDATION_ERROR naming the input and the coin, whose transaction would wait beside 332's; nothing written. New; recorded last, so no file before it moves."),
+        ("338-createAction.namedBesideMined.json", "#746: the same where a mined transaction of the wallet spends that coin: 400 VALIDATION_ERROR naming the coin spent and the mined one, `which is mined`; nothing written. New."),
     ]
     .map(|(file, why)| (file.to_string(), why.to_string()))
     .to_vec()

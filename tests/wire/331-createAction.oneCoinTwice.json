@@ -255,7 +255,7 @@
     },
     "json": {
       "code": "VALIDATION_ERROR",
-      "message": "spend refused at offset 268, input 0 of c911feaf7915803567726bd5e94cea1b6134a67fd2cf375397fb28f0d955b991: the parent has no unspent output at vout 0"
+      "message": "Validation error: inputs[1]: output c911feaf7915803567726bd5e94cea1b6134a67fd2cf375397fb28f0d955b991.0 is not spendable: the input dc402a025c3fda61c08e8162aeb04b40a16b8adff8e93c73809dbf42a5d7f3bb.0 of its transaction, or of one it is built on, is spent by 2c17334fd06fa4deaac078635819c3101cdfe74307cebbf13f871b7c8fb14fee, which is mined"
     }
   }
 }

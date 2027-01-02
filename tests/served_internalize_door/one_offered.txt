@@ -117,7 +117,7 @@ first: 200 {"accepted":true}
 second, in a basket: 400 {"code":5,"isError":true,"message":"{waits}","reviewActionResults":[{"competingTxs":["first"],"status":"doubleSpend","txid":"second"}],"sendWithResults":[{"status":"sending","txid":"second"}],"txid":"second"}
 the basket: 200 {"outputs":[],"totalOutputs":0}
 named in inputs under None: 403 {"code":"INPUT_NOT_OFFERED","held":[{"ageMinutes":0,"origin":"received","outpoint":"second.0","reason":"depth 1: 0 blocks; received, no proof; offered under allowPending: received","satoshis":4500,"word":"seen"}],"message":"Access denied: an input the spend guard does not offer (1 coin(s) held back)\n  second.0 4500 sats: seen, received, 0 min old: depth 1: 0 blocks; received, no proof; offered under allowPending: received","offeredSatoshis":0}
-named in inputs under Some("received"): 200 unsigned, takes [second.0]
+named in inputs under Some("received"): 400 {"code":"VALIDATION_ERROR","message":"Validation error: inputs[0]: output second.0 is not spendable: its transaction, or one it is built on, spends an input that another transaction of the wallet spends, or is built on one that ended"}
 
 == sendWith
 second: 200 {"accepted":true}
