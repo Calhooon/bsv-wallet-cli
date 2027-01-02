@@ -1,0 +1,81 @@
+== a rival's proof
+T1 failed/doubleSpend holds G.0 | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected network=rejected
+GET /tx: 200 {"evidence":null,"height":null,"reask":null,"txid":"T1","word":"built"}
+listActions C=unproven FUND=completed G=completed | listOutputs  | balance exit 0 {"heldByBeatenPayments":{"count":1,"satoshis":0},"satoshis":0}
+abortAction: 400 {"code":"VALIDATION_ERROR","message":"Invalid transaction status: cannot abort action: action with status 'failed' cannot be aborted"}
+== built on a failed payment, then it is mined
+P failed, 5000, noSend: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":_,"origin":"made","outpoint":"C.2","reason":"dead lineage: ancestor P failed","satoshis":10000,"word":"unknown"},{"ageMinutes":_,"origin":"made","outpoint":"C.1","reason":"dead lineage: ancestor P failed","satoshis":7831,"word":"unknown"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 5020, have 4000; 4000 sats offered, 2 coin(s) held back)\n  C.2 10000 sats: unknown, made, _ min old: dead lineage: ancestor P failed\n  C.1 7831 sats: unknown, made, _ min old: dead lineage: ancestor P failed","offeredSatoshis":4000} | no action | nothing written | nothing posted
+P mined: 200 {"action":"ProofIngested","ok":true}
+  listActions C=unproven FUND=completed G=completed P=completed | listOutputs C.1:7831 C.2:10000 G.0:4000 | balance exit 0 {"satoshis":21831}
+  then 5000, noSend: SIGNED, a bundle of C+G+P+T1 | T1 nosend/nosend holds C.1 C.2 G.0 | wrote action_records 0->1, origin_spends 0->1, outputs 8->11, proven_tx_reqs 2->3, tracker_states 0->1, transactions 4->5, tx_inputs 5->8 | nothing posted
+== failed, then mined
+the callback door, failed: T1 failed/invalid holds nothing
+  listActions C=unproven FUND=completed G=completed | listOutputs G.0:4000 | balance exit 0 {"satoshis":4000}
+the callback door, mined: 200 {"action":"ProofIngested","ok":true} | T1 completed/completed holds G.0
+  listActions C=unproven FUND=completed G=completed T1=completed | listOutputs T1.1:2977 | balance exit 0 {"satoshis":2977}
+  then 2000, noSend: SIGNED, a bundle of T1+T2 | T1 completed/completed holds G.0; T2 nosend/nosend holds T1.1 | wrote action_records 1->2, origin_spends 1->2, outputs 10->12, proven_tx_reqs 3->4, tracker_states 1->2, transactions 5->6, tx_inputs 6->7 | nothing posted
+the proof pass, failed: T1 failed/invalid holds nothing
+  listActions C=unproven FUND=completed G=completed | listOutputs G.0:4000 | balance exit 0 {"satoshis":4000}
+the proof pass, mined: errors [] | T1 failed/invalid holds nothing
+  listActions C=unproven FUND=completed G=completed | listOutputs G.0:4000 | balance exit 0 {"satoshis":4000}
+  then 2000, noSend: SIGNED, a bundle of G+T2 | T1 failed/invalid holds nothing; T2 nosend/nosend holds G.0 | wrote action_records 1->2, origin_spends 1->2, outputs 10->12, proven_tx_reqs 3->4, tracker_states 1->2, transactions 5->6, tx_inputs 6->7 | nothing posted
+the proof pass, its request still nosend, failed: T1 failed/nosend holds nothing
+  listActions C=unproven FUND=completed G=completed | listOutputs G.0:4000 | balance exit 0 {"satoshis":4000}
+the proof pass, its request still nosend, mined: errors [] | T1 failed/nosend holds nothing
+  listActions C=unproven FUND=completed G=completed | listOutputs G.0:4000 | balance exit 0 {"satoshis":4000}
+  then 2000, noSend: SIGNED, a bundle of G+T2 | T1 failed/nosend holds nothing; T2 nosend/nosend holds G.0 | wrote action_records 1->2, origin_spends 1->2, outputs 10->12, proven_tx_reqs 3->4, tracker_states 1->2, transactions 5->6, tx_inputs 6->7 | nothing posted
+== held, then mined
+held: upgrade open | T1 failed/invalid holds G.0 | listActions C=unproven FUND=completed G=completed | listOutputs  | balance exit 0 {"heldByRefusedPayments":{"count":1,"satoshis":4000},"satoshis":0}
+mined: 200 {"action":"ProofIngested","ok":true} | upgrade open
+the close step: ended 1 | upgrade ended by proof | T1 completed/completed holds G.0 | listActions C=unproven FUND=completed G=completed T1=completed | listOutputs T1.1:2977 | balance exit 0 {"satoshis":2977}
+then 2000, noSend: SIGNED, a bundle of T1+T2 | T1 completed/completed holds G.0; T2 nosend/nosend holds T1.1 | wrote action_records 1->2, origin_spends 1->2, outputs 10->12, proven_tx_reqs 3->4, tracker_states 1->2, transactions 5->6, tx_inputs 6->7 | nothing posted
+== internalizeAction of a failed payment
+with no proof: 400 {"code":"VALIDATION_ERROR","message":"Validation error: Target transaction of internalizeAction has invalid status: Failed"} | T1 failed/invalid holds nothing
+  listActions C=unproven FUND=completed G=completed | listOutputs G.0:4000 | balance exit 0 {"satoshis":4000}
+with its proof: 400 {"code":"VALIDATION_ERROR","message":"Validation error: Target transaction of internalizeAction has invalid status: Failed"} | T1 failed/invalid holds nothing
+  listActions C=unproven FUND=completed G=completed | listOutputs G.0:4000 | balance exit 0 {"satoshis":4000}
+== no right copy
+the library, G alone: Unspendable coin: G.0: its stored ancestry is incomplete, ancestor(s) not stored: [G]; createAction fetches none, and the wallet's other coins do not cover the action | no action | nothing written | nothing posted
+the library, G beside C: SIGNED, a bundle of C+FUND+P+T1 | T1 nosend/nosend holds C.1 C.2 | wrote action_records 0->1, outputs 8->11, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->7 | nothing posted
+the library, C named: Draft refused: the source transaction of input 0 is not in hand: C.1; the action is released | no action | nothing written | nothing posted
+G alone, noSend: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":_,"origin":"received","outpoint":"G.0","reason":"the store holds no bytes that hash to this txid","satoshis":4000,"word":"unknown"},{"ageMinutes":_,"origin":"made","outpoint":"C.2","reason":"dead lineage: ancestor P failed","satoshis":10000,"word":"unknown"},{"ageMinutes":_,"origin":"made","outpoint":"C.1","reason":"dead lineage: ancestor P failed","satoshis":7831,"word":"unknown"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 1005, have 0; 0 sats offered, 3 coin(s) held back)\n  G.0 4000 sats: unknown, received, _ min old: the store holds no bytes that hash to this txid\n  C.2 10000 sats: unknown, made, _ min old: dead lineage: ancestor P failed\n  C.1 7831 sats: unknown, made, _ min old: dead lineage: ancestor P failed","offeredSatoshis":0} | no action | nothing written | nothing posted
+G beside C, noSend: SIGNED, a bundle of C+FUND+P+T1 | T1 nosend/nosend holds C.1 C.2 | wrote action_records 0->1, origin_spends 0->1, outputs 8->11, proven_tx_reqs 2->3, tracker_states 0->1, transactions 4->5, tx_inputs 5->7 | nothing posted
+C named, noSend: 409 {"code":"CONFLICT","message":"Draft refused: the source transaction of input 0 is not in hand: C.1; the action is released"} | no action | nothing written | nothing posted
+G alone, at once: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":_,"origin":"received","outpoint":"G.0","reason":"the store holds no bytes that hash to this txid","satoshis":4000,"word":"unknown"},{"ageMinutes":_,"origin":"made","outpoint":"C.2","reason":"dead lineage: ancestor P failed","satoshis":10000,"word":"unknown"},{"ageMinutes":_,"origin":"made","outpoint":"C.1","reason":"dead lineage: ancestor P failed","satoshis":7831,"word":"unknown"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 1005, have 0; 0 sats offered, 3 coin(s) held back)\n  G.0 4000 sats: unknown, received, _ min old: the store holds no bytes that hash to this txid\n  C.2 10000 sats: unknown, made, _ min old: dead lineage: ancestor P failed\n  C.1 7831 sats: unknown, made, _ min old: dead lineage: ancestor P failed","offeredSatoshis":0} | no action | nothing written | nothing posted
+G beside C, at once: SIGNED, a bundle of C+FUND+P+T1, sendWith T1 unproven | T1 unproven/unmined holds C.1 C.2 | wrote action_records 0->3, broadcast_prefs 0->1, broadcast_seen 5->7, origin_spends 0->1, outputs 8->11, proven_tx_reqs 2->3, tracker_states 0->1, transactions 4->5, tx_inputs 5->7 | POSTED C+FUND+P+T1
+C named, at once: 409 {"code":"CONFLICT","message":"Draft refused: the source transaction of input 0 is not in hand: C.1; the action is released"} | no action | nothing written | nothing posted
+G alone, unsigned: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":_,"origin":"received","outpoint":"G.0","reason":"the store holds no bytes that hash to this txid","satoshis":4000,"word":"unknown"},{"ageMinutes":_,"origin":"made","outpoint":"C.2","reason":"dead lineage: ancestor P failed","satoshis":10000,"word":"unknown"},{"ageMinutes":_,"origin":"made","outpoint":"C.1","reason":"dead lineage: ancestor P failed","satoshis":7831,"word":"unknown"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 1005, have 0; 0 sats offered, 3 coin(s) held back)\n  G.0 4000 sats: unknown, received, _ min old: the store holds no bytes that hash to this txid\n  C.2 10000 sats: unknown, made, _ min old: dead lineage: ancestor P failed\n  C.1 7831 sats: unknown, made, _ min old: dead lineage: ancestor P failed","offeredSatoshis":0} | no action | nothing written | nothing posted
+G beside C, unsigned: an unsigned action | T1 unsigned/none holds C.1 C.2 | wrote origin_spends 0->1, outputs 8->11, transactions 4->5 | nothing posted
+C named, unsigned: 409 {"code":"CONFLICT","message":"Draft refused: the source transaction of input 0 is not in hand: C.1; the action is released"} | T1 failed/none holds nothing | wrote action_records 0->1, outputs 8->11, transactions 4->5 | nothing posted
+the library, no copy of T1, sendWith alone: Validation error: txid mismatch: provided T1, computed from raw_tx: FUND | T1 nosend/nosend holds G.0 | nothing written | nothing posted
+  abortAction: 200 {"aborted":true} | T1 failed/invalid holds nothing | wrote action_records 1->1, outputs 10->10, proven_tx_reqs 3->3, transactions 5->5 | nothing posted
+  listActions C=unproven FUND=completed G=completed | listOutputs G.0:4000 | balance exit 0 {"satoshis":4000}
+the library, one copy of T1, sendWith alone: Validation error: txid mismatch: provided T1, computed from raw_tx: FUND | T1 nosend/nosend holds G.0 | nothing written | nothing posted
+  abortAction: 200 {"aborted":true} | T1 failed/invalid holds nothing | wrote action_records 1->1, outputs 10->10, proven_tx_reqs 3->3, transactions 5->5 | nothing posted
+  listActions C=unproven FUND=completed G=completed | listOutputs G.0:4000 | balance exit 0 {"satoshis":4000}
+no copy of T1, sendWith alone: 400 {"code":"VALIDATION_ERROR","message":"Invalid argument: sendWith names T1, which is not a payment this wallet can send: its stored bytes are not that transaction"} | T1 nosend/nosend holds G.0 | nothing written | nothing posted
+  abortAction: 200 {"aborted":true} | T1 failed/invalid holds nothing | wrote action_records 1->1, outputs 10->10, proven_tx_reqs 3->3, transactions 5->5 | nothing posted
+  listActions C=unproven FUND=completed G=completed | listOutputs G.0:4000 | balance exit 0 {"satoshis":4000}
+no copy of T1, sendWith beside 500: 400 {"code":"VALIDATION_ERROR","message":"Invalid argument: sendWith names T1, which is not a payment this wallet can send: its stored bytes are not that transaction"} | T1 nosend/nosend holds G.0 | nothing written | nothing posted
+one copy of T1, sendWith alone: 400 {"code":"VALIDATION_ERROR","message":"Invalid argument: sendWith names T1, which is not a payment this wallet can send: its stored bytes are not that transaction"} | T1 nosend/nosend holds G.0 | nothing written | nothing posted
+  abortAction: 200 {"aborted":true} | T1 failed/invalid holds nothing | wrote action_records 1->1, outputs 10->10, proven_tx_reqs 3->3, transactions 5->5 | nothing posted
+  listActions C=unproven FUND=completed G=completed | listOutputs G.0:4000 | balance exit 0 {"satoshis":4000}
+== taken, then refused
+as heard, abortAction: 409 {"code":"CONFLICT","message":"Invalid operation: a broadcaster took transaction T1; it is not aborted. It stays, re-asked, until a proof, a node verdict or a competitor's checked proof decides it"} | T1 unproven/unmined holds G.0 | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected
+as heard, the library's abortAction: Invalid transaction status: cannot abort action: action with status 'unproven' records an acceptance and cannot be aborted | T1 unproven/unmined holds G.0 | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected
+as heard, the at-once retire, hold: ran | T1 unproven/unmined holds G.0 | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected
+as heard, the at-once retire, release: ran | T1 unproven/unmined holds G.0 | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected
+as heard, the reconciler, hold: T1 found absent, a retire of it ran: Held | T1 unproven/unmined holds G.0 | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected
+as heard, the reconciler, release: T1 found absent, a retire of it ran: Held | T1 unproven/unmined holds G.0 | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected
+as heard, release-held: release-held refused: a broadcaster took T1 since it was held (the store's words: transaction unproven, request unmined). Its hold stays until its proof or a competitor's checked proof | T1 unproven/unmined holds G.0 | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected
+as heard, GET /tx: 200 {"evidence":null,"height":null,"reask":null,"txid":"T1","word":"built"}
+as heard: listActions C=unproven FUND=completed G=completed T1=unproven | listOutputs T1.1:2977 | balance exit 0 {"satoshis":2977}
+the memory alone, abortAction: 200 {"aborted":true} | T1 failed/invalid holds nothing | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected network=rejected
+the memory alone, the library's abortAction: aborted true | T1 failed/invalid holds nothing | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected network=rejected
+the memory alone, the at-once retire, hold: ran | T1 sending/unsent holds G.0 | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected
+the memory alone, the at-once retire, release: ran | T1 failed/invalid holds G.0 | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected network=rejected
+the memory alone, the reconciler, hold: T1 found absent, held | T1 unproven/unsent holds G.0 | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected
+the memory alone, the reconciler, release: T1 found absent, a retire of it ran: Held | T1 unproven/unsent holds G.0 | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected
+the memory alone, release-held: release-held refused: this wallet has no record of what a broadcaster answered when T1 was posted, and one may still hold it. Its hold stays. It can be released once the payment has been offered again at least 600 seconds after 2027-01-15T08:00:00Z: `bsv-wallet daemon` offers it again on its schedule and `bsv-wallet tick` once when an offer is due; `serve` never offers it. Then run release-held again | T1 sending/unsent holds G.0 | ArcadeV2=rejected TaalArcBeef=rejected WoC=rejected
+the memory alone, GET /tx: 404 {"code":"NOT_FOUND","message":"no word stored for T1"}
+the memory alone: listActions C=unproven FUND=completed G=completed T1=sending | listOutputs T1.1:2977 | balance exit 0 {"satoshis":2977}
