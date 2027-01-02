@@ -5,10 +5,10 @@ C to be spent, noSend: Access denied: an input the spend guard does not offer (1
 5000, at once: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":_,"origin":"made","outpoint":"C.2","reason":"dead lineage: ancestor P failed","satoshis":10000,"word":"mined"},{"ageMinutes":_,"origin":"made","outpoint":"C.1","reason":"dead lineage: ancestor P failed","satoshis":7831,"word":"mined"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 5020, have 4000; 4000 sats offered, 2 coin(s) held back)\n  C.2 10000 sats: mined, made, _ min old: dead lineage: ancestor P failed\n  C.1 7831 sats: mined, made, _ min old: dead lineage: ancestor P failed","offeredSatoshis":4000} | no action | nothing written | nothing posted
   keeps no bundle
 C to be spent, at once: Access denied: an input the spend guard does not offer (1 coin(s) held back)\n  C.2 10000 sats: mined, made, _ min old: dead lineage: ancestor P failed | no action | nothing written | nothing posted
-made before the proof, signAction, noSend: SIGNED, a bundle of C+FUND+P+T1 | T1 nosend/nosend holds C.1 C.2 | wrote action_records 0->1, origin_spends 1->1, outputs 11->11, proven_tx_reqs 2->3, tracker_states 0->1, transactions 5->5, tx_inputs 5->7 | nothing posted
-  keeps a bundle of C+FUND+P; then it keeps a bundle of C+FUND+P
-made before the proof, signAction, at once: 409 {"code":"CONFLICT","message":"Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast"} | T1 unsigned/none holds C.1 C.2 | nothing written | nothing posted
-  keeps a bundle of C+FUND+P; then it keeps a bundle of C+FUND+P
+made before the proof, signAction, noSend: SIGNED, a bundle of C+T1 | T1 nosend/nosend holds C.1 C.2 | wrote action_records 0->1, origin_spends 1->1, outputs 11->11, proven_tx_reqs 2->3, tracker_states 0->1, transactions 5->5, tx_inputs 5->7 | nothing posted
+  keeps a bundle of C+FUND+P; then it keeps a bundle of C
+made before the proof, signAction, at once: SIGNED, a bundle of C+T1, sendWith T1 unproven | T1 unproven/unmined holds C.1 C.2 | wrote action_records 0->1, broadcast_prefs 0->1, broadcast_seen 6->8, origin_spends 1->1, outputs 11->11, proven_tx_reqs 2->3, tracker_states 0->1, transactions 5->5, tx_inputs 5->7 | POSTED T1
+  keeps a bundle of C+FUND+P; then it keeps a bundle of C
 made before the proof, sendWith, at once: 403 {"code":"INPUT_NOT_OFFERED","held":[{"ageMinutes":_,"origin":"made","outpoint":"C.2","reason":"dead lineage: ancestor P failed","satoshis":10000,"word":"mined"},{"ageMinutes":_,"origin":"made","outpoint":"C.1","reason":"dead lineage: ancestor P failed","satoshis":7831,"word":"mined"}],"message":"Access denied: an input the spend guard does not offer (2 coin(s) held back)\n  C.2 10000 sats: mined, made, _ min old: dead lineage: ancestor P failed\n  C.1 7831 sats: mined, made, _ min old: dead lineage: ancestor P failed","offeredSatoshis":0} | T1 nosend/nosend holds C.1 C.2 | nothing written | nothing posted
   keeps a bundle of C+FUND+P; then it keeps a bundle of C+FUND+P
 made before the proof, sendWith, delayed: 403 {"code":"INPUT_NOT_OFFERED","held":[{"ageMinutes":_,"origin":"made","outpoint":"C.2","reason":"dead lineage: ancestor P failed","satoshis":10000,"word":"mined"},{"ageMinutes":_,"origin":"made","outpoint":"C.1","reason":"dead lineage: ancestor P failed","satoshis":7831,"word":"mined"}],"message":"Access denied: an input the spend guard does not offer (2 coin(s) held back)\n  C.2 10000 sats: mined, made, _ min old: dead lineage: ancestor P failed\n  C.1 7831 sats: mined, made, _ min old: dead lineage: ancestor P failed","offeredSatoshis":0} | T1 nosend/nosend holds C.1 C.2 | nothing written | nothing posted
@@ -20,11 +20,11 @@ C to be spent, noSend: SIGNED, a bundle of C+G+T1 | T1 nosend/nosend holds C.1 C
 5000, at once: SIGNED, a bundle of C+G+T1, sendWith T1 unproven | T1 unproven/unmined holds C.1 C.2 G.0 | wrote action_records 0->1, broadcast_prefs 0->1, broadcast_seen 6->8, outputs 8->11, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->8 | POSTED T1
   keeps a bundle of C+G
 C to be spent, at once: SIGNED, a bundle of C+G+T1, sendWith T1 unproven | T1 unproven/unmined holds C.1 C.2 G.0 | wrote action_records 0->1, broadcast_prefs 0->1, broadcast_seen 6->8, outputs 8->11, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->8 | POSTED T1
-made before the proof, signAction, noSend: SIGNED, a bundle of C+FUND+P+T1 | T1 nosend/nosend holds C.1 C.2 | wrote action_records 0->1, outputs 11->11, proven_tx_reqs 2->3, transactions 5->5, tx_inputs 5->7 | nothing posted
-  keeps a bundle of C+FUND+P; then it keeps a bundle of C+FUND+P
-made before the proof, signAction, at once: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 unsigned/none holds C.1 C.2 | nothing written | nothing posted
-  keeps a bundle of C+FUND+P; then it keeps a bundle of C+FUND+P
-made before the proof, sendWith, at once: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 nosend/nosend holds C.1 C.2 | nothing written | nothing posted
+made before the proof, signAction, noSend: SIGNED, a bundle of C+T1 | T1 nosend/nosend holds C.1 C.2 | wrote action_records 0->1, outputs 11->11, proven_tx_reqs 2->3, transactions 5->5, tx_inputs 5->7 | nothing posted
+  keeps a bundle of C+FUND+P; then it keeps a bundle of C
+made before the proof, signAction, at once: SIGNED, a bundle of C+T1, sendWith T1 unproven | T1 unproven/unmined holds C.1 C.2 | wrote action_records 0->1, broadcast_prefs 0->1, broadcast_seen 6->8, outputs 11->11, proven_tx_reqs 2->3, transactions 5->5, tx_inputs 5->7 | POSTED T1
+  keeps a bundle of C+FUND+P; then it keeps a bundle of C
+made before the proof, sendWith, at once: no bytes, sendWith T1 unproven | T1 unproven/unmined holds C.1 C.2 | wrote action_records 1->1, broadcast_prefs 0->1, broadcast_seen 6->8, proven_tx_reqs 3->3, transactions 5->5 | POSTED T1
   keeps a bundle of C+FUND+P; then it keeps a bundle of C+FUND+P
 made before the proof, sendWith, delayed: no bytes, sendWith T1 sending | T1 sending/unsent holds C.1 C.2 | wrote proven_tx_reqs 3->3, transactions 5->5 | nothing posted
   keeps a bundle of C+FUND+P; then it keeps a bundle of C+FUND+P
@@ -47,7 +47,7 @@ no record, drain TO: exit 1 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":_
 (2) unsigned, 5000: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":_,"origin":"made","outpoint":"C.2","reason":"dead lineage: ancestor P failed","satoshis":10000,"word":"unknown"},{"ageMinutes":_,"origin":"made","outpoint":"C.1","reason":"dead lineage: ancestor P failed","satoshis":7831,"word":"unknown"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 5020, have 4000; 4000 sats offered, 2 coin(s) held back)\n  C.2 10000 sats: unknown, made, _ min old: dead lineage: ancestor P failed\n  C.1 7831 sats: unknown, made, _ min old: dead lineage: ancestor P failed","offeredSatoshis":4000} | no action | nothing written | nothing posted
 (2) unsigned, 1000: an unsigned action | T1 unsigned/none holds G.0 | wrote origin_spends 0->1, outputs 8->10, transactions 4->5 | nothing posted
 (2) - signAction, noSend: SIGNED, a bundle of G+T1 | T1 nosend/nosend holds G.0 | wrote action_records 0->1, origin_spends 1->1, outputs 10->10, proven_tx_reqs 2->3, tracker_states 0->1, transactions 5->5, tx_inputs 5->6 | nothing posted
-(2) signAction of one made before, noSend: SIGNED, a bundle of C+FUND+P+T1 | T1 nosend/nosend holds C.1 C.2 | wrote action_records 0->1, origin_spends 1->1, outputs 11->11, proven_tx_reqs 2->3, tracker_states 0->1, transactions 5->5, tx_inputs 5->7 | nothing posted
+(2) signAction of one made before, noSend: 409 {"code":"CONFLICT","message":"Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast"} | T1 unsigned/none holds C.1 C.2 | nothing written | nothing posted
 (2) signAction of one made before, at once: 409 {"code":"CONFLICT","message":"Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast"} | T1 unsigned/none holds C.1 C.2 | nothing written | nothing posted
 (3) delayed, 5000: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":_,"origin":"made","outpoint":"C.2","reason":"dead lineage: ancestor P failed","satoshis":10000,"word":"unknown"},{"ageMinutes":_,"origin":"made","outpoint":"C.1","reason":"dead lineage: ancestor P failed","satoshis":7831,"word":"unknown"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 5020, have 4000; 4000 sats offered, 2 coin(s) held back)\n  C.2 10000 sats: unknown, made, _ min old: dead lineage: ancestor P failed\n  C.1 7831 sats: unknown, made, _ min old: dead lineage: ancestor P failed","offeredSatoshis":4000} | no action | nothing written | nothing posted
 (3) delayed, 1000: SIGNED, a bundle of G+T1, sendWith T1 sending | T1 sending/unsent holds G.0 | wrote origin_spends 0->1, outputs 8->10, proven_tx_reqs 2->3, tracker_states 0->1, transactions 4->5, tx_inputs 5->6 | nothing posted
@@ -68,7 +68,7 @@ no record, drain TO: exit 1 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":_
 (2) unsigned, 5000: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":_,"origin":"made","outpoint":"C.2","reason":"dead lineage: ancestor P failed","satoshis":10000,"word":"unknown"},{"ageMinutes":_,"origin":"made","outpoint":"C.1","reason":"dead lineage: ancestor P failed","satoshis":7831,"word":"unknown"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 5020, have 4000; 4000 sats offered, 2 coin(s) held back)\n  C.2 10000 sats: unknown, made, _ min old: dead lineage: ancestor P failed\n  C.1 7831 sats: unknown, made, _ min old: dead lineage: ancestor P failed","offeredSatoshis":4000} | no action | nothing written | nothing posted
 (2) unsigned, 1000: an unsigned action | T1 unsigned/none holds G.0 | wrote origin_spends 0->1, outputs 8->10, transactions 4->5 | nothing posted
 (2) - signAction, noSend: SIGNED, a bundle of G+T1 | T1 nosend/nosend holds G.0 | wrote action_records 0->1, origin_spends 1->1, outputs 10->10, proven_tx_reqs 2->3, tracker_states 0->1, transactions 5->5, tx_inputs 5->6 | nothing posted
-(2) signAction of one made before, noSend: SIGNED, a bundle of C+FUND+P+T1 | T1 nosend/nosend holds C.1 C.2 | wrote action_records 0->1, origin_spends 1->1, outputs 11->11, proven_tx_reqs 2->3, tracker_states 0->1, transactions 5->5, tx_inputs 5->7 | nothing posted
+(2) signAction of one made before, noSend: 409 {"code":"CONFLICT","message":"Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast"} | T1 unsigned/none holds C.1 C.2 | nothing written | nothing posted
 (2) signAction of one made before, at once: 409 {"code":"CONFLICT","message":"Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast"} | T1 unsigned/none holds C.1 C.2 | nothing written | nothing posted
 (3) delayed, 5000: 402 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":_,"origin":"made","outpoint":"C.2","reason":"dead lineage: ancestor P failed","satoshis":10000,"word":"unknown"},{"ageMinutes":_,"origin":"made","outpoint":"C.1","reason":"dead lineage: ancestor P failed","satoshis":7831,"word":"unknown"}],"message":"Insufficient funds: no offerable coin covers the action (Insufficient funds: need 5020, have 4000; 4000 sats offered, 2 coin(s) held back)\n  C.2 10000 sats: unknown, made, _ min old: dead lineage: ancestor P failed\n  C.1 7831 sats: unknown, made, _ min old: dead lineage: ancestor P failed","offeredSatoshis":4000} | no action | nothing written | nothing posted
 (3) delayed, 1000: SIGNED, a bundle of G+T1, sendWith T1 sending | T1 sending/unsent holds G.0 | wrote origin_spends 0->1, outputs 8->10, proven_tx_reqs 2->3, tracker_states 0->1, transactions 4->5, tx_inputs 5->6 | nothing posted
@@ -89,14 +89,14 @@ no record, drain TO: exit 1 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":_
 (2) unsigned, 5000: Insufficient funds: need 5020, have 4000 | no action | nothing written | nothing posted
 (2) unsigned, 1000: an unsigned action | T1 unsigned/none holds G.0 | wrote outputs 8->10, transactions 4->5 | nothing posted
 (2) - signAction, noSend: SIGNED, a bundle of G+T1 | T1 nosend/nosend holds G.0 | wrote action_records 0->1, outputs 10->10, proven_tx_reqs 2->3, transactions 5->5, tx_inputs 5->6 | nothing posted
-(2) signAction of one made before, noSend: SIGNED, a bundle of C+FUND+P+T1 | T1 nosend/nosend holds C.1 C.2 | wrote action_records 0->1, outputs 11->11, proven_tx_reqs 2->3, transactions 5->5, tx_inputs 5->7 | nothing posted
+(2) signAction of one made before, noSend: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 unsigned/none holds C.1 C.2 | nothing written | nothing posted
 (2) signAction of one made before, at once: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 unsigned/none holds C.1 C.2 | nothing written | nothing posted
 (3) delayed, 5000: Insufficient funds: need 5020, have 4000 | no action | nothing written | nothing posted
 (3) delayed, 1000: SIGNED, a bundle of G+T1, sendWith T1 sending | T1 sending/unsent holds G.0 | wrote outputs 8->10, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->6 | nothing posted
 (4) sendWith beside 1000, at once: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 nosend/nosend holds C.1 C.2 | nothing written | nothing posted
-(4) sendWith beside 1000, delayed: SIGNED, a bundle of G+T2, sendWith T1 sending, sendWith T2 sending | T1 sending/unsent holds C.1 C.2; T2 sending/unsent holds G.0 | wrote outputs 11->13, proven_tx_reqs 3->4, transactions 5->6, tx_inputs 7->8 | nothing posted
+(4) sendWith beside 1000, delayed: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 nosend/nosend holds C.1 C.2 | nothing written | nothing posted
 (5) sendWith later, at once: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 nosend/nosend holds C.1 C.2 | nothing written | nothing posted
-(5) sendWith later, delayed: no bytes, sendWith T1 sending | T1 sending/unsent holds C.1 C.2 | wrote proven_tx_reqs 3->3, transactions 5->5 | nothing posted
+(5) sendWith later, delayed: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 nosend/nosend holds C.1 C.2 | nothing written | nothing posted
 (6) C named, noSend: Validation error: inputs[0]: output C.1 is not spendable: its transaction, or one it is built on, spends an input that another transaction of the wallet spends, or is built on one that ended | no action | nothing written | nothing posted
 (6) C named, at once: Validation error: inputs[0]: output C.1 is not spendable: its transaction, or one it is built on, spends an input that another transaction of the wallet spends, or is built on one that ended | no action | nothing written | nothing posted
 (6) C named, unsigned: Validation error: inputs[0]: output C.1 is not spendable: its transaction, or one it is built on, spends an input that another transaction of the wallet spends, or is built on one that ended | no action | nothing written | nothing posted
@@ -105,27 +105,26 @@ no record, drain TO: exit 1 {"code":"INSUFFICIENT_FUNDS","held":[{"ageMinutes":_
 (8) the pick, 5000: Insufficient funds: need 5020, have 4000 | no action | nothing written | nothing posted
 (8) the pick, 1000: SIGNED, a bundle of G+T1, sendWith T1 unproven | T1 unproven/unmined holds G.0 | wrote action_records 0->1, broadcast_prefs 0->1, broadcast_seen 5->7, outputs 8->10, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->6 | POSTED T1
 == the library, no record
-(1) noSend, 5000: SIGNED, a bundle of C+FUND+G+P+T1 | T1 nosend/nosend holds C.1 C.2 G.0 | wrote action_records 0->1, outputs 8->11, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->8 | nothing posted
-(1) noSend, 1000: SIGNED, a bundle of C+FUND+G+P+T1 | T1 nosend/nosend holds C.1 C.2 G.0 | wrote action_records 0->1, outputs 8->11, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->8 | nothing posted
-(2) unsigned, 5000: an unsigned action | T1 unsigned/none holds C.1 C.2 G.0 | wrote outputs 8->11, transactions 4->5 | nothing posted
-(2) - signAction, noSend: SIGNED, a bundle of C+FUND+G+P+T1 | T1 nosend/nosend holds C.1 C.2 G.0 | wrote action_records 0->1, outputs 11->11, proven_tx_reqs 2->3, transactions 5->5, tx_inputs 5->8 | nothing posted
-(2) unsigned, 1000: an unsigned action | T1 unsigned/none holds C.1 C.2 G.0 | wrote outputs 8->11, transactions 4->5 | nothing posted
-(2) - signAction, noSend: SIGNED, a bundle of C+FUND+G+P+T1 | T1 nosend/nosend holds C.1 C.2 G.0 | wrote action_records 0->1, outputs 11->11, proven_tx_reqs 2->3, transactions 5->5, tx_inputs 5->8 | nothing posted
-(2) signAction of one made before, noSend: SIGNED, a bundle of C+FUND+P+T1 | T1 nosend/nosend holds C.1 C.2 | wrote action_records 0->1, outputs 11->11, proven_tx_reqs 2->3, transactions 5->5, tx_inputs 5->7 | nothing posted
+(1) noSend, 5000: Insufficient funds: need 5020, have 4000 | no action | nothing written | nothing posted
+(1) noSend, 1000: SIGNED, a bundle of G+T1 | T1 nosend/nosend holds G.0 | wrote action_records 0->1, outputs 8->10, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->6 | nothing posted
+(2) unsigned, 5000: Insufficient funds: need 5020, have 4000 | no action | nothing written | nothing posted
+(2) unsigned, 1000: an unsigned action | T1 unsigned/none holds G.0 | wrote outputs 8->10, transactions 4->5 | nothing posted
+(2) - signAction, noSend: SIGNED, a bundle of G+T1 | T1 nosend/nosend holds G.0 | wrote action_records 0->1, outputs 10->10, proven_tx_reqs 2->3, transactions 5->5, tx_inputs 5->6 | nothing posted
+(2) signAction of one made before, noSend: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 unsigned/none holds C.1 C.2 | nothing written | nothing posted
 (2) signAction of one made before, at once: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 unsigned/none holds C.1 C.2 | nothing written | nothing posted
-(3) delayed, 5000: SIGNED, a bundle of C+FUND+G+P+T1, sendWith T1 sending | T1 sending/unsent holds C.1 C.2 G.0 | wrote outputs 8->11, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->8 | nothing posted
-(3) delayed, 1000: SIGNED, a bundle of C+FUND+G+P+T1, sendWith T1 sending | T1 sending/unsent holds C.1 C.2 G.0 | wrote outputs 8->11, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->8 | nothing posted
+(3) delayed, 5000: Insufficient funds: need 5020, have 4000 | no action | nothing written | nothing posted
+(3) delayed, 1000: SIGNED, a bundle of G+T1, sendWith T1 sending | T1 sending/unsent holds G.0 | wrote outputs 8->10, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->6 | nothing posted
 (4) sendWith beside 1000, at once: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 nosend/nosend holds C.1 C.2 | nothing written | nothing posted
-(4) sendWith beside 1000, delayed: SIGNED, a bundle of G+T2, sendWith T1 sending, sendWith T2 sending | T1 sending/unsent holds C.1 C.2; T2 sending/unsent holds G.0 | wrote outputs 11->13, proven_tx_reqs 3->4, transactions 5->6, tx_inputs 7->8 | nothing posted
+(4) sendWith beside 1000, delayed: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 nosend/nosend holds C.1 C.2 | nothing written | nothing posted
 (5) sendWith later, at once: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 nosend/nosend holds C.1 C.2 | nothing written | nothing posted
-(5) sendWith later, delayed: no bytes, sendWith T1 sending | T1 sending/unsent holds C.1 C.2 | wrote proven_tx_reqs 3->3, transactions 5->5 | nothing posted
-(6) C named, noSend: SIGNED, a bundle of C+FUND+P+T1 | T1 nosend/nosend holds C.1 | wrote action_records 0->1, outputs 8->9, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->6 | nothing posted
+(5) sendWith later, delayed: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | T1 nosend/nosend holds C.1 C.2 | nothing written | nothing posted
+(6) C named, noSend: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | no action | nothing written | nothing posted
 (6) C named, at once: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | no action | nothing written | nothing posted
-(6) C named, unsigned: an unsigned action | T1 unsigned/none holds C.1 C.2 G.0 | wrote outputs 8->11, transactions 4->5 | nothing posted
-(7) C to be spent, noSend: SIGNED, a bundle of C+FUND+G+P+T1 | T1 nosend/nosend holds C.1 C.2 G.0 | wrote action_records 0->1, outputs 8->11, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->8 | nothing posted
+(6) C named, unsigned: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | no action | nothing written | nothing posted
+(7) C to be spent, noSend: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | no action | nothing written | nothing posted
 (7) C to be spent, at once: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | no action | nothing written | nothing posted
-(9) the pick, 5000: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | no action | nothing written | nothing posted
-(9) the pick, 1000: Failed ancestor: P is failed in this wallet; nothing built on it is assembled or broadcast | no action | nothing written | nothing posted
+(9) the pick, 5000: Insufficient funds: need 5020, have 4000 | no action | nothing written | nothing posted
+(9) the pick, 1000: SIGNED, a bundle of G+T1, sendWith T1 unproven | T1 unproven/unmined holds G.0 | wrote action_records 0->1, broadcast_prefs 0->1, broadcast_seen 5->7, outputs 8->10, proven_tx_reqs 2->3, transactions 4->5, tx_inputs 5->6 | POSTED T1
 == the review
 P over, unsigned: an unsigned action | T1 unsigned/none holds C.1 C.2 G.0 | nothing written | nothing posted
   the review: reviewed, errors [] | T1 failed/none holds C.1 C.2 G.0 | wrote action_records 0->1, locked_input_checks 0->3, outputs 10->10, transactions 5->5 | nothing posted
@@ -136,13 +135,13 @@ P over, queued: SIGNED, a bundle of C+FUND+G+P+T1, sendWith T1 sending | T1 send
   the re-check of its coins: asked again | T1 failed/invalid holds nothing | wrote locked_input_checks 3->0, outputs 10->10 | nothing posted
   1000, noSend: SIGNED, a bundle of FUND+T2 | T1 failed/invalid holds nothing; T2 nosend/nosend holds FUND.0 | wrote action_records 1->2, origin_spends 1->2, outputs 10->13, proven_tx_reqs 3->4, tracker_states 1->2, transactions 5->6, tx_inputs 8->9 | nothing posted
 P over, no request of it, unsigned: an unsigned action | T1 unsigned/none holds C.1 C.2 G.0 | nothing written | nothing posted
-  the review: reviewed, errors [] | T1 unsigned/none holds C.1 C.2 G.0 | nothing written | nothing posted
-  the re-check of its coins: asked again | T1 unsigned/none holds C.1 C.2 G.0 | wrote outputs 10->10 | nothing posted
-  1000, noSend: SIGNED, a bundle of FUND+T2 | T1 unsigned/none holds C.1 C.2 G.0; T2 nosend/nosend holds FUND.0 | wrote action_records 0->1, origin_spends 1->2, outputs 10->13, proven_tx_reqs 1->2, tracker_states 0->1, transactions 5->6, tx_inputs 5->6 | nothing posted
+  the review: reviewed, errors [] | T1 failed/none holds C.1 C.2 G.0 | wrote action_records 0->1, locked_input_checks 0->3, outputs 10->10, transactions 5->5 | nothing posted
+  the re-check of its coins: asked again | T1 failed/none holds nothing | wrote locked_input_checks 3->0, outputs 10->10 | nothing posted
+  1000, noSend: SIGNED, a bundle of FUND+T2 | T1 failed/none holds nothing; T2 nosend/nosend holds FUND.0 | wrote action_records 1->2, origin_spends 1->2, outputs 10->13, proven_tx_reqs 1->2, tracker_states 0->1, transactions 5->6, tx_inputs 5->6 | nothing posted
 P over, no request of it, queued: SIGNED, a bundle of C+FUND+G+P+T1, sendWith T1 sending | T1 sending/unsent holds C.1 C.2 G.0 | nothing written | nothing posted
-  the review: reviewed, errors [] | T1 sending/unsent holds C.1 C.2 G.0 | nothing written | nothing posted
-  the re-check of its coins: asked again | T1 sending/unsent holds C.1 C.2 G.0 | wrote outputs 10->10 | nothing posted
-  1000, noSend: SIGNED, a bundle of FUND+T2 | T1 sending/unsent holds C.1 C.2 G.0; T2 nosend/nosend holds FUND.0 | wrote action_records 0->1, origin_spends 1->2, outputs 10->13, proven_tx_reqs 2->3, tracker_states 1->2, transactions 5->6, tx_inputs 8->9 | nothing posted
+  the review: reviewed, errors [] | T1 failed/invalid holds C.1 C.2 G.0 | wrote action_records 0->1, broadcast_seen 5->6, locked_input_checks 0->3, outputs 10->10, proven_tx_reqs 2->2, transactions 5->5 | nothing posted
+  the re-check of its coins: asked again | T1 failed/invalid holds nothing | wrote locked_input_checks 3->0, outputs 10->10 | nothing posted
+  1000, noSend: SIGNED, a bundle of FUND+T2 | T1 failed/invalid holds nothing; T2 nosend/nosend holds FUND.0 | wrote action_records 1->2, origin_spends 1->2, outputs 10->13, proven_tx_reqs 2->3, tracker_states 1->2, transactions 5->6, tx_inputs 8->9 | nothing posted
 P may come back, unsigned: an unsigned action | T1 unsigned/none holds C.1 C.2 G.0 | nothing written | nothing posted
   the review: reviewed, errors [] | T1 unsigned/none holds C.1 C.2 G.0 | nothing written | nothing posted
   abortAction: 200 {"aborted":true} | T1 failed/none holds nothing | wrote action_records 0->1, origin_spends 1->0, outputs 10->10, transactions 5->5 | nothing posted
