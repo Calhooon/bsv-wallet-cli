@@ -4,6 +4,12 @@
 //! it, did every broadcaster refuse its last post), beside what the wallet
 //! library's own rule says when it is asked to end it (`abortAction`). The
 //! two agree after every pushed word. Nothing is sent.
+//!
+//! The stand-ins carry the names the real services' results carry (`WoC`,
+//! `arcTaal`, `ArcadeV2`, `Bitails`), by which the library keeps one word a
+//! service. They state a rule for every service, a definitive refusal by each;
+//! a refusal an explorer gives as an error is read as silence, and leaves the
+//! payment held.
 
 use crate::support::*;
 
@@ -27,7 +33,7 @@ use serde_json::json;
 
 /// The first post taken (the received payment's), every later one refused by
 /// a definitive word of each of the three broadcasters: Bitails, WhatsOnChain
-/// and Arcade or, where an address is given, the ARC that answers there.
+/// (`WoC`) and Arcade or, where an address is given, the ARC that answers there.
 struct Refusing(MockWalletServices, AtomicBool, Option<String>);
 
 forward_to_the_mock!(Refusing, {
@@ -47,12 +53,12 @@ forward_to_the_mock!(Refusing, {
         };
         let first = match &self.2 {
             Some(base) => {
-                let arc = Arc::new(base.clone(), None, Some("TaalArcBeef"))?;
+                let arc = Arc::new(base.clone(), None, Some("arcTaal"))?;
                 arc.post_beef(beef, txids).await?
             }
             None => refused("ArcadeV2"),
         };
-        Ok(vec![first, refused("Bitails"), refused("WhatsOnChain")])
+        Ok(vec![first, refused("Bitails"), refused("WoC")])
     }
 
     fn set_broadcast_memory(
