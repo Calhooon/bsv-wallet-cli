@@ -5,20 +5,23 @@
 use bsv_sdk::script::{LockingScript, UnlockingScript};
 use bsv_sdk::transaction::{Beef, MerklePath, Transaction, TransactionInput, TransactionOutput};
 use bsv_wallet_cli::server::handlers::WalletState;
-use bsv_wallet_toolbox::MonitorStorage;
+use bsv_wallet_toolbox::{MonitorStorage, WriteOne};
 use serde_json::{json, Value};
 
 use super::cases_internalize_door::payment;
 use super::fixture::NORMALIZER;
 use super::recorder::{post, Recorder};
 use super::worlds::{p2pkh, parent_tx, P2PKH};
-use crate::wire_support::{Req, ROOT_KEY};
+use crate::wire_support::{Req, BOUND, ROOT_KEY};
 
 /// No coin of its own, and a local ARC that takes every post.
 const PAIR: &str = "one-offered";
 /// The same, and a payment whose child's proof was taken back once an action
 /// was built on the child.
 const TAKEN_BACK: &str = "one-offered-proof-gone";
+
+/// A received payment that fails as the wallet writes the action built on it.
+const FAILS: &str = "payment-fails";
 
 /// The blocks of the two makers, of the mined spender and of the child.
 const AT: [u32; 4] = [899_840, 899_841, 899_842, 899_843];
@@ -59,6 +62,11 @@ fn below_and_child() -> [Transaction; 2] {
     let below = spend(&maker(0xf9), 0, &[(1_000, ours()), (8_000, anyone())]);
     let child = spend(&below, 1, &[(6_000, ours())]);
     [below, child]
+}
+
+/// The payment that fails.
+fn failing() -> Transaction {
+    spend(&maker(0xf9), 0, &[(4_000, ours())])
 }
 
 /// The roots the header stub answers.
@@ -134,6 +142,11 @@ pub(crate) async fn prepare(name: &str, router: &axum::Router, wallet: &WalletSt
             door(&mut beef(&child, AT[3], None), &child, payment()),
             post("/createAction", spent),
         ],
+        FAILS => vec![door(
+            &mut beef(&maker(0xf9), AT[0], Some(&failing())),
+            &failing(),
+            payment(),
+        )],
         _ => return,
     };
     let takes_proofs = wallet.storage().set_max_acceptable_proof_height(AT[3]);
@@ -141,6 +154,14 @@ pub(crate) async fn prepare(name: &str, router: &axum::Router, wallet: &WalletSt
     for request in before {
         let (resp, _) = NORMALIZER.serve(router, &request).await;
         assert_eq!(resp.status, 200, "{name}");
+    }
+    if name == FAILS {
+        let fails = sqlx::query(
+            "CREATE TRIGGER payment_fails AFTER UPDATE OF input_beef ON transactions \
+             WHEN NEW.status = 'unsigned' BEGIN UPDATE transactions SET status = 'failed' \
+             WHERE transaction_id <> NEW.transaction_id; END",
+        );
+        fails.write_on(wallet.storage()).await.unwrap();
     }
     if name == TAKEN_BACK {
         let gone = wallet.storage().demote_stale_proof(&child.id()).await;
@@ -208,6 +229,22 @@ pub(crate) async fn record(r: &mut Recorder) {
         let message = refused.value("/message");
         assert!(message.as_str().unwrap().ends_with(why), "{message}");
     }
+
+    // The whole coin less its fee: no change, whose derivation is random.
+    let whole = json!({"description": "wire one offered", "allowPending": "received",
+        "outputs": [{"lockingScript": P2PKH, "satoshis": 3_980,
+            "outputDescription": "an output"}],
+        "options": {"signAndProcess": false, "randomizeOutputs": false}});
+    let made = post("/createAction", whole);
+    let made = r.case("createAction.beforeItFails", FAILS, made).await;
+    let sign = json!({"spends": {}, "reference": BOUND, "options": {"noSend": true}});
+    let sign = post("/signAction", sign);
+    let sign = sign.bind("/reference", &made, "/signableTransaction/reference");
+    let refused = r.case("signAction.overAFailedPayment", FAILS, sign).await;
+    assert_eq!(refused.value("/code"), "CONFLICT");
+    let message = refused.value("/message");
+    let why = format!("Failed ancestor: {} is failed", failing().id());
+    assert!(message.as_str().unwrap().starts_with(&why), "{message}");
 }
 
 /// The manifest's notes of these rows.
@@ -220,6 +257,8 @@ pub(crate) fn notes() -> Vec<(String, String)> {
         ("336-createAction.secondToItsOwn.json", "#746: an action that names a coin spent by a payment that what pays for it is built on, whose child's block was replaced since: 400 VALIDATION_ERROR naming that payment, `which it is built on`, nothing reserved. New."),
         ("337-createAction.namedWaits.json", "#746: an action that names a coin of a transaction it brings, in no block, that spends the coin 332's payment spends: 400 VALIDATION_ERROR naming the input and the coin, whose transaction would wait beside 332's; nothing written. New; recorded last, so no file before it moves."),
         ("338-createAction.namedBesideMined.json", "#746: the same where a mined transaction of the wallet spends that coin: 400 VALIDATION_ERROR naming the coin spent and the mined one, `which is mined`; nothing written. New."),
+        ("339-createAction.beforeItFails.json", "#746: an unsigned action over a received payment, which fails as the action is written. New; recorded last, so no file before it moves."),
+        ("340-signAction.overAFailedPayment.json", "#746: 339's action signed with `noSend`: 409 CONFLICT naming the failed payment, no signed bytes handed out, the action left as it was; it answered 200 with them. New."),
     ]
     .map(|(file, why)| (file.to_string(), why.to_string()))
     .to_vec()
