@@ -674,7 +674,7 @@ impl World {
                     })
                     .await;
             }
-            "one-offered" | "one-offered-proof-gone" | "payment-fails" => {
+            "one-offered" | "one-offered-proof-gone" | "payment-fails" | "failed-here" => {
                 return super::cases_one_offered::roots()
             }
             "broken" => {
@@ -729,6 +729,7 @@ impl World {
                 | "one-offered"
                 | "one-offered-proof-gone"
                 | "payment-fails"
+                | "failed-here"
         ) {
             arc_stub(arc_posts).await
         } else {

@@ -67,6 +67,7 @@ The field names are BRC-100 at `5119a9b` (2026-10-19), the line's pin of record:
   | `one-offered` | no coin of its own, a local ARC that takes every post, and a mined transaction that spends a stranger's coin; two payments that spend another coin are brought to it, and an action over each coin, and one that names a coin made of each (rows 332 to 335, 337 and 338, #746) |
   | `one-offered-proof-gone` | the same, with a payment, its mined child and an action built on the child, the child's block replaced since; row 336 (#746) |
   | `payment-fails` | `one-offered`'s header stub and local ARC, and a received payment that reads `failed` from the moment an unsigned action is written over it (a trigger); rows 339 and 340 (#746) |
+  | `failed-here` | `one-offered`'s header stub and local ARC, a payment that reads `failed` and is in a block, and a received one whose stored bytes are another transaction's; rows 341 and 342 (#746) |
   | `broken-holds` | `fresh` with the refusal hold's two tables there to read and keeping none of the columns the read asks, so `GET /health` answers 500 `ERR_HEALTH` (row 306) |
 
 - **Order**: files run in name order, and the fixtures of one world share it, so a later file may read what an earlier one left (a certificate acquired, then listed; a template built, then signed or aborted). The permission audit is the process's, so `/permission-audit` lists every audited call of the files before it, in every world.

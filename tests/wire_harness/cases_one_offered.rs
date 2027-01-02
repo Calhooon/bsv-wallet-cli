@@ -23,6 +23,10 @@ const TAKEN_BACK: &str = "one-offered-proof-gone";
 /// A received payment that fails as the wallet writes the action built on it.
 const FAILS: &str = "payment-fails";
 
+/// A payment that reads `failed` here and is mined, and a received one whose
+/// stored bytes are another transaction's.
+const FAILED_HERE: &str = "failed-here";
+
 /// The blocks of the two makers, of the mined spender and of the child.
 const AT: [u32; 4] = [899_840, 899_841, 899_842, 899_843];
 
@@ -147,6 +151,18 @@ pub(crate) async fn prepare(name: &str, router: &axum::Router, wallet: &WalletSt
             &failing(),
             payment(),
         )],
+        FAILED_HERE => vec![
+            door(
+                &mut beef(&maker(0xfa), AT[1], Some(&mined())),
+                &mined(),
+                apart(),
+            ),
+            door(
+                &mut beef(&maker(0xf9), AT[0], Some(&failing())),
+                &failing(),
+                apart(),
+            ),
+        ],
         _ => return,
     };
     let takes_proofs = wallet.storage().set_max_acceptable_proof_height(AT[3]);
@@ -162,6 +178,35 @@ pub(crate) async fn prepare(name: &str, router: &axum::Router, wallet: &WalletSt
              WHERE transaction_id <> NEW.transaction_id; END",
         );
         fails.write_on(wallet.storage()).await.unwrap();
+    }
+    if name == FAILED_HERE {
+        let (gone, other) = (mined().id(), maker(0xf9).to_binary());
+        for (sql, bytes, txid) in [
+            (
+                "UPDATE transactions SET status = 'failed', raw_tx = ? WHERE txid = ?",
+                mined().to_binary(),
+                gone.clone(),
+            ),
+            (
+                "UPDATE proven_tx_reqs SET status = 'invalid', raw_tx = ? WHERE txid = ?",
+                mined().to_binary(),
+                gone,
+            ),
+            (
+                "UPDATE transactions SET input_beef = NULL, raw_tx = ? WHERE txid = ?",
+                other.clone(),
+                failing().id(),
+            ),
+            (
+                "UPDATE proven_tx_reqs SET input_beef = NULL, raw_tx = ? WHERE txid = ?",
+                other,
+                failing().id(),
+            ),
+        ] {
+            let written = sqlx::query(sql).bind(bytes).bind(txid);
+            let written = written.write_on(wallet.storage()).await.unwrap();
+            assert_eq!(written.rows_affected(), 1, "{sql}");
+        }
     }
     if name == TAKEN_BACK {
         let gone = wallet.storage().demote_stale_proof(&child.id()).await;
@@ -245,6 +290,33 @@ pub(crate) async fn record(r: &mut Recorder) {
     let message = refused.value("/message");
     let why = format!("Failed ancestor: {} is failed", failing().id());
     assert!(message.as_str().unwrap().starts_with(&why), "{message}");
+    record_failed_here(r).await;
+}
+
+/// What the store's bytes and a checked proof decide at the two doors.
+async fn record_failed_here(r: &mut Recorder) {
+    let coin = json!({"outpoint": format!("{}.0", failing().id()), "unlockingScriptLength": 107,
+        "inputDescription": "a coin it names"});
+    let body = json!({"description": "wire one offered", "inputs": [coin],
+        "allowPending": "received",
+        "outputs": [{"lockingScript": P2PKH, "satoshis": 500,
+            "outputDescription": "an output"}]});
+    let body = post("/createAction", body);
+    let refused = r
+        .case("createAction.namedWithNoBytes", FAILED_HERE, body)
+        .await;
+    assert_eq!(refused.value("/code"), "VALIDATION_ERROR");
+    let message = refused.value("/message");
+    let why = format!(
+        "inputs[0]: the bytes of transaction {} are not stored: inputBEEF may carry them",
+        failing().id()
+    );
+    assert!(message.as_str().unwrap().ends_with(&why), "{message}");
+
+    let proven = door(&mut beef(&mined(), AT[2], None), &mined(), apart());
+    let name = "internalizeAction.failedThenMined";
+    let taken = r.case(name, FAILED_HERE, proven).await;
+    assert_eq!(taken.value("/accepted"), true);
 }
 
 /// The manifest's notes of these rows.
@@ -259,6 +331,8 @@ pub(crate) fn notes() -> Vec<(String, String)> {
         ("338-createAction.namedBesideMined.json", "#746: the same where a mined transaction of the wallet spends that coin: 400 VALIDATION_ERROR naming the coin spent and the mined one, `which is mined`; nothing written. New."),
         ("339-createAction.beforeItFails.json", "#746: an unsigned action over a received payment, which fails as the action is written. New; recorded last, so no file before it moves."),
         ("340-signAction.overAFailedPayment.json", "#746: 339's action signed with `noSend`: 409 CONFLICT naming the failed payment, no signed bytes handed out, the action left as it was; it answered 200 with them. New."),
+        ("341-createAction.namedWithNoBytes.json", "#746: an action that names a coin whose transaction's stored bytes are another's, with no `inputBEEF`: 400 VALIDATION_ERROR naming the input and the transaction, nothing written; it answered 409 CONFLICT. New; recorded last, so no file before it moves."),
+        ("342-internalizeAction.failedThenMined.json", "#746: a payment that reads `failed` here, brought with a proof this store checks: 200, and it is completed; it answered 400. New."),
     ]
     .map(|(file, why)| (file.to_string(), why.to_string()))
     .to_vec()
