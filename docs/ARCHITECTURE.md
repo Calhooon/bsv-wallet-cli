@@ -550,8 +550,8 @@ a candidate with origin `received` (`candidates`, `src/spend_gate.rs:922-979`,
 `is_outgoing`), and `hold_reason` (`src/spend_gate.rs`) offers it with no rule
 once its creator is `mined` at depth. While it is not proven the wallet
 library judges it (#746): the gate hands the library the coin, and this one
-action's `allowPending: received` as the library's label
-(`for_the_library`). `RECEIVED_TAKE` is the library's own setting, read once
+action's `allowPending: received` as the library's label, one for each payment
+where the word names coins (`for_the_library`, `action_rule_labels`). `RECEIVED_TAKE` is the library's own setting, read once
 (`src/config/received_take.rs`), handed to it with the wallet's options only
 where it is set, and kept by the store; nothing here decides by it, and
 `bsv-wallet config` alone shows the store's value (`src/store/received.rs`). At
@@ -566,8 +566,10 @@ lists it with the library's own sentence (`src/spend_gate/waiting.rs`: one call
 of `received_payments`, made for the text once the library has said that funds
 are short, deciding nothing), and with the caller's word (`ALLOW_PENDING_HINT`)
 only where that word would let the action spend it now, whatever
-`SPEND_OWN_CHANGE` says. A scoped word's scope is the offer: a received coin it does not name
-stays out. The action that spends it carries the
+`SPEND_OWN_CHANGE` says. A scoped word's coins are the offer: a received coin it does not name
+stays out; and where the library waits for the proof, so does the wallet's own
+change built on a payment it does not name. A coin named in `inputs` is the
+library's to refuse where the transaction that made it waits or has ended. The action that spends it carries the
 label `spend-gate:received-pending`, shown as `underRule` by `/listActions`
 (`with_rules`, `src/server/handlers.rs:1134`).
 
