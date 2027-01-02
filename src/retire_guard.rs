@@ -95,11 +95,10 @@ async fn proof_present_with_request(
 /// accepting word, or the tracker's stored word past `built`. A missing
 /// request row or optional proof, memory or tracker table says nothing.
 ///
-/// The memory alone is not enough: its ladder overwrites a provider's
-/// `accepted` with a later `rejected` (toolbox `ladder_step`), so an Arcade
-/// that accepted a transaction and then pushed REJECTED leaves only the
-/// refusal there. Read the retained post history too, as toolbox beta.1
-/// does, even when the current request word is still `sending`.
+/// A provider's `accepted` or `seen` stays in the memory beside its later
+/// refusal, under `kept:<provider>`; a word written over by an earlier version
+/// of the library is not restored. Read the retained post history too, as
+/// toolbox beta.1 does, even when the current request word is still `sending`.
 pub async fn broadcaster_took(pool: &SqlitePool, txid: &str) -> Result<bool> {
     let req = proof_request(pool, txid).await?;
     if req.as_ref().is_some_and(|(s, _, history)| {
